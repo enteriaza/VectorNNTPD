@@ -101,6 +101,13 @@ namespace VectorNNTPD.BackFillerService.Nntp
         private Func<Stream, SslStream>? _tlsStreamFactory;
 
         /// <summary>
+        /// Test gate invoked with the user and password arrays once encoding has been attempted, before any
+        /// <c>AUTHINFO</c> command is written. A credential that is not ASCII leaves its array, and any later one, empty.
+        /// Null in production.
+        /// </summary>
+        private Action<byte[], byte[]>? _afterCredentialsEncoded;
+
+        /// <summary>
         /// Test gate after the pre-lock ARTICLE readiness check and before <see cref="_busy"/> is acquired.
         /// Null in production.
         /// </summary>
@@ -249,6 +256,20 @@ namespace VectorNNTPD.BackFillerService.Nntp
         {
             get => _tlsStreamFactory;
             set => _tlsStreamFactory = value;
+        }
+
+        /// <summary>
+        /// Receives the user and password arrays that authentication encodes and owns, including when a credential is not ASCII.
+        /// Null in production.
+        /// </summary>
+        /// <remarks>
+        /// A test keeps the references to prove that authentication zeroes both arrays on every exit.
+        /// It must not retain or copy the contents.
+        /// </remarks>
+        internal Action<byte[], byte[]>? AfterCredentialsEncoded
+        {
+            get => _afterCredentialsEncoded;
+            set => _afterCredentialsEncoded = value;
         }
 
         /// <summary>
@@ -1393,6 +1414,8 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <remarks>
         /// <see cref="BackFillerProviderDefinition.RequiresAuthentication"/> is true when either credential is non-whitespace, but both must be present and ASCII or this returns <see cref="ArticleRetrievalKind.AuthenticationFailure"/> without writing a command.
         /// Wire logs use <c>AUTHINFO USER ***</c> and <c>AUTHINFO PASS ***</c>. A 281 reply to USER does not send PASS.
+        /// This method owns the ASCII user and password arrays it encodes. One <c>finally</c> zeroes both on every exit, including
+        /// a 281 or rejected USER where PASS is never sent, a write or read failure, and cancellation. The provider's strings are not changed.
         /// </remarks>
         private async Task<ArticleRetrievalResult?> AuthenticateIfConfiguredAsync(CancellationToken cancellationToken)
         {
@@ -1410,70 +1433,82 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     reusable: false);
             }
 
-            if (!NntpProtocolIo.TryEncodeAscii(_provider.Username, out var userBytes)
-                || !NntpProtocolIo.TryEncodeAscii(_provider.Password, out var passBytes))
+            byte[] userBytes = [];
+            byte[] passBytes = [];
+            try
             {
-                return FailClosed(
-                    ArticleRetrievalKind.AuthenticationFailure,
-                    null,
-                    "Provider credentials contain non-ASCII bytes.",
-                    reusable: false);
-            }
+                var encoded = NntpProtocolIo.TryEncodeAscii(_provider.Username, out userBytes)
+                    && NntpProtocolIo.TryEncodeAscii(_provider.Password, out passBytes);
+                _afterCredentialsEncoded?.Invoke(userBytes, passBytes);
+                if (!encoded)
+                {
+                    return FailClosed(
+                        ArticleRetrievalKind.AuthenticationFailure,
+                        null,
+                        "Provider credentials contain non-ASCII bytes.",
+                        reusable: false);
+                }
 
-            AssignState(NntpSessionState.Authenticating);
-            await WritePrefixedAsync(
-                    NntpProtocolIo.AuthInfoUserPrefix,
-                    userBytes,
-                    "AUTHINFO USER ***",
-                    cancellationToken)
-                .ConfigureAwait(false);
-            var userLine = await ReadStatusLineAsync(cancellationToken).ConfigureAwait(false);
-            if (userLine is null)
+                AssignState(NntpSessionState.Authenticating);
+                await WritePrefixedAsync(
+                        NntpProtocolIo.AuthInfoUserPrefix,
+                        userBytes,
+                        "AUTHINFO USER ***",
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                var userLine = await ReadStatusLineAsync(cancellationToken).ConfigureAwait(false);
+                if (userLine is null)
+                {
+                    return FailClosed(ArticleRetrievalKind.ProviderFailure, null, "Malformed AUTHINFO USER status line.", reusable: false);
+                }
+
+                var userStatus = ConsumedStatus.Parse(userLine.ConsumedLine.Span, StatusTextNeed.UnlessAuthAcceptedOrPassword);
+                if (userStatus.IsMalformed)
+                {
+                    return FailClosed(ArticleRetrievalKind.ProviderFailure, null, "Malformed AUTHINFO USER status line.", reusable: false);
+                }
+
+                var userCode = userStatus.Code;
+                var userText = userStatus.Text;
+
+                if (userCode == NntpStatusCode.AuthenticationAccepted)
+                {
+                    return null;
+                }
+
+                if (userCode != NntpStatusCode.PasswordRequired)
+                {
+                    return ClassifyAuthFailure(userCode, userText);
+                }
+
+                await WritePrefixedAsync(
+                        NntpProtocolIo.AuthInfoPassPrefix,
+                        passBytes,
+                        "AUTHINFO PASS ***",
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                var passLine = await ReadStatusLineAsync(cancellationToken).ConfigureAwait(false);
+                if (passLine is null)
+                {
+                    return FailClosed(ArticleRetrievalKind.ProviderFailure, null, "Malformed AUTHINFO PASS status line.", reusable: false);
+                }
+
+                var passStatus = ConsumedStatus.Parse(passLine.ConsumedLine.Span, StatusTextNeed.UnlessAuthAccepted);
+                if (passStatus.IsMalformed)
+                {
+                    return FailClosed(ArticleRetrievalKind.ProviderFailure, null, "Malformed AUTHINFO PASS status line.", reusable: false);
+                }
+
+                var passCode = passStatus.Code;
+                var passText = passStatus.Text;
+
+                return passCode == NntpStatusCode.AuthenticationAccepted ? null : ClassifyAuthFailure(passCode, passText);
+            }
+            finally
             {
-                return FailClosed(ArticleRetrievalKind.ProviderFailure, null, "Malformed AUTHINFO USER status line.", reusable: false);
+                CryptographicOperations.ZeroMemory(userBytes);
+                CryptographicOperations.ZeroMemory(passBytes);
             }
-
-            var userStatus = ConsumedStatus.Parse(userLine.ConsumedLine.Span, StatusTextNeed.UnlessAuthAcceptedOrPassword);
-            if (userStatus.IsMalformed)
-            {
-                return FailClosed(ArticleRetrievalKind.ProviderFailure, null, "Malformed AUTHINFO USER status line.", reusable: false);
-            }
-
-            var userCode = userStatus.Code;
-            var userText = userStatus.Text;
-
-            if (userCode == NntpStatusCode.AuthenticationAccepted)
-            {
-                return null;
-            }
-
-            if (userCode != NntpStatusCode.PasswordRequired)
-            {
-                return ClassifyAuthFailure(userCode, userText);
-            }
-
-            await WritePrefixedAsync(
-                    NntpProtocolIo.AuthInfoPassPrefix,
-                    passBytes,
-                    "AUTHINFO PASS ***",
-                    cancellationToken)
-                .ConfigureAwait(false);
-            var passLine = await ReadStatusLineAsync(cancellationToken).ConfigureAwait(false);
-            if (passLine is null)
-            {
-                return FailClosed(ArticleRetrievalKind.ProviderFailure, null, "Malformed AUTHINFO PASS status line.", reusable: false);
-            }
-
-            var passStatus = ConsumedStatus.Parse(passLine.ConsumedLine.Span, StatusTextNeed.UnlessAuthAccepted);
-            if (passStatus.IsMalformed)
-            {
-                return FailClosed(ArticleRetrievalKind.ProviderFailure, null, "Malformed AUTHINFO PASS status line.", reusable: false);
-            }
-
-            var passCode = passStatus.Code;
-            var passText = passStatus.Text;
-
-            return passCode == NntpStatusCode.AuthenticationAccepted ? null : ClassifyAuthFailure(passCode, passText);
         }
 
         /// <summary>Maps an AUTHINFO rejection to authentication failure or a generic provider failure.</summary>
@@ -1543,7 +1578,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
 
         /// <summary>Writes <paramref name="prefix"/>, <paramref name="argument"/>, and CRLF, logging <paramref name="wireCommand"/> instead of the argument.</summary>
         /// <param name="prefix">Command prefix, such as <see cref="NntpProtocolIo.AuthInfoUserPrefix"/>.</param>
-        /// <param name="argument">ASCII credential field. Cleared after it is copied into the rented command. Not written to the log.</param>
+        /// <param name="argument">ASCII credential field. Copied into the rented command and not written to the log. The caller owns and clears it.</param>
         /// <param name="wireCommand">Debug TX text. Callers pass a redacted command for credentials.</param>
         /// <param name="cancellationToken">Forwarded to <see cref="WriteCommandAsync"/>.</param>
         /// <remarks>
@@ -1564,7 +1599,6 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 prefix.CopyTo(rented.AsSpan());
                 argument.CopyTo(rented.AsSpan(prefix.Length));
                 NntpProtocolIo.Crlf.CopyTo(rented.AsSpan(prefix.Length + argument.Length));
-                CryptographicOperations.ZeroMemory(argument);
                 await WriteCommandAsync(wireCommand, rented.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
             }
             finally

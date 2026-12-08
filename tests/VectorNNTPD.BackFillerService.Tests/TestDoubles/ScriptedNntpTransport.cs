@@ -126,6 +126,8 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         private readonly Pipe _toServer;
         /// <summary>Raw command lines read from the client.</summary>
         private readonly List<byte[]> _commands = [];
+        /// <summary>Each command line exactly as received, including its CRLF or bare LF terminator.</summary>
+        private readonly List<byte[]> _commandLineBytes = [];
         /// <summary>Maps uppercased command prefix to response bytes.</summary>
         private Func<string, byte[]> _onCommand;
 
@@ -157,6 +159,12 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         /// <summary>ASCII command lines read from the client after accept, in order.</summary>
         internal IReadOnlyList<string> Commands =>
             _commands.Select(static bytes => Encoding.ASCII.GetString(bytes)).ToArray();
+
+        /// <summary>
+        /// Command lines exactly as the client wrote them, terminator included. Unlike <see cref="Commands"/>, no byte is decoded,
+        /// so a non-ASCII byte is not replaced with <c>?</c>.
+        /// </summary>
+        internal IReadOnlyList<byte[]> CommandLineBytes => _commandLineBytes.ToArray();
 
         /// <summary>Reserved for TLS negotiation tests; the scripted server does not perform a real handshake.</summary>
         public bool UseTlsRequested { get; set; }
@@ -256,6 +264,12 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         /// The exception message does not include the password.
         /// </summary>
         public bool FaultClientAuthInfoPassWrite { get; set; }
+
+        /// <summary>
+        /// When set, the client stream throws <see cref="IOException"/> on <c>AUTHINFO USER</c> before any of those bytes are written.
+        /// The exception message does not include the user name.
+        /// </summary>
+        public bool FaultClientAuthInfoUserWrite { get; set; }
 
         /// <summary>
         /// When set, the first <c>AUTHINFO PASS</c> write waits here after the command bytes are still only in the caller buffer.
@@ -497,6 +511,7 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
 
                     LastCommandUsedCrlf = reader.LastLineUsedCrlf;
                     _commands.Add(line);
+                    _commandLineBytes.Add([.. line, .. LastCommandUsedCrlf ? "\r\n"u8 : "\n"u8]);
                     var text = Encoding.ASCII.GetString(line);
                     if (text.StartsWith("QUIT", StringComparison.OrdinalIgnoreCase))
                     {
@@ -730,7 +745,8 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         /// <inheritdoc />
         /// <remarks>
         /// Honors <see cref="ScriptedNntpServer.HoldQuitWrite"/>, <see cref="ScriptedNntpServer.HoldAuthInfoPassWrite"/>,
-        /// <see cref="ScriptedNntpServer.FaultClientDateWrite"/>, <see cref="ScriptedNntpServer.FaultClientAuthInfoPassWrite"/>, and
+        /// <see cref="ScriptedNntpServer.FaultClientDateWrite"/>, <see cref="ScriptedNntpServer.FaultClientAuthInfoPassWrite"/>,
+        /// <see cref="ScriptedNntpServer.FaultClientAuthInfoUserWrite"/>, and
         /// <see cref="ScriptedNntpServer.FaultClientQuitWrite"/> on the optional owner.
         /// A held QUIT waits on that gate and on <paramref name="cancellationToken"/> before any bytes are written.
         /// A QUIT fault throws <see cref="SocketException"/> before any bytes are written.
@@ -768,6 +784,12 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
                 && buffer.Span.StartsWith("AUTHINFO PASS "u8))
             {
                 throw new IOException("AUTHINFO PASS write fault");
+            }
+
+            if (owner?.FaultClientAuthInfoUserWrite == true
+                && buffer.Span.StartsWith("AUTHINFO USER "u8))
+            {
+                throw new IOException("AUTHINFO USER write fault");
             }
 
             writer.Write(buffer.Span);

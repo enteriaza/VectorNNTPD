@@ -278,6 +278,294 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
             }
         }
 
+        /// <summary>A 281 reply to AUTHINFO USER skips PASS, and both encoded credential arrays are zeroed.</summary>
+        [Fact]
+        public async Task Authinfo_user_281_zeroes_the_unsent_password_array()
+        {
+            var factory = new ScriptedNntpTransportFactory();
+            var server = new ScriptedNntpServer();
+            server.Respond(static _ => "281 ok\r\n");
+            factory.Enqueue(server);
+            var session = CreateSession(user: "acct", password: "unsent-secret");
+            var credentials = CaptureCredentialArrays(session);
+            try
+            {
+                Assert.Null(await session.ConnectAsync(factory, CancellationToken.None));
+                Assert.DoesNotContain(server.Commands, static command => command.StartsWith("AUTHINFO PASS", StringComparison.Ordinal));
+                credentials.AssertZeroed("acct", "unsent-secret");
+            }
+            finally
+            {
+                await session.DisposeAsync();
+            }
+        }
+
+        /// <summary>A rejected AUTHINFO USER keeps the rejection result, skips PASS, and zeroes both encoded arrays.</summary>
+        [Fact]
+        public async Task Authinfo_user_rejection_zeroes_the_unsent_password_array()
+        {
+            var factory = new ScriptedNntpTransportFactory();
+            var server = new ScriptedNntpServer();
+            server.Respond(static _ => "481 rejected\r\n");
+            factory.Enqueue(server);
+            var session = CreateSession(user: "acct", password: "unsent-secret");
+            var credentials = CaptureCredentialArrays(session);
+            try
+            {
+                var result = await session.ConnectAsync(factory, CancellationToken.None);
+                Assert.Equal(ArticleRetrievalKind.AuthenticationFailure, result!.Kind);
+                Assert.Equal(481, result.StatusCode);
+                Assert.DoesNotContain(server.Commands, static command => command.StartsWith("AUTHINFO PASS", StringComparison.Ordinal));
+                credentials.AssertZeroed("acct", "unsent-secret");
+            }
+            finally
+            {
+                await session.DisposeAsync();
+            }
+        }
+
+        /// <summary>A peer that closes instead of answering AUTHINFO USER still leaves both encoded arrays zeroed.</summary>
+        [Fact]
+        public async Task Authinfo_user_without_status_zeroes_the_unsent_password_array()
+        {
+            var factory = new ScriptedNntpTransportFactory();
+            var server = new ScriptedNntpServer { CompleteAfterResponse = true };
+            server.Respond(static _ => string.Empty);
+            factory.Enqueue(server);
+            var session = CreateSession(user: "acct", password: "unsent-secret");
+            var credentials = CaptureCredentialArrays(session);
+            try
+            {
+                var result = await session.ConnectAsync(factory, CancellationToken.None);
+                Assert.Equal(ArticleRetrievalKind.ProviderFailure, result!.Kind);
+                credentials.AssertZeroed("acct", "unsent-secret");
+            }
+            finally
+            {
+                await session.DisposeAsync();
+            }
+        }
+
+        /// <summary>USER 381 then PASS 281 sends the password unchanged and zeroes both encoded arrays afterwards.</summary>
+        [Fact]
+        public async Task Authinfo_pass_success_zeroes_the_password_array()
+        {
+            const string Password = "sent-secret";
+            var factory = new ScriptedNntpTransportFactory();
+            var server = new ScriptedNntpServer();
+            server.Respond(static command => command.StartsWith("AUTHINFO USER", StringComparison.Ordinal)
+                ? "381 password required\r\n"
+                : "281 ok\r\n");
+            factory.Enqueue(server);
+            var session = CreateSession(user: "acct", password: Password);
+            var credentials = CaptureCredentialArrays(session);
+            try
+            {
+                Assert.Null(await session.ConnectAsync(factory, CancellationToken.None));
+                Assert.Equal(["CAPABILITIES", "AUTHINFO USER acct", "AUTHINFO PASS " + Password], server.Commands);
+                credentials.AssertZeroed("acct", Password);
+            }
+            finally
+            {
+                await session.DisposeAsync();
+            }
+        }
+
+        /// <summary>A failed AUTHINFO PASS write keeps the provider-failure result and zeroes both encoded arrays.</summary>
+        [Fact]
+        public async Task Authinfo_pass_write_fault_zeroes_the_password_array()
+        {
+            const string Password = "faulted-secret";
+            var factory = new ScriptedNntpTransportFactory();
+            var server = new ScriptedNntpServer { FaultClientAuthInfoPassWrite = true };
+            server.Respond(static command => command.StartsWith("AUTHINFO USER", StringComparison.Ordinal)
+                ? "381 password required\r\n"
+                : "281 ok\r\n");
+            factory.Enqueue(server);
+            var session = CreateSession(user: "acct", password: Password);
+            var credentials = CaptureCredentialArrays(session);
+            try
+            {
+                var result = await session.ConnectAsync(factory, CancellationToken.None);
+                Assert.Equal(ArticleRetrievalKind.ProviderFailure, result!.Kind);
+                credentials.AssertZeroed("acct", Password);
+            }
+            finally
+            {
+                await session.DisposeAsync();
+            }
+        }
+
+        /// <summary>
+        /// The password array is still intact while PASS is being written, and is zeroed once cancellation ends authentication.
+        /// </summary>
+        [Fact]
+        public async Task Authinfo_pass_cancellation_zeroes_the_password_array_after_the_write()
+        {
+            const string Password = "cancelled-secret";
+            var factory = new ScriptedNntpTransportFactory();
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var server = new ScriptedNntpServer
+            {
+                HoldAuthInfoPassWrite = release,
+                AuthInfoPassWriteEntered = entered,
+            };
+            server.Respond(static command => command.StartsWith("AUTHINFO USER", StringComparison.Ordinal)
+                ? "381 password required\r\n"
+                : "281 ok\r\n");
+            factory.Enqueue(server);
+            var session = CreateSession(user: "acct", password: Password);
+            var credentials = CaptureCredentialArrays(session);
+            using var cancel = new CancellationTokenSource();
+            try
+            {
+                var connect = session.ConnectAsync(factory, cancel.Token);
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+                Assert.NotNull(credentials.Password);
+                Assert.True(
+                    Encoding.ASCII.GetBytes(Password).AsSpan().SequenceEqual(credentials.Password),
+                    "The password array changed before the PASS write finished.");
+                cancel.Cancel();
+                var result = await connect.WaitAsync(TimeSpan.FromSeconds(2));
+                Assert.Equal(ArticleRetrievalKind.Cancelled, result!.Kind);
+                credentials.AssertZeroed("acct", Password);
+            }
+            finally
+            {
+                release.TrySetResult();
+                await session.DisposeAsync();
+            }
+        }
+
+        /// <summary>A complete but malformed AUTHINFO USER status line fails closed, skips PASS, and zeroes both arrays.</summary>
+        [Fact]
+        public async Task Authinfo_user_malformed_status_zeroes_the_unsent_password_array()
+        {
+            var factory = new ScriptedNntpTransportFactory();
+            var server = new ScriptedNntpServer();
+            server.Respond(static _ => "not a status\r\n");
+            factory.Enqueue(server);
+            var session = CreateSession(user: "acct", password: "unsent-secret");
+            var credentials = CaptureCredentialArrays(session);
+            try
+            {
+                var result = await session.ConnectAsync(factory, CancellationToken.None);
+                Assert.Equal(ArticleRetrievalKind.ProviderFailure, result!.Kind);
+                Assert.Equal("Malformed AUTHINFO USER status line.", result.Reason);
+                Assert.False(result.SessionReusable);
+                Assert.Equal(NntpSessionState.Retiring, session.State);
+                AssertPassNotSent(server);
+                credentials.AssertZeroed("acct", "unsent-secret");
+            }
+            finally
+            {
+                await session.DisposeAsync();
+            }
+        }
+
+        /// <summary>
+        /// A partial AUTHINFO USER status followed by close ends authentication without PASS, and both arrays are zeroed.
+        /// Unlike a close before any byte, the partial line raises <see cref="EndOfStreamException"/>, which connect classifies.
+        /// </summary>
+        [Fact]
+        public async Task Authinfo_user_partial_status_then_close_zeroes_the_unsent_password_array()
+        {
+            var factory = new ScriptedNntpTransportFactory();
+            var server = new ScriptedNntpServer { CompleteAfterResponse = true };
+            server.Respond(static _ => "28");
+            factory.Enqueue(server);
+            var session = CreateSession(user: "acct", password: "unsent-secret");
+            var credentials = CaptureCredentialArrays(session);
+            try
+            {
+                var result = await session.ConnectAsync(factory, CancellationToken.None);
+                Assert.Equal(ArticleRetrievalKind.ProviderFailure, result!.Kind);
+                Assert.StartsWith(nameof(EndOfStreamException) + ":", result.Reason, StringComparison.Ordinal);
+                Assert.False(result.SessionReusable);
+                Assert.Equal(NntpSessionState.Retiring, session.State);
+                AssertPassNotSent(server);
+                credentials.AssertZeroed("acct", "unsent-secret");
+            }
+            finally
+            {
+                await session.DisposeAsync();
+            }
+        }
+
+        /// <summary>A failed AUTHINFO USER write keeps the provider-failure result, sends no AUTHINFO line, and zeroes both arrays.</summary>
+        [Fact]
+        public async Task Authinfo_user_write_fault_zeroes_both_arrays()
+        {
+            var factory = new ScriptedNntpTransportFactory();
+            var server = new ScriptedNntpServer { FaultClientAuthInfoUserWrite = true };
+            server.Respond(PasswordRequiredThen("281 ok\r\n"));
+            factory.Enqueue(server);
+            var session = CreateSession(user: "acct", password: "unsent-secret");
+            var credentials = CaptureCredentialArrays(session);
+            try
+            {
+                var result = await session.ConnectAsync(factory, CancellationToken.None);
+                Assert.Equal(ArticleRetrievalKind.ProviderFailure, result!.Kind);
+                Assert.Equal("IOException: AUTHINFO USER write fault", result.Reason);
+                Assert.False(result.SessionReusable);
+                Assert.Equal(NntpSessionState.Retiring, session.State);
+                Assert.DoesNotContain(server.Commands, static command => command.StartsWith("AUTHINFO", StringComparison.Ordinal));
+                credentials.AssertZeroed("acct", "unsent-secret");
+            }
+            finally
+            {
+                await session.DisposeAsync();
+            }
+        }
+
+        /// <summary>USER 381 then PASS 481 sends PASS once, keeps the authentication-failure result, and zeroes both arrays.</summary>
+        [Fact]
+        public async Task Authinfo_pass_rejection_zeroes_the_password_array()
+        {
+            const string Password = "rejected-secret";
+            var factory = new ScriptedNntpTransportFactory();
+            var server = new ScriptedNntpServer();
+            server.Respond(PasswordRequiredThen("481 authentication rejected\r\n"));
+            factory.Enqueue(server);
+            var session = CreateSession(user: "acct", password: Password);
+            var credentials = CaptureCredentialArrays(session);
+            try
+            {
+                var result = await session.ConnectAsync(factory, CancellationToken.None);
+                Assert.Equal(ArticleRetrievalKind.AuthenticationFailure, result!.Kind);
+                Assert.Equal(481, result.StatusCode);
+                Assert.False(result.SessionReusable);
+                Assert.DoesNotContain(Password, result.Reason, StringComparison.Ordinal);
+                Assert.Equal(NntpSessionState.Retiring, session.State);
+                Assert.Single(server.Commands, static command => command.StartsWith("AUTHINFO PASS ", StringComparison.Ordinal));
+                credentials.AssertZeroed("acct", Password);
+            }
+            finally
+            {
+                await session.DisposeAsync();
+            }
+        }
+
+        /// <summary>Installs <see cref="NntpProviderSession.AfterCredentialsEncoded"/> and returns the holder it fills.</summary>
+        /// <param name="session">Session under test, before connect.</param>
+        /// <returns>The holder that receives the session's own arrays, not copies.</returns>
+        private static CredentialArrayCapture CaptureCredentialArrays(NntpProviderSession session) =>
+            CredentialArrayCapture.Install(session);
+
+        /// <summary>Responder that asks for PASS after USER and answers every other command with <paramref name="passResponse"/>.</summary>
+        /// <param name="passResponse">Complete status line returned for <c>AUTHINFO PASS</c>.</param>
+        /// <returns>The responder for <see cref="ScriptedNntpServer.Respond"/>.</returns>
+        private static Func<string, string> PasswordRequiredThen(string passResponse) =>
+            command => command.StartsWith("AUTHINFO USER", StringComparison.Ordinal)
+                ? "381 password required\r\n"
+                : passResponse;
+
+        /// <summary>Asserts that no AUTHINFO PASS line reached the scripted server.</summary>
+        /// <param name="server">Server whose received command lines are checked.</param>
+        private static void AssertPassNotSent(ScriptedNntpServer server) =>
+            Assert.DoesNotContain(server.Commands, static command => command.StartsWith("AUTHINFO PASS", StringComparison.Ordinal));
+
         /// <summary>
         /// <see cref="ArrayPool{T}.Return(T[], bool)"/> with clearing zeroes the whole rented array, including slack past the request.
         /// </summary>
