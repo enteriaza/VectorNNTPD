@@ -152,13 +152,18 @@ namespace VectorNNTPD.BackFillerService.Configuration
     /// <param name="MaxActiveConnections">Maximum concurrently active accepted connections.</param>
     /// <param name="SendBufferBytes">TCP send-buffer limit applied to each accepted socket before TLS.</param>
     /// <param name="ReceiveBufferBytes">TCP receive-buffer limit applied to each accepted socket before TLS.</param>
+    /// <param name="IdleTimeout">
+    /// Idle deadline for one established session, measured from session start or the last well-formed
+    /// <c>ARTICLE &lt;message-id&gt;</c>. Server responses do not reset it.
+    /// </param>
     internal sealed record BackFillerListenerRuntimeOptions(
         TimeSpan TlsHandshakeTimeout,
         TimeSpan IoProgressTimeout,
         int MaxQueuedFoundPayloadBytes,
         int MaxActiveConnections,
         int SendBufferBytes,
-        int ReceiveBufferBytes);
+        int ReceiveBufferBytes,
+        TimeSpan IdleTimeout);
 
     /// <summary>Validated outbound NNTP provider session bounds.</summary>
     /// <param name="MaxConcurrentSessionEstablishments">

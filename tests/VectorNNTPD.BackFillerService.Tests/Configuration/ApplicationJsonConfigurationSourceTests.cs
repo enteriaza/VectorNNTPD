@@ -304,6 +304,32 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
         }
 
         /// <summary>
+        /// Shipped <c>VectorNNTPD.BackFillerService.json</c> listener bounds match the C# defaults:
+        /// 10,000 connections, a 60 s idle timeout, and a 30 s TLS handshake timeout.
+        /// </summary>
+        [Fact]
+        public void Shipped_backfiller_listener_bounds_match_defaults()
+        {
+            var path = RepositoryFiles.Under(
+                "src",
+                "VectorNNTPD.BackFillerService",
+                "VectorNNTPD.BackFillerService.json");
+            var configuration = new ConfigurationBuilder()
+                .AddJsonFile(path, optional: false, reloadOnChange: false)
+                .Build();
+
+            var shipped = new BackFillerOptions();
+            configuration.GetSection(BackFillerOptions.SectionName).Bind(shipped);
+            var defaults = new BackFillerListenerOptions();
+
+            Assert.Equal(10_000, shipped.Listener.MaxActiveConnections);
+            Assert.Equal(defaults.MaxActiveConnections, shipped.Listener.MaxActiveConnections);
+            Assert.Equal(defaults.IdleTimeoutSeconds, shipped.Listener.IdleTimeoutSeconds);
+            Assert.Equal(60, shipped.Listener.IdleTimeoutSeconds);
+            Assert.Equal(30, shipped.Listener.TlsHandshakeTimeoutSeconds);
+        }
+
+        /// <summary>
         /// Resolves the BackFiller build output for the same platform and configuration as this test assembly.
         /// </summary>
         /// <param name="repositoryRoot">Repository root that contains <c>src</c>.</param>

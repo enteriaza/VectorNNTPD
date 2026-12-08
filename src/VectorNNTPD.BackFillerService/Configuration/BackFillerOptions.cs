@@ -307,6 +307,16 @@ namespace VectorNNTPD.BackFillerService.Configuration
         /// </remarks>
         public int IoProgressTimeoutSeconds { get; set; } = 60;
 
+        /// <summary>Idle deadline, in seconds, for one established cache-listener session.</summary>
+        /// <remarks>
+        /// Default 60. Validation accepts 1–600. Copied into the runtime snapshot as a <see cref="TimeSpan"/>.
+        /// Measured from session start (after the TLS handshake) or the last well-formed
+        /// <c>ARTICLE &lt;message-id&gt;</c> command. Partial lines, unknown commands, syntax errors, and server
+        /// responses do not reset it. Independent of <see cref="TlsHandshakeTimeoutSeconds"/> and
+        /// <see cref="IoProgressTimeoutSeconds"/>. There is no absolute session lifetime.
+        /// </remarks>
+        public int IdleTimeoutSeconds { get; set; } = 60;
+
         /// <summary>ReceiptAck wait after a completed Found transfer, in seconds.</summary>
         /// <remarks>
         /// Default 30. Validation accepts 1–300. The runtime listener snapshot does not copy this value.
@@ -322,11 +332,18 @@ namespace VectorNNTPD.BackFillerService.Configuration
 
         /// <summary>Maximum concurrently active accepted connections.</summary>
         /// <remarks>
-        /// Default 1024. Validation requires 1 through <see cref="int.MaxValue"/>.
+        /// Default <see cref="DefaultMaxActiveConnections"/>. Validation requires 1 through <see cref="int.MaxValue"/>.
         /// The cache listener rejects further accepts at this count.
         /// Larger TCP buffers do not raise this cap.
         /// </remarks>
-        public int MaxActiveConnections { get; set; } = 1024;
+        public int MaxActiveConnections { get; set; } = DefaultMaxActiveConnections;
+
+        /// <summary>Default maximum concurrently active cache-listener connections. Ten thousand.</summary>
+        /// <remarks>
+        /// Each admitted connection needs one file descriptor, so the process descriptor limit must exceed this value.
+        /// There is no per-source-address limit, because many legitimate clients can share one NAT address.
+        /// </remarks>
+        internal const int DefaultMaxActiveConnections = 10_000;
 
         /// <summary>Default TCP send-buffer limit for one accepted cache-listener socket, in bytes. Two MiB.</summary>
         /// <remarks>
@@ -346,8 +363,9 @@ namespace VectorNNTPD.BackFillerService.Configuration
         /// Default <see cref="DefaultSendBufferBytes"/>. Validation accepts
         /// <see cref="Networking.TcpSocketOptions.MinimumBufferBytes"/> through
         /// <see cref="Networking.TcpSocketOptions.MaximumBufferBytes"/>.
-        /// At the default <see cref="MaxActiveConnections"/> of 1024, the default send plus receive limits
-        /// are a 3 GiB kernel-buffer ceiling (1024 × 3 MiB), not memory reserved when the listener binds.
+        /// At the default <see cref="MaxActiveConnections"/> of 10,000, the default send plus receive limits
+        /// are a theoretical 29.3 GiB kernel-buffer ceiling (10,000 × 3 MiB), not memory reserved when the listener binds.
+        /// Idle sockets hold little buffered data; the kernel's global TCP memory limits apply before that ceiling.
         /// The operating system may round or double the stored limit.
         /// </remarks>
         public int SendBufferBytes { get; set; } = DefaultSendBufferBytes;

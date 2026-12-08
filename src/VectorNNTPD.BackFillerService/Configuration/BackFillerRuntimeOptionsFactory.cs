@@ -177,7 +177,8 @@ namespace VectorNNTPD.BackFillerService.Configuration
                     listener.MaxQueuedFoundPayloadBytes,
                     listener.MaxActiveConnections,
                     listener.SendBufferBytes,
-                    listener.ReceiveBufferBytes),
+                    listener.ReceiveBufferBytes,
+                    TimeSpan.FromSeconds(listener.IdleTimeoutSeconds)),
                 ArticleRetention: new BackFillerArticleRetentionRuntimeOptions(
                     checked(retention.MaximumRetainedPayloadGigabytes * BackFillerArticleRetentionOptions.BytesPerGibibyte),
                     TimeSpan.FromSeconds(retention.RetentionTtlSeconds),

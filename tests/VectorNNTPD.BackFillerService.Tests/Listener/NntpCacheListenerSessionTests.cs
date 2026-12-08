@@ -13,7 +13,7 @@ using VectorNNTPD.Common.Articles.Parsing;
 namespace VectorNNTPD.BackFillerService.Tests.Listener
 {
     /// <summary>
-    /// Cache listener NNTP subset: ARTICLE framing, DATE, QUIT, 403/430/501 responses, pipelining, and delivery claims.
+    /// Cache listener NNTP subset: ARTICLE framing, QUIT, DATE as an unknown command, 403/430/501 responses, pipelining, and delivery claims.
     /// </summary>
 
     public sealed class NntpCacheListenerSessionTests
@@ -706,35 +706,34 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
 
             AssertArticleWire(written.AsSpan(0, articleWireLength).ToArray(), "<a@b>", prepared.ArtData);
             Assert.Equal(
-                "111 20260304050607\r\n205 Connection closing\r\n"u8.ToArray(),
+                "500 Unknown command\r\n205 Connection closing\r\n"u8.ToArray(),
                 written.AsSpan(articleWireLength).ToArray());
             Assert.Equal(0, authority.RetainedCount);
         }
 
-        /// <summary>Successive DATE commands rewrite the session response and keep each timestamp.</summary>
+        /// <summary>Successive DATE commands are each answered 500 and the session stays open for QUIT.</summary>
         [Fact]
-        public async Task Successive_date_commands_keep_each_timestamp()
+        public async Task Successive_date_commands_are_each_unknown_and_keep_the_session_open()
         {
-            var time = new SteppingTimeProvider(
-                DateTimeOffset.Parse("2026-03-04T05:06:07Z"),
-                DateTimeOffset.Parse("2026-12-31T23:59:58Z"));
-            await using var authority = ArticleRetentionAuthorityTests.Create(new ManualTimeProvider(DateTimeOffset.Parse("2026-01-01T00:00:00Z")), 1_000_000);
+            var time = new ManualTimeProvider(DateTimeOffset.Parse("2026-03-04T05:06:07Z"));
+            await using var authority = ArticleRetentionAuthorityTests.Create(time, 1_000_000);
             var written = await RunAsync(authority, "DATE\r\nDATE\r\nQUIT\r\n", time: time);
 
             Assert.Equal(
                 Greeting.ToArray()
-                    .Concat("111 20260304050607\r\n"u8.ToArray())
-                    .Concat("111 20261231235958\r\n"u8.ToArray())
+                    .Concat("500 Unknown command\r\n"u8.ToArray())
+                    .Concat("500 Unknown command\r\n"u8.ToArray())
                     .Concat("205 Connection closing\r\n"u8.ToArray())
                     .ToArray(),
                 written);
+            Assert.DoesNotContain("111 "u8, written);
         }
 
         /// <summary>
-        /// DATE returns RFC 3977 111 yyyymmddhhmmss from the retention clock and does not claim an article.
+        /// DATE is not implemented by the cache listener. It is 500, writes no 111 line, and does not claim an article.
         /// </summary>
         [Fact]
-        public async Task Date_returns_utc_timestamp_from_the_retention_clock()
+        public async Task Date_is_unsupported_and_does_not_claim_an_article()
         {
             var time = new ManualTimeProvider(DateTimeOffset.Parse("2026-03-04T05:06:07Z"));
             await using var authority = ArticleRetentionAuthorityTests.Create(time, 1_000_000);
@@ -744,19 +743,19 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
 
             Assert.Equal(
                 Greeting.ToArray()
-                    .Concat("111 20260304050607\r\n"u8.ToArray())
+                    .Concat("500 Unknown command\r\n"u8.ToArray())
                     .Concat("205 Connection closing\r\n"u8.ToArray())
                     .ToArray(),
                 written);
             Assert.Equal(1, authority.RetainedCount);
         }
 
-        /// <summary>DATE matching ignores ASCII case. Trailing tabs are not an argument.</summary>
+        /// <summary>DATE in any ASCII case, with or without trailing tabs, is 500.</summary>
         [Theory]
         [InlineData("date\r\n")]
         [InlineData("Date\r\n")]
         [InlineData("DATE\t\r\n")]
-        public async Task Date_keyword_is_case_insensitive(string command)
+        public async Task Date_is_unknown_in_any_case(string command)
         {
             var time = new ManualTimeProvider(DateTimeOffset.Parse("2026-01-01T00:00:00Z"));
             await using var authority = ArticleRetentionAuthorityTests.Create(time, 1_000_000);
@@ -765,15 +764,15 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
 
             Assert.Equal(
                 Greeting.ToArray()
-                    .Concat("111 20260101000000\r\n"u8.ToArray())
+                    .Concat("500 Unknown command\r\n"u8.ToArray())
                     .Concat("205 Connection closing\r\n"u8.ToArray())
                     .ToArray(),
                 written);
         }
 
-        /// <summary>DATE with an argument is 501 and leaves the session open for a later ARTICLE.</summary>
+        /// <summary>DATE with an argument is 500, not 501, and leaves the session open for a later ARTICLE.</summary>
         [Fact]
-        public async Task Date_with_an_argument_is_a_syntax_error_and_does_not_block_article()
+        public async Task Date_with_an_argument_is_unknown_and_does_not_block_article()
         {
             var time = new ManualTimeProvider(DateTimeOffset.Parse("2026-01-01T00:00:00Z"));
             await using var authority = ArticleRetentionAuthorityTests.Create(time, 1_000_000);
@@ -781,16 +780,18 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
 
             var written = await RunAsync(authority, "DATE extra\r\nARTICLE <a@b>\r\n", time: time);
 
-            Assert.Contains("501 Syntax error\r\n"u8, written);
+            Assert.Contains("500 Unknown command\r\n"u8, written);
+            Assert.DoesNotContain("501 Syntax error\r\n"u8, written);
             Assert.Contains("220 0 <a@b> article follows\r\n"u8, written);
             Assert.Contains(prepared.ArtData, written);
             Assert.Equal(0, authority.RetainedCount);
         }
 
         /// <summary>
-        /// Commands outside ARTICLE, DATE, and QUIT are 500 and do not claim or remove a retained article.
+        /// Commands outside ARTICLE and QUIT, including DATE, are 500 and do not claim or remove a retained article.
         /// </summary>
         [Theory]
+        [InlineData("DATE")]
         [InlineData("CAPABILITIES")]
         [InlineData("capabilities")]
         [InlineData("MODE READER")]
@@ -1036,7 +1037,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
         /// <param name="authority">Retention store backing article lookup and delivery claims.</param>
         /// <param name="commands">Inbound client command script (ASCII, CRLF-terminated).</param>
         /// <param name="maxRead">Maximum bytes copied per transport read to simulate partial socket reads.</param>
-        /// <param name="time">Clock for DATE. Null uses <see cref="TimeProvider.System"/>.</param>
+        /// <param name="time">Clock for the session idle deadline. Null uses <see cref="TimeProvider.System"/>.</param>
         private static async Task<byte[]> RunAsync(
             ArticleRetentionAuthority authority,
             string commands,
@@ -1223,31 +1224,6 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
             }
 
             return -1;
-        }
-
-        /// <summary>Returns a different UTC instant from each <see cref="GetUtcNow"/> call, in order.</summary>
-        private sealed class SteppingTimeProvider : TimeProvider
-        {
-            /// <summary>UTC instants returned in order; the last instant repeats when exhausted.</summary>
-            private readonly DateTimeOffset[] _instants;
-
-            /// <summary>Number of <see cref="GetUtcNow"/> calls completed.</summary>
-            private int _index;
-
-            /// <summary>Stores the instants returned by successive clock reads.</summary>
-            /// <param name="instants">At least one instant. Later reads repeat the last instant.</param>
-            internal SteppingTimeProvider(params DateTimeOffset[] instants)
-            {
-                _instants = instants;
-            }
-
-            /// <inheritdoc />
-            public override DateTimeOffset GetUtcNow()
-            {
-                var instant = _instants[Math.Min(_index, _instants.Length - 1)];
-                _index++;
-                return instant;
-            }
         }
 
         /// <summary>

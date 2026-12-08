@@ -15,8 +15,9 @@
     "BindPortTls": 1190,
     "Listener": {
       "AwaitingReceiptAckTimeoutSeconds": 30,
+      "IdleTimeoutSeconds": 60,
       "IoProgressTimeoutSeconds": 60,
-      "MaxActiveConnections": 1024,
+      "MaxActiveConnections": 10000,
       "MaxQueuedFoundPayloadBytes": 67108864,
       "ParserAccumulationMaxBytes": 262144,
       "ReceiveBufferBytes": 1048576,

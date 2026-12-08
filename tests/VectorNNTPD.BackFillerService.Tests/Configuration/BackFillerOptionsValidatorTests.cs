@@ -604,6 +604,80 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
                 runtime.Nntp.MaxConcurrentSessionEstablishments);
         }
 
+        /// <summary>
+        /// Listener defaults: 10,000 connections, a 60 s session idle timeout, and the unchanged 30 s TLS handshake budget.
+        /// The defaults validate and are copied into the runtime snapshot unchanged.
+        /// </summary>
+        [Fact]
+        public void Listener_defaults_are_ten_thousand_connections_sixty_second_idle_and_thirty_second_handshake()
+        {
+            var defaults = new BackFillerListenerOptions();
+            Assert.Equal(10_000, defaults.MaxActiveConnections);
+            Assert.Equal(BackFillerListenerOptions.DefaultMaxActiveConnections, defaults.MaxActiveConnections);
+            Assert.Equal(60, defaults.IdleTimeoutSeconds);
+            Assert.Equal(30, defaults.TlsHandshakeTimeoutSeconds);
+
+            var options = BackFillerTestOptions.CreateValid();
+            options.Listener = new BackFillerListenerOptions();
+            var result = BackFillerTestOptions.CreateValidator().Validate(null, options);
+            Assert.True(result.Succeeded, string.Join("; ", result.Failures ?? []));
+
+            var runtime = BackFillerRuntimeOptionsFactory.Create(options, BackFillerTestOptions.CreateValidNntpDb());
+            Assert.Equal(10_000, runtime.Listener.MaxActiveConnections);
+            Assert.Equal(TimeSpan.FromSeconds(60), runtime.Listener.IdleTimeout);
+            Assert.Equal(TimeSpan.FromSeconds(30), runtime.Listener.TlsHandshakeTimeout);
+        }
+
+        /// <summary>MaxActiveConnections stays configurable: values from 1 up to well above 10,000 validate and are projected.</summary>
+        /// <param name="value">Configured connection cap.</param>
+        [Theory]
+        [InlineData(1)]
+        [InlineData(10_000)]
+        [InlineData(50_000)]
+        public void Max_active_connections_accepts_configured_values(int value)
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            options.Listener.MaxActiveConnections = value;
+            var result = BackFillerTestOptions.CreateValidator().Validate(null, options);
+            Assert.True(result.Succeeded, string.Join("; ", result.Failures ?? []));
+            var runtime = BackFillerRuntimeOptionsFactory.Create(options, BackFillerTestOptions.CreateValidNntpDb());
+            Assert.Equal(value, runtime.Listener.MaxActiveConnections);
+        }
+
+        /// <summary>IdleTimeoutSeconds accepts 1 through 600 and is projected independently of the handshake timeout.</summary>
+        /// <param name="value">Configured idle timeout in seconds.</param>
+        [Theory]
+        [InlineData(1)]
+        [InlineData(600)]
+        public void Idle_timeout_accepts_the_documented_range(int value)
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            options.Listener.IdleTimeoutSeconds = value;
+            options.Listener.TlsHandshakeTimeoutSeconds = 7;
+            var result = BackFillerTestOptions.CreateValidator().Validate(null, options);
+            Assert.True(result.Succeeded, string.Join("; ", result.Failures ?? []));
+            var runtime = BackFillerRuntimeOptionsFactory.Create(options, BackFillerTestOptions.CreateValidNntpDb());
+            Assert.Equal(TimeSpan.FromSeconds(value), runtime.Listener.IdleTimeout);
+            Assert.Equal(TimeSpan.FromSeconds(7), runtime.Listener.TlsHandshakeTimeout);
+        }
+
+        /// <summary>IdleTimeoutSeconds outside 1 through 600 fails validation with a keyed message.</summary>
+        /// <param name="value">Invalid idle timeout in seconds.</param>
+        [Theory]
+        [InlineData(0)]
+        [InlineData(-1)]
+        [InlineData(601)]
+        public void Idle_timeout_outside_the_range_fails(int value)
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            options.Listener.IdleTimeoutSeconds = value;
+            var result = BackFillerTestOptions.CreateValidator().Validate(null, options);
+            Assert.False(result.Succeeded);
+            Assert.Contains(
+                result.Failures!,
+                static f => f.Contains("BackFiller:Listener:IdleTimeoutSeconds", StringComparison.Ordinal));
+        }
+
         /// <summary>Buffer sizes outside 16 KiB through 16 MiB fail independently for each socket direction.</summary>
         [Theory]
         [InlineData(0)]

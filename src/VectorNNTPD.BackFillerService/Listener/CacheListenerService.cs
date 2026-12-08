@@ -53,8 +53,15 @@ namespace VectorNNTPD.BackFillerService.Listener
         /// <summary>Retention authority passed to each <see cref="NntpCacheListenerSession"/>. This service does not retain articles.</summary>
         private readonly IArticleRetentionAuthority _retention;
 
-        /// <summary>Clock passed to each session for <c>DATE</c>. The same instance retention uses for admission.</summary>
+        /// <summary>
+        /// Clock for each session's idle deadline and for the warning limiter. The same instance retention uses for admission.
+        /// </summary>
         private readonly TimeProvider _time;
+
+        /// <summary>
+        /// Rate limiter for the per-connection Warning events. Its report timer starts with the listener and is disposed after drain.
+        /// </summary>
+        private readonly CacheListenerConnectionWarningLimiter _warnings;
 
         /// <summary>ACME readiness gate. Start throws when <see cref="IAcmeCertificateReadiness.IsReady"/> is false.</summary>
         private readonly IAcmeCertificateReadiness _readiness;
@@ -176,7 +183,7 @@ namespace VectorNNTPD.BackFillerService.Listener
         /// <param name="journal">Startup journal that records listener start.</param>
         /// <param name="logger">Listener logger. Must not be null.</param>
         /// <param name="time">
-        /// Clock for listener <c>DATE</c>. Null uses <see cref="TimeProvider.System"/>.
+        /// Clock for session idle deadlines and warning rate limiting. Null uses <see cref="TimeProvider.System"/>.
         /// Production passes the retention <see cref="TimeProvider"/>.
         /// </param>
         /// <param name="publication">
@@ -208,6 +215,7 @@ namespace VectorNNTPD.BackFillerService.Listener
             _logger = logger;
             _time = time ?? TimeProvider.System;
             _publication = publication;
+            _warnings = new CacheListenerConnectionWarningLimiter(logger, _time);
         }
 
         /// <summary>Builds a readiness gate that is already marked ready for the test constructor.</summary>
@@ -251,6 +259,9 @@ namespace VectorNNTPD.BackFillerService.Listener
         /// A rejected connection does not change the count.
         /// </remarks>
         internal int ActiveConnections => Volatile.Read(ref _activeConnections);
+
+        /// <summary>Gets the per-connection warning limiter, including its cumulative counters.</summary>
+        internal CacheListenerConnectionWarningLimiter ConnectionWarnings => _warnings;
 
         /// <summary>Gets bound listen endpoints (tests).</summary>
         /// <remarks>
@@ -332,6 +343,7 @@ namespace VectorNNTPD.BackFillerService.Listener
                     _state = CacheListenerState.Running;
                 }
 
+                _warnings.Start();
                 CacheListenerLogMessages.Running(
                     _logger,
                     _listeners.Count,
@@ -408,6 +420,7 @@ namespace VectorNNTPD.BackFillerService.Listener
 
             await DrainConnectionsAsync().ConfigureAwait(false);
             await DisposeBoundResourcesAsync().ConfigureAwait(false);
+            _warnings.Dispose();
             _runCts.Dispose();
             lock (_gate)
             {
@@ -631,7 +644,11 @@ namespace VectorNNTPD.BackFillerService.Listener
             var remote = accepted.RemoteEndPoint?.ToString() ?? "<unknown>";
             if (!TryAdmit())
             {
-                CacheListenerLogMessages.CapacityRejected(_logger, remote, _runtime.Listener.MaxActiveConnections);
+                if (_warnings.TryEnter(CacheListenerConnectionWarning.CapacityRejected, out var suppressed))
+                {
+                    CacheListenerLogMessages.CapacityRejected(_logger, remote, _runtime.Listener.MaxActiveConnections, suppressed);
+                }
+
                 accepted.Dispose();
                 return ValueTask.CompletedTask;
             }
@@ -664,12 +681,14 @@ namespace VectorNNTPD.BackFillerService.Listener
         /// The handshake uses a linked token cancelled after <see cref="BackFillerListenerRuntimeOptions.TlsHandshakeTimeout"/>.
         /// That timeout becomes <see cref="TimeoutException"/> with message <c>tls-handshake</c>. After the handshake,
         /// <see cref="StreamCacheListenerTransport"/> applies <see cref="BackFillerListenerRuntimeOptions.IoProgressTimeout"/>
-        /// as one no-progress deadline per read or non-empty write over the shared <see cref="NntpConnection"/> pipeline.
+        /// as one no-progress deadline per read or non-empty write over the shared <see cref="NntpConnection"/> pipeline,
+        /// and the session applies <see cref="BackFillerListenerRuntimeOptions.IdleTimeout"/> from its own start. The idle
+        /// clock does not include the handshake, and the handshake budget is not extended by it.
         /// <see cref="OperationCanceledException"/> from the service token is ignored.
-        /// <see cref="AuthenticationException"/> and <see cref="TimeoutException"/> are logged.
+        /// <see cref="AuthenticationException"/> and <see cref="TimeoutException"/> are logged through the rate limiter.
         /// <see cref="IOException"/> is logged as a closed connection. Other exceptions are logged as
-        /// <see cref="CacheListenerLogMessages.ConnectionFailed"/>.
-        /// <see cref="ReleaseAdmit"/> always runs.
+        /// <see cref="CacheListenerLogMessages.ConnectionFailed"/> through the rate limiter.
+        /// <see cref="ReleaseAdmit"/> runs exactly once, in the <c>finally</c>, on every path.
         /// </remarks>
         private async Task ProcessAsync(Socket accepted, string remote, CancellationToken cancellationToken)
         {
@@ -711,7 +730,7 @@ namespace VectorNNTPD.BackFillerService.Listener
                         stream,
                         _runtime.Listener.IoProgressTimeout,
                         leaveInnerStreamOpen: true);
-                    var session = new NntpCacheListenerSession(transport, _retention, _time);
+                    var session = new NntpCacheListenerSession(transport, _retention, _time, _runtime.Listener.IdleTimeout);
                     await session.RunAsync(cancellationToken).ConfigureAwait(false);
                 }
             }
@@ -721,14 +740,20 @@ namespace VectorNNTPD.BackFillerService.Listener
             }
             catch (AuthenticationException)
             {
-                CacheListenerLogMessages.HandshakeFailed(_logger, remote);
+                if (_warnings.TryEnter(CacheListenerConnectionWarning.HandshakeFailed, out var suppressed))
+                {
+                    CacheListenerLogMessages.HandshakeFailed(_logger, remote, suppressed);
+                }
             }
             catch (TimeoutException ex)
             {
-                CacheListenerLogMessages.ConnectionTimedOut(
-                    _logger,
-                    handshakeCompleted ? "io-progress" : ex.Message,
-                    remote);
+                if (_warnings.TryEnter(CacheListenerConnectionWarning.ConnectionTimedOut, out var suppressed))
+                {
+                    var stage = ex is CacheListenerIdleTimeoutException
+                        ? "idle"
+                        : handshakeCompleted ? "io-progress" : ex.Message;
+                    CacheListenerLogMessages.ConnectionTimedOut(_logger, stage, remote, suppressed);
+                }
             }
             catch (IOException ex)
             {
@@ -737,7 +762,10 @@ namespace VectorNNTPD.BackFillerService.Listener
             // codeql[cs/catch-of-all-exceptions] One connection failure must be logged and must not leave the accept loop with an unobserved task fault.
             catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
             {
-                CacheListenerLogMessages.ConnectionFailed(_logger, remote, ex.GetType().Name);
+                if (_warnings.TryEnter(CacheListenerConnectionWarning.ConnectionFailed, out var suppressed))
+                {
+                    CacheListenerLogMessages.ConnectionFailed(_logger, remote, ex.GetType().Name, suppressed);
+                }
             }
             finally
             {

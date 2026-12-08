@@ -3,7 +3,9 @@ namespace VectorNNTPD.BackFillerService.Listener
     /// <summary>Source-generated cache Listener logs. Never includes payloads, certificates, or secrets.</summary>
     /// <remarks>
     /// Each method writes one structured event and does not throw the logged condition.
-    /// Call sites are <see cref="CacheListenerService"/>.
+    /// Call sites are <see cref="CacheListenerService"/> and <see cref="CacheListenerConnectionWarningLimiter"/>.
+    /// The per-connection Warning events 5406, 5407, 5409, and 5411 are written only when
+    /// <see cref="CacheListenerConnectionWarningLimiter.TryEnter"/> allows them.
     /// </remarks>
     internal static partial class CacheListenerLogMessages
     {
@@ -75,24 +77,26 @@ namespace VectorNNTPD.BackFillerService.Listener
         /// <summary>Written when the TLS handshake throws <see cref="System.Security.Authentication.AuthenticationException"/>.</summary>
         /// <param name="logger">Logger that receives the event.</param>
         /// <param name="Remote">Remote endpoint text, or <c>&lt;unknown&gt;</c> when the socket has no remote endpoint.</param>
+        /// <param name="SuppressedSinceLastReport">Events of this kind suppressed by the rate limiter since its previous report.</param>
         [LoggerMessage(
             EventId = 5406,
             Level = LogLevel.Warning,
-            Message = "Cache Listener TLS handshake failed remote={Remote}")]
-        internal static partial void HandshakeFailed(ILogger logger, string Remote);
+            Message = "Cache Listener TLS handshake failed remote={Remote} suppressedSinceLastReport={SuppressedSinceLastReport}")]
+        internal static partial void HandshakeFailed(ILogger logger, string Remote, long SuppressedSinceLastReport);
 
         /// <summary>Written when a connection catches <see cref="TimeoutException"/>.</summary>
         /// <param name="logger">Logger that receives the event.</param>
         /// <param name="Stage">
-        /// <c>io-progress</c> after the handshake completed; otherwise the exception message
-        /// (<c>tls-handshake</c> for the handshake timeout).
+        /// <c>idle</c> for the session idle deadline, <c>io-progress</c> for another timeout after the handshake completed;
+        /// otherwise the exception message (<c>tls-handshake</c> for the handshake timeout).
         /// </param>
         /// <param name="Remote">Remote endpoint text, or <c>&lt;unknown&gt;</c> when the socket has no remote endpoint.</param>
+        /// <param name="SuppressedSinceLastReport">Timeouts suppressed by the rate limiter since its previous report, across every stage.</param>
         [LoggerMessage(
             EventId = 5407,
             Level = LogLevel.Warning,
-            Message = "Cache Listener connection timed out stage={Stage} remote={Remote}")]
-        internal static partial void ConnectionTimedOut(ILogger logger, string Stage, string Remote);
+            Message = "Cache Listener connection timed out stage={Stage} remote={Remote} suppressedSinceLastReport={SuppressedSinceLastReport}")]
+        internal static partial void ConnectionTimedOut(ILogger logger, string Stage, string Remote, long SuppressedSinceLastReport);
 
         /// <summary>Written after a connection is admitted and before its processing task runs.</summary>
         /// <param name="logger">Logger that receives the event.</param>
@@ -108,11 +112,12 @@ namespace VectorNNTPD.BackFillerService.Listener
         /// <param name="logger">Logger that receives the event.</param>
         /// <param name="Remote">Remote endpoint text, or <c>&lt;unknown&gt;</c> when the socket has no remote endpoint.</param>
         /// <param name="Max">Configured maximum active connections.</param>
+        /// <param name="SuppressedSinceLastReport">Rejections suppressed by the rate limiter since its previous report.</param>
         [LoggerMessage(
             EventId = 5409,
             Level = LogLevel.Warning,
-            Message = "Cache Listener rejected connection at capacity remote={Remote} max={Max}")]
-        internal static partial void CapacityRejected(ILogger logger, string Remote, int Max);
+            Message = "Cache Listener rejected connection at capacity remote={Remote} max={Max} suppressedSinceLastReport={SuppressedSinceLastReport}")]
+        internal static partial void CapacityRejected(ILogger logger, string Remote, int Max, long SuppressedSinceLastReport);
 
         /// <summary>
         /// Written when an implicit wildcard bind throws <see cref="System.Net.Sockets.SocketException"/>
@@ -134,11 +139,12 @@ namespace VectorNNTPD.BackFillerService.Listener
         /// <param name="logger">Logger that receives the event.</param>
         /// <param name="Remote">Remote endpoint text, or <c>&lt;unknown&gt;</c> when the socket has no remote endpoint.</param>
         /// <param name="ErrorType">Runtime type name of the exception. The exception object is not attached.</param>
+        /// <param name="SuppressedSinceLastReport">Failures suppressed by the rate limiter since its previous report.</param>
         [LoggerMessage(
             EventId = 5411,
             Level = LogLevel.Warning,
-            Message = "Cache Listener connection failed remote={Remote} error={ErrorType}")]
-        internal static partial void ConnectionFailed(ILogger logger, string Remote, string ErrorType);
+            Message = "Cache Listener connection failed remote={Remote} error={ErrorType} suppressedSinceLastReport={SuppressedSinceLastReport}")]
+        internal static partial void ConnectionFailed(ILogger logger, string Remote, string ErrorType, long SuppressedSinceLastReport);
 
         /// <summary>
         /// Written when a connection ends with an <see cref="IOException"/> that is expected to be recoverable per-connection noise.
@@ -244,5 +250,19 @@ namespace VectorNNTPD.BackFillerService.Listener
             Level = LogLevel.Warning,
             Message = "Cache Listener accept loop fault observed during dispose error={ErrorType}")]
         internal static partial void AcceptLoopFaultDuringDispose(ILogger logger, string ErrorType);
+
+        /// <summary>
+        /// Written by <see cref="CacheListenerConnectionWarningLimiter"/> for a kind whose suppressed count is still pending
+        /// at the periodic report or at listener stop.
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="Event"><see cref="CacheListenerConnectionWarning"/> name.</param>
+        /// <param name="Count">Events of that kind suppressed since the previous report.</param>
+        /// <param name="IntervalSeconds">Rate-limit window and report period.</param>
+        [LoggerMessage(
+            EventId = 5422,
+            Level = LogLevel.Warning,
+            Message = "Cache Listener suppressed connection warnings event={Event} count={Count} intervalSeconds={IntervalSeconds}")]
+        internal static partial void ConnectionWarningsSuppressed(ILogger logger, string Event, long Count, double IntervalSeconds);
     }
 }

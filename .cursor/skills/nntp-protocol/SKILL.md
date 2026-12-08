@@ -35,7 +35,7 @@ Each component implements a different surface. Identify which one a change touch
 | Component | Role | Surface | Contract |
 |---|---|---|---|
 | BackFiller upstream | Client | Greeting check, `CAPABILITIES`, `STARTTLS` when advertised and the session is not already implicit TLS, `AUTHINFO USER`/`PASS` (clear TCP allowed by design), `ARTICLE` by Message-ID, idle `DATE` | `docs/architecture.md` § NNTP client |
-| BackFiller cache listener | Partial server, TLS-only | Greeting `201 NNTP Service Ready, posting prohibited`; `ARTICLE <message-id>`, `DATE`, `QUIT` | `docs/architecture.md` § NNTP listener |
+| BackFiller cache listener | Partial server, TLS-only | Greeting `201 NNTP Service Ready, posting prohibited`; `ARTICLE <message-id>`, `QUIT`; `DATE` is `500` and does not refresh the idle deadline | `docs/architecture.md` § NNTP listener |
 | StorageService feed | Partial server, TLS-only | Greeting `200 VectorNNTP StorageServer ready`; `ARTICLE`, `TAKETHIS`, `QUIT`; no `CAPABILITIES`, `AUTHINFO`, `MODE STREAM`, or `CHECK` | `docs/storage-nntp-feed.md` (code wins where it diverges from RFCs) |
 | ReaderService | Full server, plain and TLS | Reader commands, `AUTHINFO`, `STARTTLS`, `COMPRESS DEFLATE`, LIST extensions, `POST`; role-filtered `CAPABILITIES` | `docs/nntpd-reader-transit.md` |
 | TransitService | Full server, plain and TLS | Streaming (`MODE STREAM`, `CHECK`, `TAKETHIS`), `IHAVE`, peer authentication; role-filtered `CAPABILITIES` | `docs/nntpd-reader-transit.md` |

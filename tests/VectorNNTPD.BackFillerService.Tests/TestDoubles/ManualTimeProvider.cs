@@ -12,6 +12,8 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         private DateTimeOffset _utcNow;
         /// <summary>Active manual timers evaluated during <see cref="Advance"/>.</summary>
         private readonly List<ManualTimer> _timers = [];
+        /// <summary>Monotonic time moved only by <see cref="Advance"/>. <see cref="SetUtcNow"/> does not change it.</summary>
+        private TimeSpan _elapsed;
 
         /// <summary>Initial UTC clock for the provider.</summary>
         /// <param name="utcNow">Starting instant.</param>
@@ -26,6 +28,31 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
             lock (_gate)
             {
                 return _utcNow;
+            }
+        }
+
+        /// <summary>Returns the monotonic advanced time in ticks, so elapsed-time checks follow <see cref="Advance"/> only.</summary>
+        /// <returns>Ticks advanced since construction.</returns>
+        public override long GetTimestamp()
+        {
+            lock (_gate)
+            {
+                return _elapsed.Ticks;
+            }
+        }
+
+        /// <inheritdoc />
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        /// <summary>Gets the number of timers created here and not yet disposed.</summary>
+        internal int ActiveTimerCount
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _timers.Count;
+                }
             }
         }
 
@@ -66,8 +93,18 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
 
                     if (due is null)
                     {
+                        if (target > _utcNow)
+                        {
+                            _elapsed += target - _utcNow;
+                        }
+
                         _utcNow = target;
                         return;
+                    }
+
+                    if (dueAt > _utcNow)
+                    {
+                        _elapsed += dueAt - _utcNow;
                     }
 
                     _utcNow = dueAt;

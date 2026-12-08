@@ -265,6 +265,11 @@ namespace VectorNNTPD.BackFillerService.Configuration
                 failures.Add("BackFiller:Listener:IoProgressTimeoutSeconds must be between 1 and 600.");
             }
 
+            if (listener.IdleTimeoutSeconds is < 1 or > 600)
+            {
+                failures.Add("BackFiller:Listener:IdleTimeoutSeconds must be between 1 and 600.");
+            }
+
             if (listener.AwaitingReceiptAckTimeoutSeconds is < 1 or > 300)
             {
                 failures.Add("BackFiller:Listener:AwaitingReceiptAckTimeoutSeconds must be between 1 and 300.");
