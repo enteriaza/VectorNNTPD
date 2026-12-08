@@ -50,11 +50,41 @@ Detection limitations (both hosts):
 | Unit | `deploy/systemd/vectornntp-backfiller.service` → `/etc/systemd/system/` |
 | Environment file | `EnvironmentFile=-/etc/vectornntp/backfiller.env` |
 | `ReadWritePaths` | `logs/`, `certs/` |
+| `UMask` | `0027` |
 | `TimeoutStartSec` / `TimeoutStopSec` | 180 / 60 (shipped) |
 
 Follow [../README.md](../README.md#linux-service) for the authoritative `install` sequence,
 environment-file permissions (`root:root` `0600`), and secret-handling rules. Do not
 `chown -R` the install tree to `vectornntp`.
+
+### File and directory permissions
+
+BackFiller does not set Unix modes itself. The active log file, rolled `.gz` archives, and ACME
+state under `certs/` are created with the .NET defaults (`0666` for files, `0777` for directories),
+and the process umask removes bits from those requests. Without a `UMask=` line systemd uses
+`0022`, which leaves new logs world-readable (`0644`) and new directories `0755`.
+
+The shipped unit sets `UMask=0027`. Files the service creates are normally `0640`
+(owner `vectornntp` read/write, group `vectornntp` read, no access for others), and directories it
+creates are normally `0750`. The filesystem or an ACL can still change the result.
+
+The umask applies only when the service creates a file or directory. It does not change the mode of existing
+files or directories, including log files written before this setting and directories created by
+the install step (`install -d … -m 0750`). The current day's active log keeps its mode until it
+rolls. A process started outside this unit (for example from a shell or under another service
+manager) uses that environment's umask instead.
+
+When deploying this unit to an existing host, inspect the log and certificate trees and correct
+any entry that grants access to others. For example:
+
+```bash
+sudo find /opt/vectornntp/backfiller/logs /opt/vectornntp/backfiller/certs -perm /o=rwx -ls
+sudo chmod 0750 /opt/vectornntp/backfiller/logs /opt/vectornntp/backfiller/certs
+sudo find /opt/vectornntp/backfiller/logs /opt/vectornntp/backfiller/certs -type f -exec chmod o-rwx {} +
+```
+
+Confirm the loaded value with `systemctl show -p UMask vectornntp-backfiller.service` after
+`systemctl daemon-reload`.
 
 ### Application options (`BackFiller:Systemd`)
 

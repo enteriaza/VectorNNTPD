@@ -113,6 +113,8 @@ sudo install -o root -g root -m 0644 vectornntp-backfiller.service /etc/systemd/
 sudo systemctl daemon-reload
 ```
 
+The unit sets `UMask=0027`, so log files and other files the service creates are normally `0640` and directories it creates are normally `0750`. That does not change existing files. On an upgraded host, check `logs/` and `certs/` for entries readable by others; see [docs/systemd.md](docs/systemd.md#file-and-directory-permissions).
+
 Replace every `REPLACE_WITH_` placeholder before the first start. Open the file with a root editor. Do not pass the connection string as a shell argument, do not commit the installed file, and do not leave it mode `0644`. systemd reads the file as root, so `vectornntp` does not need permission to read it. Owner `root:root` and mode `0600` are the installed permissions.
 
 ```bash

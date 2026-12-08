@@ -18,6 +18,10 @@ NotifyAccess=main
 # Same account as NNTPD is acceptable when both share /opt/vectornntp.
 User=vectornntp
 Group=vectornntp
+# The application requests default modes (0666 files, 0777 directories). This umask
+# makes files the service creates (active logs, rolled .gz archives, ACME state)
+# 0640 and directories 0750. It does not change existing files or directories.
+UMask=0027
 
 # The executable directory is the configuration root. The process loads
 # VectorNNTPD.BackFillerService.json and VectorNNTPD.RabbitMQ.json from that directory,
