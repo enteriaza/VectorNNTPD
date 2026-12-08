@@ -4,6 +4,7 @@ using VectorNNTPD.BackFillerService.Networking;
 using VectorNNTPD.Common.Configuration;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 using VectorNNTPD.Common.Acme;
+using VectorNNTPD.Common.NntpDb;
 
 namespace VectorNNTPD.BackFillerService.Configuration
 {
@@ -101,6 +102,9 @@ namespace VectorNNTPD.BackFillerService.Configuration
         /// Server id or FQDN is missing, <see cref="AcmeCloudflareOptions.BindPortTls"/> is outside 1–65535,
         /// the NntpDB connection string is empty, or retention, listener, or shutdown options are null.
         /// </exception>
+        /// <exception cref="NntpDbConfigurationException">
+        /// MySqlConnector rejects the NntpDB connection string. The message is <see cref="NntpDbConfigurationException.MalformedMessage"/>.
+        /// </exception>
         /// <exception cref="OverflowException">
         /// <see cref="BackFillerArticleRetentionOptions.MaximumRetainedPayloadGigabytes"/> times
         /// <see cref="BackFillerArticleRetentionOptions.BytesPerGibibyte"/> overflows <see cref="long"/>.
@@ -109,7 +113,8 @@ namespace VectorNNTPD.BackFillerService.Configuration
         /// The token list keeps every trimmed non-empty bind token, including wildcards and tokens that are not IP addresses.
         /// A null RabbitMQ payload limit becomes 1024 bytes and a null confirm timeout becomes 10 seconds.
         /// Prefetch is copied as supplied, including null. The NntpDB connection string is parsed with
-        /// <see cref="MySqlConnectionStringBuilder"/>; a string it cannot parse fails this call.
+        /// <see cref="MySqlConnectionStringBuilder"/> through <see cref="NntpDbConnectionString.Parse"/>; a string it
+        /// cannot parse fails this call with <see cref="NntpDbConfigurationException"/>, whose message is fixed text.
         /// </remarks>
         internal static BackFillerRuntimeOptions Create(
             BackFillerOptions options,
@@ -149,7 +154,7 @@ namespace VectorNNTPD.BackFillerService.Configuration
                     $"ConnectionStrings:{NntpDbOptions.ConnectionStringName} must be configured.");
             }
 
-            var nntpDbBuilder = new MySqlConnectionStringBuilder(nntpDb.ConnectionString);
+            var nntpDbBuilder = NntpDbConnectionString.Parse(nntpDb.ConnectionString);
 
             var retention = options.ArticleRetention ?? throw new InvalidOperationException("BackFiller:ArticleRetention is required.");
             var listener = options.Listener ?? throw new InvalidOperationException("BackFiller:Listener is required.");

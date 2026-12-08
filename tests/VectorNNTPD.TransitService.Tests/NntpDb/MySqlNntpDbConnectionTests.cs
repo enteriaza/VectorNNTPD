@@ -13,8 +13,8 @@ public sealed class MySqlNntpDbConnectionTests
         var ex = await Assert.ThrowsAsync<NntpDbConfigurationException>(
             () => factory.OpenAsync(TestHostFactory.MalformedNntpDbConnectionString, CancellationToken.None));
 
-        Assert.Contains("NntpDB connection string is invalid", ex.Message, StringComparison.Ordinal);
-        Assert.Contains("initialization string", ex.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(NntpDbConfigurationException.MalformedMessage, ex.Message);
+        Assert.Equal(typeof(ArgumentException).FullName, ex.ParserExceptionType);
         Assert.IsType<ArgumentException>(ex.InnerException);
     }
 
@@ -28,7 +28,7 @@ public sealed class MySqlNntpDbConnectionTests
                 CancellationToken.None));
 
         Assert.DoesNotContain(TestHostFactory.FakeNntpDbPassword, ex.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain(TestHostFactory.FakeNntpDbPassword, ex.Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain(TestHostFactory.FakeNntpDbPassword, ex.GetBaseException().ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain(TestHostFactory.FakeNntpDbPassword, ex.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain("Password=", ex.ToString(), StringComparison.OrdinalIgnoreCase);
     }

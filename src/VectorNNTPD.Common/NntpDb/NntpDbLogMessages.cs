@@ -54,14 +54,17 @@ namespace VectorNNTPD.Common.NntpDb
             Message = "NntpDB startup connectivity retry {Attempt} after a transient failure")]
         public static partial void StartupRetry(ILogger logger, int Attempt, Exception exception);
 
-        /// <summary>Emits event 2206 when the connection string is rejected.</summary>
+        /// <summary>Emits event 2206 when the connection string is missing or rejected.</summary>
+        /// <remarks>
+        /// Takes no exception: the parser exception message echoes connection-string content, so only its type is logged.
+        /// </remarks>
         /// <param name="logger">NntpDB logger.</param>
-        /// <param name="Reason">Rejection text that does not include the connection string.</param>
-        /// <param name="exception">Parser or validation failure.</param>
+        /// <param name="Diagnostic">Fixed <see cref="NntpDbConfigurationException"/> message.</param>
+        /// <param name="ParserExceptionType">Full type name of the parser exception, or <c>none</c>.</param>
         [LoggerMessage(
             EventId = 2206,
             Level = LogLevel.Error,
-            Message = "NntpDB connection string is invalid: {Reason}")]
-        public static partial void InvalidConnectionString(ILogger logger, string Reason, Exception exception);
+            Message = "{Diagnostic} Parser exception type: {ParserExceptionType}")]
+        public static partial void InvalidConnectionString(ILogger logger, string Diagnostic, string ParserExceptionType);
     }
 }

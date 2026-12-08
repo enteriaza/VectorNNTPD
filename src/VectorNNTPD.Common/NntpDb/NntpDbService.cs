@@ -116,7 +116,10 @@ namespace VectorNNTPD.Common.NntpDb
             {
                 if (ex is NntpDbConfigurationException configuration)
                 {
-                    NntpDbLogMessages.InvalidConnectionString(_logger, configuration.Reason, configuration);
+                    NntpDbLogMessages.InvalidConnectionString(
+                        _logger,
+                        configuration.Message,
+                        configuration.ParserExceptionType ?? "none");
                 }
                 else if (ex is not OperationCanceledException)
                 {

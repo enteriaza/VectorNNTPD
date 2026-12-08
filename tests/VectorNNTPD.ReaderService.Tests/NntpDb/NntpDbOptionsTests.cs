@@ -48,8 +48,8 @@ public sealed class NntpDbOptionsTests
         Assert.True(result.Failed);
         Assert.Contains(
             result.Failures!,
-            static failure => failure.Contains("NntpDB connection string is invalid", StringComparison.Ordinal));
-        Assert.Contains(
+            static failure => failure == NntpDbConfigurationException.MalformedMessage);
+        Assert.DoesNotContain(
             result.Failures!,
             static failure => failure.Contains("initialization string", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(

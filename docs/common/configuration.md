@@ -74,6 +74,8 @@ Hosts that use `nntpsharedconfig` replace `Username` and `Password` from that ro
 
 A connection string rejected by `MySqlConnectionStringBuilder`, an authentication failure, and a failed `SELECT 1` fail immediately. Transient connectivity errors may retry until `StartupTimeout` elapses.
 
+A rejected connection string is reported only as `NntpDB connection string is malformed.`: in the options validation failure, in the exception message, and in event 2206, which also names the parser exception type. MySqlConnector's own message is never rendered, because it echoes supplied content such as the text after a `;` inside an unquoted password. The parser exception remains the inner exception for programmatic inspection; the exception's rendering lists inner types and stack traces with their messages withheld.
+
 ## Bind addresses
 
 `IBindAddressResolver` expands a bind-address list into the eligible IP set used for Cloudflare A/AAAA reconciliation. `ILocalIpAddressAssignee` is the NIC probe, so tests stay deterministic. Validation does not open listen sockets.
