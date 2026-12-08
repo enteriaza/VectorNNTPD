@@ -1,5 +1,6 @@
 using VectorNNTPD.BackFillerService.ArticleWork;
 using VectorNNTPD.BackFillerService.Tests.Fixtures;
+using VectorNNTPD.Common.Messaging.RabbitMq;
 using System.Text;
 using System.Text.Json;
 
@@ -325,6 +326,89 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
 
             Assert.False(parsed.IsValid);
             Assert.Contains("ReplyTo", parsed.Failure!.Reason, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// Absent, empty, and whitespace-only ReplyTo are reported as missing.
+        /// </summary>
+        /// <param name="replyTo">AMQP ReplyTo value.</param>
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData("   ")]
+        [InlineData("\t")]
+        public void Absent_or_blank_reply_to_is_invalid_request(string? replyTo)
+        {
+            var parsed = ArticleWorkRequestParser.Parse(
+                ArticleWorkTestDeliveries.Create(ArticleWorkTestDeliveries.CanonicalRequestJson, replyTo: replyTo),
+                "Giganews",
+                MaxPayload);
+
+            Assert.False(parsed.IsValid);
+            Assert.Equal("RabbitMQ delivery is missing required AMQP ReplyTo property.", parsed.Failure!.Reason);
+        }
+
+        /// <summary>
+        /// Any ReplyTo that the Reader/Transit generator cannot produce is invalid. Values are
+        /// matched exactly: no trimming, case folding, or rewriting. Identities are still reported.
+        /// </summary>
+        /// <param name="replyTo">Disallowed AMQP ReplyTo value.</param>
+        [Theory]
+        [InlineData("nnrpd.rpc.responses")]
+        [InlineData("backfiller.giganews")]
+        [InlineData("cache.requests")]
+        [InlineData("amq.gen-JzTY20BRgKO-HjmUJj0wLg")]
+        [InlineData("amq.rabbitmq.reply-to")]
+        [InlineData("nntpd.01.0123456789abcdef0123456789abcdef.cache.lookup")]
+        [InlineData("NNTPD.01.0123456789ABCDEF0123456789ABCDEF.RPC")]
+        [InlineData("nntpd.01.0123456789ABCDEF0123456789abcdef.rpc")]
+        [InlineData(" nntpd.01.0123456789abcdef0123456789abcdef.rpc")]
+        [InlineData("nntpd.01.0123456789abcdef0123456789abcdef.rpc ")]
+        [InlineData("nntpd.00.0123456789abcdef0123456789abcdef.rpc")]
+        [InlineData("nntpd.256.0123456789abcdef0123456789abcdef.rpc")]
+        [InlineData("nntpd.1.0123456789abcdef0123456789abcdef.rpc")]
+        [InlineData("nntpd.001.0123456789abcdef0123456789abcdef.rpc")]
+        [InlineData("nntpd.099.0123456789abcdef0123456789abcdef.rpc")]
+        [InlineData("nntpd.01.0123456789abcdef0123456789abcde.rpc")]
+        [InlineData("nntpd.01.0123456789abcdef0123456789abcdeg.rpc")]
+        [InlineData("nntpd.01.0123456789abcdef-0123456789abcde.rpc")]
+        [InlineData("nntpd.0a.0123456789abcdef0123456789abcdef.rpc")]
+        [InlineData("nntpd.01x0123456789abcdef0123456789abcdef.rpc")]
+        public void Disallowed_reply_to_is_invalid_request(string replyTo)
+        {
+            var parsed = ArticleWorkRequestParser.Parse(
+                ArticleWorkTestDeliveries.Create(ArticleWorkTestDeliveries.CanonicalRequestJson, replyTo: replyTo),
+                "Giganews",
+                MaxPayload);
+
+            Assert.False(parsed.IsValid);
+            Assert.Equal(
+                "RabbitMQ delivery AMQP ReplyTo is not an Article Work reply queue name.",
+                parsed.Failure!.Reason);
+            Assert.Equal(Guid.Parse(ArticleWorkTestDeliveries.CanonicalRequestId), parsed.Failure.Identities.RequestId);
+        }
+
+        /// <summary>
+        /// Every name the Reader/Transit generator can produce is accepted, across ServerId boundaries.
+        /// </summary>
+        /// <param name="serverId">Reader/Transit ServerId.</param>
+        [Theory]
+        [InlineData(1)]
+        [InlineData(9)]
+        [InlineData(10)]
+        [InlineData(99)]
+        [InlineData(100)]
+        [InlineData(255)]
+        public void Reader_generated_reply_to_is_valid(int serverId)
+        {
+            var parsed = ArticleWorkRequestParser.Parse(
+                ArticleWorkTestDeliveries.Create(
+                    ArticleWorkTestDeliveries.CanonicalRequestJson,
+                    replyTo: ArticleWorkReplyQueueName.Create(serverId, Guid.NewGuid())),
+                "Giganews",
+                MaxPayload);
+
+            Assert.True(parsed.IsValid);
         }
 
         /// <summary>

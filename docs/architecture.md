@@ -121,13 +121,17 @@ Provider queue type is derived from the configured unique `RabbitMQ:Hosts` count
 | Success | Basic.Ack | Yes |
 | ArticleNotFound | Basic.Ack | Yes. Definitive provider `430` or ARTICLE `451`; callers must not republish the same logical lookup to another backbone because of this outcome. |
 | InvalidArticle | Basic.Ack | Yes. Includes an article `ArticleWorkDeliveryFraming` cannot send. That rejection happens before retention, so the article is not stored. |
-| InvalidRequest | Basic.Ack | Yes when both `CorrelationId` and `ReplyTo` are present. Otherwise ACK without publication |
+| InvalidRequest | Basic.Ack | Yes when `CorrelationId` is present and `ReplyTo` is an Article Work reply queue name (below). Otherwise ACK without publication |
 | ProviderFailure | Basic.Ack | Yes. Correlated failure reply (`outcome=ProviderFailure`). Must not NACK-requeue: classic queues lack enforceable delivery-count exhaustion and requeue without a reply caused unbounded redelivery plus client timeout republish. |
 | Cancelled | Basic.Nack, requeue true while delivery count &lt; limit; otherwise NACK without requeue | No. Cooperative cancel / shutdown may resume the delivery later. |
 | UnexpectedFailure | Basic.Ack | Yes. Correlated failure reply (`outcome=UnexpectedFailure`). |
 | RetentionRejected | Basic.Ack | Yes. Correlated failure reply (`outcome=RetentionRejected`). |
 
 If cancellation is already requested, the planner returns NACK (requeue while retries remain) and does not publish, including when the handler outcome was terminal.
+
+### Reply destination
+
+BackFiller publishes every Article Work response on the default exchange with `ReplyTo` as the routing key, so `ReplyTo` is a queue name in the shared vhost. `VectorNNTPD.Common.Messaging.RabbitMq.ArticleWorkReplyQueueName` is the one rule for that name. Reader and Transit create their reply queue with it: `nntpd.{ServerId:00}.{instance:N}.rpc`, where `ServerId` is 1–255 and `instance` is a per-process GUID with 32 lowercase hex digits. The queue is non-durable, exclusive, and auto-delete. It is deleted with its connection and declared again on each connection replacement. The BackFiller parser rejects any other `ReplyTo` as `InvalidRequest`. That includes broker-named `amq.gen-*` queues, Direct Reply-To, the Reader/Transit `.cache.lookup` queues, `backfiller.*` work queues, and any value that differs only in case or surrounding whitespace. Values are compared exactly and are never trimmed or rewritten. The same rule decides whether an `InvalidRequest` is answered, and the response publisher enforces it again, so a request with a disallowed `ReplyTo` is acknowledged without any publication. A valid name whose queue no longer exists remains a mandatory-unroutable terminal NACK, as described above.
 
 `ArticleWorkSettlementLease` is one settlement attempt for one delivery tag on the original consumer channel and connection generation. It sets the settled flag before the broker RPC. If that RPC throws, the flag stays set and the lease does not retry. If the channel is stale, closed, or not the original channel, `TrySettleAsync` returns false without ACK or NACK, and the broker may redeliver. Pipeline settlement calls use `CancellationToken.None`.
 

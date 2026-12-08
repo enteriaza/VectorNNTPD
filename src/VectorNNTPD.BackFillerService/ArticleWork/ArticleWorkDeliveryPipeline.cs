@@ -155,7 +155,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 var parsed = preParsed ?? ArticleWorkRequestParser.Parse(delivery, consumingBackbone, _maxPayloadBytes);
                 var lease = new ArticleWorkSettlementLease(channel, delivery.DeliveryTag, delivery.Generation);
                 var replyable = !string.IsNullOrWhiteSpace(delivery.CorrelationId)
-                                && !string.IsNullOrWhiteSpace(delivery.ReplyTo);
+                                && ArticleWorkReplyQueueName.IsValid(delivery.ReplyTo);
 
                 if (!parsed.IsValid)
                 {

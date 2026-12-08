@@ -41,6 +41,7 @@ public sealed class ArticleWorkRpcServiceTests
         Assert.True(queue.AutoDelete);
         Assert.Equal(queue.Name, consume.ConsumedQueue);
         Assert.Matches("^nntpd\\.01\\.[0-9a-f]{32}\\.rpc$", queue.Name);
+        Assert.True(ArticleWorkReplyQueueName.IsValid(queue.Name));
         Assert.Null(queue.Arguments);
 
         await rpc.StopAsync(CancellationToken.None);
@@ -76,6 +77,9 @@ public sealed class ArticleWorkRpcServiceTests
         Assert.Equal(2, second.RpcChannels.Count);
         Assert.NotNull(firstReplyTo);
         Assert.False(string.IsNullOrWhiteSpace(rpc.CurrentReplyTo));
+        Assert.True(ArticleWorkReplyQueueName.IsValid(firstReplyTo));
+        Assert.True(ArticleWorkReplyQueueName.IsValid(rpc.CurrentReplyTo));
+        Assert.Equal(rpc.CurrentReplyTo, Assert.Single(second.RpcChannels[1].Queues).Name);
         await Assert.ThrowsAsync<ObjectDisposedException>(
             () => firstPublish.PublishAsync(
                 "cache.requests",

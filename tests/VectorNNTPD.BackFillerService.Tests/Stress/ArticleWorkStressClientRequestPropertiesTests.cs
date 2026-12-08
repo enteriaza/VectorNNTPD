@@ -18,10 +18,22 @@ namespace VectorNNTPD.BackFillerService.Tests.Stress
             var requestId = Guid.Parse("11111111-1111-1111-1111-111111111111");
             var props = ArticleWorkStressClient.CreateRequestProperties(
                 correlationId: "corr-1",
-                replyTo: "amq.gen-reply-test",
+                replyTo: ArticleWorkStressClient.CreateReplyQueueName(),
                 requestId);
 
             Assert.True(string.IsNullOrEmpty(props.Expiration));
+        }
+
+        /// <summary>The stress client's reply queue is one BackFiller will reply to, and is unique per client.</summary>
+        [Fact]
+        public void CreateReplyQueueName_is_a_unique_article_work_reply_queue_name()
+        {
+            var first = ArticleWorkStressClient.CreateReplyQueueName();
+            var second = ArticleWorkStressClient.CreateReplyQueueName();
+
+            Assert.True(ArticleWorkReplyQueueName.IsValid(first));
+            Assert.True(ArticleWorkReplyQueueName.IsValid(second));
+            Assert.NotEqual(first, second);
         }
 
         /// <summary>Required AMQP fields and RequestId header are populated for RPC.</summary>

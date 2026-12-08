@@ -12,7 +12,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
     /// Property names are case-sensitive. Unknown JSON fields are ignored. Identities are
     /// never synthesized. AMQP <c>RequestId</c> is not a JSON field: when present, it must
     /// match JSON <c>requestId</c>; when absent, the protocol still accepts the delivery
-    /// (required AMQP fields are only <c>CorrelationId</c> and <c>ReplyTo</c>).
+    /// (required AMQP fields are only <c>CorrelationId</c> and <c>ReplyTo</c>). <c>ReplyTo</c> must be an
+    /// exact <see cref="ArticleWorkReplyQueueName"/>; any other value makes the request invalid.
     /// The body is read once with <see cref="Utf8JsonReader"/>. Duplicate top-level
     /// <c>version</c>, <c>requestId</c>, and <c>backbone</c> properties keep the last value.
     /// Duplicate <c>messageId</c> properties keep the first value. A JSON null <c>messageId</c>
@@ -147,6 +148,13 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             {
                 return ArticleWorkParseResult.Invalid(
                     "RabbitMQ delivery is missing required AMQP ReplyTo property.",
+                    identities);
+            }
+
+            if (!ArticleWorkReplyQueueName.IsValid(delivery.ReplyTo))
+            {
+                return ArticleWorkParseResult.Invalid(
+                    "RabbitMQ delivery AMQP ReplyTo is not an Article Work reply queue name.",
                     identities);
             }
 

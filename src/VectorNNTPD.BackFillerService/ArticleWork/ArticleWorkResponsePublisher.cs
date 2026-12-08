@@ -294,7 +294,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// </returns>
         /// <exception cref="ArgumentNullException">Thrown when <paramref name="intent"/> is null.</exception>
         /// <exception cref="InvalidOperationException">
-        /// Thrown when the publisher is not <see cref="ArticleWorkResponsePublisherState.Running"/>, correlation id or reply-to is missing,
+        /// Thrown when the publisher is not <see cref="ArticleWorkResponsePublisherState.Running"/>, correlation id is missing, reply-to is not an <see cref="ArticleWorkReplyQueueName"/>,
         /// no open publication channel is installed, the connection generation is no longer the channel generation, or that check fails again after confirmation.
         /// <see cref="ArticleWorkResponseWireProtocol.SerializeV1"/> validation failures also propagate before the publication gate is taken.
         /// </exception>
@@ -316,9 +316,10 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         {
             ArgumentNullException.ThrowIfNull(intent);
             ThrowIfNotRunning();
-            if (string.IsNullOrWhiteSpace(intent.CorrelationId) || string.IsNullOrWhiteSpace(intent.ReplyTo))
+            if (string.IsNullOrWhiteSpace(intent.CorrelationId) || !ArticleWorkReplyQueueName.IsValid(intent.ReplyTo))
             {
-                throw new InvalidOperationException("Response publication requires CorrelationId and ReplyTo.");
+                throw new InvalidOperationException(
+                    "Response publication requires CorrelationId and an Article Work reply queue name in ReplyTo.");
             }
 
             var serializeStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;

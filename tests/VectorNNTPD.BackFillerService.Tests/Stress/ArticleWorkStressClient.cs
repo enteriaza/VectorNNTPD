@@ -6,6 +6,8 @@ using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 using RabbitMQ.Client.Exceptions;
 using VectorNNTPD.BackFillerService.ArticleWork;
+using VectorNNTPD.Common.Configuration;
+using VectorNNTPD.Common.Messaging.RabbitMq;
 
 namespace VectorNNTPD.BackFillerService.Tests.Stress
 {
@@ -114,7 +116,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Stress
                 .ConfigureAwait(false);
 
             var reply = await consumeChannel.QueueDeclareAsync(
-                    queue: string.Empty,
+                    queue: CreateReplyQueueName(),
                     durable: false,
                     exclusive: true,
                     autoDelete: true,
@@ -328,6 +330,17 @@ namespace VectorNNTPD.BackFillerService.Tests.Stress
             ArgumentException.ThrowIfNullOrWhiteSpace(backbone);
             return "backfiller." + backbone.Trim().ToLowerInvariant();
         }
+
+        /// <summary>
+        /// Builds a fresh reply queue name in the Reader/Transit <see cref="ArticleWorkReplyQueueName"/> format.
+        /// </summary>
+        /// <remarks>
+        /// BackFiller replies only to that format, so a broker-generated <c>amq.gen-*</c> name would turn every
+        /// stress request into <see cref="ArticleWorkOutcome.InvalidRequest"/> with no reply. Any valid ServerId
+        /// works; the per-client GUID keeps the name unique.
+        /// </remarks>
+        public static string CreateReplyQueueName() =>
+            ArticleWorkReplyQueueName.Create(ServerIdRules.MinimumInclusive, Guid.NewGuid());
 
         /// <summary>
         /// Builds AMQP properties for one Article Work RPC request.

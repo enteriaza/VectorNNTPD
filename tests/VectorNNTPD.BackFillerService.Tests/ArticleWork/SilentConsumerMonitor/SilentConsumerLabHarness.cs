@@ -16,6 +16,7 @@ using VectorNNTPD.BackFillerService.Tests.Fixtures;
 using VectorNNTPD.BackFillerService.Tests.RabbitMq;
 using VectorNNTPD.BackFillerService.Tests.Stress;
 using VectorNNTPD.BackFillerService.Tests.TestDoubles;
+using VectorNNTPD.Common.Configuration;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 
 namespace VectorNNTPD.BackFillerService.Tests.ArticleWork.SilentConsumerMonitor
@@ -218,7 +219,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork.SilentConsumerMonitor
             {
                 ContentType = ArticleWorkRequestParser.JsonContentType,
                 CorrelationId = correlationId,
-                ReplyTo = "silent-consumer-lab.unused-reply",
+                ReplyTo = ArticleWorkReplyQueueName.Create(ServerIdRules.MinimumInclusive, Guid.NewGuid()),
                 DeliveryMode = DeliveryModes.Persistent,
                 Headers = new Dictionary<string, object?>
                 {
