@@ -1,4 +1,6 @@
+using System.Text;
 using VectorNNTPD.Common.Configuration;
+using VectorNNTPD.Common.Core;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 
 namespace VectorNNTPD.Common.NntpDb
@@ -79,6 +81,28 @@ namespace VectorNNTPD.Common.NntpDb
 
             return fqdn;
         }
+
+        /// <summary>
+        /// Writes the generated record members with the five do-not-log values replaced by <see cref="SecretRedaction.Marker"/>.
+        /// </summary>
+        /// <param name="builder">Builder used by the generated <c>ToString</c>.</param>
+        /// <returns><see langword="true"/>; members were written.</returns>
+        private bool PrintMembers(StringBuilder builder)
+        {
+            builder.Append("MaxArticleBytes = ").Append(MaxArticleBytes)
+                .Append(", SiteName = ").Append(SiteName)
+                .Append(", PrometheusUrl = ").Append(PrometheusUrl)
+                .Append(", AcmeDirectoryUrl = ").Append(AcmeDirectoryUrl)
+                .Append(", AcmeRenewalThresholdDays = ").Append(AcmeRenewalThresholdDays)
+                .Append(", CloudFlareZoneId = ").Append(CloudFlareZoneId)
+                .Append(", DnsSuffix = ").Append(DnsSuffix)
+                .Append(", AcmeAccount = ").AppendSecret(AcmeAccount)
+                .Append(", AcmeCertificatePassword = ").AppendSecret(AcmeCertificatePassword)
+                .Append(", CloudFlareApiKey = ").AppendSecret(CloudFlareApiKey)
+                .Append(", RabbitMqPassword = ").AppendSecret(RabbitMqPassword)
+                .Append(", RabbitMqUsername = ").AppendSecret(RabbitMqUsername);
+            return true;
+        }
     }
 
     /// <summary>One unread <c>nntpsharedconfig</c> candidate before validation.</summary>
@@ -106,7 +130,30 @@ namespace VectorNNTPD.Common.NntpDb
         string? AcmeCertificatePassword = NntpSharedConfigurationColumns.PlaceholderAcmeCertificatePassword,
         string? CloudFlareApiKey = NntpSharedConfigurationColumns.PlaceholderCloudFlareApiKey,
         string? RabbitMqPassword = NntpSharedConfigurationColumns.PlaceholderRabbitMqPassword,
-        string? RabbitMqUsername = NntpSharedConfigurationColumns.PlaceholderRabbitMqUsername);
+        string? RabbitMqUsername = NntpSharedConfigurationColumns.PlaceholderRabbitMqUsername)
+    {
+        /// <summary>
+        /// Writes the generated record members with the five do-not-log values replaced by <see cref="SecretRedaction.Marker"/>.
+        /// </summary>
+        /// <param name="builder">Builder used by the generated <c>ToString</c>.</param>
+        /// <returns><see langword="true"/>; members were written.</returns>
+        private bool PrintMembers(StringBuilder builder)
+        {
+            builder.Append("MaxArticleBytes = ").Append(MaxArticleBytes)
+                .Append(", SiteName = ").Append(SiteName)
+                .Append(", PrometheusUrl = ").Append(PrometheusUrl)
+                .Append(", AcmeDirectoryUrl = ").Append(AcmeDirectoryUrl)
+                .Append(", AcmeRenewalThresholdDays = ").Append(AcmeRenewalThresholdDays)
+                .Append(", CloudFlareZoneId = ").Append(CloudFlareZoneId)
+                .Append(", DnsSuffix = ").Append(DnsSuffix)
+                .Append(", AcmeAccount = ").AppendSecret(AcmeAccount)
+                .Append(", AcmeCertificatePassword = ").AppendSecret(AcmeCertificatePassword)
+                .Append(", CloudFlareApiKey = ").AppendSecret(CloudFlareApiKey)
+                .Append(", RabbitMqPassword = ").AppendSecret(RabbitMqPassword)
+                .Append(", RabbitMqUsername = ").AppendSecret(RabbitMqUsername);
+            return true;
+        }
+    }
 
     /// <summary>Schema lengths and non-secret placeholders for omitted candidate fields.</summary>
     /// <remarks>

@@ -1,5 +1,7 @@
+using System.Text;
 using VectorNNTPD.Common.Acme;
 using VectorNNTPD.Common.Configuration;
+using VectorNNTPD.Common.Core;
 
 namespace VectorNNTPD.BackFillerService.Configuration
 {
@@ -196,10 +198,28 @@ namespace VectorNNTPD.BackFillerService.Configuration
     /// <param name="ConnectionString">Full connection string. Secret.</param>
     /// <param name="Server">Server host.</param>
     /// <param name="Database">Database name.</param>
+    /// <remarks>
+    /// <see cref="BackFillerRuntimeOptions"/> prints this record through its generated <c>ToString</c>, so the
+    /// <see cref="ConnectionString"/> redaction here also covers the parent snapshot.
+    /// </remarks>
     internal sealed record NntpDbRuntimeOptions(
         string ConnectionString,
         string Server,
-        string Database);
+        string Database)
+    {
+        /// <summary>
+        /// Writes the generated record members with <see cref="ConnectionString"/> replaced by <see cref="SecretRedaction.Marker"/>.
+        /// </summary>
+        /// <param name="builder">Builder used by the generated <c>ToString</c>.</param>
+        /// <returns><see langword="true"/>; members were written.</returns>
+        private bool PrintMembers(StringBuilder builder)
+        {
+            builder.Append("ConnectionString = ").AppendSecret(ConnectionString)
+                .Append(", Server = ").Append(Server)
+                .Append(", Database = ").Append(Database);
+            return true;
+        }
+    }
 
     /// <summary>
     /// Slim Article Work RabbitMQ knobs projected from Common <c>RabbitMqOptions</c>.
