@@ -518,6 +518,61 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
             Assert.Equal(4, runtime.Nntp.MaxConcurrentSessionEstablishments);
         }
 
+        /// <summary>Contract: the per-provider connection ceiling defaults to the 256 hard maximum and passes validation.</summary>
+        [Fact]
+        public void Validate_uses_hard_maximum_connections_per_provider_when_omitted()
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            Assert.Equal(256, BackFillerAccountsOptions.HardMaximumConnectionsPerProvider);
+            Assert.Equal(
+                BackFillerAccountsOptions.HardMaximumConnectionsPerProvider,
+                options.Accounts.MaxConnectionsPerProvider);
+            var result = BackFillerTestOptions.CreateValidator().Validate(null, options);
+            Assert.True(result.Succeeded);
+        }
+
+        /// <summary>Contract: per-provider connection ceilings from 1 through 256 pass validation.</summary>
+        [Theory]
+        [InlineData(1)]
+        [InlineData(64)]
+        [InlineData(256)]
+        public void Validate_accepts_max_connections_per_provider_within_range(int value)
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            options.Accounts.MaxConnectionsPerProvider = value;
+            var result = BackFillerTestOptions.CreateValidator().Validate(null, options);
+            Assert.True(result.Succeeded);
+        }
+
+        /// <summary>Contract: a ceiling below 1 or above the 256 hard maximum fails validation instead of clamping.</summary>
+        [Theory]
+        [InlineData(0)]
+        [InlineData(-1)]
+        [InlineData(257)]
+        [InlineData(int.MaxValue)]
+        public void Validate_fails_for_max_connections_per_provider_outside_range(int value)
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            options.Accounts.MaxConnectionsPerProvider = value;
+            var result = BackFillerTestOptions.CreateValidator().Validate(null, options);
+            Assert.True(result.Failed);
+            Assert.Contains(
+                result.Failures!,
+                static f => f == "BackFiller:Accounts:MaxConnectionsPerProvider must be between 1 and 256.");
+        }
+
+        /// <summary>Contract: the configured ceiling is projected into the runtime snapshot.</summary>
+        [Fact]
+        public void Runtime_options_project_max_connections_per_provider()
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            options.Accounts.MaxConnectionsPerProvider = 32;
+            var runtime = BackFillerRuntimeOptionsFactory.Create(
+                options,
+                BackFillerTestOptions.CreateValidNntpDb());
+            Assert.Equal(32, runtime.MaxConnectionsPerProvider);
+        }
+
         /// <summary>Omitted buffer keys keep the directional defaults and still pass validation.</summary>
         [Fact]
         public void Validate_uses_independent_default_tcp_buffers_when_omitted()

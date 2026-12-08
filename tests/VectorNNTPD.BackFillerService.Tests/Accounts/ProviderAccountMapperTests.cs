@@ -136,12 +136,106 @@ namespace VectorNNTPD.BackFillerService.Tests.Accounts
         [Theory]
         [InlineData(0)]
         [InlineData(-1)]
+        [InlineData(int.MinValue)]
         public void Map_rejects_max_connections_below_one(int maxConnections)
         {
             var mapped = ProviderAccountMapper.Map([ProviderAccountTestRows.Create(maxConnections: maxConnections)]);
 
             Assert.Empty(mapped.Providers);
             Assert.Equal("MaxConnections must be at least 1.", Assert.Single(mapped.Rejected).Reason);
+        }
+
+        /// <summary>
+        /// Contract: maxconnections from 1 through the 256 hard maximum maps unchanged onto MaxSessions.
+        /// </summary>
+        [Theory]
+        [InlineData(1)]
+        [InlineData(255)]
+        [InlineData(256)]
+        public void Map_accepts_max_connections_up_to_the_hard_maximum(int maxConnections)
+        {
+            var mapped = ProviderAccountMapper.Map([ProviderAccountTestRows.Create(maxConnections: maxConnections)]);
+
+            Assert.Empty(mapped.Rejected);
+            Assert.Equal(maxConnections, Assert.Single(mapped.Providers).MaxSessions);
+        }
+
+        /// <summary>
+        /// Contract: maxconnections above 256 is rejected with a reason naming the maximum, not clamped.
+        /// </summary>
+        [Theory]
+        [InlineData(257)]
+        [InlineData(100_000)]
+        [InlineData(int.MaxValue)]
+        public void Map_rejects_max_connections_above_the_hard_maximum(int maxConnections)
+        {
+            var mapped = ProviderAccountMapper.Map([ProviderAccountTestRows.Create(maxConnections: maxConnections)]);
+
+            Assert.Empty(mapped.Providers);
+            var rejected = Assert.Single(mapped.Rejected);
+            Assert.Equal("Giganews", rejected.Backbone);
+            Assert.Equal(
+                "MaxConnections must not exceed the configured maximum of 256 connections per provider.",
+                rejected.Reason);
+        }
+
+        /// <summary>
+        /// Contract: an oversized row is excluded from the snapshot, does not claim its backbone, and leaves other rows published.
+        /// </summary>
+        [Fact]
+        public void Map_excludes_an_oversized_row_from_the_snapshot_without_affecting_other_rows()
+        {
+            var mapped = ProviderAccountMapper.Map(
+            [
+                ProviderAccountTestRows.Create(backbone: "Giganews", hostname: "oversized.example.test", maxConnections: 100_000),
+                ProviderAccountTestRows.Create(backbone: "Giganews", hostname: "valid.example.test", maxConnections: 16),
+                ProviderAccountTestRows.Create(backbone: "Eweka", hostname: "eweka.example.test", maxConnections: 256),
+            ]);
+
+            Assert.Equal(2, mapped.Providers.Count);
+            Assert.All(mapped.Providers, static provider => Assert.InRange(provider.MaxSessions, 1, 256));
+            Assert.DoesNotContain(mapped.Providers, static provider => provider.Host == "oversized.example.test");
+            Assert.Equal(16, Assert.Single(mapped.Providers, static p => p.Backbone == "Giganews").MaxSessions);
+            Assert.Equal(256, Assert.Single(mapped.Providers, static p => p.Backbone == "Eweka").MaxSessions);
+            var rejected = Assert.Single(mapped.Rejected);
+            Assert.Equal("Giganews", rejected.Backbone);
+            Assert.Contains("256", rejected.Reason, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// Contract: a configured ceiling below 256 is enforced and named in the rejection reason.
+        /// </summary>
+        [Fact]
+        public void Map_respects_a_configured_lower_ceiling()
+        {
+            var mapped = ProviderAccountMapper.Map(
+            [
+                ProviderAccountTestRows.Create(backbone: "Giganews", maxConnections: 8),
+                ProviderAccountTestRows.Create(backbone: "Eweka", hostname: "eweka.example.test", maxConnections: 9),
+            ],
+            maxConnectionsPerProvider: 8);
+
+            Assert.Equal(8, Assert.Single(mapped.Providers).MaxSessions);
+            var rejected = Assert.Single(mapped.Rejected);
+            Assert.Equal("Eweka", rejected.Backbone);
+            Assert.Equal(
+                "MaxConnections must not exceed the configured maximum of 8 connections per provider.",
+                rejected.Reason);
+        }
+
+        /// <summary>
+        /// Contract: the mapper refuses a ceiling outside 1–256, so a caller cannot raise the hard maximum.
+        /// </summary>
+        [Theory]
+        [InlineData(0)]
+        [InlineData(257)]
+        [InlineData(int.MaxValue)]
+        public void Map_rejects_a_ceiling_outside_the_hard_range(int maxConnectionsPerProvider)
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(
+                () => ProviderAccountMapper.Map(
+                    [ProviderAccountTestRows.Create(maxConnections: 300)],
+                    maxConnectionsPerProvider));
         }
 
         /// <summary>

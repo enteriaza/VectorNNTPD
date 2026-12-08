@@ -31,7 +31,10 @@ namespace VectorNNTPD.BackFillerService.Accounts
         /// <summary>Receives each changed snapshot through <see cref="NntpProviderRegistry.ApplySnapshotAsync"/>.</summary>
         private readonly NntpProviderRegistry _registry;
 
-        /// <summary>Supplies <see cref="BackFillerRuntimeOptions.ServerId"/> and <see cref="BackFillerRuntimeOptions.AccountRefreshInterval"/>.</summary>
+        /// <summary>
+        /// Supplies <see cref="BackFillerRuntimeOptions.ServerId"/>, <see cref="BackFillerRuntimeOptions.AccountRefreshInterval"/>,
+        /// and the <see cref="BackFillerRuntimeOptions.MaxConnectionsPerProvider"/> ceiling passed to the mapper.
+        /// </summary>
         private readonly BackFillerRuntimeOptions _runtime;
 
         /// <summary>Live BackFiller options. Shared ACME and DNS fields are replaced from each published snapshot.</summary>
@@ -282,7 +285,7 @@ namespace VectorNNTPD.BackFillerService.Accounts
                 DnsZoneCoverage.RequireIdentitiesInDnsZone(
                     CertificateIdentities.ForFqdn(fqdn, includeNewsHostname: false),
                     shared.DnsSuffix);
-                var mapped = ProviderAccountMapper.Map(rows);
+                var mapped = ProviderAccountMapper.Map(rows, _runtime.MaxConnectionsPerProvider);
                 foreach (var rejected in mapped.Rejected)
                 {
                     ProviderAccountLogMessages.RowRejected(_logger, rejected.Backbone, rejected.Reason);

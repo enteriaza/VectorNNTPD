@@ -1,5 +1,8 @@
 {
   "BackFiller": {
+    "Accounts": {
+      "MaxConnectionsPerProvider": 256
+    },
     "AcmeStateDir": "certs/",
     "ArticleRetention": {
       "MaximumRetainedPayloadGigabytes": 4,

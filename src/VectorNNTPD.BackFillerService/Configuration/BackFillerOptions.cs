@@ -236,6 +236,12 @@ namespace VectorNNTPD.BackFillerService.Configuration
         public int BackFillerAccountRefreshIntervalSeconds { get; set; } = DefaultAccountRefreshIntervalSeconds;
 
         /// <summary>
+        /// Gets or sets bounds applied when <c>nntpbackfilleraccounts</c> rows are mapped.
+        /// </summary>
+        /// <remarks>Required. The runtime snapshot rejects a null section. Defaults and ranges live on <see cref="BackFillerAccountsOptions"/>.</remarks>
+        public BackFillerAccountsOptions Accounts { get; set; } = new();
+
+        /// <summary>
         /// Returns whether a bind-address token is a wildcard.
         /// </summary>
         /// <param name="entry">Configured token.</param>
@@ -376,6 +382,29 @@ namespace VectorNNTPD.BackFillerService.Configuration
         /// Not inherited from the listening socket.
         /// </remarks>
         public int ReceiveBufferBytes { get; set; } = DefaultReceiveBufferBytes;
+    }
+
+    /// <summary>Bounds applied to provider-account rows before they enter the provider snapshot.</summary>
+    /// <remarks>
+    /// MySQL <c>maxconnections</c> becomes the per-provider session count, the number of Article Work
+    /// consumers (one AMQP channel each), and the session pool's permit count. A row above
+    /// <see cref="MaxConnectionsPerProvider"/> is rejected at the mapping boundary and never reaches any of them.
+    /// </remarks>
+    internal sealed class BackFillerAccountsOptions
+    {
+        /// <summary>Hard ceiling on connections per provider account. Configuration can lower it but never raise it.</summary>
+        internal const int HardMaximumConnectionsPerProvider = 256;
+
+        /// <summary>Smallest accepted <see cref="MaxConnectionsPerProvider"/>.</summary>
+        internal const int MinimumConnectionsPerProvider = 1;
+
+        /// <summary>Gets or sets the largest <c>maxconnections</c> value a provider-account row may carry.</summary>
+        /// <remarks>
+        /// Default and maximum <see cref="HardMaximumConnectionsPerProvider"/>. Validation accepts
+        /// <see cref="MinimumConnectionsPerProvider"/>–<see cref="HardMaximumConnectionsPerProvider"/>.
+        /// Rows above this value are rejected, not clamped.
+        /// </remarks>
+        public int MaxConnectionsPerProvider { get; set; } = HardMaximumConnectionsPerProvider;
     }
 
     /// <summary>Outbound NNTP provider session resource bounds.</summary>

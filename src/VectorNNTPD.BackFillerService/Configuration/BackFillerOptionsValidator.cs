@@ -41,7 +41,7 @@ namespace VectorNNTPD.BackFillerService.Configuration
         }
 
         /// <summary>
-        /// Validates identity, TLS port, ACME, logging, shutdown, listener, NNTP establishment concurrency, account refresh, host physical memory, retention, systemd, and the RabbitMQ drain cross-check.
+        /// Validates identity, TLS port, ACME, logging, shutdown, listener, NNTP establishment concurrency, account refresh, per-provider connection ceiling, host physical memory, retention, systemd, and the RabbitMQ drain cross-check.
         /// </summary>
         /// <param name="name">Named-options name. Not consulted; every instance is validated the same way.</param>
         /// <param name="options">Bound BackFiller options.</param>
@@ -67,6 +67,7 @@ namespace VectorNNTPD.BackFillerService.Configuration
             ValidateNntp(options, failures);
             ValidateTcpKeepAlive(options, failures);
             ValidateAccountRefresh(options, failures);
+            ValidateAccounts(options, failures);
             ValidateArticleRetention(options, failures);
             ValidateSystemd(options, failures);
             ValidateRabbitMqDrainAgainstGrace(options, _rabbitMqOptions.Value, failures);
@@ -376,6 +377,32 @@ namespace VectorNNTPD.BackFillerService.Configuration
             {
                 failures.Add(
                     "BackFiller:BackFillerAccountRefreshIntervalSeconds must be between 5 and 3600.");
+            }
+        }
+
+        /// <summary>Appends a failure when the per-provider connection ceiling is missing or outside 1–256.</summary>
+        /// <param name="options">Options whose <see cref="BackFillerOptions.Accounts"/> section is checked.</param>
+        /// <param name="failures">Failure list to append. Not cleared.</param>
+        /// <remarks>
+        /// Values above <see cref="BackFillerAccountsOptions.HardMaximumConnectionsPerProvider"/> fail rather than clamp,
+        /// so configuration cannot raise the hard maximum.
+        /// </remarks>
+        private static void ValidateAccounts(BackFillerOptions options, List<string> failures)
+        {
+            if (options.Accounts is null)
+            {
+                failures.Add("BackFiller:Accounts is required.");
+                return;
+            }
+
+            if (options.Accounts.MaxConnectionsPerProvider
+                is < BackFillerAccountsOptions.MinimumConnectionsPerProvider
+                or > BackFillerAccountsOptions.HardMaximumConnectionsPerProvider)
+            {
+                failures.Add(
+                    "BackFiller:Accounts:MaxConnectionsPerProvider must be between "
+                    + $"{BackFillerAccountsOptions.MinimumConnectionsPerProvider} and "
+                    + $"{BackFillerAccountsOptions.HardMaximumConnectionsPerProvider}.");
             }
         }
 

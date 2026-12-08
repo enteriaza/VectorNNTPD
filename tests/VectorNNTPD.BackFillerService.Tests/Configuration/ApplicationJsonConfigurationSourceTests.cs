@@ -330,6 +330,27 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
         }
 
         /// <summary>
+        /// Shipped <c>VectorNNTPD.BackFillerService.json</c> sets the per-provider connection ceiling to the 256 hard maximum.
+        /// </summary>
+        [Fact]
+        public void Shipped_backfiller_accounts_ceiling_matches_hard_maximum()
+        {
+            var path = RepositoryFiles.Under(
+                "src",
+                "VectorNNTPD.BackFillerService",
+                "VectorNNTPD.BackFillerService.json");
+            var configuration = new ConfigurationBuilder()
+                .AddJsonFile(path, optional: false, reloadOnChange: false)
+                .Build();
+
+            var shipped = new BackFillerOptions();
+            configuration.GetSection(BackFillerOptions.SectionName).Bind(shipped);
+
+            Assert.Equal(256, shipped.Accounts.MaxConnectionsPerProvider);
+            Assert.Equal(new BackFillerAccountsOptions().MaxConnectionsPerProvider, shipped.Accounts.MaxConnectionsPerProvider);
+        }
+
+        /// <summary>
         /// Resolves the BackFiller build output for the same platform and configuration as this test assembly.
         /// </summary>
         /// <param name="repositoryRoot">Repository root that contains <c>src</c>.</param>

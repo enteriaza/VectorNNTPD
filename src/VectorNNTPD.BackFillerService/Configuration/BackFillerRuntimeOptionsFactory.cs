@@ -156,6 +156,7 @@ namespace VectorNNTPD.BackFillerService.Configuration
             var shutdown = options.Shutdown ?? throw new InvalidOperationException("BackFiller:Shutdown is required.");
             var nntp = options.Nntp ?? throw new InvalidOperationException("BackFiller:Nntp is required.");
             var tcpKeepAlive = options.TcpKeepAlive ?? throw new InvalidOperationException("BackFiller:TcpKeepAlive is required.");
+            var accounts = options.Accounts ?? throw new InvalidOperationException("BackFiller:Accounts is required.");
 
             return new BackFillerRuntimeOptions(
                 ServerId: serverId,
@@ -197,6 +198,7 @@ namespace VectorNNTPD.BackFillerService.Configuration
                     nntpDbBuilder.Server ?? string.Empty,
                     nntpDbBuilder.Database ?? string.Empty),
                 AccountRefreshInterval: TimeSpan.FromSeconds(options.BackFillerAccountRefreshIntervalSeconds),
+                MaxConnectionsPerProvider: accounts.MaxConnectionsPerProvider,
                 Nntp: new BackFillerNntpRuntimeOptions(
                     nntp.MaxConcurrentSessionEstablishments,
                     nntp.SendBufferBytes,

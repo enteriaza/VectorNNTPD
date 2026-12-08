@@ -34,6 +34,9 @@ namespace VectorNNTPD.BackFillerService.Configuration
     /// <param name="RabbitMq">Article Work RabbitMQ knobs projected from Common options.</param>
     /// <param name="NntpDb">NntpDB connection projection. <see cref="NntpDbRuntimeOptions.ConnectionString"/> is secret.</param>
     /// <param name="AccountRefreshInterval">MySQL account-refresh poll interval.</param>
+    /// <param name="MaxConnectionsPerProvider">
+    /// Largest accepted <c>maxconnections</c> on a provider-account row. Validated 1–256; rows above it are rejected by the mapper.
+    /// </param>
     /// <param name="Nntp">Validated outbound NNTP provider session bounds.</param>
     /// <param name="TcpKeepAlive">Validated TCP keepalive timings for upstream and accepted listener sockets.</param>
     internal sealed record BackFillerRuntimeOptions(
@@ -49,6 +52,7 @@ namespace VectorNNTPD.BackFillerService.Configuration
         BackFillerRabbitMqRuntimeOptions RabbitMq,
         NntpDbRuntimeOptions NntpDb,
         TimeSpan AccountRefreshInterval,
+        int MaxConnectionsPerProvider,
         BackFillerNntpRuntimeOptions Nntp,
         Networking.TcpKeepAliveSettings TcpKeepAlive)
     {
