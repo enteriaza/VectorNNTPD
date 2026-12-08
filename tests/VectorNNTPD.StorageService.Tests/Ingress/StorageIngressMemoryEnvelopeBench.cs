@@ -7,7 +7,6 @@ using VectorNNTPD.StorageService.Configuration;
 using VectorNNTPD.StorageService.Ingress;
 using VectorNNTPD.StorageService.Storage.SegmentPools;
 using VectorNNTPD.StorageService.Storage.SpoolPersistence;
-using Xunit.Abstractions;
 
 namespace VectorNNTPD.StorageService.Tests.Ingress
 {

@@ -84,7 +84,7 @@ public sealed class SessionStateRedisIntegrationFixture : IAsyncLifetime
 
     internal RedisSessionStateStore Store { get; private set; } = null!;
 
-    public async Task InitializeAsync()
+    public async ValueTask InitializeAsync()
     {
         var options = SessionStateRedisIntegration.TryGetOptions();
         if (options is null)
@@ -103,7 +103,7 @@ public sealed class SessionStateRedisIntegrationFixture : IAsyncLifetime
         Store = new RedisSessionStateStore(new LiveRedisService(_connection.GetDatabase()));
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         if (_database is not null)
         {

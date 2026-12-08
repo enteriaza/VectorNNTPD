@@ -3,7 +3,6 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using VectorNNTPD.Common.Core;
 using VectorNNTPD.StorageService;
-using Xunit.Abstractions;
 
 namespace VectorNNTPD.StorageService.Tests.Storage
 {

@@ -41,7 +41,7 @@ public sealed class MySqlModeratorIntegrationFixture : IAsyncLifetime
 
     public string LongModeratorAddress { get; } = new string('a', 308) + "@example.org";
 
-    public async Task InitializeAsync()
+    public async ValueTask InitializeAsync()
     {
         var connectionString = NntpDbIntegration.TryGetConnectionString();
         if (connectionString is null)
@@ -98,7 +98,7 @@ public sealed class MySqlModeratorIntegrationFixture : IAsyncLifetime
             enabled: true);
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         var connectionString = NntpDbIntegration.TryGetConnectionString();
         if (connectionString is not null && _insertedIds.Count > 0)

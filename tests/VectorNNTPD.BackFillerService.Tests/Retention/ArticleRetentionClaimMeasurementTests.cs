@@ -3,7 +3,6 @@ using System.Text;
 using VectorNNTPD.BackFillerService.Retention;
 using VectorNNTPD.BackFillerService.Tests.Fixtures;
 using VectorNNTPD.BackFillerService.Tests.TestDoubles;
-using Xunit.Abstractions;
 
 namespace VectorNNTPD.BackFillerService.Tests.Retention
 {

@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace VectorNNTPD.TransitService.Tests.Fixtures;
 
 /// <summary>
@@ -16,7 +18,10 @@ public sealed class SpamdIntegrationFactAttribute : FactAttribute
         + "Ordinary CI does not set this and must not contact an external scanner.";
 
     /// <summary>Initializes the attribute and skips when the opt-in endpoint is absent.</summary>
-    public SpamdIntegrationFactAttribute()
+    public SpamdIntegrationFactAttribute(
+        [CallerFilePath] string? sourceFilePath = null,
+        [CallerLineNumber] int sourceLineNumber = -1)
+        : base(sourceFilePath, sourceLineNumber)
     {
         var value = Environment.GetEnvironmentVariable(EndpointEnvironmentVariable);
         if (string.IsNullOrWhiteSpace(value))

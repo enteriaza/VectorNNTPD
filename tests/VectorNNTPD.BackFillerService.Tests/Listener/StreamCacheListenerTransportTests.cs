@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using VectorNNTPD.BackFillerService.Listener;
-using Xunit.Abstractions;
 
 namespace VectorNNTPD.BackFillerService.Tests.Listener
 {

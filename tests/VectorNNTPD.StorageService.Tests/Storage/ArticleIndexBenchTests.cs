@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using Xunit.Abstractions;
 using VectorNNTPD.StorageService.Storage.ArticleIndex;
 
 namespace VectorNNTPD.StorageService.Tests.Storage

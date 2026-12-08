@@ -1,5 +1,4 @@
 using VectorNNTPD.Common.Articles.Validation;
-using Xunit.Abstractions;
 
 namespace VectorNNTPD.Common.Tests.Articles.Validation
 {

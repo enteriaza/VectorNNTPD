@@ -12,7 +12,6 @@ using VectorNNTPD.StorageService.Listener;
 using VectorNNTPD.StorageService.Tests.Fixtures;
 using VectorNNTPD.StorageService.Tests.Support.Placement;
 using VectorNNTPD.StorageService.Tests.TestDoubles;
-using Xunit.Abstractions;
 
 namespace VectorNNTPD.StorageService.Tests.Listener
 {
