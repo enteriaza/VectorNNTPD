@@ -8,7 +8,7 @@ namespace VectorNNTPD.Common.NntpDb
     /// <summary>
     /// One immutable <c>nntpsharedconfig</c> row. Values are the database values; bytes are not converted.
     /// </summary>
-    /// <param name="MaxArticleBytes">Positive <c>maxartsize</c> in bytes.</param>
+    /// <param name="MaxArticleBytes"><c>maxartsize</c> in bytes, 1 to <see cref="NntpSharedConfigurationColumns.MaxArticleBytesMaximum"/>.</param>
     /// <param name="SiteName">Path tracker component from <c>sitename</c>.</param>
     /// <param name="PrometheusUrl"><c>prometheusurl</c>, or <see langword="null"/> when the column is null. Stored only.</param>
     /// <param name="AcmeDirectoryUrl">Absolute HTTP or HTTPS <c>acmedirectoryurl</c>.</param>
@@ -106,7 +106,7 @@ namespace VectorNNTPD.Common.NntpDb
     }
 
     /// <summary>One unread <c>nntpsharedconfig</c> candidate before validation.</summary>
-    /// <param name="MaxArticleBytes">Raw <c>maxartsize</c> before the positive-int check.</param>
+    /// <param name="MaxArticleBytes">Raw <c>maxartsize</c> before the 1 to 10 MiB range check.</param>
     /// <param name="SiteName">Raw <c>sitename</c>, or <see langword="null"/> when the column is null.</param>
     /// <param name="PrometheusUrl">Raw <c>prometheusurl</c>, or <see langword="null"/> when the column is null.</param>
     /// <param name="AcmeDirectoryUrl">Raw <c>acmedirectoryurl</c>, or <see langword="null"/> when the column is null.</param>
@@ -162,6 +162,12 @@ namespace VectorNNTPD.Common.NntpDb
     /// </remarks>
     internal static class NntpSharedConfigurationColumns
     {
+        /// <summary>
+        /// Largest accepted <c>maxartsize</c>, inclusive: 10 MiB. The value sizes the BackFiller NNTP
+        /// article buffer, so it bounds a single upstream response's allocation.
+        /// </summary>
+        internal const int MaxArticleBytesMaximum = 10 * 1024 * 1024;
+
         /// <summary>Maximum <c>acmeaccount</c> length.</summary>
         internal const int AcmeAccountMaximumLength = 45;
 

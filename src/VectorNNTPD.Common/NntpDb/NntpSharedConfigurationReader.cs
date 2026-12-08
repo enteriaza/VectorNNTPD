@@ -1,3 +1,4 @@
+using System.Globalization;
 using VectorNNTPD.Common.Articles.Parsing;
 using VectorNNTPD.Common.Configuration;
 
@@ -8,7 +9,8 @@ namespace VectorNNTPD.Common.NntpDb
     /// </summary>
     /// <remarks>
     /// This type has no timer, background task, or application lifecycle.
-    /// <c>maxartsize</c> is bytes. <c>prometheusurl</c> is stored and is not interpreted.
+    /// <c>maxartsize</c> is bytes, from 1 to <see cref="NntpSharedConfigurationColumns.MaxArticleBytesMaximum"/> inclusive;
+    /// a value outside that range fails the load and is never clamped. <c>prometheusurl</c> is stored and is not interpreted.
     /// </remarks>
     internal static class NntpSharedConfigurationReader
     {
@@ -91,9 +93,11 @@ namespace VectorNNTPD.Common.NntpDb
             }
 
             var row = rows[0];
-            if (row.MaxArticleBytes <= 0 || row.MaxArticleBytes > int.MaxValue)
+            if (row.MaxArticleBytes is < 1 or > NntpSharedConfigurationColumns.MaxArticleBytesMaximum)
             {
-                throw new InvalidOperationException("nntpsharedconfig.maxartsize must be a positive 32-bit byte count.");
+                throw new InvalidOperationException(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"nntpsharedconfig.maxartsize is {row.MaxArticleBytes} bytes; it must be from 1 to {NntpSharedConfigurationColumns.MaxArticleBytesMaximum} bytes (10 MiB)."));
             }
 
             if (!ArticlePathCanonicalizer.IsValidSiteName(row.SiteName))
