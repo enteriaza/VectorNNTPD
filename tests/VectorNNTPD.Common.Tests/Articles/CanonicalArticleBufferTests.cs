@@ -5,7 +5,6 @@ using System.Text;
 using VectorNNTPD.Common.Articles;
 using VectorNNTPD.Common.Articles.Parsing;
 using VectorNNTPD.Common.Articles.Processing;
-using Xunit.Abstractions;
 
 namespace VectorNNTPD.Common.Tests.Articles
 {

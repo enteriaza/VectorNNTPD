@@ -27,7 +27,7 @@ public sealed class MySqlPostFilterPolicyIntegrationFixture : IAsyncLifetime
 
     public MySqlPostFilterPolicyRepository? Repository { get; private set; }
 
-    public async Task InitializeAsync()
+    public async ValueTask InitializeAsync()
     {
         var connectionString = NntpDbIntegration.TryGetConnectionString();
         if (connectionString is null)
@@ -95,7 +95,7 @@ public sealed class MySqlPostFilterPolicyIntegrationFixture : IAsyncLifetime
             NullLogger<MySqlPostFilterPolicyRepository>.Instance);
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         var connectionString = NntpDbIntegration.TryGetConnectionString();
         if (connectionString is not null && _revisions.Count > 0)

@@ -5,7 +5,6 @@ using VectorNNTPD.ReaderService.Session.Commands;
 using VectorNNTPD.ReaderService.Session.CommandProcessor;
 using VectorNNTPD.ReaderService.Session.Framing;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace VectorNNTPD.ReaderService.Tests.Session.Commands;
 

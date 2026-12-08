@@ -129,12 +129,19 @@ namespace VectorNNTPD.BackFillerService.Tests.RabbitMq
                 }
             };
 
-            var secondConnected = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-            factory.Connected = secondConnected;
+            // Subscribers run in order and event 2820 is logged before the next one, so this observes the logged failure.
+            var replacementNotified = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            service.ConnectionReplaced += (_, args) =>
+            {
+                if (args.IsReplacement)
+                {
+                    replacementNotified.TrySetResult();
+                }
+            };
             first.SimulateLost();
 
             using var safety = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            await secondConnected.Task.WaitAsync(safety.Token);
+            await replacementNotified.Task.WaitAsync(safety.Token);
 
             Assert.Equal(2, service.ConnectionGeneration);
             Assert.True(service.IsReady);

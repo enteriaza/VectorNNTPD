@@ -9,7 +9,6 @@ using VectorNNTPD.StorageService.Ingress;
 using VectorNNTPD.StorageService.Storage.SegmentPools;
 using VectorNNTPD.StorageService.Storage.SpoolPersistence;
 using VectorNNTPD.StorageService.Storage.SpoolShards;
-using Xunit.Abstractions;
 
 namespace VectorNNTPD.StorageService.Tests.Storage
 {

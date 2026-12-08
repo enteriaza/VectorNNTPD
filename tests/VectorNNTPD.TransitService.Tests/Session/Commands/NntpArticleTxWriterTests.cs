@@ -5,7 +5,6 @@ using VectorNNTPD.TransitService.Session.Commands;
 using VectorNNTPD.TransitService.Session.CommandProcessor;
 using VectorNNTPD.TransitService.Session.Framing;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace VectorNNTPD.TransitService.Tests.Session.Commands;
 

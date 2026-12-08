@@ -6,7 +6,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 using VectorNNTPD.BackFillerService.Accounts;
 using VectorNNTPD.BackFillerService.Nntp;
 using VectorNNTPD.BackFillerService.Tests.TestDoubles;
-using Xunit.Abstractions;
 using Xunit.Sdk;
 
 namespace VectorNNTPD.BackFillerService.Tests.Nntp

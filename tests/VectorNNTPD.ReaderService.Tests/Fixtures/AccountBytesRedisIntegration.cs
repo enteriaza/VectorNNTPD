@@ -25,7 +25,7 @@ public sealed class AccountBytesRedisIntegrationFixture : IAsyncLifetime
 
     internal RedisAccountByteStore Store { get; private set; } = null!;
 
-    public async Task InitializeAsync()
+    public async ValueTask InitializeAsync()
     {
         var options = SessionStateRedisIntegration.TryGetOptions();
         if (options is null)
@@ -44,7 +44,7 @@ public sealed class AccountBytesRedisIntegrationFixture : IAsyncLifetime
         Store = new RedisAccountByteStore(new LiveRedisService(_connection.GetDatabase()));
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         if (_database is not null)
         {

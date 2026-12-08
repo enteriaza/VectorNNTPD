@@ -22,7 +22,6 @@ using VectorNNTPD.StorageService.Storage.SpoolShards;
 using VectorNNTPD.StorageService.Tests.Fixtures;
 using VectorNNTPD.StorageService.Tests.Storage;
 using VectorNNTPD.StorageService.Tests.TestDoubles;
-using Xunit.Abstractions;
 
 namespace VectorNNTPD.StorageService.Tests.Ingress
 {

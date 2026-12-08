@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text;
 using StackExchange.Redis;
 using VectorNNTPD.ReaderService.Redis;
@@ -47,7 +48,7 @@ public sealed class TransitPeerStateRedisIntegrationFixture : IAsyncLifetime
 
     internal RedisTransitPeerStateStore Store { get; private set; } = null!;
 
-    public async Task InitializeAsync()
+    public async ValueTask InitializeAsync()
     {
         var options = TransitPeerStateRedisIntegration.TryGetOptions();
         if (options is null)
@@ -66,7 +67,7 @@ public sealed class TransitPeerStateRedisIntegrationFixture : IAsyncLifetime
         Store = new RedisTransitPeerStateStore(new LiveRedisService(_connection.GetDatabase()));
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         if (_database is not null)
         {
@@ -265,12 +266,15 @@ public sealed class TransitPeerStateRedisIntegrationFixture : IAsyncLifetime
 }
 
 /// <summary>
-/// xUnit 2 discovery-time skip unless <c>VECTORNNTP_REDIS_INTEGRATION</c> is set.
+/// Discovery-time skip unless <c>VECTORNNTP_REDIS_INTEGRATION</c> is set.
 /// </summary>
 public sealed class TransitPeerStateRedisIntegrationFactAttribute : FactAttribute
 {
     /// <summary>Initializes the attribute and skips when the opt-in endpoint is absent.</summary>
-    public TransitPeerStateRedisIntegrationFactAttribute()
+    public TransitPeerStateRedisIntegrationFactAttribute(
+        [CallerFilePath] string? sourceFilePath = null,
+        [CallerLineNumber] int sourceLineNumber = -1)
+        : base(sourceFilePath, sourceLineNumber)
     {
         if (TransitPeerStateRedisIntegration.TryGetOptions() is null)
         {

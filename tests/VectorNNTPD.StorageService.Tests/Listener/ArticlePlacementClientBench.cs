@@ -4,7 +4,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 using VectorNNTPD.Common.Articles;
 using VectorNNTPD.Common.Articles.Parsing;
 using VectorNNTPD.StorageService.Tests.Support.Placement;
-using Xunit.Abstractions;
 
 namespace VectorNNTPD.StorageService.Tests.Listener
 {
