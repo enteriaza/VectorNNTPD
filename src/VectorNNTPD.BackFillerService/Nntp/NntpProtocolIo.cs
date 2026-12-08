@@ -468,8 +468,12 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <exception cref="EndOfStreamException">The stream ends before a terminator line is recognized.</exception>
         /// <exception cref="InvalidOperationException">The destuffed payload reaches <paramref name="maxBytes"/>.</exception>
         /// <remarks>
-        /// A line whose first byte is <c>.</c> and whose next bytes are LF, or CR LF, ends the payload and is not stored.
-        /// Every other line that begins with <c>.</c> drops exactly that one dot (RFC 3977 §3.1.1). <c>..</c> stores <c>.</c>, and a single leading <c>.</c> stores the following bytes.
+        /// A line starts at the first payload byte and after each CR LF (RFC 3977 §3.1.1). A lone CR or a lone LF does not start a line,
+        /// so a <c>.</c> after either is stored as data and cannot end the payload. Otherwise a lone-CR article such as
+        /// <c>a CR . CR LF</c>, which a conforming server sends unstuffed, would end the payload early and leave the rest of the
+        /// response for the next command on this session.
+        /// A line whose first byte is <c>.</c> and whose next bytes are CR LF, or LF, ends the payload and is not stored.
+        /// Every other line that begins with <c>.</c> drops exactly that one dot. <c>..</c> stores <c>.</c>, and a single leading <c>.</c> stores the following bytes.
         /// When the buffer ends before a leading dot can be classified, the unread tail is kept and another read is issued.
         /// Ordinary runs are copied in bulk into a reader-owned scratch. This overload copies the written prefix into an
         /// exact array before the scratch length is cleared, so unused scratch capacity is not visible to the caller.
@@ -514,6 +518,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
             ArgumentNullException.ThrowIfNull(consume);
             _payloadCount = 0;
             var atLineStart = true;
+            var previousWasCr = false;
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(timeout);
             EnterPayload();
@@ -561,6 +566,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                             // Non-terminator line: disregard exactly one leading dot.
                             index += 1;
                             atLineStart = false;
+                            previousWasCr = false;
                             continue;
                         }
 
@@ -568,7 +574,8 @@ namespace VectorNNTPD.BackFillerService.Nntp
                         do
                         {
                             var current = span[index++];
-                            atLineStart = current is (byte)'\r' or (byte)'\n';
+                            atLineStart = current == (byte)'\n' && previousWasCr;
+                            previousWasCr = current == (byte)'\r';
                         }
                         while (index < span.Length && !(atLineStart && span[index] == (byte)'.'));
 

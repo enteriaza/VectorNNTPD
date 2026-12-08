@@ -29,13 +29,18 @@ namespace VectorNNTPD.BackFillerService.Tests.Articles
             }
         }
 
-        /// <summary>NNTP framing and reader destuffing round-trip each logical fixture to identical bytes.</summary>
+        /// <summary>
+        /// NNTP framing and reader destuffing round-trip the CRLF wire form of each logical fixture to identical bytes.
+        /// </summary>
         /// <param name="name">Fixture file name without path.</param>
+        /// <remarks>
+        /// The native fixtures use bare LF. On the wire INN sends them with CRLF, as <c>wire-7</c> shows, and the reader starts lines only after CRLF.
+        /// </remarks>
         [Theory]
         [MemberData(nameof(LogicalArticleNames))]
         public async Task Framed_fixture_round_trips_through_the_reader(string name)
         {
-            var logical = Load(name);
+            var logical = ConvertBareLfToCrlf(Load(name));
             var framed = FrameLogicalArticle(logical);
             var read = await ReadPayloadAsync(framed);
 
