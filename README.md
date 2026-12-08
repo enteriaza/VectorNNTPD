@@ -86,7 +86,7 @@ BackFiller references `VectorNNTPD.Common` for `IApplicationService`, NntpDB, AC
 
 ## Host requirements
 
-**Minimum supported physical RAM: 8 GiB.** Intended production hosts are **32–64 GiB**. Startup validation fails when total physical memory cannot be determined or is below the minimum. Article retention capacity is further limited to 80% of detected physical memory (truncated to whole gibibytes; at 8 GiB that ceiling is 6 GiB). See `docs/configuration.md`.
+**Recommended minimum for production BackFiller with the default 4 GiB retention budget: 16 GiB RAM** that the process can actually use (including any container or cgroup limit). **Startup validation still requires at least 8 GiB**; that floor is the technical/configuration minimum, not the production recommendation. Larger intended fleet hosts remain **32–64 GiB**. Article retention capacity is further limited to 80% of detected physical memory (truncated to whole gibibytes; at 8 GiB that policy cap is 6 GiB, so the default 4 GiB budget remains valid). The 4 GiB setting accounts rented article arrays (including claim-held buffers); it is not a process RSS limit. See `docs/configuration.md` (Host physical memory).
 
 ## Linux service
 

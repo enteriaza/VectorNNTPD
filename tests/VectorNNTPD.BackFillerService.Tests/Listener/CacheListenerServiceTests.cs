@@ -1183,6 +1183,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
             /// <summary>Always zero retained payload bytes.</summary>
             public long RetainedPayloadBytes => 0;
 
+            public long ClaimHeldPayloadBytes => 0;
+
             /// <summary>Always zero retained articles.</summary>
             public int RetainedCount => 0;
 

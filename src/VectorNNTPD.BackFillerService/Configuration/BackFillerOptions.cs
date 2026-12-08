@@ -486,7 +486,9 @@ namespace VectorNNTPD.BackFillerService.Configuration
         /// Minimum supported host physical RAM in whole gibibytes (8 GiB).
         /// </summary>
         /// <remarks>
-        /// This is the production floor enforced at <c>ValidateOnStart</c>. Intended production hosts are 32–64 GiB.
+        /// Technical/configuration floor enforced at <c>ValidateOnStart</c>, not the recommended production size.
+        /// With the default 4 GiB retention budget, production hosts should provide at least 16 GiB of usable RAM;
+        /// larger intended fleet hosts remain 32–64 GiB. See <c>docs/configuration.md</c> (Host physical memory).
         /// Derived byte form: <see cref="MinimumPhysicalMemoryBytes"/>.
         /// </remarks>
         internal const int MinimumPhysicalMemoryGibibytes = 8;
@@ -522,8 +524,8 @@ namespace VectorNNTPD.BackFillerService.Configuration
         /// Maximum retention lifetime in seconds from insertion.
         /// TTL expiry removes the entry and clears remaining openable RequestIds.
         /// </summary>
-        /// <remarks>Default 60. Validation accepts 1–60. The snapshot stores a <see cref="TimeSpan"/>.</remarks>
-        public int RetentionTtlSeconds { get; set; } = 60;
+        /// <remarks>Default 10. Validation accepts 1–60. The snapshot stores a <see cref="TimeSpan"/>.</remarks>
+        public int RetentionTtlSeconds { get; set; } = 10;
 
         /// <summary>
         /// Maximum concurrently openable Article Work RequestIds attached to one retained Message-ID.

@@ -285,9 +285,13 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
             configuration.GetSection(BackFillerOptions.SectionName).Bind(shipped);
 
             Assert.Equal(4, shipped.ArticleRetention.MaximumRetainedPayloadGigabytes);
+            Assert.Equal(10, shipped.ArticleRetention.RetentionTtlSeconds);
             Assert.Equal(
                 new BackFillerArticleRetentionOptions().MaximumRetainedPayloadGigabytes,
                 shipped.ArticleRetention.MaximumRetainedPayloadGigabytes);
+            Assert.Equal(
+                new BackFillerArticleRetentionOptions().RetentionTtlSeconds,
+                shipped.ArticleRetention.RetentionTtlSeconds);
             Assert.True(
                 shipped.ArticleRetention.MaximumRetainedPayloadGigabytes
                 <= BackFillerOptionsValidator.ComputePhysicalMemoryRetentionCeilingGigabytes(
@@ -296,6 +300,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
             var options = BackFillerTestOptions.CreateValid();
             options.ArticleRetention.MaximumRetainedPayloadGigabytes =
                 shipped.ArticleRetention.MaximumRetainedPayloadGigabytes;
+            options.ArticleRetention.RetentionTtlSeconds =
+                shipped.ArticleRetention.RetentionTtlSeconds;
             var result = BackFillerTestOptions
                 .CreateValidator(memory: new FakePhysicalMemoryProvider(
                     BackFillerArticleRetentionOptions.MinimumPhysicalMemoryBytes))

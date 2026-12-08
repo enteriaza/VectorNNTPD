@@ -57,6 +57,10 @@ Follow [../README.md](../README.md#linux-service) for the authoritative `install
 environment-file permissions (`root:root` `0600`), and secret-handling rules. Do not
 `chown -R` the install tree to `vectornntp`.
 
+### Host memory
+
+Size the BackFiller host (or its cgroup / container memory limit) for **at least 16 GiB** when using the default 4 GiB article-retention budget. Startup still accepts **8 GiB** as the technical minimum; that is not the production recommendation. Details and the distinction between the retention accounting ceiling and process memory: [configuration.md](configuration.md#host-physical-memory).
+
 ### File and directory permissions
 
 BackFiller does not set Unix modes itself. The active log file, rolled `.gz` archives, and ACME

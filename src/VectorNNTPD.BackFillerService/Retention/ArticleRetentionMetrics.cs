@@ -24,6 +24,12 @@ namespace VectorNNTPD.BackFillerService.Retention
         internal const string RetainedPayloadBytesInstrumentName = "retained_payload_bytes";
 
         /// <summary>
+        /// Observable gauge of released-but-claimed backing-array bytes
+        /// (<see cref="IArticleRetentionAuthority.ClaimHeldPayloadBytes"/>). Unit <c>By</c> (bytes).
+        /// </summary>
+        internal const string ClaimHeldPayloadBytesInstrumentName = "claim_held_payload_bytes";
+
+        /// <summary>
         /// Observable gauge of entries not yet physically disposed
         /// (<see cref="IArticleRetentionAuthority.RetainedCount"/>). Unit <c>{article}</c>.
         /// </summary>
@@ -41,7 +47,7 @@ namespace VectorNNTPD.BackFillerService.Retention
         /// <summary>
         /// Creates observable gauges bound to <paramref name="authority"/>.
         /// </summary>
-        /// <param name="authority">Live retention authority. Source of truth for both gauges.</param>
+        /// <param name="authority">Live retention authority. Source of truth for every gauge.</param>
         /// <exception cref="ArgumentNullException"><paramref name="authority"/> is <see langword="null"/>.</exception>
         internal ArticleRetentionMetrics(IArticleRetentionAuthority authority)
         {
@@ -53,6 +59,11 @@ namespace VectorNNTPD.BackFillerService.Retention
                 ObserveRetainedPayloadBytes,
                 unit: "By",
                 description: "Authority-owned retained article ArtData bytes (IArticleRetentionAuthority.RetainedPayloadBytes).");
+            _ = _meter.CreateObservableGauge(
+                ClaimHeldPayloadBytesInstrumentName,
+                ObserveClaimHeldPayloadBytes,
+                unit: "By",
+                description: "Released article bytes still held by a delivery claim (IArticleRetentionAuthority.ClaimHeldPayloadBytes).");
             _ = _meter.CreateObservableGauge(
                 RetainedCountInstrumentName,
                 ObserveRetainedCount,
@@ -84,6 +95,10 @@ namespace VectorNNTPD.BackFillerService.Retention
         /// <summary>Callback for <see cref="RetainedPayloadBytesInstrumentName"/>.</summary>
         /// <returns>Current <see cref="IArticleRetentionAuthority.RetainedPayloadBytes"/>.</returns>
         private long ObserveRetainedPayloadBytes() => _authority.RetainedPayloadBytes;
+
+        /// <summary>Callback for <see cref="ClaimHeldPayloadBytesInstrumentName"/>.</summary>
+        /// <returns>Current <see cref="IArticleRetentionAuthority.ClaimHeldPayloadBytes"/>.</returns>
+        private long ObserveClaimHeldPayloadBytes() => _authority.ClaimHeldPayloadBytes;
 
         /// <summary>Callback for <see cref="RetainedCountInstrumentName"/>.</summary>
         /// <returns>Current <see cref="IArticleRetentionAuthority.RetainedCount"/> as <see cref="long"/>.</returns>

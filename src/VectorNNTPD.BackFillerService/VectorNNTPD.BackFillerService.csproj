@@ -15,6 +15,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="VectorNNTPD.BackFillerService.Tests" />
+    <InternalsVisibleTo Include="BfPerf01.CorpusBench" />
   </ItemGroup>
 
   <ItemGroup>

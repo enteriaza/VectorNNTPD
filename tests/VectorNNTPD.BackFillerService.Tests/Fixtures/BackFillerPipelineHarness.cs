@@ -123,7 +123,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
         /// Does not enqueue NNTP servers or RabbitMQ deliveries.
         /// </summary>
         /// <param name="confirm">Fake publish confirm behavior for response publication.</param>
-        /// <param name="retentionTtl">Retention TTL; defaults to one minute.</param>
+        /// <param name="retentionTtl">Retention TTL; defaults to the production default of ten seconds.</param>
         /// <param name="maxArticleBytes">Optional NNTP max article size override.</param>
         /// <param name="maxRetainedPayloadBytes">Optional retention byte cap override.</param>
         /// <returns>Harness with RabbitMQ started and a default Giganews provider loaded.</returns>
@@ -138,7 +138,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
             var retention = ArticleRetentionAuthorityTests.Create(
                 time,
                 maxBytes: maxRetainedPayloadBytes ?? (1024 * 1024),
-                ttl: retentionTtl ?? TimeSpan.FromSeconds(60));
+                ttl: retentionTtl ?? TimeSpan.FromSeconds(10));
             var accounts = new FakeProviderAccountSource();
             var catalog = new ProviderConfigurationCatalog();
             var nntp = new ScriptedNntpTransportFactory();

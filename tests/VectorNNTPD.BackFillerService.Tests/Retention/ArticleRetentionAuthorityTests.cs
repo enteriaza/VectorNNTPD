@@ -366,7 +366,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
             new(
                 new BackFillerArticleRetentionRuntimeOptions(
                     maxBytes,
-                    ttl ?? TimeSpan.FromSeconds(60),
+                    ttl ?? TimeSpan.FromSeconds(10),
                     sweep ?? TimeSpan.FromSeconds(1),
                     maxOpenableRequestIdsPerArticle),
                 "backfiller.test",

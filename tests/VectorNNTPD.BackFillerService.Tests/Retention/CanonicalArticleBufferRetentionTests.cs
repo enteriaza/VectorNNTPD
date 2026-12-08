@@ -93,20 +93,24 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
             await using var authority = ArticleRetentionAuthorityTests.Create(time, maxBytes: 2 * 1024 * 1024, ttl: TimeSpan.FromSeconds(10));
             var record = Admit(authority, pool, "<expire@example.test>", "body\r\n");
             var image = record.ArtData.ToArray();
+            var capacity = Capacity(record);
             var claimed = authority.TryClaimForDelivery(Encoding.ASCII.GetBytes("<expire@example.test>"));
             Assert.Equal(ArticleDeliveryClaimKind.Claimed, claimed.Kind);
             Assert.True(claimed.Claim!.ArticleBytes.Span.SequenceEqual(image));
 
             time.Advance(TimeSpan.FromSeconds(10));
-            Assert.Equal(image.Length, authority.SweepExpired());
+            Assert.Equal(capacity, authority.SweepExpired());
             Assert.Equal(0, pool.ReturnCount);
             Assert.True(claimed.Claim.ArticleBytes.Span.SequenceEqual(image));
             Assert.Equal(0, authority.RetainedCount);
+            Assert.Equal(0, authority.RetainedPayloadBytes);
+            Assert.Equal(capacity, authority.ClaimHeldPayloadBytes);
 
             claimed.Claim.Dispose();
             claimed.Claim.Dispose();
             Assert.Equal(1, pool.ReturnCount);
             Assert.Equal(0, pool.Outstanding);
+            Assert.Equal(0, authority.ClaimHeldPayloadBytes);
             Assert.True(record.ArtData.IsEmpty);
             Assert.Equal(ArticleDeliveryClaimKind.NotFound, authority.TryClaimForDelivery(Encoding.ASCII.GetBytes("<expire@example.test>")).Kind);
         }
@@ -119,9 +123,12 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
             var first = Create(pool, "<one@example.test>", "11111\r\n");
             var second = Create(pool, "<two@example.test>", "22222\r\n");
             var third = Create(pool, "<three@example.test>", "333\r\n");
+            var secondCapacity = Capacity(second.Record);
+            var thirdCapacity = Capacity(third.Record);
+            Assert.True(thirdCapacity <= Capacity(first.Record));
             var authority = ArticleRetentionAuthorityTests.Create(
                 new ManualTimeProvider(Start),
-                maxBytes: first.Record.ArtSize + second.Record.ArtSize);
+                maxBytes: Capacity(first.Record) + secondCapacity);
             Assert.Equal(ArticleRetentionKind.Retained, Retain(authority, first).Kind);
             Assert.Equal(ArticleRetentionKind.Retained, Retain(authority, second).Kind);
             first.Record.ReleaseUnusedCanonicalBuffer();
@@ -134,7 +141,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
             Assert.Equal(ArticleRetentionKind.Retained, admitted.Kind);
             Assert.Equal(1, pool.ReturnCount);
             Assert.Equal(2, pool.Outstanding);
-            Assert.Equal(second.Record.ArtSize + third.Record.ArtSize, authority.RetainedPayloadBytes);
+            Assert.Equal(secondCapacity + thirdCapacity, authority.RetainedPayloadBytes);
             Assert.Equal(ArticleDeliveryClaimKind.NotFound, authority.TryClaimForDelivery(Encoding.ASCII.GetBytes("<one@example.test>")).Kind);
             var held = authority.TryClaimForDelivery(Encoding.ASCII.GetBytes("<two@example.test>"));
             Assert.Equal(ArticleDeliveryClaimKind.Claimed, held.Kind);
@@ -177,6 +184,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
             var authority = ArticleRetentionAuthorityTests.Create(time, maxBytes: 1024 * 1024, ttl: TimeSpan.FromSeconds(10));
             var record = Admit(authority, pool, "<race@example.test>", "body\r\n");
             var image = record.ArtData.ToArray();
+            var capacity = Capacity(record);
             var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var expired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var reader = Task.Run(async () =>
@@ -192,12 +200,14 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
 
             await reading.Task.WaitAsync(TimeSpan.FromSeconds(5));
             time.Advance(TimeSpan.FromSeconds(10));
-            Assert.Equal(image.Length, authority.SweepExpired());
+            Assert.Equal(capacity, authority.SweepExpired());
             Assert.Equal(0, pool.ReturnCount);
+            Assert.Equal(capacity, authority.ClaimHeldPayloadBytes);
             expired.SetResult();
             await reader.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(1, pool.ReturnCount);
             Assert.Equal(0, pool.Outstanding);
+            Assert.Equal(0, authority.AccountedPayloadBytes);
             Assert.True(record.ArtData.IsEmpty);
             Assert.Equal(
                 ArticleDeliveryClaimKind.NotFound,
@@ -225,7 +235,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
             var again = Create(pool, "<again@example.test>", "body\r\n");
             var tiny = ArticleRetentionAuthorityTests.Create(
                 new ManualTimeProvider(Start),
-                maxBytes: again.Record.ArtSize);
+                maxBytes: Capacity(again.Record));
             Assert.Equal(ArticleRetentionKind.Retained, Retain(tiny, again).Kind);
             again.Record.ReleaseUnusedCanonicalBuffer();
             var overflow = Create(pool, "<other@example.test>", "body\r\n");
@@ -234,7 +244,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
             Assert.Equal(2, pool.ReturnCount);
             Assert.True(MemoryMarshal.TryGetArray(again.Record.ArtData, out var segment));
             Assert.True(segment.Array!.Length > again.Record.ArtSize);
-            Assert.Equal(again.Record.ArtSize, tiny.RetainedPayloadBytes);
+            Assert.Equal(segment.Array.Length, tiny.RetainedPayloadBytes);
             var claimed = tiny.TryClaimForDelivery(Encoding.ASCII.GetBytes("<again@example.test>"));
             Assert.Equal(ArticleDeliveryClaimKind.Claimed, claimed.Kind);
             Assert.True(claimed.Claim!.ArticleBytes.Span.SequenceEqual(again.Record.ArtData.Span));
@@ -281,7 +291,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
             created.Record.ReleaseUnusedCanonicalBuffer();
             Assert.Equal(0, pool.ReturnCount);
             Assert.Equal(1, authority.RetainedCount);
-            Assert.Equal(created.Record.ArtSize, authority.RetainedPayloadBytes);
+            Assert.Equal(Capacity(created.Record), authority.RetainedPayloadBytes);
             var claimed = authority.TryClaimForDelivery(Encoding.ASCII.GetBytes("<fault@example.test>"));
             Assert.Equal(ArticleDeliveryClaimKind.Claimed, claimed.Kind);
             Assert.True(claimed.Claim!.ArticleBytes.Span.SequenceEqual(image));
@@ -337,7 +347,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
             var first = Create(pool, "<pinned@example.test>", "11111\r\n");
             await using var authority = ArticleRetentionAuthorityTests.Create(
                 new ManualTimeProvider(Start),
-                maxBytes: first.Record.ArtSize);
+                maxBytes: Capacity(first.Record));
             Assert.Equal(ArticleRetentionKind.Retained, Retain(authority, first).Kind);
             first.Record.ReleaseUnusedCanonicalBuffer();
             var claimed = authority.TryClaimForDelivery(Encoding.ASCII.GetBytes("<pinned@example.test>"));
@@ -570,6 +580,13 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
             }
 
             return count;
+        }
+
+        /// <summary>Length of the rented array behind <paramref name="record"/>, which is what retention accounts.</summary>
+        private static int Capacity(ArticleRecord record)
+        {
+            Assert.True(MemoryMarshal.TryGetArray(record.ArtData, out var segment));
+            return segment.Array!.Length;
         }
 
         /// <summary>Retains a pooled record and drops the creator reference, matching Article Work after a successful retain.</summary>
