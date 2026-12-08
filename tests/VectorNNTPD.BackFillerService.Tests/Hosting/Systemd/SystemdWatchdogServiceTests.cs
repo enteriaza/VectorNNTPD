@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using VectorNNTPD.BackFillerService.Configuration;
+using VectorNNTPD.BackFillerService.Core;
 using VectorNNTPD.BackFillerService.Hosting.Systemd;
 using VectorNNTPD.BackFillerService.Tests.Fixtures;
 
@@ -157,7 +158,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting.Systemd
                 await watchdog.StartAsync(CancellationToken.None);
                 await notify.WatchdogSent.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
-                health.MarkUnexpectedTermination();
+                health.MarkUnexpectedTermination(new UnexpectedServiceTerminationEventArgs("test-service", exception: null));
                 Assert.False(health.IsHealthyForWatchdog);
                 var count = notify.WatchdogCount;
                 skipped.Arm();

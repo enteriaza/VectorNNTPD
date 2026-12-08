@@ -2,6 +2,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using VectorNNTPD.BackFillerService.Configuration;
+using VectorNNTPD.BackFillerService.Core;
 using VectorNNTPD.BackFillerService.Hosting.Systemd;
 using VectorNNTPD.BackFillerService.Tests.Fixtures;
 using VectorNNTPD.BackFillerService.Tests.TestDoubles;
@@ -409,7 +410,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting.Systemd
             health.MarkStarted();
             Assert.True(health.IsHealthyForWatchdog);
 
-            health.MarkUnexpectedTermination();
+            health.MarkUnexpectedTermination(new UnexpectedServiceTerminationEventArgs("test-service", exception: null));
             Assert.False(health.IsHealthyForWatchdog);
 
             var health2 = new BackFillerApplicationHealth();

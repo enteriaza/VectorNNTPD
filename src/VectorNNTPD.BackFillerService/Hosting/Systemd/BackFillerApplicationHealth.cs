@@ -1,3 +1,5 @@
+using VectorNNTPD.BackFillerService.Core;
+
 namespace VectorNNTPD.BackFillerService.Hosting.Systemd
 {
     /// <summary>
@@ -23,8 +25,11 @@ namespace VectorNNTPD.BackFillerService.Hosting.Systemd
         /// <summary>Non-zero after <see cref="MarkStopping"/>.</summary>
         private int _stopping;
 
-        /// <summary>Non-zero after <see cref="MarkUnexpectedTermination"/>.</summary>
-        private int _unexpectedTermination;
+        /// <summary>
+        /// First termination passed to <see cref="MarkUnexpectedTermination"/>, or <see langword="null"/> before any.
+        /// Set once by compare-exchange; later terminations never replace it.
+        /// </summary>
+        private UnexpectedServiceTerminationEventArgs? _unexpectedTermination;
 
         /// <summary>
         /// Non-zero while the published certificate is missing, unusable, or explicitly marked unavailable.
@@ -53,7 +58,7 @@ namespace VectorNNTPD.BackFillerService.Hosting.Systemd
         public bool IsHealthyForWatchdog =>
             Volatile.Read(ref _started) == 1
             && Volatile.Read(ref _stopping) == 0
-            && Volatile.Read(ref _unexpectedTermination) == 0
+            && Volatile.Read(ref _unexpectedTermination) is null
             && Volatile.Read(ref _certificateUnavailable) == 0
             && CertificateNotExpired();
 
@@ -103,11 +108,27 @@ namespace VectorNNTPD.BackFillerService.Hosting.Systemd
         /// <remarks>Sticky. A later <see cref="MarkStarted"/> does not make <see cref="IsHealthyForWatchdog"/> true.</remarks>
         internal void MarkStopping() => Interlocked.Exchange(ref _stopping, 1);
 
+        /// <summary>
+        /// Gets the first recorded unexpected supervised-service termination, or <see langword="null"/> when none was recorded.
+        /// </summary>
+        /// <value>
+        /// The first argument passed to <see cref="MarkUnexpectedTermination"/>. A non-null value makes the process exit code
+        /// non-zero (<see cref="BackFillerProcessBoundary.RunHostAsync"/>).
+        /// </value>
+        internal UnexpectedServiceTerminationEventArgs? UnexpectedTermination => Volatile.Read(ref _unexpectedTermination);
+
         /// <summary>Marks an unexpected supervised-service termination.</summary>
+        /// <param name="termination">Service name and fault, if any, of the termination.</param>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="termination"/> is <see langword="null"/>.</exception>
         /// <remarks>
-        /// Sticky. Callers do not distinguish a faulted execution from one that completed or was canceled.
+        /// Sticky. Only the first termination is kept; concurrent or later calls do not replace it.
+        /// Callers do not distinguish a faulted execution from one that completed or was canceled.
         /// </remarks>
-        internal void MarkUnexpectedTermination() => Interlocked.Exchange(ref _unexpectedTermination, 1);
+        internal void MarkUnexpectedTermination(UnexpectedServiceTerminationEventArgs termination)
+        {
+            ArgumentNullException.ThrowIfNull(termination);
+            Interlocked.CompareExchange(ref _unexpectedTermination, termination, null);
+        }
 
         /// <summary>
         /// True when no not-after was recorded, or the clock is still before that instant.
