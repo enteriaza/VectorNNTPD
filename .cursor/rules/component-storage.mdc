@@ -1,0 +1,50 @@
+---
+description: "StorageService contracts: TLS NNTP feed (ARTICLE/TAKETHIS/QUIT), accepted-article queue, spool and SQLite index, cache.broadcast advertisements, lifecycle."
+globs: src/VectorNNTPD.StorageService/**,tests/VectorNNTPD.StorageService.Tests/**,docs/storage.md,docs/storage-nntp-feed.md
+alwaysApply: false
+---
+
+# StorageService contracts
+
+Solution-wide rules in `vectornntp-core.mdc` and the glob-scoped standards still apply. This file adds what is specific to `src/VectorNNTPD.StorageService` and `tests/VectorNNTPD.StorageService.Tests`.
+
+## Role
+
+StorageService is a TLS-only NNTP feed and cache host. It accepts TAKETHIS articles, parses them into CanonicalV1 `ArticleRecord` values, queues and persists them into segment-pool spool directories, indexes them in a local SQLite database, serves `ARTICLE <message-id>` from the spool, and publishes capacity advertisements to RabbitMQ `cache.broadcast`.
+
+It does not implement Reader/Transit command sets, PostFilter, Redis quota, or Article Work settlement.
+
+Authoritative documents: `docs/storage.md` (architecture, configuration, persistence, messaging) and `docs/storage-nntp-feed.md` (wire behaviour; where it diverges from RFCs, the code wins). `docs/logging.md` and `docs/systemd.md` have Storage sections.
+
+## Lifecycle
+
+- Uses the Common `ApplicationLifecycle` / `ApplicationServiceManager` stack via `StorageServerHostedService`. Service order is the registration order in `StorageServerServiceCollectionExtensions.AddStorageServerHosting` and is listed in `docs/storage.md` § Startup order. Shutdown is the reverse: advertisement stops first; the listener drains before the accepted-article worker stops.
+- Segment-pool validation and spool shard initialization throw before the worker, listener, or advertisement publisher start.
+- systemd READY is sent once when `ApplicationLifecycle` reaches `Running`. Notify failures rethrow. `GracefulShutdownTimeout` also drives the host `ShutdownTimeout`.
+
+## Feed protocol and durability
+
+- TLS 1.2/1.3 before the session. Greeting `200 VectorNNTP StorageServer ready` (200, not 201). Commands: `ARTICLE`, `TAKETHIS`, `QUIT`. No `CAPABILITIES`, `AUTHINFO`, `MODE STREAM`, `CHECK`, or STARTTLS. There is no authentication at this layer; TLS is the only access control.
+- Command lines are capped at 512 octets including CRLF. Article size is capped by Common `ArticleResourceLimits.MaxArticleBytes` (5 MiB) during receive and again at parse.
+- TAKETHIS `239` means the article entered `AcceptedArticleQueue`. It does not mean the spool write, SQLite update, or flush finished. `SpoolPersistence` settings bound later disk work and must not be used to make `239` durable without an explicit design decision.
+- Reject paths drain the body before writing the status so the next command is not contaminated. `400` paths close the connection.
+- `ARTICLE` takes a read lease before path resolve, reads and frames the whole article before writing `220`, and never opens `.writing-*` temporaries.
+
+## Messaging
+
+- Shared Common `RabbitMqService` connection; username and password come from `nntpsharedconfig`. Storage registers connectivity and the advertisement publisher only. It does not register Article Work consumers or a `cache.requests` consumer.
+- `cache.broadcast` is a durable fanout declared by the publisher. Advertisements are sent every `CacheFleetTopology.AdvertisementInterval` (1 s) with a 3 s AMQP expiration. Reader and Transit consume them (`StorageServerFleetConsumerService`), so wire changes in `StorageServerAdvertisementWireProtocol` or `StorageServerLifecycleWireProtocol` must be coordinated with both.
+- Capacity fields are currently placeholder zeros (`NoSpoolCapacityReader`). Do not describe them as real capacity.
+
+## Configuration and paths
+
+- Section `StorageServer`; RabbitMQ uses the top-level `RabbitMQ` section. `ServerId` 1-255 (missing is not `0`) and `BindPortTls` are required. `BindPort` is never listened on. FQDN is generated as `cache{ServerId:00}.{DnsSuffix}`.
+- `DnsSuffix`, `CloudFlareZoneId`, ACME settings, and RabbitMQ credentials are published from `nntpsharedconfig`, not trusted from JSON after projection. Do not log complete options objects.
+- `DbDir` must not coincide with a spool root. Spool path joins use `StorageRelativePath`, which is not a substitute for Common `ApplicationLocalPath`.
+- The SQLite index schema is created and migrated in-process; the MySQL scripts under `docs/schema/` are not applied by this host.
+
+## Tests
+
+- `tests/VectorNNTPD.StorageService.Tests` uses block-scoped namespaces with `Fixtures/`, `Support/`, and `TestDoubles/`.
+- `*Bench*` and `*Microbench*` classes are opt-in local measurement harnesses (for example `VECTORNNTP_SPOOL_BENCH_COUNT`, `VECTORNNTP_ARTICLE_INDEX_BENCH_ROWS`). They are not established baselines.
+- Startup smoke: `VECTORNNTP_STORAGESERVICE_STARTUP_SMOKE` and `VECTORNNTP_STORAGESERVICE_STARTUP_SMOKE_CONFIG`.

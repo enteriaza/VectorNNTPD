@@ -1,0 +1,51 @@
+---
+description: "BackFillerService contracts: Article Work settlement, upstream NNTP client, TLS cache listener, lifecycle, configuration."
+globs: src/VectorNNTPD.BackFillerService/**,tests/VectorNNTPD.BackFillerService.Tests/**,docs/architecture.md,docs/configuration.md
+alwaysApply: false
+---
+
+# BackFillerService contracts
+
+Solution-wide rules in `vectornntp-core.mdc` and the glob-scoped standards still apply. This file adds what is specific to `src/VectorNNTPD.BackFillerService` and `tests/VectorNNTPD.BackFillerService.Tests`.
+
+## Role
+
+BackFiller retrieves unavailable Usenet articles from external NNTP providers, validates them, retains them, settles Article Work over RabbitMQ, and serves retained articles on a TLS-only cache listener. Correctness, bounded resources, and graceful shutdown are required.
+
+Authoritative documents: `docs/architecture.md` (lifecycle, Article Work, NNTP client and listener), `docs/configuration.md` (configuration contract, authoritative over memory), `docs/logging.md` and `docs/systemd.md` (BackFiller sections).
+
+## Lifecycle
+
+- BackFiller has its own `Core/ApplicationServiceManager` (it does not use the Common `ApplicationLifecycle` stack). `BackFillerApplicationHostedService` starts it. Services start in registration order and stop in reverse order. Startup failure rolls back services that already started.
+- Unexpected `IApplicationService.Execution` completion marks `BackFillerApplicationHealth` unhealthy and calls `IHostApplicationLifetime.StopApplication`.
+- systemd `READY=1` is sent at most once after Generic Host `ApplicationStarted` (`SystemdLifecycleNotifier`). Do not infer readiness from DI registration order. `SystemdWatchdogService` owns watchdog pings.
+
+## Article Work settlement
+
+- Reader and Transit publish Article Work requests (`BackfillArticleRetrievalTopology` in each); BackFiller consumes them. A change to the request or reply wire shape must be made on both sides.
+- Settlement is specified in `docs/architecture.md` and implemented by `ArticleWorkDispositionPlanner` and `ArticleWorkSettlementLease`. Terminal outcomes ACK. Retryable outcomes, including cancellation, NACK with requeue. The lease claims its only attempt on the original channel before the broker RPC. A failed broker RPC is not retried on that lease. A stale or closed channel returns without ACK or NACK and is left for broker redelivery; it is not an ACK.
+- Shutdown drain is `DrainQueuedWork` and `FinishActiveArticles` with NACK requeue on cancellation. Do not replace it with another host's shutdown model.
+
+## NNTP surfaces
+
+- Upstream NNTP is a client subset: greeting check, `CAPABILITIES`, `STARTTLS` when advertised and the session is not already implicit TLS, `AUTHINFO USER`/`PASS`, `ARTICLE` by Message-ID, and `DATE` as idle keepalive.
+- Upstream `AUTHINFO USER`/`PASS` over clear TCP is an intentional compatibility requirement for the configured upstream providers. Do not remove it or require TLS as a blanket change. Judge credential handling (logging, exceptions, configuration, memory) on its own merits.
+- Session establishment is bounded by `BackFillerNntpOptions.MaxConcurrentSessionEstablishments` and per-provider `MaxSessions`. Do not remove those bounds to raise throughput.
+- The cache listener is TLS-only (`BackFiller:BindPortTls`). There is no `BackFiller:BindPort` and no cleartext NNTP listener. After TLS it speaks a partial RFC 3977 session: greeting `201 NNTP Service Ready, posting prohibited`, `ARTICLE <message-id>`, `DATE`, and `QUIT`. The listener has no client authentication; `docs/architecture.md` lists it under "Not implemented".
+- Article delivery takes a retention claim and consumes the article only after the local socket accepted the status line, the multiline image, and the terminating `.\r\n`. A successful local write does not prove peer receipt.
+
+## Configuration
+
+- Section `BackFiller` (PascalCase keys, including `ServerId` as `int?`, `BindAddress`, `BindPortTls`, `DnsSuffix`, `CloudFlareZoneId`). Generated `Fqdn` is `backfiller{ServerId:00}.{DnsSuffix}` and is not configurable.
+- Types: `BackFillerOptions`, `BackFillerOptionsValidator`, `BackFillerServiceCollectionExtensions` (`ValidateOnStart`). RabbitMQ binds from the top-level `RabbitMQ` section; username and password come from `nntpsharedconfig`.
+- Do not use obsolete snake_case, `nntpd__`, or `backfiller__` names. `VectorEnvironment` does not alias them.
+
+## Tests
+
+- `tests/VectorNNTPD.BackFillerService.Tests` uses block-scoped namespaces, `Fixtures/` and `TestDoubles/` for shared helpers, an injectable `ILocalIpAddressAssignee` for NIC checks, and host builders without live sockets.
+- Settlement assertions must agree with `ArticleWorkDispositionPlanner` and `ArticleWorkSettlementLease`. Do not weaken Article Work settlement tests.
+- Startup smoke: `VECTORNNTP_BACKFILLER_STARTUP_SMOKE` and `VECTORNNTP_BACKFILLER_STARTUP_SMOKE_CONFIG`.
+
+## Performance evidence
+
+`PERFORMANCE.md` § BackFiller records measured in-process throughput and a CPU profile for one machine and date. Cite it as that evidence. Do not present it as a CI-enforced baseline or claim new numbers without measuring here.

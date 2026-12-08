@@ -1,7 +1,7 @@
 ---
 name: implementation-and-verification
 description: >-
-  Guides complete VectorNNTP implementation tasks from investigation through
+  Guides complete VectorNNTPD implementation tasks in any project from investigation through
   focused change, tests, build/format/analysis, and evidence-based reporting.
   Use for feature work, bug fixes, or multi-step engineering tasks that should
   run continuously without pausing for routine approvals.
@@ -22,16 +22,16 @@ Execute a complete engineering task continuously, safely, and with verified resu
 
 1. **Restate** the task and acceptance criteria.
 2. **Inspect** repo state and relevant implementation (`git status` / key files).
-3. Identify affected components and dependencies; choose other skills as needed.
+3. Identify affected projects and dependencies, read the `component-*.mdc` rule for each, and choose other skills as needed. For Common types and RabbitMQ wire contracts, include consumers in other services.
 4. Inspect applicable RFCs (`nntp-protocol`) and accepted `docs/` when relevant. `.artifacts/` is gitignored local evidence, not current architecture.
 5. Plan a **focused** implementation (smallest correct change). Command work implements only the requested command.
-6. Implement service changes under `src/VectorNNTPD.BackFillerService/` and shared-library changes under `src/VectorNNTPD.Common/`. Put experiments, benches, and generated reports under `.artifacts/` (not `docs/` or `tools/` unless explicitly promoted).
-7. Add or update meaningful tests under `tests/VectorNNTPD.BackFillerService.Tests/` or `tests/VectorNNTPD.Common.Tests/` (`testing`).
+6. Implement service changes under the owning `src/VectorNNTPD.<Service>/` project (BackFillerService, StorageService, ReaderService, TransitService) and shared-library changes under `src/VectorNNTPD.Common/`. Put experiments, benches, and generated reports under `.artifacts/` (not `docs/` or `tools/` unless explicitly promoted).
+7. Add or update meaningful tests under the matching `tests/<Project>.Tests/` project (`testing`). A duplicated Reader/Transit session fix is applied, and tested, in both trees.
 8. Run relevant verification for this repo. Platform is x64 only. An unset platform defaults to x64 in `Directory.Build.props`, and any other platform fails the build. Output is `bin/x64/<Configuration>/`. Pass the same `-p:Platform=x64` on build and on `--no-build` test. Typical local commands:
    - `dotnet restore VectorNNTPD.slnx -p:Platform=x64`
    - `dotnet build VectorNNTPD.slnx --configuration Release -p:Platform=x64 --no-restore`
-   - `dotnet test tests/VectorNNTPD.BackFillerService.Tests/VectorNNTPD.BackFillerService.Tests.csproj --configuration Release -p:Platform=x64 --no-build`
-   - `dotnet test tests/VectorNNTPD.Common.Tests/VectorNNTPD.Common.Tests.csproj --configuration Release -p:Platform=x64 --no-build`
+   - `dotnet test tests/<Project>.Tests/<Project>.Tests.csproj --configuration Release -p:Platform=x64 --no-build` for every project whose code changed
+   - A `VectorNNTPD.Common` change: `VectorNNTPD.Common.Tests` plus the test project of each service that consumes the changed type
    - `dotnet format VectorNNTPD.slnx --verify-no-changes` (local check; CI does not run it)
    - Treat warnings as errors / analyzers already enforced by `Directory.Build.props`
 9. Inspect the final diff for unintended changes.

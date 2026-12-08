@@ -1,7 +1,7 @@
 ---
 name: performance-engineering
 description: >-
-  Engineers and reviews high-performance .NET networking code for VectorNNTP with
+  Engineers and reviews high-performance .NET networking code in every VectorNNTPD project with
   evidence-based measurement of allocations, throughput, latency, and resource
   lifetime. Use when optimizing hot paths, profiling, benchmarking, reducing
   allocations, or reviewing performance-sensitive networking changes.
@@ -41,11 +41,11 @@ Improve real workload performance without sacrificing correctness or operational
 
 ## Project constraints
 
-- BackFiller is performance-sensitive. **Do not claim** any throughput target without evidence from this environment. There is no in-repo benchmark project and no `TransitPublisherTests` baseline.
+- Every service is performance-sensitive, and the Common transport is on every listener's path. **Do not claim** any throughput target without evidence from this environment. There is no in-repo benchmark project and no `TransitPublisherTests` baseline. `PERFORMANCE.md` is historical evidence for specific machines and dates (much of it from the predecessor NNTPD tree); Storage `*Bench*` tests and Reader/Transit `VECTORNNTP_*` diagnostics are opt-in local harnesses. See `.cursor/rules/performance-standards.mdc`.
 - Protocol data stays bytes (`docs/architecture.md` § Byte-Oriented Protocol Data Plane). That is a **representation** rule first; allocation and encode savings are consequences. Do not treat “measure fewer allocations” as a license to keep `bytes → string → bytes` in the data plane.
 - Hot-path logging uses source-generated methods (`docs/architecture.md` § Source-Generated Structured Logging). Do not construct expensive logging arguments (including protocol-byte `GetString`) before `IsEnabled` is false.
 - No established allocation budget in-repo ⇒ do not invent one; measure first.
-- Preserve Article Work settlement and bounded NNTP session establishment (`BackFillerNntpOptions.MaxConcurrentSessionEstablishments`, per-provider `MaxSessions`). Do not remove those bounds to inflate throughput.
+- Preserve each component's settlement contract and resource bounds. Do not remove them to inflate throughput. Examples: BackFiller Article Work settlement and bounded session establishment (`BackFillerNntpOptions.MaxConcurrentSessionEstablishments`, per-provider `MaxSessions`); Storage `SpoolPersistence:MaxQueuedBytes`, `Listener:MaxActiveConnections`, and the meaning of TAKETHIS `239`; Reader/Transit `TransitQueueMemoryLimit`.
 
 ## Avoid
 

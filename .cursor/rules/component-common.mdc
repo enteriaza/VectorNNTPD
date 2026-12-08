@@ -1,0 +1,35 @@
+---
+description: "VectorNNTPD.Common contracts: shared library boundaries, transport, ACME/Cloudflare, RabbitMQ connectivity, article records; changes affect every service."
+globs: src/VectorNNTPD.Common/**,tests/VectorNNTPD.Common.Tests/**,docs/common/**
+alwaysApply: false
+---
+
+# VectorNNTPD.Common contracts
+
+Solution-wide rules in `vectornntp-core.mdc` and the glob-scoped standards still apply. This file adds what is specific to `src/VectorNNTPD.Common` and `tests/VectorNNTPD.Common.Tests`.
+
+## Boundaries
+
+Common owns reusable implementations: ACME and DNS-01, Cloudflare DNS reconciliation, authoritative DNS queries, bind-address eligibility, the listening-socket and `System.IO.Pipelines` duplex transport (`SocketAcceptListener`, `NntpConnection`, `NntpPipeOptions`, outbound rate limiting, `NntpConnectionStream`), configuration helpers (`ApplicationFqdn`, `ServerIdRules`, `VectorEnvironment`, `ApplicationLocalPath`, `ApplicationJsonConfiguration`), NntpDB connectivity, article primitives (`ArticleRecord`, CanonicalV1 materialization, yEnc validation, OverviewDB codec), VATP framing, RabbitMQ connectivity, gzip rolling log sinks, cache-fleet wire contracts, and the `ApplicationLifecycle` / `ApplicationServiceManager` stack used by Storage, Reader, and Transit.
+
+Common does **not** own: application topology or host startup order, NNTP session/command servers, RabbitMQ exchange/queue/binding declarations, Article Work, Management HTTP, or OverviewDB publishing. Do not move host code into Common, and do not add another shared project beside it.
+
+Authoritative documents: `docs/common/README.md`, `docs/common/architecture.md`, `docs/common/configuration.md`, `docs/common/ArticleRecord.md`, `docs/common/vatp.md`. `docs/common/systemd-host-abstraction.md` is a proposal only.
+
+## Blast radius
+
+- Every service consumes Common. Before changing a public or internal Common contract, find all consumers in the four service projects and their tests, and build and test each affected project.
+- The shared transport runs every NNTP listener in the solution (Reader/Transit plain and TLS, Storage feed, BackFiller cache). A transport change is a change to all of them. Host-specific policy (admission, PROXY parsing, TCP buffer and keepalive policy, I/O progress timeouts) stays in the hosts.
+- `ArticleResourceLimits.MaxArticleBytes` (5 MiB) and CanonicalV1 stuffing rules are cross-service data contracts.
+
+## Behavioural contracts to preserve
+
+- `RabbitMqService` owns one process-wide connection with a monotonic generation; client automatic recovery is disabled. `TryGetCurrent` returns a non-owning handle that callers must not dispose. A manual-ack channel has one consumer.
+- ACME publishes an immutable `SslStreamCertificateContext`; rotation replaces it without rebinding listeners. Cloudflare multi-record updates are not atomic; reconcile creates before deleting and verifies. Configuration validation does not call Cloudflare. Credentials and raw Cloudflare response bodies are not logged.
+- `ApplicationLocalPath` keeps relative paths inside the application base after normalization and does not follow symlinks or junctions.
+- Protocol data stays bytes (`docs/common/architecture.md` § Byte-oriented protocol data).
+
+## Tests
+
+- `tests/VectorNNTPD.Common.Tests` uses block-scoped namespaces, generates XML documentation, and does **not** suppress `CS1591`; test symbols that carry contracts need documentation. It suppresses `xUnit1051` only.
+- yEnc fixture notes: `tests/VectorNNTPD.Common.Tests/Fixtures/SabctoolsYEnc/README.md`.

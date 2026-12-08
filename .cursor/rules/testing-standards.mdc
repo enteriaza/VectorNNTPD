@@ -1,0 +1,69 @@
+---
+description: Deterministic, contract-focused xUnit testing and validation standards for every VectorNNTPD test project.
+globs: **/*Tests.cs,tests/**
+alwaysApply: false
+---
+
+<!-- Derived from .github/instructions/testing.instructions.md (Copilot applyTo glob preserved, plus tests/**). That text was written when the repository held only BackFiller; it is restated here for all five test projects without dropping a requirement. -->
+
+# Testing and validation
+
+Applies to `tests/VectorNNTPD.BackFillerService.Tests`, `tests/VectorNNTPD.StorageService.Tests`, `tests/VectorNNTPD.ReaderService.Tests`, `tests/VectorNNTPD.TransitService.Tests`, and `tests/VectorNNTPD.Common.Tests`. Project-specific fixtures, opt-in variables, and contracts are in the `component-*.mdc` rules.
+
+## Framework and procedure facts
+
+- xunit.v3 on the VSTest runner (`IsTestingPlatformApplication=false` in each test project) so CI's `--collect:"XPlat Code Coverage"`, TRX logging, and blame hang dumps keep working.
+- There is no repository watchdog script. The established hang procedure is CI's: `dotnet test ... --blame-hang-timeout 3m --blame-hang-dump-type mini` (`.github/workflows/build.yml`). Capture that dump or equivalent forensic evidence before terminating a hung testhost.
+- Opt-in live and benchmark tests (MySQL, Redis, SPAMD, spool and index benches, startup smoke) are gated by `VECTORNNTP_*` environment variables. They must keep skipping by default.
+
+## Preserve and protect
+
+- Preserve every existing xUnit suite, opt-in benchmark and measurement test, coverage, and established regression baseline in every test project. Never remove, skip, weaken, suppress, bypass, or conditionally disable a test merely to obtain a passing build.
+- Test observable production behavior and engineering contracts rather than implementation details. Prioritize meaningful coverage of configuration diagnostics, protocol parsing, provider and peer failures, cancellation, ownership, exactly-once settlement, backpressure, resource disposal, readiness, startup ordering, and layered shutdown.
+- A test is valuable only when it can detect the regression it is intended to protect. Avoid tests whose setup guarantees the expected result, assertions that do not establish the important outcome, and mocks that prevent the relevant failure from being observable.
+
+## Determinism and isolation
+
+- Make tests deterministic. Prefer explicit coordination through TaskCompletionSource, channels, barriers, semaphores, cancellation sources, lifecycle signals, and awaited task completion over Thread.Sleep, arbitrary Task.Delay, timing-based polling, or machine-speed assumptions.
+- Treat asynchronous, concurrent, lifecycle, and resource-ownership tests as high-risk. Check for races, deadlocks, lost task failures, unobserved exceptions, premature disposal, use-after-disposal, use-after-returned-buffer, cancellation races, shutdown races, and tasks that outlive their owning resources.
+- For concurrency and lifecycle tests, isolate one test or method per process where the scenario requires it (`--filter` on a single test). Clean stale test processes before execution, use the CI blame-hang procedure above, and capture available forensic information before terminating a hung testhost.
+- Tests involving RabbitMQ, NNTP, external providers or peers, DNS, databases, Redis, SPAMD, certificates, sockets, or other dependencies must distinguish real production behavior from test-double behavior. Do not assume a mock or fake accurately represents the production dependency unless that behavior has been verified.
+- Tests must be isolated from execution order, unrelated global state, stale processes, previous test artifacts, developer-specific configuration, and machine-specific timing unless the dependency is itself the behavior under test.
+- Do not disable parallel test execution broadly to hide races or isolation problems. If serialization is genuinely required, establish why and scope it as narrowly as possible.
+
+## Contract-specific coverage
+
+- For work involving queues, RabbitMQ, ACK/NACK, retry, completion, cancellation, timeout, or shutdown, protect the owning component's settlement contract and verify success, failure, cancellation, timeout, retry, disposal, and shutdown paths where applicable. For BackFiller this is Article Work settlement in `docs/architecture.md`, including the single-attempt lease, NACK requeue for retryable outcomes, and the stale-channel path that does not ACK. For Storage it is TAKETHIS queue admission (`239` is not durability) and listener-before-worker drain. For Reader/Transit it is their RabbitMQ consumers, OverviewDB handoffs, and Article Work publishing.
+- For cross-service wire contracts (Article Work, `cache.broadcast`, `cache.requests`, Common article and transport types), cover both producer and consumer expectations, in each affected test project.
+- For resource-owning tests, verify acquisition, ownership transfer, cleanup, disposal, cancellation cleanup, exception cleanup, and repeated-disposal behavior where those are part of the production contract.
+- For protocol tests, cover meaningful boundary conditions and failure responses rather than only happy paths. Include malformed input, unexpected responses, partial data, connection closure, authentication failure, timeout, cancellation, unavailable articles, and retryable versus terminal failures where applicable. For Reader/Transit role gating, cover the role-filtered CAPABILITIES and the rejection of commands the role does not advertise.
+- For configuration and startup tests, protect validation ordering, invalid combinations, canonical configuration state, dependency readiness, externally visible side effects, startup failure behavior, and readiness semantics where applicable.
+- For shutdown tests, verify cancellation propagation, work admission, draining, settlement, connection closure, background-task completion, disposal, and readiness transitions. Do not use arbitrary sleeps to make shutdown appear complete.
+- Preserve established regression tests in every test project. There is no `TransitPublisherTests` baseline in this repository; do not invent one. Do not weaken settlement tests in any component.
+- A fix to a duplicated Reader/Transit session file needs matching tests in both test projects.
+- Benchmark and measurement tests must remain meaningful. Do not modify benchmark contracts, expected runtime identity, architecture, configuration, or validation requirements merely to make benchmark infrastructure pass.
+
+## Failure handling
+
+- When a test fails, classify the failure before changing code. Consider production regression, exposed production bug, intentional contract change, stale test contract, test defect, race condition, environment/tooling issue, infrastructure/dependency failure, or unknown cause.
+- Do not classify a failure as flaky without evidence. Reproduce where practical and inspect timing, synchronization, logs, task state, process state, and relevant production paths.
+- Do not change production behavior merely to make a poorly designed test easier to satisfy. Conversely, do not weaken a test merely because it exposes a genuine production defect.
+- Preserve forensic evidence from failing or hanging tests before terminating processes. Do not repeatedly kill and rerun a test without first attempting to determine why it hangs.
+- Never suppress, skip, quarantine, delete, weaken, or bypass a failing test as a substitute for diagnosing the failure.
+
+## Writing tests
+
+- Behavioral changes require meaningful regression coverage. The test should protect the actual failure mode or contract rather than merely exercising the changed lines.
+- Do not add tests solely to increase line, branch, or method coverage. Add tests when they protect meaningful behavior, invariants, failure modes, or previously demonstrated regressions.
+- Do not introduce dependency-injection seams, interfaces, wrappers, or other production abstractions solely to make straightforward code easier to mock unless the abstraction has an independent architectural purpose.
+- Preserve useful existing tests even when they appear redundant unless there is evidence that they provide no meaningful protection. Do not remove regression coverage simply because another test currently exercises similar code.
+- When changing tests, preserve the intent and diagnostic value of existing assertions. Prefer precise assertions that make failures immediately understandable.
+- Avoid broad assertions such as merely checking that a task completed, an exception occurred, or a mock was called when the actual production contract requires verification of a specific result or state.
+- Keep test setup and teardown explicit and deterministic. Every resource created by a test must have a clear owner and cleanup path.
+- Test code follows the repository's C# conventions, analyzer requirements, nullable rules, and documentation standards (including `CS1591` being active in `VectorNNTPD.Common.Tests`) without weakening analyzer configuration or adding warning suppressions.
+
+## Validation runs
+
+- Run restore, clean/build, the relevant test scope, and a warning-free rebuild for changed scope when validating an implemented change. Do not use --no-build when a clean build is required to establish the actual compiled test/runtime state.
+- The relevant scope is every test project whose production code changed; a Common change includes each consuming service's tests.
+- Do not broaden test execution unnecessarily when validating a narrowly scoped change. Start with the smallest relevant test scope, then expand only when required by the change or by a failure that needs additional diagnosis.

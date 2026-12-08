@@ -1,48 +1,110 @@
 ---
-description: Core VectorNNTP engineering discipline for every Cursor task in this repository
+description: VectorNNTPD solution-wide core engineering rules (always applied).
 alwaysApply: true
 ---
 
-# VectorNNTP core instructions
+# VectorNNTPD core instructions
+
+This rule is the always-applied entry point for the whole `VectorNNTPD.slnx` solution. It merges the former `.github/copilot-instructions.md` with the earlier Cursor core rule.
+
+Two kinds of rule sit beside it in this directory:
+
+- **Cross-cutting standards** (glob-scoped by file type): `csharp-conventions.mdc`, `testing-standards.mdc`, `documentation-standards.mdc`, `performance-standards.mdc`, and `repository-artifacts.mdc`.
+- **Component contracts** (glob-scoped by project path): `component-backfiller.mdc`, `component-storage.mdc`, `component-reader-transit.mdc`, `component-common.mdc`. Read the component rule for every project a task touches, even if Cursor did not attach it.
 
 ## Before changing anything
 
-1. This repository is standalone **VectorNNTPD.BackFillerService**, extracted from VectorNNTP.NNTPD. Do not assume NNTPD server, transit, or benchmark layout still exists here. Do not assume every component shares architecture or invariants.
-2. Inspect existing implementation, callers, consumers, ownership, lifecycle, and tests before editing.
+1. This repository is **VectorNNTPD**. It was extracted from VectorNNTP.NNTPD and contains BackFillerService, StorageService, ReaderService, TransitService, and the shared `VectorNNTPD.Common` library. Do not assume the old NNTPD solution layout or a `tools/` benchmark project exists. Do not assume every component shares architecture or invariants: verify the target component's contract before applying another component's rule.
+2. Identify which projects the change touches. Inspect existing implementation, callers, consumers (including other services for Common types and RabbitMQ wire contracts), ownership, lifecycle, and tests before editing.
 3. Prefer the **smallest correct change**. Avoid speculative abstractions and unnecessary dependencies.
 4. Preserve unrelated user changes and out-of-scope files.
 
 ## Project facts (inspect rather than invent)
 
-- Solution: `VectorNNTPD.slnx`
-- Target framework: `net10.0`; nullable + implicit usings enabled; x64-only; production docs XML enabled. `VectorNNTPD.BackFillerService.Tests` suppresses CS1591. `VectorNNTPD.Common.Tests` generates documentation and does not suppress CS1591.
-- Host: .NET Generic Host worker service; startup is ordered and validated before hosted services run; Serilog is the logging stack
-- Projects: `src/VectorNNTPD.BackFillerService/VectorNNTPD.BackFillerService.csproj`, `src/VectorNNTPD.Common/VectorNNTPD.Common.csproj`, `tests/VectorNNTPD.BackFillerService.Tests/VectorNNTPD.BackFillerService.Tests.csproj`, and `tests/VectorNNTPD.Common.Tests/VectorNNTPD.Common.Tests.csproj`
-- Namespace/layout: service code lives under `VectorNNTPD.BackFillerService.*` in `src/VectorNNTPD.BackFillerService/`; shared library code lives under `VectorNNTPD.Common.*` in `src/VectorNNTPD.Common/`. Tests use `VectorNNTPD.BackFillerService.Tests.*` and `VectorNNTPD.Common.Tests.*`.
-- Source layout: functional directories only. Do not add another shared project boundary beside `VectorNNTPD.Common`.
-- Lifecycle: `ApplicationServiceManager` + `IApplicationService`, hosted by `BackFillerApplicationHostedService`. systemd ready is Generic Host `ApplicationStarted` via `SystemdLifecycleNotifier`.
-- Config contract: `docs/configuration.md` (authoritative over memory)
-- Protocol data plane: **bytes throughout** — see `docs/architecture.md` § Byte-Oriented Protocol Data Plane
-- NNTP standards library: `docs/standards/rfcs/` — read applicable RFC text before protocol work. BackFiller's client subset is in `docs/architecture.md`
-- Repository-controlled local evidence, release staging, and CI publish output: `.artifacts/` (gitignored). Placement policy is this rule's sibling [repository-artifacts.mdc](repository-artifacts.mdc). Local evidence does not override `src/` / `tests/` / accepted `docs/`.
+- Solution: `VectorNNTPD.slnx`. Projects:
 
-## BackFiller code style
+ | Project | Role | Component rule | Primary docs |
+ |---|---|---|---|
+ | `src/VectorNNTPD.BackFillerService` | Retrieves unavailable articles from external NNTP providers, retains them, settles Article Work over RabbitMQ, serves retained articles on a TLS-only cache listener | `component-backfiller.mdc` | `docs/architecture.md`, `docs/configuration.md` |
+ | `src/VectorNNTPD.StorageService` | TLS-only NNTP feed/cache host: TAKETHIS ingest, spool and SQLite index, `ARTICLE` serving, `cache.broadcast` advertisements | `component-storage.mdc` | `docs/storage.md`, `docs/storage-nntp-feed.md` |
+ | `src/VectorNNTPD.ReaderService` | NNTP reader host with its own full session/command tree | `component-reader-transit.mdc` | `docs/nntpd-reader-transit.md` |
+ | `src/VectorNNTPD.TransitService` | NNTP transit host with its own full session/command tree | `component-reader-transit.mdc` | `docs/nntpd-reader-transit.md` |
+ | `src/VectorNNTPD.Common` | Shared library: transport, ACME/Cloudflare, NntpDB, articles, RabbitMQ connectivity, lifecycle stack | `component-common.mdc` | `docs/common/` |
+ | `tests/<Project>.Tests` | xunit.v3 test project per project above | as above | |
 
-All C# namespaces must be block-scoped; file-scoped namespaces are not permitted.
+- Root namespace equals the project name. Reader and Transit embed duplicated NNTP server code. There is no `VectorNNTPD.NntpServer` library. Do not add another shared project boundary beside `VectorNNTPD.Common`.
+- Target framework `net10.0`; nullable and implicit usings enabled; `LangVersion` `latest` (C# 14 with the SDK in `global.json`). `Directory.Build.props` treats warnings as errors, enables .NET analyzers (`AnalysisLevel` latest), enforces code style in build, and generates XML documentation for every project; four test projects opt out (see `csharp-conventions.mdc`).
+- x64 only. An unset platform defaults to x64 in `Directory.Build.props`; `Directory.Build.targets` rejects every other platform. Output is `bin/x64/<Configuration>/`.
+- Release publish of each service is self-contained Native AOT for `win-x64` and `linux-x64` only (`Directory.Build.targets`). Publish a service with `--runtime win-x64` or `--runtime linux-x64` from its `src/<Project>/<Project>.csproj`; use `tools/Publish-Release.ps1` for local release staging. Each service is an independent package. There is no `tools/` benchmark project.
+- Host model: .NET Generic Host worker services; startup is ordered and validated before application services run; Serilog is the logging stack. There are two lifecycle stacks: BackFiller's own `Core/ApplicationServiceManager`, and the Common `ApplicationLifecycle` / `ApplicationServiceManager` used by Storage, Reader, and Transit. Do not assume one stack's readiness or shutdown semantics apply to the other.
+- Shared NNTPD context the code still uses, including `nntpsharedconfig` and `ConnectionStrings__NntpDB`, is shared-domain configuration, not a reason to build `VectorNNTP.NNTPD.sln`.
+- Source layout: functional directories only. The namespace must match the folder under the project directory. Files directly under the project directory use that project's root namespace. `GlobalUsings.cs` has no namespace.
+- Repository-controlled local evidence, release staging, and CI publish output: `.artifacts/` (gitignored). Placement policy: [repository-artifacts.mdc](repository-artifacts.mdc). Local evidence does not override `src/`, `tests/`, or accepted `docs/`.
 
-This applies to `src/VectorNNTPD.BackFillerService/`, `src/VectorNNTPD.Common/`, `tests/VectorNNTPD.BackFillerService.Tests/`, and `tests/VectorNNTPD.Common.Tests/`. Those projects set `csharp_style_namespace_declarations = block_scoped` in their `.editorconfig`.
+## Authoritative contracts
 
-The namespace must match the folder under the project directory. Files directly under the project directory use that project's root namespace. `GlobalUsings.cs` has no namespace.
+- Per-component architecture and configuration: the primary docs in the table above. `docs/architecture.md` and `docs/configuration.md` are BackFiller documents; their byte-oriented data plane and structured logging sections are solution-wide rules.
+- Shared library: `docs/common/` (`README.md`, `architecture.md`, `configuration.md`, `ArticleRecord.md`, `vatp.md`).
+- Logging: `docs/logging.md`; systemd: `docs/systemd.md`; operator DDL: `docs/schema/`.
+- Standards library: `docs/standards/rfcs/` (NNTP/Netnews), `docs/standards/spamd/`, `docs/standards/pgpverify/`, `docs/standards/haproxy/`. Read the applicable text before protocol work.
+- Style and logging conventions: `CONTRIBUTING.md` and each project's `.editorconfig`. There is no root `.editorconfig`.
+
+## Cross-service contracts
+
+These span projects; a change on one side must be made and tested on the other.
+
+- **Article Work**: Reader and Transit publish requests; BackFiller consumes and settles them (`docs/architecture.md`).
+- **Storage fleet**: Storage publishes `cache.broadcast` advertisements and lifecycle announcements; Reader and Transit consume them and send `cache.requests` lookups. Wire types live in `VectorNNTPD.Common.Messaging.Cache`.
+- **Common types**: transport, article records (CanonicalV1, `ArticleResourceLimits`), RabbitMQ connectivity, ACME/Cloudflare, and the Common lifecycle stack are consumed by several services.
+- Each application declares its own RabbitMQ exchanges, queues, and bindings. Common does not. Preserve deliberate topology and settlement contracts unless a demonstrated defect requires a change.
+
+## Solution-wide runtime principles
+
+- Correctness, bounded resources, and graceful shutdown are required in every service. Every admitted unit of work reaches exactly one terminal outcome; each component defines what "admitted" and "settled" mean (see its component rule).
+- Treat external NNTP peers and providers, RabbitMQ, DNS, Cloudflare, ACME, Redis, SPAMD, and database input as untrusted or failure-prone. Preserve cancellation and disposal ownership across asynchronous boundaries.
+- Deliberate protocol and operational requirements are not defects merely because they differ from generic security advice. Examples: BackFiller upstream `AUTHINFO USER`/`PASS` over clear TCP; Reader/Transit plain listeners and `AllowCleartextAuth`; Storage and BackFiller listeners without client authentication. Understand why a requirement exists, then judge the surrounding controls on their merits.
+- systemd readiness is sent once per process and never inferred from DI registration order. The exact trigger differs per lifecycle stack (component rules).
+
+## Code style
+
+- All C# namespaces in `src/` and in `tests/VectorNNTPD.BackFillerService.Tests`, `tests/VectorNNTPD.Common.Tests`, and `tests/VectorNNTPD.StorageService.Tests` must be block-scoped; their `.editorconfig` sets `csharp_style_namespace_declarations = block_scoped`. `tests/VectorNNTPD.ReaderService.Tests` and `tests/VectorNNTPD.TransitService.Tests` currently use file-scoped namespaces and have no `.editorconfig`; match the surrounding project and do not mass-convert without an explicit decision.
+- Follow `CONTRIBUTING.md`: explicit access modifiers, `_camelCase` private fields, PascalCase public members.
+- Do not add filename banners or per-file copyright headers. Assembly copyright comes from `Directory.Build.targets`.
+- Document contract-bearing symbols, including private ones when the contract is non-obvious. Do not document a symbol only to raise a coverage count.
+- Prefer async I/O, explicit cancellation, and deterministic test coordination. Avoid blocking waits and unobserved fire-and-forget work.
+
+## Build and test
+
+From the repository root, matching `.github/workflows/build.yml`:
+
+```text
+dotnet restore VectorNNTPD.slnx -p:Platform=x64
+dotnet build VectorNNTPD.slnx --configuration Release -p:Platform=x64 --no-restore
+dotnet test tests/<Project>.Tests/<Project>.Tests.csproj --configuration Release -p:Platform=x64 --no-build
+```
+
+- Test every project whose code changed. A change to `VectorNNTPD.Common` requires the Common tests and the tests of each service that consumes the changed type. A Reader/Transit duplicated-session change requires both test projects.
+- Use the same `-p:Platform=x64` on a `--no-build` test as on the preceding build. Any CPU is rejected.
+- Tests use xunit.v3 on the VSTest runner (`IsTestingPlatformApplication=false`), so classic `dotnet test` options (`--filter`, `--collect`, `--logger`, `--blame-hang-*`) apply.
+- `dotnet format VectorNNTPD.slnx --verify-no-changes` is a local check. CI does not run it.
+- Builds must stay analyzer-, style-, nullable-, and documentation-warning free. Fix diagnostics in source; do not add `NoWarn`, suppressions, or analyzer exclusions. Existing test-project suppressions are listed in `csharp-conventions.mdc`; do not widen them. Do not weaken, skip, or remove tests.
+
+## Dependencies
+
+- Package versions are pinned per project (no central package management). Dependabot (`.github/dependabot.yml`) proposes updates; CI runs dependency review (`.github/workflows/dependency-review.yml`) and CodeQL.
+- Keep a package's version consistent between a `src/` project and its test project, and between projects that share a dependency through Common; a lower test-project pin fails restore with `NU1605` because warnings are errors.
+- Do not add a dependency for functionality the platform or existing packages already provide safely.
 
 ## Evidence and honesty
 
 - Never claim builds, tests, format checks, benchmarks, or runtime verification succeeded unless they ran and succeeded here.
 - Report limitations and unverified assumptions explicitly.
 - Do not invent project conventions; inspect the repository.
+- Performance changes require a measured baseline. `PERFORMANCE.md` records historical measurements for specific machines and dates (transport, TAKETHIS/CHECK/IHAVE from the predecessor NNTPD tree, and BackFiller). It is evidence, not a CI-enforced baseline. There is no `.copilot/PERFORMANCE-CONTEXT.md`. Do not claim a throughput number without evidence from this environment.
 
 ## Byte-oriented protocol data plane
 
-**Protocol data remains byte-oriented throughout the data plane.** Full rule: [docs/architecture.md](../../docs/architecture.md#byte-oriented-protocol-data-plane).
+**Protocol data remains byte-oriented throughout the data plane in every service.** Full rule: [docs/architecture.md](../../docs/architecture.md#byte-oriented-protocol-data-plane) and [docs/common/architecture.md](../../docs/common/architecture.md#byte-oriented-protocol-data).
 
 - Incoming bytes are not converted to strings unless an explicit application/API/logging boundary requires it.
 - Static outgoing protocol text is pre-encoded once and reused.
@@ -54,11 +116,18 @@ Strings are permitted at justified boundaries. They are not the default represen
 
 ## Source-generated structured logging
 
-Prefer `LoggerMessageAttribute` + partial methods. Preserve structured properties; do not preformat log messages. Full rule: [docs/architecture.md](../../docs/architecture.md#source-generated-structured-logging).
+Prefer `LoggerMessageAttribute` + partial methods. Preserve structured properties, event IDs, levels, and templates; do not preformat log messages. Never log credentials, secrets, or article payloads. Full rule: [docs/architecture.md](../../docs/architecture.md#source-generated-structured-logging).
 
-## Skill selection
+## Git and change management
+
+- Do not commit, push, open pull requests, or rewrite history unless the user asks. Never use destructive Git commands (`reset --hard`, `clean -fdx`, forced checkout) on the user's working tree.
+- Keep changes scoped to the request; report every file changed.
+- Pull requests follow `.github/PULL_REQUEST_TEMPLATE.md`; code ownership is in `.github/CODEOWNERS`; vulnerability reporting is in `SECURITY.md`.
+
+## Skills, commands, and subagents
 
 1. Read `AGENTS.md` and `.cursor/skills/README.md` before substantive work.
-2. Explicitly read the relevant `.cursor/skills/<skill-name>/SKILL.md` file(s); combine skills when appropriate.
-3. Project skills may be absent from Rider ACP’s injected list — file presence is not automatic invocation.
-4. Never claim a rule or skill was automatically loaded unless verified in this session.
+2. Explicitly read the relevant `.cursor/skills/<skill-name>/SKILL.md` file(s) and any reference files they name; combine skills when appropriate.
+3. Reusable workflows are `.cursor/commands/` (`/code-review`, `/performance-review`, `/test-review`, `/documentation`, `/project-documentation`); each applies to any project in the solution. The `performance-engineer` subagent is `.cursor/agents/performance-engineer.md`.
+4. Project skills may be absent from Rider ACP’s injected list — file presence is not automatic invocation.
+5. Never claim a rule or skill was automatically loaded unless verified in this session.
