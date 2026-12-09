@@ -22,13 +22,16 @@ namespace VectorNNTPD.Common.Tests.Hosting
             services.AddMysqlExclusiveRabbitMqOptions();
             using var provider = services.BuildServiceProvider();
 
-            var options = provider.GetRequiredService<RabbitMqOptions>();
+            var store = provider.GetRequiredService<RabbitMqSharedOptionsStore>();
+            var options = provider.GetRequiredService<IOptions<RabbitMqOptions>>().Value;
+            Assert.Same(store, provider.GetRequiredService<IOptions<RabbitMqOptions>>());
+            Assert.Same(options, store.Value);
+            Assert.False(store.IsMysqlPublished);
             Assert.Equal(["Placeholder"], options.Hosts!);
             Assert.Equal(NntpSharedConfigurationColumns.PlaceholderRabbitMqUsername, options.Username);
             Assert.Equal("/", options.VirtualHost);
             Assert.Equal(5, options.ArticleWorkDeliveryLimit);
             Assert.Equal("http://127.0.0.1:15672", options.Management.BaseUrl);
-            Assert.Same(options, provider.GetRequiredService<IOptions<RabbitMqOptions>>().Value);
         }
 
         /// <summary>IConfiguration RabbitMQ keys cannot mutate the exclusive singleton.</summary>
@@ -59,7 +62,7 @@ namespace VectorNNTPD.Common.Tests.Hosting
             {
                 builder.Services.AddMysqlExclusiveRabbitMqOptions();
                 using var host = builder.Build();
-                var options = host.Services.GetRequiredService<RabbitMqOptions>();
+                var options = host.Services.GetRequiredService<IOptions<RabbitMqOptions>>().Value;
 
                 Assert.Equal(["Placeholder"], options.Hosts!);
                 Assert.Equal(5672, options.Port);
@@ -78,14 +81,15 @@ namespace VectorNNTPD.Common.Tests.Hosting
             }
         }
 
-        /// <summary>MySQL Publish overwrites the seeded singleton atomically for consumers.</summary>
+        /// <summary>MySQL Publish atomically replaces the seeded Placeholder options for consumers.</summary>
         [Fact]
         public void Shared_configuration_publish_overwrites_seeded_options()
         {
             var services = new ServiceCollection();
             services.AddMysqlExclusiveRabbitMqOptions();
             using var provider = services.BuildServiceProvider();
-            var options = provider.GetRequiredService<RabbitMqOptions>();
+            var store = provider.GetRequiredService<RabbitMqSharedOptionsStore>();
+            var before = store.Value;
 
             var shared = NntpSharedConfigurationReader.Validate(
             [
@@ -117,18 +121,21 @@ namespace VectorNNTPD.Common.Tests.Hosting
                     }),
             ]);
 
-            shared.CopyRabbitMqCredentialsTo(options);
+            var published = RabbitMqSharedOptionsPublication.PublishFromShared(store, shared);
 
-            Assert.Equal(["198.18.0.3", "broker-b.example"], options.Hosts!);
-            Assert.Equal(5671, options.Port);
-            Assert.True(options.EnableSsl);
-            Assert.Equal("/nntp", options.VirtualHost);
-            Assert.Equal("mysql-user", options.Username);
-            Assert.Equal("mysql-pass", options.Password);
-            Assert.Equal(7, options.ArticleWorkDeliveryLimit);
-            Assert.Equal(2048, options.WorkRequestMaxPayloadBytes);
-            Assert.Equal("https://mgmt.example:15671", options.Management.BaseUrl);
-            Assert.Same(options, provider.GetRequiredService<IOptions<RabbitMqOptions>>().Value);
+            Assert.NotSame(before, published);
+            Assert.Same(published, store.Value);
+            Assert.True(store.IsMysqlPublished);
+            Assert.Equal(["198.18.0.3", "broker-b.example"], published.Hosts!);
+            Assert.Equal(5671, published.Port);
+            Assert.True(published.EnableSsl);
+            Assert.Equal("/nntp", published.VirtualHost);
+            Assert.Equal("mysql-user", published.Username);
+            Assert.Equal("mysql-pass", published.Password);
+            Assert.Equal(7, published.ArticleWorkDeliveryLimit);
+            Assert.Equal(2048, published.WorkRequestMaxPayloadBytes);
+            Assert.Equal("https://mgmt.example:15671", published.Management.BaseUrl);
+            Assert.Equal(["Placeholder"], before.Hosts!);
         }
     }
 }

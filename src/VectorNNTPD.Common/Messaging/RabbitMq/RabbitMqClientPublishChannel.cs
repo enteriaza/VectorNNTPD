@@ -71,7 +71,8 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
         /// <para>
         /// Construction uses <see cref="DisposableOwnership{T}"/> / <see cref="AsyncDisposableOwnership{T}"/> so
         /// failure paths dispose via <c>using</c> / <c>await using</c>, and success transfers ownership into this
-        /// wrapper—matching <see cref="RabbitMqClientConnectionFactory.ConnectAsync"/>.
+        /// wrapper—matching
+        /// <see cref="RabbitMqClientConnectionFactory.ConnectAsync(RabbitMqRuntimeOptions, string, CancellationToken)"/>.
         /// </para>
         /// </remarks>
         /// <param name="connection">Open RabbitMQ connection used to create the channel.</param>

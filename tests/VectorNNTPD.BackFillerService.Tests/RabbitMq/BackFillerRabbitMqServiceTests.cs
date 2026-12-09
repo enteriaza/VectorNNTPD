@@ -895,14 +895,21 @@ namespace VectorNNTPD.BackFillerService.Tests.RabbitMq
             public Task<IRabbitMqConnection> ConnectAsync(
                 RabbitMqOptions options,
                 string connectionName,
+                CancellationToken cancellationToken) =>
+                ConnectAsync(options.ToRuntimeOptions(), connectionName, cancellationToken);
+
+            /// <inheritdoc />
+            public Task<IRabbitMqConnection> ConnectAsync(
+                RabbitMqRuntimeOptions runtime,
+                string connectionName,
                 CancellationToken cancellationToken)
             {
                 if (Interlocked.Increment(ref _attempts) == 1)
                 {
-                    return _inner.ConnectAsync(options, connectionName, cancellationToken);
+                    return _inner.ConnectAsync(runtime, connectionName, cancellationToken);
                 }
 
-                return ConnectSecondAsync(options, connectionName);
+                return ConnectSecondAsync(runtime, connectionName);
             }
 
             /// <summary>
@@ -912,12 +919,12 @@ namespace VectorNNTPD.BackFillerService.Tests.RabbitMq
             /// <param name="connectionName">Client connection name forwarded to the inner factory.</param>
 
             private async Task<IRabbitMqConnection> ConnectSecondAsync(
-                RabbitMqOptions options,
+                RabbitMqRuntimeOptions runtime,
                 string connectionName)
             {
                 _secondConnectEntered.TrySetResult();
                 await _releaseSecondConnect.Task.ConfigureAwait(false);
-                return await _inner.ConnectAsync(options, connectionName, CancellationToken.None).ConfigureAwait(false);
+                return await _inner.ConnectAsync(runtime, connectionName, CancellationToken.None).ConfigureAwait(false);
             }
         }
     }

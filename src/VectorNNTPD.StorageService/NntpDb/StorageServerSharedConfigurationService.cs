@@ -228,7 +228,7 @@ namespace VectorNNTPD.StorageService.NntpDb
             snapshot.CopyAcmeDnsTo(acme);
             acme.Fqdn = fqdn;
             acme.IncludeNewsHostnameInCertificate = false;
-            snapshot.CopyRabbitMqCredentialsTo(_rabbitMq.Value);
+            _ = RabbitMqSharedOptionsPublication.PublishFromShared(_rabbitMq, snapshot);
             _ = _rabbitMqService?.ReloadSharedConnectivityIfChanged(snapshot.RabbitMqConnectivityFingerprint());
             Volatile.Write(ref _current, new PublishedSnapshot(snapshot));
 

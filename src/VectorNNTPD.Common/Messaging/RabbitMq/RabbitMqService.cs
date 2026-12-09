@@ -454,8 +454,9 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
             var installed = false;
             try
             {
+                // Use the frozen runtime captured for this generation — never re-read live options here.
                 connection = await _connectionFactory
-                    .ConnectAsync(_options.Value, _connectionName, cancellationToken)
+                    .ConnectAsync(runtime, _connectionName, cancellationToken)
                     .ConfigureAwait(false);
 
                 if (!connection.IsOpen)

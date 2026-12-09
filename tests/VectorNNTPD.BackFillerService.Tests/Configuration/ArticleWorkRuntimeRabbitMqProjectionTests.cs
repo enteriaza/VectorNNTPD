@@ -258,7 +258,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
                 TimeSpan.FromSeconds(2),
                 NullLogger<NntpProviderRegistry>.Instance);
             var sharedSource = new FixedSharedConfigurationSource { Value = shared };
-            var rabbit = Options.Create(seedRabbit);
+            // Production DI path: atomic RabbitMqSharedOptionsStore (not Options.Create mutation).
+            var rabbit = new RabbitMqSharedOptionsStore(seedRabbit);
             var service = new ProviderAccountConfigurationService(
                 new FakeProviderAccountSource(),
                 sharedSource,

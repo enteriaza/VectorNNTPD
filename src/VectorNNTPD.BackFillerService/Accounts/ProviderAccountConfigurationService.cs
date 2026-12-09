@@ -409,11 +409,8 @@ namespace VectorNNTPD.BackFillerService.Accounts
                 fqdn,
                 acme.IncludeNewsHostnameInCertificate);
 
-            var rabbit = _rabbitMq.Value;
-            shared.CopyRabbitMqCredentialsTo(rabbit);
             // Logging:RabbitMQ (Enabled/Exchange/RoutingKey) stays on BackFiller JSON; do not overwrite from MySQL.
-            // Credential-only snapshots (HostsCsv null) leave Hosts/workload untouched on live options; do not
-            // replace Article Work runtime from that partial publish.
+            var rabbit = RabbitMqSharedOptionsPublication.PublishFromShared(_rabbitMq, shared);
             if (shared.RabbitMqConnectivity.HostsCsv is not null)
             {
                 _runtime.ApplySharedArticleWorkRabbitMq(rabbit);

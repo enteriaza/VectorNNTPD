@@ -293,7 +293,7 @@ namespace VectorNNTPD.Common.Tests.Messaging.RabbitMq
         /// </summary>
         private sealed class CountingFakeRabbitMqConnectionFactory : IRabbitMqConnectionFactory
         {
-            /// <summary>Number of <see cref="ConnectAsync"/> calls observed.</summary>
+            /// <summary>Number of connect calls observed.</summary>
             public int ConnectCount { get; private set; }
 
             /// <summary>
@@ -306,6 +306,16 @@ namespace VectorNNTPD.Common.Tests.Messaging.RabbitMq
             /// <exception cref="InvalidOperationException">Thrown after the call is counted.</exception>
             public Task<IRabbitMqConnection> ConnectAsync(
                 RabbitMqOptions options,
+                string connectionName,
+                CancellationToken cancellationToken)
+            {
+                ConnectCount++;
+                throw new InvalidOperationException("Tests must not connect during registration.");
+            }
+
+            /// <inheritdoc />
+            public Task<IRabbitMqConnection> ConnectAsync(
+                RabbitMqRuntimeOptions runtime,
                 string connectionName,
                 CancellationToken cancellationToken)
             {

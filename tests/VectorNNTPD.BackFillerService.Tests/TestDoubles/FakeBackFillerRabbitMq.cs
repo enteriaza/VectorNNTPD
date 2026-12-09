@@ -65,6 +65,27 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         /// <param name="connectionName">Stored as the client-provided connection name.</param>
         /// <param name="cancellationToken">Honored while blocked and before throwing or returning.</param>
         /// <returns>A fake connection registered in <see cref="Connections"/>.</returns>
+        /// <inheritdoc />
+        public Task<IRabbitMqConnection> ConnectAsync(
+            RabbitMqRuntimeOptions runtime,
+            string connectionName,
+            CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(runtime);
+            return ConnectAsync(
+                new RabbitMqOptions
+                {
+                    Hosts = [.. runtime.Hosts],
+                    Port = runtime.Port,
+                    Username = runtime.Username,
+                    Password = runtime.Password,
+                    VirtualHost = runtime.VirtualHost,
+                    EnableSsl = runtime.EnableSsl,
+                },
+                connectionName,
+                cancellationToken);
+        }
+
         public async Task<IRabbitMqConnection> ConnectAsync(
             RabbitMqOptions options,
             string connectionName,

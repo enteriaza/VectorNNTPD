@@ -410,6 +410,26 @@ namespace VectorNNTPD.BackFillerService.Tests.RabbitMq
                 ConnectOptions.Add(options);
                 return _inner.ConnectAsync(options, connectionName, cancellationToken);
             }
+
+            /// <inheritdoc />
+            public Task<IRabbitMqConnection> ConnectAsync(
+                RabbitMqRuntimeOptions runtime,
+                string connectionName,
+                CancellationToken cancellationToken)
+            {
+                ArgumentNullException.ThrowIfNull(runtime);
+                var options = new RabbitMqOptions
+                {
+                    Hosts = [.. runtime.Hosts],
+                    Port = runtime.Port,
+                    Username = runtime.Username,
+                    Password = runtime.Password,
+                    VirtualHost = runtime.VirtualHost,
+                    EnableSsl = runtime.EnableSsl,
+                };
+                ConnectOptions.Add(options);
+                return _inner.ConnectAsync(runtime, connectionName, cancellationToken);
+            }
         }
 
         /// <summary>

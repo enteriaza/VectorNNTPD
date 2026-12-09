@@ -97,13 +97,16 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
             ArgumentException.ThrowIfNullOrWhiteSpace(virtualHost);
             ArgumentException.ThrowIfNullOrWhiteSpace(queueName);
 
-            if (!TryResolve(out var baseUrl, out var username, out var password, out var failure))
+            if (!TryResolve(
+                    out var baseUrl,
+                    out var username,
+                    out var password,
+                    out var configuredTimeout,
+                    out var failure))
             {
                 return Fail(ManagementPollKind.TransientFailure, failure);
             }
 
-            var configuredTimeout = _rabbitOptions.Value.Management?.RequestTimeoutSeconds
-                ?? SilentConsumerMonitorDefaults.ManagementHttpTimeoutSeconds;
             var timeoutSeconds = Math.Clamp(configuredTimeout, 1, 60);
             try
             {
@@ -212,17 +215,25 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
         }
 
         /// <summary>
-        /// Reads current <see cref="RabbitMqOptions"/> for Management BaseUrl and AMQP Username/Password.
+        /// Captures one <see cref="RabbitMqOptions"/> reference for Management BaseUrl, credentials, and timeout.
         /// </summary>
         /// <param name="baseUrl">Configured Management BaseUrl when resolution succeeds; otherwise empty.</param>
         /// <param name="username">Configured Username when resolution succeeds; otherwise empty.</param>
         /// <param name="password">Configured Password when resolution succeeds; otherwise empty.</param>
+        /// <param name="requestTimeoutSeconds">
+        /// Management request timeout from the same captured options, or the silent-monitor default.
+        /// </param>
         /// <param name="failure">Human-readable reason when resolution fails; empty on success.</param>
         /// <returns>
         /// <see langword="true"/> when BaseUrl is non-whitespace and Username/Password are present;
         /// otherwise <see langword="false"/> (caller maps this to <see cref="ManagementPollKind.TransientFailure"/>).
         /// </returns>
-        private bool TryResolve(out string baseUrl, out string username, out string password, out string failure)
+        private bool TryResolve(
+            out string baseUrl,
+            out string username,
+            out string password,
+            out int requestTimeoutSeconds,
+            out string failure)
         {
             var rabbit = _rabbitOptions.Value;
             var baseCandidate = rabbit.Management?.BaseUrl;
@@ -231,6 +242,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
                 baseUrl = string.Empty;
                 username = string.Empty;
                 password = string.Empty;
+                requestTimeoutSeconds = SilentConsumerMonitorDefaults.ManagementHttpTimeoutSeconds;
                 failure = "Management BaseUrl is not configured.";
                 return false;
             }
@@ -240,6 +252,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
                 baseUrl = string.Empty;
                 username = string.Empty;
                 password = string.Empty;
+                requestTimeoutSeconds = SilentConsumerMonitorDefaults.ManagementHttpTimeoutSeconds;
                 failure = "Management credentials are not configured.";
                 return false;
             }
@@ -247,6 +260,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
             baseUrl = baseCandidate;
             username = rabbit.Username;
             password = rabbit.Password;
+            requestTimeoutSeconds = rabbit.Management?.RequestTimeoutSeconds
+                ?? SilentConsumerMonitorDefaults.ManagementHttpTimeoutSeconds;
             failure = string.Empty;
             return true;
         }
