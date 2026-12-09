@@ -287,13 +287,15 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
                 ConnectException = new IOException("boom"),
             };
             using var gate = new ProviderSessionEstablishmentGate(1);
-            await using var pool = NntpSessionPoolTests.CreatePool(factory, max: 1, establishment: gate);
+            var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-10-01T00:00:00Z"));
+            await using var pool = NntpSessionPoolTests.CreatePool(factory, max: 1, establishment: gate, time: clock);
 
             await Assert.ThrowsAsync<NntpProviderConnectException>(
                 () => pool.AcquireAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)));
 
             factory.ConnectException = null;
             NntpSessionPoolTests.EnqueueReadyServers(factory, count: 1);
+            NntpSessionPoolTests.AdvancePastConnectBackoff(pool, clock);
             await using var lease = await pool.AcquireAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(1, pool.ActiveSessionCount);
         }

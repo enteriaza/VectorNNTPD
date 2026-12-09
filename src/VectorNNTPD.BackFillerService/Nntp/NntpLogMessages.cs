@@ -317,5 +317,49 @@ namespace VectorNNTPD.BackFillerService.Nntp
             Level = LogLevel.Information,
             Message = "NNTP upstream sockets noDelay=true sendBufferBytes={SendBufferBytes} receiveBufferBytes={ReceiveBufferBytes}")]
         internal static partial void UpstreamSocketOptions(ILogger logger, int SendBufferBytes, int ReceiveBufferBytes);
+
+        /// <summary>
+        /// Written when consecutive connect/authentication failures arm or extend the per-pool dial backoff.
+        /// </summary>
+        /// <param name="logger">Logger that receives the warning.</param>
+        /// <param name="Backbone">Provider backbone whose pool is backing off.</param>
+        /// <param name="ConsecutiveFailures">Failures since the last successful authentication.</param>
+        /// <param name="BaseDelayMs">Pre-jitter delay in milliseconds.</param>
+        /// <param name="AppliedDelayMs">Post-jitter delay in milliseconds until the next dial is allowed.</param>
+        /// <param name="Reason">Non-secret connect failure reason that triggered this update.</param>
+        [LoggerMessage(
+            EventId = 5422,
+            Level = LogLevel.Warning,
+            Message = "NNTP connect backoff armed backbone={Backbone} consecutiveFailures={ConsecutiveFailures} baseDelayMs={BaseDelayMs} appliedDelayMs={AppliedDelayMs} reason={Reason}")]
+        internal static partial void ConnectBackoffArmed(
+            ILogger logger,
+            string Backbone,
+            int ConsecutiveFailures,
+            double BaseDelayMs,
+            double AppliedDelayMs,
+            string Reason);
+
+        /// <summary>
+        /// Written at most once per backoff window when an acquire/fill dial is suppressed.
+        /// </summary>
+        /// <param name="logger">Logger that receives the information event.</param>
+        /// <param name="Backbone">Provider backbone whose dial was suppressed.</param>
+        /// <param name="RemainingMs">Milliseconds remaining in the active backoff window.</param>
+        [LoggerMessage(
+            EventId = 5423,
+            Level = LogLevel.Information,
+            Message = "NNTP connect backoff suppressing dial backbone={Backbone} remainingMs={RemainingMs}")]
+        internal static partial void ConnectBackoffSuppressingDial(ILogger logger, string Backbone, double RemainingMs);
+
+        /// <summary>
+        /// Written when a fully authenticated Ready session clears connect backoff state.
+        /// </summary>
+        /// <param name="logger">Logger that receives the information event.</param>
+        /// <param name="Backbone">Provider backbone whose backoff was cleared.</param>
+        [LoggerMessage(
+            EventId = 5424,
+            Level = LogLevel.Information,
+            Message = "NNTP connect backoff reset after successful authentication backbone={Backbone}")]
+        internal static partial void ConnectBackoffReset(ILogger logger, string Backbone);
     }
 }

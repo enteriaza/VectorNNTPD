@@ -248,10 +248,14 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
             {
                 await AccountService.StartAsync(CancellationToken.None).ConfigureAwait(false);
                 _accountsStarted = true;
+                // Warm-fill runs before any scripted peer is queued; those scaffolding dials arm connect
+                // backoff and must not block the first real EnqueueArticle/Acquire under test.
+                ClearConnectBackoff();
                 return;
             }
 
             Assert.True(await AccountService.RefreshOnceAsync(CancellationToken.None).ConfigureAwait(false));
+            ClearConnectBackoff();
         }
 
         /// <summary>
@@ -266,7 +270,29 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
         {
             var server = CreateArticleServer(payload, blockArticle);
             Nntp.Enqueue(server);
+            // A queued peer means the next dial is intentional test traffic; drop scaffolding/replenish
+            // backoff so Acquire can use this server without waiting on the real-time backoff clock.
+            ClearConnectBackoff();
             return server;
+        }
+
+        /// <summary>
+        /// Clears per-pool connect/authentication backoff for every catalog backbone on this harness registry.
+        /// </summary>
+        /// <remarks>
+        /// Production keeps backoff after failed warm-fill or replenish. The harness starts pools before
+        /// scripted servers exist, so empty-queue dial failures are scaffolding noise rather than the
+        /// scenario under test.
+        /// </remarks>
+        internal void ClearConnectBackoff()
+        {
+            foreach (var provider in Catalog.Providers)
+            {
+                if (Registry.TryGetPool(provider.Backbone, out var pool))
+                {
+                    pool.ConnectBackoff.Reset();
+                }
+            }
         }
 
         /// <summary>

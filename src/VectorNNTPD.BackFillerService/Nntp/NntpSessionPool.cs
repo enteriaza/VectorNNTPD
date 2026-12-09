@@ -44,6 +44,11 @@ namespace VectorNNTPD.BackFillerService.Nntp
         private readonly TimeProvider _time;
 
         /// <summary>
+        /// Per-pool connect/authentication failure backoff. Independent of other provider pools.
+        /// </summary>
+        private readonly NntpConnectBackoff _connectBackoff;
+
+        /// <summary>
         /// Absolute budget for one <see cref="DisposeAsync"/> call. Defaults to two seconds.
         /// It starts when that call creates its <see cref="NntpShutdownDeadline"/> and covers the keepalive wait, the lease wait, and every graceful QUIT.
         /// It is not granted again for each of those phases or for each session.
@@ -336,7 +341,10 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// A registry shutdown passes its own deadline into <see cref="DrainAndDisposeAsync(CancellationToken, NntpShutdownDeadline)"/>
         /// and does not add this value again.
         /// </param>
-        /// <param name="timeProvider">Clock for DATE delays and replenish waits. <see cref="TimeProvider.System"/> when null.</param>
+        /// <param name="timeProvider">Clock for DATE delays, replenish waits, and connect backoff. <see cref="TimeProvider.System"/> when null.</param>
+        /// <param name="connectBackoffUnitInterval">
+        /// Optional jitter sample in <c>[0, 1)</c> for <see cref="NntpConnectBackoff"/>. Null uses <see cref="Random.Shared"/>.
+        /// </param>
         /// <exception cref="ArgumentNullException">
         /// <paramref name="provider"/>, <paramref name="options"/>, <paramref name="transport"/>,
         /// <paramref name="logger"/>, or <paramref name="establishment"/> is null.
@@ -349,7 +357,8 @@ namespace VectorNNTPD.BackFillerService.Nntp
             ILogger logger,
             ProviderSessionEstablishmentGate establishment,
             TimeSpan? shutdownGrace = null,
-            TimeProvider? timeProvider = null)
+            TimeProvider? timeProvider = null,
+            Func<double>? connectBackoffUnitInterval = null)
         {
             ArgumentNullException.ThrowIfNull(provider);
             ArgumentNullException.ThrowIfNull(options);
@@ -372,10 +381,14 @@ namespace VectorNNTPD.BackFillerService.Nntp
             _establishment = establishment;
             _logger = logger;
             _time = timeProvider ?? TimeProvider.System;
+            _connectBackoff = new NntpConnectBackoff(connectBackoffUnitInterval);
             _shutdownGrace = shutdownGrace ?? TimeSpan.FromSeconds(2);
             _availablePermits = provider.MaxSessions;
             _drained.TrySetResult();
         }
+
+        /// <summary>Connect/authentication backoff state for this pool (tests and diagnostics).</summary>
+        internal NntpConnectBackoff ConnectBackoff => _connectBackoff;
 
         /// <summary>Gets <see cref="BackFillerProviderDefinition.Backbone"/> from the bound provider snapshot.</summary>
         internal string Backbone => _provider.Backbone;
@@ -1032,6 +1045,11 @@ namespace VectorNNTPD.BackFillerService.Nntp
             }
 
             _provider = provider;
+            // Credential or capacity updates must not keep a stale dial throttle for the new definition.
+            if (_connectBackoff.Reset())
+            {
+                NntpLogMessages.ConnectBackoffReset(_logger, _provider.Backbone);
+            }
         }
 
         /// <summary>
@@ -1804,6 +1822,9 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// </remarks>
         private async Task<NntpProviderSession> CreateReadySessionAsync(CancellationToken cancellationToken)
         {
+            // Fail fast without reserving capacity, waiting on the establishment gate, or dialing.
+            ThrowIfConnectBackoffActive();
+
             if (Interlocked.Increment(ref _created) > _provider.MaxSessions)
             {
                 Interlocked.Decrement(ref _created);
@@ -1834,6 +1855,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
 
             var registered = false;
             var gateHeld = false;
+            var reachedReady = false;
             try
             {
                 _live[session] = 0;
@@ -1843,10 +1865,15 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 await _establishment.WaitAsync(cancellationToken).ConfigureAwait(false);
                 gateHeld = true;
 
+                // Re-check after the gate wait so a failure observed by another attempt cannot be bypassed.
+                ThrowIfConnectBackoffActive();
+
                 NntpLogMessages.SessionEstablishmentStarted(_logger, _provider.Backbone, connectionNumber);
                 var failure = await session.ConnectAsync(_transport, cancellationToken).ConfigureAwait(false);
                 if (failure is null && session.State == NntpSessionState.Ready)
                 {
+                    reachedReady = true;
+                    OnConnectAuthenticationSucceeded();
                     NntpLogMessages.SessionEstablishmentCompleted(_logger, _provider.Backbone, connectionNumber);
                     NotifyActiveSessionCountChanged();
                     // State remains Ready on this thread; re-check live-set membership for concurrent retirement.
@@ -1864,7 +1891,9 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 }
                 else
                 {
-                    TryLogSessionEstablishmentFailed(connectionNumber, failure?.Reason ?? "connect failed");
+                    var reason = failure?.Reason ?? "connect failed";
+                    TryLogSessionEstablishmentFailed(connectionNumber, reason);
+                    OnConnectAuthenticationFailed(reason);
                 }
 
                 throw new NntpProviderConnectException(
@@ -1884,6 +1913,11 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     else
                     {
                         TryLogSessionEstablishmentFailed(connectionNumber, ex.GetType().Name);
+                        // Do not re-arm backoff after Ready (auth succeeded). Caller/shutdown cancel is not upstream failure.
+                        if (!reachedReady && ex is not OperationCanceledException)
+                        {
+                            OnConnectAuthenticationFailed(ex.GetType().Name);
+                        }
                     }
                 }
 
@@ -1917,6 +1951,61 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 {
                     _establishment.Release();
                 }
+            }
+        }
+
+        /// <summary>
+        /// Throws <see cref="NntpProviderConnectException"/> when the per-pool connect backoff window is active.
+        /// </summary>
+        /// <remarks>
+        /// Does not wait, sleep, or hold <see cref="_fillGate"/> / <see cref="_establishment"/>. Idle Ready sessions remain acquirable.
+        /// </remarks>
+        /// <exception cref="NntpProviderConnectException">Dialing is suppressed until the backoff window ends.</exception>
+        private void ThrowIfConnectBackoffActive()
+        {
+            if (!_connectBackoff.IsActive(_time.GetUtcNow(), out var remaining))
+            {
+                return;
+            }
+
+            if (_connectBackoff.TryClaimSuppressLog())
+            {
+                NntpLogMessages.ConnectBackoffSuppressingDial(
+                    _logger,
+                    _provider.Backbone,
+                    remaining.TotalMilliseconds);
+            }
+
+            throw new NntpProviderConnectException(
+                ArticleRetrievalKind.ProviderFailure,
+                null,
+                $"NNTP connect backoff active; retry after {Math.Max(0, remaining.TotalSeconds):0.###}s.");
+        }
+
+        /// <summary>
+        /// Arms or extends connect backoff after an upstream TCP/TLS/authentication failure (not caller/shutdown cancel).
+        /// </summary>
+        /// <param name="reason">Non-secret failure text for the armed log.</param>
+        private void OnConnectAuthenticationFailed(string reason)
+        {
+            var update = _connectBackoff.RecordFailure(_time.GetUtcNow());
+            NntpLogMessages.ConnectBackoffArmed(
+                _logger,
+                _provider.Backbone,
+                update.ConsecutiveFailures,
+                update.BaseDelay.TotalMilliseconds,
+                update.AppliedDelay.TotalMilliseconds,
+                reason);
+        }
+
+        /// <summary>
+        /// Clears connect backoff after a session reaches Ready (full NNTP authentication when configured).
+        /// </summary>
+        private void OnConnectAuthenticationSucceeded()
+        {
+            if (_connectBackoff.Reset())
+            {
+                NntpLogMessages.ConnectBackoffReset(_logger, _provider.Backbone);
             }
         }
 
