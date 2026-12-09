@@ -179,9 +179,33 @@ A successful claim writes `220 0`, the Message-ID octets from the command, ` art
 
 The retained entry is removed only after the status line, the article bytes, and the terminator have all been accepted by the local transport. A failure, cancellation, or session fault before that rolls the claim back when the entry is still indexed and unexpired. TTL is not extended because a delivery is active. An active claim keeps the `ArtData` bytes reachable for the write even if expiry or disposal drops the authority's own reference, and it holds the rented buffer out of the pool until the claim settles. It also pins the entry against FIFO physical reclamation, including when its last RequestId is cancelled during the write. Expiry or disposal that already removed the entry does not reindex it on rollback. A second claim while one is active is refused and does not cancel a RequestId. One committed `ARTICLE` removes the entry and every RequestId attached to it. RequestIds remain Article Work capabilities that pin FIFO reclaim until cancel, TTL, committed delivery, or dispose. They are not a second listener protocol.
 
-Acceptance of those writes by the local socket is not proof that the peer received or processed the article. A disconnect after some bytes have been accepted can leave the peer with a prefix; rollback then allows another delivery. A commit followed by a lost connection does not.
+### Cache ARTICLE delivery guarantee
 
-NNTP is the only listener protocol. There is no cleartext listener and no second framing after TLS.
+The cache listener commits a delivery claim only after every response write for that `ARTICLE` has completed successfully on the local transport (`220` status, article image, terminating `.\r\n`). `ArticleDeliveryClaim.Dispose` (including the `using` path when a write throws or is cancelled) rolls the claim back when the entry is still indexed and unexpired, so another session may claim and transmit the same article again.
+
+That policy is **commit-after-full-local-write**, not application-level exactly-once delivery. Distinguish the events the process can observe from those it cannot:
+
+| Boundary | Observable here? | What success proves |
+|---|---|---|
+| Application supplied response bytes to `WriteFullyAsync` / `StreamCacheListenerTransport` | Yes | Local buffers were passed to the stream adapter |
+| `NntpConnectionStream.WriteAsync` returned | Yes | Every supplied byte was advanced and flushed into the outbound pipe |
+| TLS / send pump transmitted encrypted records toward the socket | Partially | Pumps may have written some records before a later fault; a failed write does **not** prove zero transmission |
+| Remote TCP ACK / remote TLS decrypt / remote application read | No | Not observed by this process |
+| Remote NNTP client parsed a complete article (status + body + terminator) | No | Not observed; local write completion is not consumption |
+
+`NntpConnectionStream` advances each write chunk into the `PipeWriter` before `FlushAsync`. The pipe cannot roll advanced bytes back. An `IOException` or `OperationCanceledException` from `WriteAsync` therefore does not establish that the peer received zero application bytes. TLS does not change that: a TLS write can emit application data in records before the local API surfaces failure. Local claim rollback cannot retract bytes already on the wire. After rollback, a retry can deliver a full response to a client that already saw a prefix of the first attempt (**at-least-once / possible prefix-then-replay** for that Message-ID, while the entry remains retained and unexpired).
+
+A successful local write still does not prove the remote application consumed the complete response: TCP acknowledgement, TLS record delivery, and NNTP parse/accept are separate. Commit after local write completion is the product choice that avoids retaining an article forever when delivery likely succeeded, at the cost of possible loss if the peer never processed a committed response after a later disconnect. Rollback on failure preserves the article when delivery may have failed entirely, at the cost of possible duplicate delivery when a prefix already left the host.
+
+When any response write fails or is cancelled, the exception leaves `NntpCacheListenerSession.RunAsync`. `CacheListenerService.ProcessAsync` disposes the `NntpConnection` in that path (`await using`). The session does not continue the command loop after a truncated article response, so a potentially desynchronized NNTP stream is not reused for unrelated later replies. Pipelined commands that arrived after the failed `ARTICLE` are not answered on that connection; the client must reconnect.
+
+This is not a guarantee of eventual delivery in every circumstance. TTL expiry, FIFO reclaim after the last openable RequestId is gone, process crash before a retry, capacity rejection of new admissions, and a commit followed by a lost connection can all prevent a later successful delivery. Describe the cache as **best-effort retention with commit-after-full-local-write and rollback-on-failed-write**, which permits prefix delivery plus replay while the entry remains claimable.
+
+### VATP length-prefixed framing (not the current cache wire protocol)
+
+NNTP is the only BackFiller cache listener protocol today. There is no cleartext listener and no second framing after TLS on that session. Article responses are delimited by the RFC 3977 multiline convention (status line, dot-stuffed lines, terminating `.\r\n`). A client that receives only a prefix cannot always distinguish an incomplete article from a complete one until the connection ends without a terminator; a reconnect that receives a full replay can present prefix-plus-complete bytes across two connections.
+
+Common's Vector Article Transfer Protocol (VATP) uses length-prefixed frames (`docs/common/vatp.md`) elsewhere in the solution (for example Transit VATP clients and the shared `ArticleTransfer` data plane). Length-prefixing lets a receiver reject an incomplete frame and treat the next complete frame as a new unit. It does **not** provide exactly-once delivery: a partial frame can still leave the sender unsure whether the peer accepted the logical article, and claim commit timing would still face the same local-write vs remote-consumption gap. Migrating the BackFiller cache listener from NNTP `ARTICLE` to VATP would require an explicit product and client-compatibility decision (separate endpoint or negotiated protocol, client implementation, interoperability). That migration is not implied by documenting this delivery limitation.
 
 ## Byte-oriented protocol data plane
 

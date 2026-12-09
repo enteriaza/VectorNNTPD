@@ -161,6 +161,11 @@ namespace VectorNNTPD.Common.Tests.Networking.Transport
         /// After a chunk is <c>Advance</c>d, completing the outbound reader fails the in-flight
         /// flush, but already-committed bytes remain — the adapter cannot roll them back.
         /// </summary>
+        /// <remarks>
+        /// Proves locally observed partial progress before <see cref="IOException"/>: the exception does
+        /// not establish zero delivery. This is a pipe-level simulation, not live TLS peer receipt or
+        /// remote NNTP application consumption.
+        /// </remarks>
         [Fact]
         public async Task WriteAsync_failure_after_advance_leaves_committed_bytes_readable()
         {

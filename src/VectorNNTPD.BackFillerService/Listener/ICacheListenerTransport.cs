@@ -179,7 +179,11 @@ namespace VectorNNTPD.BackFillerService.Listener
         /// </exception>
         /// <remarks>
         /// One call covers the whole buffer. The stream contract does not expose accepted-byte progress, so the
-        /// deadline is not reset while the call is blocked. A synchronous or asynchronous
+        /// deadline is not reset while the call is blocked. A successful return means the inner
+        /// <see cref="Stream.WriteAsync(ReadOnlyMemory{byte}, CancellationToken)"/> completed for the whole
+        /// buffer; it is not proof the peer received or processed those bytes. An exception from that write
+        /// likewise does not prove zero delivery: the inner stream may have advanced or flushed a prefix
+        /// before the fault became visible. A synchronous or asynchronous
         /// <see cref="OperationCanceledException"/> is disposal, a no-progress timeout, or caller cancellation.
         /// Caller cancellation propagates as <see cref="OperationCanceledException"/>.
         /// </remarks>

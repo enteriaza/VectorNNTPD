@@ -16,13 +16,21 @@ namespace VectorNNTPD.Common.Networking.Transport
     /// pipeline transport.
     /// </para>
     /// <para>
-    /// <b>Write cancellation contract:</b> each chunk is copied into the <see cref="PipeWriter"/>
+    /// <b>Write completion contract:</b> a successful return from
+    /// <see cref="WriteAsync(System.ReadOnlyMemory{byte},System.Threading.CancellationToken)"/> means
+    /// every supplied byte was <c>Advance</c>d and flushed into the outbound pipe. It does not mean
+    /// the peer TCP stack acknowledged those bytes, that TLS records reached the remote stack, or that
+    /// the remote application read or accepted a complete NNTP response.
+    /// </para>
+    /// <para>
+    /// <b>Failed or cancelled write:</b> each chunk is copied into the <see cref="PipeWriter"/>
     /// and <c>Advance</c>d before <c>FlushAsync</c>. The pipe API cannot roll back advanced bytes.
-    /// If cancellation is observed during or after a flush, those committed bytes may still be
-    /// delivered to the peer (or remain readable from the outbound pipe). A caller that retries the
-    /// same buffer after <see cref="OperationCanceledException"/> can therefore duplicate data.
-    /// <see cref="WriteAsync(System.ReadOnlyMemory{byte},System.Threading.CancellationToken)"/> does
-    /// not report how many bytes were committed before cancellation.
+    /// An <see cref="IOException"/>, completed-output fault, or <see cref="OperationCanceledException"/>
+    /// therefore does <b>not</b> establish that zero application bytes left the local process.
+    /// Bytes already advanced may still be delivered to the peer (or remain readable from the outbound
+    /// pipe) after the exception becomes visible locally. This method does not report how many bytes
+    /// were committed before the failure. A caller that retries the same logical response after such a
+    /// failure can therefore deliver a prefix followed by a full replay.
     /// </para>
     /// </remarks>
     public sealed class NntpConnectionStream : Stream
