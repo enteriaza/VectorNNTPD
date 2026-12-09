@@ -113,5 +113,28 @@ namespace VectorNNTPD.BackFillerService.Core
         /// <param name="serviceName">Name of the service whose execution ended.</param>
         [LoggerMessage(EventId = 10, Level = LogLevel.Warning, Message = "Application service {ServiceName} execution completed unexpectedly")]
         internal static partial void ServiceExecutionEnded(ILogger logger, string serviceName);
+
+        /// <summary>
+        /// Written when the execution monitor faults during stop or rollback (for example a throwing termination handler).
+        /// Shutdown continues; the failure is preserved for the caller after services are stopped.
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="exception">The monitor failure. Logged, not thrown by this method.</param>
+        [LoggerMessage(
+            EventId = 13,
+            Level = LogLevel.Error,
+            Message = "Application service execution monitor failed during shutdown; continuing service stop")]
+        internal static partial void ExecutionMonitorFailedDuringShutdown(ILogger logger, Exception exception);
+
+        /// <summary>
+        /// Written when a lifecycle log call itself throws. Shutdown continues without depending on the same logger again.
+        /// </summary>
+        /// <param name="logger">Logger that receives the event (best effort).</param>
+        /// <param name="exception">The logging failure.</param>
+        [LoggerMessage(
+            EventId = 14,
+            Level = LogLevel.Error,
+            Message = "Application service manager logging failed during shutdown")]
+        internal static partial void LifecycleLoggingFailed(ILogger logger, Exception exception);
     }
 }

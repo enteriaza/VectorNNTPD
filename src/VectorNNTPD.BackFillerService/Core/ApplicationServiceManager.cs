@@ -23,7 +23,8 @@ namespace VectorNNTPD.BackFillerService.Core
     /// After every service starts, non-null <see cref="IApplicationService.Execution"/> tasks are watched
     /// until stop or rollback cancels the watch. A fault, a successful completion, or cancellation of that
     /// execution raises <see cref="UnexpectedServiceTermination"/> on the watch task. Exceptions thrown by
-    /// handlers are not caught there.
+    /// handlers fault the watch task; <see cref="StopAsync"/> and rollback still stop every started service
+    /// and then surface the monitor failure with any stop failures.
     /// </para>
     /// </remarks>
     internal sealed class ApplicationServiceManager
@@ -79,8 +80,8 @@ namespace VectorNNTPD.BackFillerService.Core
         /// <remarks>
         /// Raised synchronously on the execution-watch task, once per settled execution.
         /// <see cref="UnexpectedServiceTerminationEventArgs.Exception"/> is <see langword="null"/> when the
-        /// execution ran to completion or was canceled. Handler exceptions propagate from the watch task
-        /// and can surface from <see cref="StopAsync"/> or from startup rollback.
+        /// execution ran to completion or was canceled. Handler exceptions fault the watch task; stop and
+        /// rollback still attempt every started service, then report the monitor failure.
         /// </remarks>
         internal event EventHandler<UnexpectedServiceTerminationEventArgs>? UnexpectedServiceTermination;
 
@@ -249,6 +250,8 @@ namespace VectorNNTPD.BackFillerService.Core
         /// </exception>
         /// <remarks>
         /// Execution watching is stopped after the gate is acquired and before services are stopped.
+        /// A non-fatal fault from the execution monitor (including a throwing termination handler) is captured,
+        /// logged, and does not skip the stop loop; it is reported after every started service has been offered a stop.
         /// Stopping when nothing has started completes without throwing. When the linked budget token cancels
         /// and the caller token has not, the first such service contributes a <see cref="TimeoutException"/>;
         /// later services still receive the canceled token and are logged as aborted after budget. When the
@@ -267,7 +270,7 @@ namespace VectorNNTPD.BackFillerService.Core
             {
                 await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
                 acquired = true;
-                await StopExecutionMonitoringAsync().ConfigureAwait(false);
+                var monitorFailure = await StopExecutionMonitoringAsync().ConfigureAwait(false);
 
                 IApplicationService[] toStop;
                 lock (_startedSync)
@@ -278,12 +281,17 @@ namespace VectorNNTPD.BackFillerService.Core
                 using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeoutCts.CancelAfter(_shutdownBudget);
                 var failures = new List<Exception>();
+                if (monitorFailure is not null)
+                {
+                    failures.Add(monitorFailure);
+                }
+
                 var externallyCanceled = false;
                 var budgetTimedOut = false;
                 for (var i = toStop.Length - 1; i >= 0; i--)
                 {
                     var service = toStop[i];
-                    ApplicationServiceManagerLogMessages.StoppingService(_logger, service.Name);
+                    TryLogLifecycle(() => ApplicationServiceManagerLogMessages.StoppingService(_logger, service.Name));
                     try
                     {
                         await service.StopAsync(timeoutCts.Token).ConfigureAwait(false);
@@ -292,28 +300,30 @@ namespace VectorNNTPD.BackFillerService.Core
                     {
                         // Caller cancel takes precedence when both the budget timer and the caller fire together.
                         externallyCanceled = true;
-                        ApplicationServiceManagerLogMessages.ServiceStopCanceled(_logger, service.Name);
+                        TryLogLifecycle(() => ApplicationServiceManagerLogMessages.ServiceStopCanceled(_logger, service.Name));
                     }
                     catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested)
                     {
                         if (!budgetTimedOut)
                         {
                             budgetTimedOut = true;
-                            ApplicationServiceManagerLogMessages.GracefulShutdownTimedOut(
+                            TryLogLifecycle(() => ApplicationServiceManagerLogMessages.GracefulShutdownTimedOut(
                                 _logger,
                                 _shutdownBudget,
-                                service.Name);
+                                service.Name));
                             failures.Add(new TimeoutException(
                                 $"Graceful shutdown timed out after {_shutdownBudget} while stopping '{service.Name}'."));
                         }
                         else
                         {
-                            ApplicationServiceManagerLogMessages.ServiceStopAbortedAfterBudget(_logger, service.Name);
+                            TryLogLifecycle(() =>
+                                ApplicationServiceManagerLogMessages.ServiceStopAbortedAfterBudget(_logger, service.Name));
                         }
                     }
                     catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
                     {
-                        ApplicationServiceManagerLogMessages.ServiceStopFailed(_logger, ex, service.Name);
+                        TryLogLifecycle(() =>
+                            ApplicationServiceManagerLogMessages.ServiceStopFailed(_logger, ex, service.Name));
                         failures.Add(ex);
                     }
                     finally
@@ -330,15 +340,7 @@ namespace VectorNNTPD.BackFillerService.Core
                     cancellationToken.ThrowIfCancellationRequested();
                 }
 
-                if (failures is [TimeoutException timeoutEx])
-                {
-                    throw timeoutEx;
-                }
-
-                if (failures.Count > 0)
-                {
-                    throw new AggregateException("One or more application services failed during shutdown.", failures);
-                }
+                ThrowShutdownFailures(failures);
             }
             finally
             {
@@ -363,10 +365,11 @@ namespace VectorNNTPD.BackFillerService.Core
         /// <remarks>
         /// Every exception from <see cref="IApplicationService.StopAsync"/>, including
         /// <see cref="OperationCanceledException"/>, is logged and swallowed. Execution watching is canceled first.
+        /// A non-fatal monitor fault is logged and does not skip rollback stops.
         /// </remarks>
         private async Task RollbackStartedAsync(CancellationToken cancellationToken)
         {
-            await StopExecutionMonitoringAsync().ConfigureAwait(false);
+            _ = await StopExecutionMonitoringAsync().ConfigureAwait(false);
             IApplicationService[] toStop;
             lock (_startedSync)
             {
@@ -385,7 +388,8 @@ namespace VectorNNTPD.BackFillerService.Core
                 // codeql[cs/catch-of-all-exceptions] A service start or stop failure must be recorded without abandoning the remaining services.
                 catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
                 {
-                    ApplicationServiceManagerLogMessages.ServiceRollbackFailed(_logger, ex, service.Name);
+                    TryLogLifecycle(() =>
+                        ApplicationServiceManagerLogMessages.ServiceRollbackFailed(_logger, ex, service.Name));
                 }
                 finally
                 {
@@ -483,14 +487,16 @@ namespace VectorNNTPD.BackFillerService.Core
                 {
                     var ex = execution.Exception?.GetBaseException()
                         ?? new InvalidOperationException("Service execution faulted.");
-                    ApplicationServiceManagerLogMessages.ServiceExecutionFaulted(_logger, ex, service.Name);
+                    TryLogLifecycle(() =>
+                        ApplicationServiceManagerLogMessages.ServiceExecutionFaulted(_logger, ex, service.Name));
                     UnexpectedServiceTermination?.Invoke(
                         this,
                         new UnexpectedServiceTerminationEventArgs(service.Name, ex));
                     return;
                 }
 
-                ApplicationServiceManagerLogMessages.ServiceExecutionEnded(_logger, service.Name);
+                TryLogLifecycle(() =>
+                    ApplicationServiceManagerLogMessages.ServiceExecutionEnded(_logger, service.Name));
                 UnexpectedServiceTermination?.Invoke(
                     this,
                     new UnexpectedServiceTerminationEventArgs(service.Name, exception: null));
@@ -503,14 +509,15 @@ namespace VectorNNTPD.BackFillerService.Core
 
         /// <summary>Cancels and disposes the execution watch, then waits for the watch task.</summary>
         /// <returns>
-        /// A task that completes when any in-flight watch has been observed.
-        /// <see cref="OperationCanceledException"/> from that watch is swallowed.
+        /// A non-fatal exception from the watch task when one occurred; otherwise <see langword="null"/>.
+        /// Expected cancellation after the watch token is canceled is not returned.
         /// </returns>
         /// <remarks>
         /// <see cref="ObjectDisposedException"/> from canceling an already disposed source is swallowed.
-        /// Other exceptions from the watch task propagate. The method completes immediately when no watch was started.
+        /// Non-fatal watch faults are logged and returned so callers can stop services before reporting failure.
+        /// Fatal exceptions are not caught. The method returns <see langword="null"/> immediately when no watch was started.
         /// </remarks>
-        private async Task StopExecutionMonitoringAsync()
+        private async Task<Exception?> StopExecutionMonitoringAsync()
         {
             var cts = Interlocked.Exchange(ref _executionCts, null);
             var monitor = Interlocked.Exchange(ref _executionMonitor, null);
@@ -529,15 +536,80 @@ namespace VectorNNTPD.BackFillerService.Core
                 }
             }
 
-            if (monitor is not null)
+            if (monitor is null)
+            {
+                return null;
+            }
+
+            try
+            {
+                await monitor.ConfigureAwait(false);
+                return null;
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected after canceling the watch token (and any benign cancel races during shutdown).
+                return null;
+            }
+            // codeql[cs/catch-of-all-exceptions] Monitor faults must not skip reverse-order service stop.
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                TryLogLifecycle(() =>
+                    ApplicationServiceManagerLogMessages.ExecutionMonitorFailedDuringShutdown(_logger, ex));
+                return ex;
+            }
+        }
+
+        /// <summary>
+        /// Throws the collected shutdown failures after every started service has been offered a stop.
+        /// </summary>
+        /// <param name="failures">
+        /// Ordered failures: optional monitor fault first, then stop failures. Empty means success.
+        /// </param>
+        /// <exception cref="TimeoutException">Thrown when the only failure is a single budget timeout.</exception>
+        /// <exception cref="AggregateException">
+        /// Thrown for any other non-empty failure set (including a single monitor or stop failure), preserving prior stop contract.
+        /// </exception>
+        private static void ThrowShutdownFailures(List<Exception> failures)
+        {
+            if (failures.Count == 0)
+            {
+                return;
+            }
+
+            if (failures is [TimeoutException timeoutEx])
+            {
+                throw timeoutEx;
+            }
+
+            throw new AggregateException("One or more application services failed during shutdown.", failures);
+        }
+
+        /// <summary>
+        /// Invokes a lifecycle log action; a non-fatal logging failure is best-effort logged once and then ignored
+        /// so shutdown continues without recursively depending on the same failing call path.
+        /// </summary>
+        /// <param name="log">Log write to attempt.</param>
+        private void TryLogLifecycle(Action log)
+        {
+            ArgumentNullException.ThrowIfNull(log);
+            try
+            {
+                log();
+            }
+            // codeql[cs/catch-of-all-exceptions] A failing logger must not abort reverse-order service stop.
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
             {
                 try
                 {
-                    await monitor.ConfigureAwait(false);
+                    ApplicationServiceManagerLogMessages.LifecycleLoggingFailed(_logger, ex);
                 }
-                catch (OperationCanceledException)
+                catch (Exception fallback) when (!ExceptionHelpers.IsFatal(fallback))
                 {
-                    // Expected.
+                    // Last resort: do not re-enter the same logger path; Trace is process-local diagnostics only.
+                    System.Diagnostics.Trace.TraceError(
+                        "ApplicationServiceManager lifecycle logging failed: {0}",
+                        fallback.GetType().FullName);
                 }
             }
         }
