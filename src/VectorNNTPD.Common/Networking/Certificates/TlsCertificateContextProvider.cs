@@ -203,6 +203,22 @@ namespace VectorNNTPD.Common.Networking.Certificates
         }
 
         /// <inheritdoc />
+        public bool TryGetServedCertificateIdentity(out ServedCertificateIdentity identity)
+        {
+            lock (_gate)
+            {
+                if (_disposed != 0 || _current is null)
+                {
+                    identity = default;
+                    return false;
+                }
+
+                identity = _current.ServedIdentity;
+                return true;
+            }
+        }
+
+        /// <inheritdoc />
         public ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 1)
@@ -276,6 +292,12 @@ namespace VectorNNTPD.Common.Networking.Certificates
 
         /// <summary>Monotonic generation assigned when the PFX was loaded.</summary>
         internal int Generation { get; }
+
+        /// <summary>
+        /// Canonical leaf identity for stored-versus-served publication reconciliation.
+        /// Valid while this holder remains published or leased.
+        /// </summary>
+        internal ServedCertificateIdentity ServedIdentity => CertificateThumbprints.FromLeaf(Leaf);
 
         /// <summary><see langword="true"/> after <see cref="DisposeCore"/> has committed disposal.</summary>
         internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;

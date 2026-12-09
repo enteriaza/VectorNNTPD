@@ -12,6 +12,9 @@ namespace VectorNNTPD.Common.Acme
     /// and no ACME network calls are made. Shutdown does not contact Let's Encrypt.
     /// After a usable PFX is ensured or renewed, an immutable TLS certificate context is published
     /// for the TLS listener (atomic swap; existing connections are unaffected).
+    /// Publication is reconciled after every certificate check whenever the served leaf thumbprint
+    /// differs from the persisted certificate; a failed publish leaves the stored certificate for the next interval.
+    /// Watchdog observations use the served certificate identity, not merely the on-disk material.
     /// </remarks>
     public sealed class AcmeCertificateService : IAsyncDisposable
     {
@@ -56,6 +59,18 @@ namespace VectorNNTPD.Common.Acme
         /// Cleared when signaled so later checks do not complete a stale waiter.
         /// </summary>
         private TaskCompletionSource? _nextRenewalCheckSignal;
+
+        /// <summary>
+        /// Stored thumbprint for which event 1926 was already written while publication remains pending.
+        /// Cleared after a successful publish.
+        /// </summary>
+        private string? _pendingPublicationLoggedThumbprint;
+
+        /// <summary>
+        /// Stored thumbprint for which event 1927 was already written while publication keeps failing.
+        /// Cleared after a successful publish.
+        /// </summary>
+        private string? _publicationFailureLoggedThumbprint;
 
         /// <summary>Manager created during a TLS-enabled start. <see langword="null"/> when TLS is disabled or start has not created it.</summary>
         private CertificateManager? _manager;
@@ -168,9 +183,10 @@ namespace VectorNNTPD.Common.Acme
             try
             {
                 var material = await _manager.EnsureCertificateAsync(cancellationToken).ConfigureAwait(false);
-                _certificatePublisher.PublishFromPfx(material.PfxBytes, _manager.CurrentPfxPassword);
+                var publishPassword = _manager.CurrentPfxPassword;
+                _ = ReconcilePublication(material, publishPassword, renewed: true);
                 _readiness.MarkReady();
-                _observation?.OnObserved(_manager.EvaluateExisting(_time.GetUtcNow()), renewalReplacedCertificate: true);
+                ObserveServedCertificate(renewalReplacedCertificate: true);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -239,10 +255,12 @@ namespace VectorNNTPD.Common.Acme
         }
 
         /// <summary>
-        /// After <see cref="RenewalCheckInterval"/>, renews when due and publishes the new PFX.
+        /// After <see cref="RenewalCheckInterval"/>, renews when due and reconciles publication against the served certificate.
         /// Each attempt reads <see cref="AcmeCloudflareOptions.AcmeCertificatePassword"/> once and uses that snapshot
         /// for issuance, persistence, and publish. A blank snapshot keeps the password that last saved the live PFX.
         /// The existing file is loaded with the password that saved it, not with a newer snapshot.
+        /// Publication is attempted whenever the persisted thumbprint differs from the served thumbprint, including
+        /// after a prior publish failure and at startup when a newer certificate is already on disk.
         /// Failures other than cancellation of <paramref name="cancellationToken"/> are logged and the loop continues.
         /// </summary>
         /// <param name="cancellationToken">Stops the loop. This is <see cref="_runCts"/>, not the start token.</param>
@@ -269,16 +287,26 @@ namespace VectorNNTPD.Common.Acme
                     var configuredPassword = _options.Value.AcmeCertificatePassword;
                     var issuePassword = string.IsNullOrWhiteSpace(configuredPassword) ? null : configuredPassword;
                     var renewed = await _manager.RenewIfDueAsync(cancellationToken, now, issuePassword).ConfigureAwait(false);
-                    if (renewed)
+                    var material = _manager.CurrentMaterial
+                        ?? _manager.EvaluateExisting(now).Material;
+                    var publishedReplacement = false;
+                    if (material is not null)
                     {
-                        var material = _manager.CurrentMaterial
-                            ?? throw new AcmeCertificateException("no_certificate", "renewed without material");
                         var publishPassword = issuePassword ?? _manager.CurrentPfxPassword;
-                        _certificatePublisher.PublishFromPfx(material.PfxBytes, publishPassword);
-                        AcmeLogMessages.RenewalCompleted(_logger);
+                        try
+                        {
+                            publishedReplacement = ReconcilePublication(material, publishPassword, renewed);
+                        }
+                        // codeql[cs/catch-of-all-exceptions] Publication failures must leave the persisted certificate for the next check.
+                        catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex)
+                                                   && ex is not OperationCanceledException)
+                        {
+                            // Rate-limited failure already logged inside ReconcilePublication when thumbprint is known.
+                            // Renewed material remains on disk; served identity is unchanged.
+                        }
                     }
 
-                    _observation?.OnObserved(_manager.EvaluateExisting(now), renewed);
+                    ObserveServedCertificate(renewalReplacedCertificate: publishedReplacement && renewed);
                     NoteRenewalCheckCompleted();
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -292,6 +320,117 @@ namespace VectorNNTPD.Common.Acme
                     ObserveFailure();
                     NoteRenewalCheckCompleted();
                 }
+            }
+        }
+
+        /// <summary>
+        /// Publishes <paramref name="material"/> when the served leaf thumbprint differs from the stored leaf.
+        /// </summary>
+        /// <param name="material">Persisted certificate to serve.</param>
+        /// <param name="publishPassword">PFX password matching <paramref name="material"/>. Never logged.</param>
+        /// <param name="renewed">
+        /// <see langword="true"/> when this check persisted a new ACME certificate; selects event 1904 versus 1928 after success.
+        /// </param>
+        /// <returns><see langword="true"/> when publication ran and succeeded on this call.</returns>
+        private bool ReconcilePublication(CertificateMaterial material, string publishPassword, bool renewed)
+        {
+            var storedThumbprint = CertificateThumbprints.FromMaterial(material, publishPassword);
+            var servedLabel = "none";
+            if (_certificatePublisher.TryGetServedCertificateIdentity(out var served))
+            {
+                if (CertificateThumbprints.EqualsNormalized(storedThumbprint, served.Thumbprint))
+                {
+                    return false;
+                }
+
+                servedLabel = served.Thumbprint;
+            }
+
+            if (!string.Equals(_pendingPublicationLoggedThumbprint, storedThumbprint, StringComparison.Ordinal))
+            {
+                AcmeLogMessages.CertificatePublicationPending(_logger, storedThumbprint, servedLabel);
+                _pendingPublicationLoggedThumbprint = storedThumbprint;
+            }
+
+            try
+            {
+                _certificatePublisher.PublishFromPfx(material.PfxBytes, publishPassword);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                if (!string.Equals(_publicationFailureLoggedThumbprint, storedThumbprint, StringComparison.Ordinal))
+                {
+                    AcmeLogMessages.CertificatePublicationFailed(
+                        _logger,
+                        AcmeFailureSanitizer.Sanitize(ex),
+                        storedThumbprint);
+                    _publicationFailureLoggedThumbprint = storedThumbprint;
+                }
+
+                throw;
+            }
+
+            _pendingPublicationLoggedThumbprint = null;
+            _publicationFailureLoggedThumbprint = null;
+            if (renewed)
+            {
+                AcmeLogMessages.RenewalCompleted(_logger);
+            }
+            else
+            {
+                AcmeLogMessages.CertificatePublicationReconciled(_logger, storedThumbprint);
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Notifies <see cref="_observation"/> from the certificate currently served by the publisher.
+        /// Missing served state is reported as unusable (<c>unpublished</c>); stored material is never substituted.
+        /// </summary>
+        /// <param name="renewalReplacedCertificate">
+        /// <see langword="true"/> when this check both renewed and successfully published a replacement.
+        /// </param>
+        private void ObserveServedCertificate(bool renewalReplacedCertificate)
+        {
+            if (_observation is null)
+            {
+                return;
+            }
+
+            try
+            {
+                var now = _time.GetUtcNow();
+                if (!_certificatePublisher.TryGetServedCertificateIdentity(out var identity))
+                {
+                    _observation.OnObserved(
+                        new CertificateStatus(
+                            Usable: false,
+                            DueForRenewal: false,
+                            Material: null,
+                            Reason: "unpublished"),
+                        renewalReplacedCertificate: false);
+                    return;
+                }
+
+                var usable = now < identity.NotAfter;
+                var material = new CertificateMaterial(
+                    PfxBytes: [],
+                    Domains: [],
+                    NotBefore: identity.NotBefore,
+                    NotAfter: identity.NotAfter);
+                _observation.OnObserved(
+                    new CertificateStatus(
+                        Usable: usable,
+                        DueForRenewal: false,
+                        Material: material,
+                        Reason: usable ? "ok" : "expired"),
+                    renewalReplacedCertificate);
+            }
+            // codeql[cs/catch-of-all-exceptions] An unreadable served certificate must be reported without ending the renewal loop.
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                _observation.OnUnreadable(ex);
             }
         }
 
@@ -326,26 +465,18 @@ namespace VectorNNTPD.Common.Acme
         }
 
         /// <summary>
-        /// After a renewal exception, re-reads the certificate and notifies <see cref="_observation"/>.
-        /// An unreadable store is reported through <see cref="IAcmeCertificateObservation.OnUnreadable"/>.
+        /// After a renewal exception, notifies <see cref="_observation"/> from the served certificate when possible.
+        /// An unreadable publisher or observation failure uses <see cref="IAcmeCertificateObservation.OnUnreadable"/>.
         /// Shutdown cancellation does not call this method.
         /// </summary>
         private void ObserveFailure()
         {
-            if (_manager is null || _observation is null)
+            if (_observation is null)
             {
                 return;
             }
 
-            try
-            {
-                _observation.OnObserved(_manager.EvaluateExisting(_time.GetUtcNow()), renewalReplacedCertificate: false);
-            }
-            // codeql[cs/catch-of-all-exceptions] An unreadable certificate must be reported without ending the renewal loop.
-            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
-            {
-                _observation.OnUnreadable(ex);
-            }
+            ObserveServedCertificate(renewalReplacedCertificate: false);
         }
     }
 }
