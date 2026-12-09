@@ -1404,6 +1404,101 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
         }
 
         /// <summary>
+        /// M7: ARTICLE status with a non-SP separator after the three-digit code is a protocol failure,
+        /// retires the session, and blocks a subsequent ARTICLE on that same session.
+        /// </summary>
+        [Theory]
+        [InlineData("220\tarticle follows\r\n")]
+        [InlineData("220-article follows\r\n")]
+        [InlineData("220Xarticle follows\r\n")]
+        [InlineData("2200 article follows\r\n")]
+        public async Task Article_status_with_non_sp_separator_retires_session(string statusWire)
+        {
+            var factory = new ScriptedNntpTransportFactory();
+            var server = new ScriptedNntpServer();
+            server.Respond(_ => statusWire);
+            factory.Enqueue(server);
+
+            var session = CreateSession();
+            Assert.Null(await session.ConnectAsync(factory, CancellationToken.None));
+            Assert.True(session.IsReusable);
+
+            using (var first = await session.DownloadArticleAsync("<a@b>", CancellationToken.None))
+            {
+                Assert.Equal(ArticleRetrievalKind.ProviderFailure, first.Kind);
+                Assert.Equal("NNTP ARTICLE status was malformed.", first.Reason);
+                Assert.False(first.SessionReusable);
+            }
+
+            Assert.False(session.IsReusable);
+
+            using (var second = await session.DownloadArticleAsync("<c@d>", CancellationToken.None))
+            {
+                Assert.Equal(ArticleRetrievalKind.ProviderFailure, second.Kind);
+                Assert.Equal("NNTP session is not ready.", second.Reason);
+                Assert.False(second.SessionReusable);
+            }
+
+            await session.DisposeAsync();
+        }
+
+        /// <summary>
+        /// M7: Greeting with TAB (or other non-SP) after the code fails connect as malformed and is not Ready.
+        /// </summary>
+        [Fact]
+        public async Task Connect_rejects_greeting_with_tab_after_status_code()
+        {
+            var factory = new ScriptedNntpTransportFactory();
+            factory.Enqueue(new ScriptedNntpServer("200\tposting allowed"));
+            var session = CreateSession();
+
+            var result = await session.ConnectAsync(factory, CancellationToken.None);
+            Assert.Equal(ArticleRetrievalKind.ProviderFailure, result!.Kind);
+            Assert.Equal("NNTP greeting was malformed.", result.Reason);
+            Assert.False(result.SessionReusable);
+            Assert.False(session.IsReusable);
+            await session.DisposeAsync();
+        }
+
+        /// <summary>
+        /// M7: A valid SP-separated ARTICLE status leaves the session reusable for a subsequent command.
+        /// </summary>
+        [Fact]
+        public async Task Valid_article_status_leaves_session_reusable_for_next_command()
+        {
+            var factory = new ScriptedNntpTransportFactory();
+            var server = new ScriptedNntpServer();
+            var articleOrdinal = 0;
+            server.Respond(_ =>
+            {
+                var n = Interlocked.Increment(ref articleOrdinal);
+                return n == 1
+                    ? "430 No such article\r\n"
+                    : "220 follows\r\nFrom: a@b\r\n\r\nbody\r\n.\r\n";
+            });
+            factory.Enqueue(server);
+
+            var session = CreateSession();
+            Assert.Null(await session.ConnectAsync(factory, CancellationToken.None));
+
+            using (var missing = await session.DownloadArticleAsync("<missing@x>", CancellationToken.None))
+            {
+                Assert.Equal(ArticleRetrievalKind.ArticleNotFound, missing.Kind);
+                Assert.True(missing.SessionReusable);
+            }
+
+            Assert.True(session.IsReusable);
+
+            using (var found = await session.DownloadArticleAsync("<a@b>", CancellationToken.None))
+            {
+                Assert.Equal(ArticleRetrievalKind.ArticleRetrieved, found.Kind);
+                Assert.True(found.SessionReusable);
+            }
+
+            await session.DisposeAsync();
+        }
+
+        /// <summary>
         /// Body without header/body separator is InvalidArticle but session stays reusable.
         /// </summary>
 

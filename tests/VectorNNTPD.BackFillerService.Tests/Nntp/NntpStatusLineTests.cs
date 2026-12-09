@@ -254,22 +254,33 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
             Assert.Equal("ok"u8.ToArray(), reader.ConsumedLine.ToArray());
         }
 
-        /// <summary>Numeric parsing keeps the previous code, separator, and ASCII-replacement rules.</summary>
+        /// <summary>
+        /// Status lines must match <c>3DIGIT [SP text]</c> (M7). Valid codes preserve text; non-SP separators are rejected.
+        /// </summary>
         [Fact]
-        public void Numeric_parse_preserves_codes_separators_and_high_bytes()
+        public void Numeric_parse_requires_sp_or_eol_after_three_digits()
         {
             AssertParsed("220", 220, "");
             AssertParsed("220 ", 220, "");
             AssertParsed("220 text", 220, "text");
-            AssertParsed("220\ttext", 220, "\ttext");
-            AssertParsed("220-text", 220, "-text");
+            AssertParsed("220  more spaces", 220, " more spaces");
             AssertParsed("099", 99, "");
             AssertParsed("000", 0, "");
             AssertParsed("999 rest", 999, "rest");
             Assert.False(NntpProtocolIo.TryParseStatus("22"u8, out _, out _));
             Assert.False(NntpProtocolIo.TryParseStatus("22a"u8, out _, out _));
+            Assert.False(NntpProtocolIo.TryParseStatus("2200"u8, out _, out _));
+            Assert.False(NntpProtocolIo.TryParseStatus("2200 OK"u8, out _, out _));
+            Assert.False(NntpProtocolIo.TryParseStatus("220\ttext"u8, out _, out _));
+            Assert.False(NntpProtocolIo.TryParseStatus("220-text"u8, out _, out _));
+            Assert.False(NntpProtocolIo.TryParseStatus("220X"u8, out _, out _));
+            Assert.False(NntpProtocolIo.TryParseStatus("220\0OK"u8, out _, out _));
+            Assert.False(NntpProtocolIo.TryParseStatus("220\rOK"u8, out _, out _));
             Assert.False(NntpProtocolIo.TryParseStatus("abc"u8, out _, out _));
             Assert.False(NntpProtocolIo.TryParseStatus([], out _, out _));
+
+            // Fullwidth digit '２' (U+FF12) is not an ASCII digit and must not be accepted as part of the code.
+            Assert.False(NntpProtocolIo.TryParseStatus([(byte)0xEF, (byte)0xBC, (byte)0x92, (byte)'2', (byte)'0'], out _, out _));
 
             var high = new byte[] { (byte)'2', (byte)'2', (byte)'0', (byte)' ', 0xFF };
             Assert.True(NntpProtocolIo.TryParseStatus(high, out var highCode, out var highText));
@@ -283,6 +294,44 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
             var decodedBytes = GC.GetAllocatedBytesForCurrentThread() - decodedBefore;
             Assert.Equal("0 <id@example.invalid> article follows", decoded);
             Assert.True(decodedBytes > 0);
+        }
+
+        /// <summary>
+        /// Theory coverage for M7 accepted and rejected status-line shapes (bytes after line-ending strip).
+        /// </summary>
+        [Theory]
+        [InlineData("200", true, 200, "")]
+        [InlineData("200 ", true, 200, "")]
+        [InlineData("200 OK", true, 200, "OK")]
+        [InlineData("200 Article follows", true, 200, "Article follows")]
+        [InlineData("000", true, 0, "")]
+        [InlineData("999", true, 999, "")]
+        [InlineData("2000 OK", false, 0, "")]
+        [InlineData("20 OK", false, 0, "")]
+        [InlineData("200\tOK", false, 0, "")]
+        [InlineData("200-OK", false, 0, "")]
+        [InlineData("200X", false, 0, "")]
+        [InlineData("200\nOK", false, 0, "")]
+        [InlineData("", false, 0, "")]
+        public void Status_line_grammar_accepts_only_three_digits_then_sp_or_eol(
+            string wire,
+            bool expectOk,
+            int expectCode,
+            string expectText)
+        {
+            var bytes = Encoding.ASCII.GetBytes(wire);
+            var ok = NntpProtocolIo.TryParseStatus(bytes, out var code, out var text);
+            Assert.Equal(expectOk, ok);
+            if (expectOk)
+            {
+                Assert.Equal(expectCode, code);
+                Assert.Equal(expectText, NntpProtocolIo.DecodeStatusText(text));
+            }
+            else
+            {
+                Assert.Equal(0, code);
+                Assert.True(text.IsEmpty);
+            }
         }
 
         /// <summary>Checks one status line's code and decoded text.</summary>

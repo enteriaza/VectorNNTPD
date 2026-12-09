@@ -1911,7 +1911,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <remarks>Text is <see cref="string.Empty"/> when the line is malformed or the code does not need a diagnostic string.</remarks>
         private readonly struct ConsumedStatus
         {
-            /// <summary>Gets whether the line did not begin with three ASCII digits.</summary>
+            /// <summary>Gets whether the line did not match <c>3DIGIT [SP text]</c>.</summary>
             public bool IsMalformed { get; private init; }
 
             /// <summary>Gets the parsed code. Zero when <see cref="IsMalformed"/> is true.</summary>

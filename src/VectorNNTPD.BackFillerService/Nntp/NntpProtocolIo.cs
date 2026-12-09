@@ -49,15 +49,16 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// Parses the numeric status code and the unallocated text bytes that follow it.
         /// </summary>
         /// <param name="line">Status line with the LF or CRLF already removed.</param>
-        /// <param name="code">Parsed code when the line begins with three ASCII digits; otherwise 0.</param>
+        /// <param name="code">Parsed code when the line matches <c>3DIGIT [SP text]</c>; otherwise 0.</param>
         /// <param name="text">
-        /// Bytes after the code. One leading space is skipped and is not included.
-        /// Empty when the line is only the code, or when that space is the last byte.
+        /// Bytes after the required space separator when present.
+        /// Empty when the line is only the three-digit code, or when that space is the last byte.
         /// The span aliases <paramref name="line"/>.
         /// </param>
         /// <returns>
-        /// <see langword="true"/> when <paramref name="line"/> begins with three ASCII digits.
-        /// A separator other than space is left at the start of <paramref name="text"/>.
+        /// <see langword="true"/> when <paramref name="line"/> is exactly three ASCII digits,
+        /// or three ASCII digits followed by a single ASCII space (<c>0x20</c>) and optional text.
+        /// TAB, hyphen, a fourth digit, letters, and other non-SP bytes immediately after the code are rejected.
         /// Otherwise <see langword="false"/>, <paramref name="code"/> is 0, and <paramref name="text"/> is empty.
         /// </returns>
         /// <remarks>
@@ -77,19 +78,18 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 return false;
             }
 
+            if (line.Length > 3 && line[3] != (byte)' ')
+            {
+                return false;
+            }
+
             code = ((line[0] - (byte)'0') * 100) + ((line[1] - (byte)'0') * 10) + (line[2] - (byte)'0');
-            if (line.Length == 3)
+            if (line.Length <= 4)
             {
                 return true;
             }
 
-            var start = 3;
-            if (line[3] == (byte)' ')
-            {
-                start = 4;
-            }
-
-            text = start < line.Length ? line[start..] : default;
+            text = line[4..];
             return true;
         }
 
