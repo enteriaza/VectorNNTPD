@@ -14,7 +14,7 @@ This document describes the migrated NNTP server split in VectorNNTPD. It does n
 
 There is **no** `VectorNNTPD.NntpServer` assembly. ReaderService → Common and TransitService → Common only. Shared *listen/pipeline transport* lives in Common. Shared *session/command* plumbing required by both hosts remains **duplicated** into each executable project so neither depends on the other and Common does not become a relocated session monolith.
 
-Configuration section name remains `Nntpd`. Primary JSON files are `{entry assembly}.json` plus shared `VectorNNTPD.RabbitMQ.json`, loaded from `AppContext.BaseDirectory` (the executable directory).
+Configuration section name remains `Nntpd`. Primary JSON is `{entry assembly}.json`, loaded from `AppContext.BaseDirectory` (the executable directory). **All RabbitMQ configuration is stored in MySQL (`nntpsharedconfig`).** JSON files, environment variables, and command-line configuration are not valid sources for RabbitMQ settings.
 
 ## Role isolation
 
@@ -87,7 +87,7 @@ Role isolation in the package:
 
 - Reader package contains only Reader executable and `VectorNNTPD.ReaderService.json` (not Transit).
 - Transit package contains only Transit executable and `VectorNNTPD.TransitService.json` (not Reader).
-- Each package carries its own copy of `VectorNNTPD.RabbitMQ.json`.
+- Packages do not include RabbitMQ JSON; RabbitMQ comes from MySQL `nntpsharedconfig`.
 - Linux packages include only that role’s systemd unit and environment example.
 - Secrets and site credentials are never packaged; use `/etc/vectornntp/*.env` and site-edited JSON / `nntpsharedconfig`.
 
@@ -122,7 +122,6 @@ In the install root (same directory as the executable):
 | Host executable | required | required |
 | `VectorNNTPD.ReaderService.json` | required | absent |
 | `VectorNNTPD.TransitService.json` | absent | required |
-| `VectorNNTPD.RabbitMQ.json` | required | required |
 | `README.md` (linux package) | optional documentation | optional documentation |
 
 Configuration is loaded from `AppContext.BaseDirectory` (the executable directory), not from a shared sibling role.
@@ -163,7 +162,7 @@ Edit JSON as root after install, or supply overrides in the role environment fil
 | MySQL (`ConnectionStrings:NntpDB`) | **Mandatory** in `/etc/vectornntp/<role>.env` as `ConnectionStrings__NntpDB` | Placeholder in the example fails at NntpDB startup check; a missing key fails validation earlier. |
 | `NNTPD__XTRACEKEY` | **Mandatory** in the role environment file | 32-byte key as 64 hex or Base64. Never commit the real value. |
 | Redis (`Redis` section) | Host JSON / site overrides | Session state, transit peer state, PostFilter quotas/history as enabled for the role. |
-| RabbitMQ | `VectorNNTPD.RabbitMQ.json` in the install root; credentials typically from `nntpsharedconfig` | Topology and Article Work. Do not put broker passwords in Git. |
+| RabbitMQ | MySQL `nntpsharedconfig` only (connectivity + workload columns) | Apply connectivity + exclusive DDL before deploy. Do not put broker passwords in Git. |
 | Cloudflare / ACME | Site policy via shared config / JSON | Certificate issuance and DNS publication when enabled. |
 
 ### 6. Schema preparation
@@ -183,7 +182,7 @@ sudo groupadd --system vectornntp || true
 sudo useradd --system --gid vectornntp --home-dir /opt/vectornntp --shell /usr/sbin/nologin vectornntp || true
 sudo install -d -o root -g root -m 0755 /opt/vectornntp /opt/vectornntp/reader
 sudo install -o root -g root -m 0755 VectorNNTPD.ReaderService /opt/vectornntp/reader/VectorNNTPD.ReaderService
-sudo install -o root -g root -m 0644 VectorNNTPD.ReaderService.json VectorNNTPD.RabbitMQ.json README.md /opt/vectornntp/reader/
+sudo install -o root -g root -m 0644 VectorNNTPD.ReaderService.json README.md /opt/vectornntp/reader/
 sudo install -d -o vectornntp -g vectornntp -m 0750 /opt/vectornntp/reader/logs /opt/vectornntp/reader/certs
 sudo install -d -o root -g root -m 0755 /etc/vectornntp
 sudo install -o root -g root -m 0600 reader.env.example /etc/vectornntp/reader.env

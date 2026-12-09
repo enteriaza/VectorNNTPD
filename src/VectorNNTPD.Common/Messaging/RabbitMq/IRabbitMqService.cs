@@ -45,5 +45,23 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
         /// stopping; otherwise <see langword="false"/>.
         /// </returns>
         bool TryGetCurrent(out RabbitMqConnectionHandle handle);
+
+        /// <summary>
+        /// After shared MySQL RabbitMQ connectivity was copied onto live options, refresh the
+        /// frozen runtime snapshot and request recovery when AMQP-affecting settings changed.
+        /// </summary>
+        /// <param name="connectivityFingerprint">
+        /// Non-secret fingerprint from the published <c>nntpsharedconfig</c> snapshot.
+        /// </param>
+        /// <returns>
+        /// <see langword="true"/> when recovery was requested; <see langword="false"/> when the
+        /// service has not started, is stopping, or the fingerprint is unchanged.
+        /// </returns>
+        /// <remarks>
+        /// Safe to call before the connection owner has started: it is a no-op until runtime
+        /// options have been projected. Management-only changes should use a fingerprint that
+        /// excludes Management fields so AMQP is not retired unnecessarily.
+        /// </remarks>
+        bool ReloadSharedConnectivityIfChanged(string connectivityFingerprint);
     }
 }

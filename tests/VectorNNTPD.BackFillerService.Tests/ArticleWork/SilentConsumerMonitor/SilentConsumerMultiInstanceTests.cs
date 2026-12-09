@@ -486,7 +486,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork.SilentConsumerMonitor
         }
 
         /// <summary>
-        /// <see cref="NntpSharedConfiguration.CopyRabbitMqCredentialsTo"/> mutates live <see cref="RabbitMqOptions"/> without changing management URL.
+        /// Credential-only shared snapshots (no connectivity columns) mutate live credentials without changing Management URL.
         /// </summary>
         [Fact]
         public void Shared_config_projects_credentials_onto_live_rabbit_options_used_by_management_client()

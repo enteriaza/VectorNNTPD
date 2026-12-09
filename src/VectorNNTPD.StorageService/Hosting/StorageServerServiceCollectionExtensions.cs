@@ -68,16 +68,8 @@ namespace VectorNNTPD.StorageService.Hosting
                 .ValidateOnStart();
             builder.Services.AddSingleton<IValidateOptions<StorageServerOptions>, StorageServerOptionsValidator>();
 
-            builder.Services
-                .AddOptions<RabbitMqOptions>()
-                .BindConfiguration(RabbitMqOptions.SectionName)
-                .PostConfigure(static options =>
-                {
-                    options.Management ??= new RabbitMqManagementOptions();
-                    options.Username = null;
-                    options.Password = null;
-                })
-                .ValidateOnStart();
+            VectorNNTPD.Common.Hosting.RabbitMqOptionsServiceCollectionExtensions
+                .AddMysqlExclusiveRabbitMqOptions(builder.Services);
             builder.Services.AddSingleton<IValidateOptions<RabbitMqOptions>, RabbitMqOptionsValidator>();
             builder.Services.AddNntpDbOptions();
 

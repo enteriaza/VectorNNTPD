@@ -7,6 +7,7 @@ using VectorNNTPD.BackFillerService.Hosting;
 using VectorNNTPD.BackFillerService.Tests.Fixtures;
 using VectorNNTPD.Common.Configuration;
 using VectorNNTPD.Common.Messaging.RabbitMq;
+using VectorNNTPD.Common.NntpDb;
 using VectorNNTPD.BackFillerService.Tests.TestDoubles;
 
 namespace VectorNNTPD.BackFillerService.Tests.Configuration
@@ -53,8 +54,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
             Assert.Equal(string.Empty, acme.CloudFlareApiKey);
             Assert.Equal(string.Empty, acme.AcmeCertificatePassword);
             Assert.Equal(string.Empty, acme.AcmeEmail);
-            Assert.Null(rabbit.Username);
-            Assert.Null(rabbit.Password);
+            Assert.Equal(NntpSharedConfigurationColumns.PlaceholderRabbitMqUsername, rabbit.Username);
+            Assert.Equal(NntpSharedConfigurationColumns.PlaceholderRabbitMqPassword, rabbit.Password);
         }
 
         /// <summary>

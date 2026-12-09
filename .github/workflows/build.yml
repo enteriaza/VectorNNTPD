@@ -309,7 +309,7 @@ jobs:
             test -f "$exe"
             test -x "$exe"
             test -f "$dir/$config_name"
-            test -f "$dir/VectorNNTPD.RabbitMQ.json"
+            test ! -e "$dir/VectorNNTPD.RabbitMQ.json"
             test -f "$dir/$unit_name"
             test -f "$dir/$env_name"
             test -f "$dir/README.md"
@@ -331,7 +331,7 @@ jobs:
             for forbidden in \
               "$exe_name.dll" \
               libcoreclr.so libhostfxr.so coreclr.dll hostfxr.dll \
-              appsettings.json RabbitMq.json VectorNNTP.RabbitMQ.json VectorNNTP.StorageServer.json \
+              appsettings.json RabbitMq.json VectorNNTP.RabbitMQ.json VectorNNTPD.RabbitMQ.json VectorNNTP.StorageServer.json \
               VectorNNTPD.NntpServer.dll VectorNNTPD.NntpServer.exe libVectorNNTPD.NntpServer.so
             do
               if [ -e "$dir/$forbidden" ]; then
@@ -582,7 +582,7 @@ jobs:
             if (-not (Test-Path -LiteralPath $dir)) { throw "Missing package directory $dir" }
             $exe = Join-Path $dir ($exeBase + '.exe')
             Test-WinNativeAotExe $exe
-            foreach ($required in @($configName, 'VectorNNTPD.RabbitMQ.json')) {
+            foreach ($required in @($configName)) {
               $path = Join-Path $dir $required
               if (-not (Test-Path -LiteralPath $path)) { throw "Missing $path" }
             }
@@ -593,7 +593,7 @@ jobs:
               'vectornntp-storageservice.service', 'storageservice.env.example',
               'vectornntp-reader.service', 'reader.env.example',
               'vectornntp-transit.service', 'transit.env.example',
-              'appsettings.json', 'RabbitMq.json', 'VectorNNTP.RabbitMQ.json', 'VectorNNTP.StorageServer.json',
+              'appsettings.json', 'RabbitMq.json', 'VectorNNTP.RabbitMQ.json', 'VectorNNTPD.RabbitMQ.json', 'VectorNNTP.StorageServer.json',
               'VectorNNTPD.StorageService.Development.json', 'VectorNNTPD.BackFillerService.Development.json',
               'VectorNNTPD.ReaderService.Development.json', 'VectorNNTPD.TransitService.Development.json',
               'VectorNNTPD.NntpServer.dll', 'VectorNNTPD.NntpServer.exe'

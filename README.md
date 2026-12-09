@@ -63,7 +63,7 @@ release/<platform>/reader/
 release/<platform>/transit/
 ```
 
-Each package contains that host’s Native AOT executable, its primary JSON, and `VectorNNTPD.RabbitMQ.json`. Linux packages also include that role’s systemd unit, environment example, and `README.md`. Reader and Transit never share a package directory. CI writes the same package names under `.artifacts/win-x64/` and `.artifacts/linux-x64/`.
+Each package contains that host’s Native AOT executable and its primary JSON. RabbitMQ settings come from MySQL `nntpsharedconfig` (no `VectorNNTPD.RabbitMQ.json` in packages). Linux packages also include that role’s systemd unit, environment example, and `README.md`. Reader and Transit never share a package directory. CI writes the same package names under `.artifacts/win-x64/` and `.artifacts/linux-x64/`.
 
 Per-project Native AOT publish still works. Example for StorageService:
 
@@ -94,7 +94,7 @@ BackFiller references `VectorNNTPD.Common` for `IApplicationService`, NntpDB, AC
 
 Install BackFiller from `backfiller/` at `/opt/vectornntp/backfiller`. `deploy/systemd/vectornntp-backfiller.service` uses that path for `ExecStart`, `WorkingDirectory`, and `Documentation=`. `ReadWritePaths` lists only `logs/` and `certs/`. Under `ProtectSystem=strict` that re-opens those two directories for writing. It does not change Unix ownership or mode. The shipped JSON writes file logs under `logs/` and ACME state under `certs/`, and startup creates files inside directories that must already exist.
 
-Install StorageService from `storage/` at `/opt/vectornntp/storageservice` using `VectorNNTPD.StorageService`, `VectorNNTPD.StorageService.json`, `VectorNNTPD.RabbitMQ.json`, `vectornntp-storageservice.service`, and `storageservice.env.example`. That unit’s `ReadWritePaths` also include `db/` and `spool/` for the article index and segment-pool roots.
+Install StorageService from `storage/` at `/opt/vectornntp/storageservice` using `VectorNNTPD.StorageService`, `VectorNNTPD.StorageService.json`, `vectornntp-storageservice.service`, and `storageservice.env.example`. RabbitMQ comes from MySQL. That unit’s `ReadWritePaths` also include `db/` and `spool/` for the article index and segment-pool roots.
 
 Install ReaderService from `reader/` at `/opt/vectornntp/reader` and TransitService from `transit/` at `/opt/vectornntp/transit`. See `docs/nntpd-reader-transit.md` for the Reader/Transit deployment handoff (environment files, schema, peers, rollback).
 
@@ -105,7 +105,7 @@ sudo groupadd --system vectornntp || true
 sudo useradd --system --gid vectornntp --home-dir /opt/vectornntp --shell /usr/sbin/nologin vectornntp || true
 sudo install -d -o root -g root -m 0755 /opt/vectornntp /opt/vectornntp/backfiller
 sudo install -o root -g root -m 0755 VectorNNTPD.BackFillerService /opt/vectornntp/backfiller/VectorNNTPD.BackFillerService
-sudo install -o root -g root -m 0644 VectorNNTPD.BackFillerService.json VectorNNTPD.RabbitMQ.json README.md /opt/vectornntp/backfiller/
+sudo install -o root -g root -m 0644 VectorNNTPD.BackFillerService.json README.md /opt/vectornntp/backfiller/
 sudo install -d -o vectornntp -g vectornntp -m 0750 /opt/vectornntp/backfiller/logs /opt/vectornntp/backfiller/certs
 sudo install -d -o root -g root -m 0755 /etc/vectornntp
 sudo install -o root -g root -m 0600 backfiller.env.example /etc/vectornntp/backfiller.env

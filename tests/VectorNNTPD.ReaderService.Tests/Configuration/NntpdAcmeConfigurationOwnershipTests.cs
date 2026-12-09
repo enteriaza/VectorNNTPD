@@ -14,6 +14,7 @@ using VectorNNTPD.ReaderService.Tests.Fixtures;
 using VectorNNTPD.ReaderService.Tests.TestDoubles;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 using VectorNNTPD.Common.Configuration;
+using VectorNNTPD.Common.NntpDb;
 
 namespace VectorNNTPD.ReaderService.Tests.Configuration;
 
@@ -144,8 +145,8 @@ public sealed class NntpdAcmeConfigurationOwnershipTests
             Assert.Equal(string.Empty, options.AcmeCertificatePassword);
             Assert.NotEqual(TestCertificatePassword, options.AcmeCertificatePassword);
             Assert.NotEqual("nntpd-specific-must-not-be-required", options.AcmeCertificatePassword);
-            Assert.Null(rabbit.Username);
-            Assert.Null(rabbit.Password);
+            Assert.Equal(NntpSharedConfigurationColumns.PlaceholderRabbitMqUsername, rabbit.Username);
+            Assert.Equal(NntpSharedConfigurationColumns.PlaceholderRabbitMqPassword, rabbit.Password);
         }
         finally
         {

@@ -9,12 +9,14 @@ database when enabling the corresponding features.
 | [nntptransit.sql](nntptransit.sql) | **TransitService** (also present as duplicated plumbing in ReaderService sources) | Transit control-plane DDL (peer / receive / send / publication). Code SELECTs via `NntpTransitQueries`; it does not CREATE. |
 | [postfilter.sql](postfilter.sql) | **ReaderService** PostFilter (duplicated types also exist under TransitService) | PostFilter policy DDL. Apply before enabling PostFilter. See [../nntpd-reader-transit.md](../nntpd-reader-transit.md) and [../reference/upstream-nntpd/postfilter.md](../reference/upstream-nntpd/postfilter.md). |
 | [nntpusers-account-art-type.sql](nntpusers-account-art-type.sql) | **ReaderService** AUTHINFO ArtType capability | Additive `nntpusers.account_art_type`. Apply before deploying a Reader that SELECTs that column. |
+| [nntpsharedconfig-rabbitmq-connectivity.sql](nntpsharedconfig-rabbitmq-connectivity.sql) | **All hosts** that read `nntpsharedconfig` | Additive shared RabbitMQ AMQP + Management connectivity columns. Apply before deploying hosts that SELECT those columns. Does not overwrite `rabbitmqusername` / `rabbitmqpassword`. |
+| [nntpsharedconfig-rabbitmq-exclusive.sql](nntpsharedconfig-rabbitmq-exclusive.sql) | **All hosts** | Remaining RabbitMQ workload/reserved settings; **UPDATE populate** from historical JSON lab values. Apply after connectivity DDL. MySQL is exclusive for broker/workload settings (no `*.RabbitMQ.json`). BackFiller Serilog `Logging:RabbitMQ` stays in host JSON. Earlier script revisions that added unused `rabbitmqlogging*` columns may leave those columns in place; hosts do not SELECT them. |
 
 ## Not provisioned by these scripts
 
 | Catalogue / store | Used by | How maintained |
 |-------------------|---------|----------------|
-| `nntpsharedconfig` (single row) | All hosts (column subsets differ) | External ops; no checked-in CREATE TABLE. |
+| `nntpsharedconfig` (single row) | All hosts (column subsets differ) | External ops; base table not CREATE'd here. Connectivity columns: [nntpsharedconfig-rabbitmq-connectivity.sql](nntpsharedconfig-rabbitmq-connectivity.sql). |
 | `nntpbackfilleraccounts` | BackFiller only | External ops; `MySqlProviderAccountSource` SELECTs. |
 | SQLite `ArticleIndex` / `ArticleIndexMeta` | StorageService | Created in-process (`ArticleIndexDatabase`). See [../storage.md](../storage.md). |
 
@@ -23,3 +25,15 @@ database when enabling the corresponding features.
 - Do **not** treat these scripts as a BackFiller or StorageService install step.
 - Transit and PostFilter DDL **are** required when operating TransitService / Reader PostFilter against a fresh NntpDB.
 - Redis is required for Reader PostFilter quota and related Reader session features; it is **not** required for BackFiller or StorageService.
+
+## Live application record (lab / development `nntp` database)
+
+On **2026-12-09**, the configured development MySQL database (`Server=198.18.0.3`, `Database=nntp`, MySQL **8.0.41**) was inspected and migrated in place for BF-SEC-10:
+
+- **Before:** `nntpsharedconfig` had credentials (`rabbitmqusername` / `rabbitmqpassword`) only among RabbitMQ columns (12 total columns on the table). Application SELECTs failed with missing-column errors.
+- **Applied:** additive `ADD COLUMN` for all 32 connectivity + workload columns required by current Common / Storage readers (idempotent; second run added 0 columns).
+- **Populated:** new columns received DDL defaults matching historical lab JSON (`hosts=198.18.0.3`, clear AMQP, Management `http://198.18.0.3:15672`, Article Work args, etc.). Existing credentials were preserved (not overwritten).
+- **Not created:** `rabbitmqlogging*` columns (Serilog sink targets remain in BackFiller JSON per report 35).
+- **Scripts remain** for other deployments; this section records that **this** database already has the required schema.
+
+Evidence: `.artifacts/reports/2026-12-08-backfiller-audit/36-execution-bf-sec-10-live-mysql-rabbitmq-migration.md`.

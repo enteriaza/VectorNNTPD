@@ -4,7 +4,7 @@ description: >-
   Safely implements VectorNNTPD configuration binding, validation, secrets handling,
   bind-address NIC checks, and shared ACME/Cloudflare/RabbitMQ/NntpDB settings for
   every service. Use when changing options types or validators, service JSON files,
-  VectorNNTPD.RabbitMQ.json, environment variables, nntpsharedconfig projections,
+  nntpsharedconfig RabbitMQ columns, environment variables, nntpsharedconfig projections,
   secrets, or configuration docs/tests.
 ---
 
@@ -36,17 +36,15 @@ Registration is in each host's service-collection extension (`BackFillerServiceC
 ## Shared naming (verify in repo)
 
 - PascalCase keys. Do not hardcode obsolete snake_case keys, `nntpd__`, or `backfiller__` names; `VectorEnvironment` does not register those prefixes as aliases. (Reader/Transit `NNTPD__XTRACEKEY` binds through the ordinary double-underscore mapping of section `Nntpd`; it is not a prefix alias.)
-- JSON is `{entry assembly name}.json` plus the shared `VectorNNTPD.RabbitMQ.json`, loaded from `AppContext.BaseDirectory`.
-- RabbitMQ connectivity binds from the top-level `RabbitMQ` section. Username and password come from MySQL `nntpsharedconfig`; values bound from JSON or environment are cleared or projected (see each component document).
+- JSON is `{entry assembly name}.json` loaded from `AppContext.BaseDirectory`. There is no RabbitMQ JSON file.
+- All RabbitMQ settings (connectivity, Management, workload, credentials) come exclusively from MySQL `nntpsharedconfig` via `AddMysqlExclusiveRabbitMqOptions`. JSON/env/CLI cannot bind or override them.
 - Storage additionally takes `DnsSuffix`, `CloudFlareZoneId`, and ACME settings from `nntpsharedconfig` and does not trust them from JSON after projection.
 
-Shared secrets use the `VECTOR__` prefix (`AddVectorEnvironmentVariables`). Exact names include:
+Shared non-RabbitMQ secrets use the `VECTOR__` prefix (`AddVectorEnvironmentVariables`). Exact names include:
 
 ```text
 VECTOR__CLOUDFLAREAPIKEY
 VECTOR__CLOUDFLAREZONEID
-VECTOR__RABBITMQ__USERNAME
-VECTOR__RABBITMQ__PASSWORD
 VECTOR__ACMEACCOUNT
 VECTOR__ACMECERTIFICATEPASSWORD
 ```

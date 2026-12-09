@@ -32,7 +32,7 @@ Common does not declare exchanges, queues, or bindings. It does not own Manageme
 
 `RabbitMqService` owns one process-wide AMQP connection and a monotonic connection generation. Client automatic recovery is disabled. Callers use `TryGetCurrent` for a non-owning snapshot (`RabbitMqConnectionHandle`). The handle does not pin the connection. Callers must not dispose it. After start, reconnect continues until a new generation is installed or shutdown cancels the loop. Shutdown disposes the current connection once. A manual-ack channel has one consumer. A second registration is rejected. A failed or cancelled registration detaches its handler before the error propagates. Disposal waits for in-flight registration, marks the channel closed, then closes the client channel. Expected close failures are written to the Serilog self-log. Any other close failure propagates after the client channel is disposed.
 
-`ApplicationJsonConfiguration` owns the shared JSON source replacement. It removes Generic Host `appsettings` and `*.settings.json` sources and registers `{entry assembly}.json` and `{entry assembly}.{environment}.json`. The sample connectivity file shipped with the library is `src/VectorNNTPD.Common/VectorNNTPD.RabbitMQ.json`. Callers pass that filename explicitly. BackFiller passes `VectorNNTPD.RabbitMQ.json`.
+`ApplicationJsonConfiguration` owns the shared JSON source replacement. It removes Generic Host `appsettings` and `*.settings.json` sources and registers `{entry assembly}.json` and `{entry assembly}.{environment}.json`. RabbitMQ settings are not loaded from JSON; MySQL `nntpsharedconfig` is the exclusive RabbitMQ authority via `AddMysqlExclusiveRabbitMqOptions`.
 
 ## Vector Article Transfer Protocol
 

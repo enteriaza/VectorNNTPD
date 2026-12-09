@@ -13,7 +13,7 @@
     "BackFillerAccountRefreshIntervalSeconds": 60,
     "BindAddress": [
       "198.18.0.66",
-      "2c0f:f030:1442:501:198:18:0:66"
+      "2c0f:f030:1442:502:198:18:0:66"
     ],
     "BindPortTls": 1190,
     "Listener": {

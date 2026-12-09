@@ -18,7 +18,16 @@ namespace VectorNNTPD.Common.NntpDb
         /// Selects at most two rows so a second row is visible. A singleton table is still invalid when empty or duplicated.
         /// </summary>
         internal const string SelectSql =
-            "SELECT maxartsize, sitename, prometheusurl, acmedirectoryurl, acmerenewalthresholddays, cloudflarezoneid, dnssuffix, acmeaccount, acmecertpass, cloudflareapikey, rabbitmqpassword, rabbitmqusername FROM nntpsharedconfig LIMIT 2";
+            "SELECT maxartsize, sitename, prometheusurl, acmedirectoryurl, acmerenewalthresholddays, cloudflarezoneid, dnssuffix, acmeaccount, acmecertpass, cloudflareapikey, rabbitmqpassword, rabbitmqusername, "
+            + "rabbitmqhosts, rabbitmqport, rabbitmqenablessl, rabbitmqvirtualhost, rabbitmqmanagementbaseurl, rabbitmqmanagementrequesttimeoutseconds, "
+            + "rabbitmqrequestedheartbeatseconds, rabbitmqsockettimeoutseconds, rabbitmqrpctimeoutseconds, rabbitmqconnectionblockedtimeoutseconds, "
+            + "rabbitmqnetworkrecoveryintervalseconds, rabbitmqpoolreconnectbasedelayms, rabbitmqpoolreconnectmaxdelayms, rabbitmqrequestedchannelmax, "
+            + "rabbitmqchannelleasetimeoutseconds, rabbitmqchannelpoolsize, rabbitmqminconnections, rabbitmqmaxconnections, rabbitmqmaxpendingleasewaiters, "
+            + "rabbitmqconnectionscaledownidleseconds, rabbitmqscaledowncooldownseconds, rabbitmqminimumconnectionlifetimeseconds, "
+            + "rabbitmqpublishconfirmtimeoutseconds, rabbitmqmaximumshutdowndraintimeoutseconds, rabbitmqdegradedthreshold, rabbitmqunhealthythreshold, "
+            + "rabbitmqworkrequestmaxpayloadbytes, rabbitmqarticleworkdeliverylimit, rabbitmqarticleworkqueuemaxlength, rabbitmqarticleworkqueuemessagettlmilliseconds, "
+            + "rabbitmqconsumerprefetchcount, rabbitmqdiagnosticpayloadcorrelationid "
+            + "FROM nntpsharedconfig LIMIT 2";
 
         /// <summary>Reads <c>nntpsharedconfig</c> from <paramref name="session"/> and validates the row.</summary>
         /// <param name="session">Open logical session.</param>
@@ -53,6 +62,8 @@ namespace VectorNNTPD.Common.NntpDb
                 var cloudFlareApiKey = reader.IsDBNull(9) ? null : reader.GetString(9);
                 var rabbitMqPassword = reader.IsDBNull(10) ? null : reader.GetString(10);
                 var rabbitMqUsername = reader.IsDBNull(11) ? null : reader.GetString(11);
+                var rabbitMqConnectivity = ReadRabbitMqConnectivity(reader, startingOrdinal: 12);
+                var rabbitMqWorkload = ReadRabbitMqWorkload(reader, startingOrdinal: 26);
                 rows.Add(new NntpSharedConfigurationCandidate(
                     maxArticleBytes,
                     siteName,
@@ -65,7 +76,9 @@ namespace VectorNNTPD.Common.NntpDb
                     acmeCertificatePassword,
                     cloudFlareApiKey,
                     rabbitMqPassword,
-                    rabbitMqUsername));
+                    rabbitMqUsername,
+                    rabbitMqConnectivity,
+                    rabbitMqWorkload));
                 if (rows.Count > 1)
                 {
                     break;
@@ -167,6 +180,16 @@ namespace VectorNNTPD.Common.NntpDb
                 "rabbitmqusername",
                 NntpSharedConfigurationColumns.RabbitMqUsernameMaximumLength);
 
+            var rabbitMqConnectivity = ValidateRabbitMqConnectivity(
+                row.RabbitMqConnectivity ?? NntpSharedRabbitMqConnectivity.Placeholder);
+            var rabbitMqWorkload = ValidateRabbitMqWorkload(
+                row.RabbitMqWorkload ?? NntpSharedRabbitMqWorkload.Placeholder);
+            if (rabbitMqWorkload.ChannelLeaseTimeoutSeconds < rabbitMqConnectivity.RpcTimeoutSeconds)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqchannelleasetimeoutseconds must be >= rabbitmqrpctimeoutseconds.");
+            }
+
             return new NntpSharedConfiguration(
                 (int)row.MaxArticleBytes,
                 row.SiteName!,
@@ -179,7 +202,319 @@ namespace VectorNNTPD.Common.NntpDb
                 acmeCertificatePassword,
                 cloudFlareApiKey,
                 rabbitMqPassword,
-                rabbitMqUsername);
+                rabbitMqUsername,
+                rabbitMqConnectivity,
+                rabbitMqWorkload);
+        }
+
+        /// <summary>Reads shared RabbitMQ connectivity columns starting at <paramref name="startingOrdinal"/>.</summary>
+        private static NntpSharedRabbitMqConnectivity ReadRabbitMqConnectivity(
+            System.Data.Common.DbDataReader reader,
+            int startingOrdinal)
+        {
+            var i = startingOrdinal;
+            var hostsCsv = reader.IsDBNull(i) ? null : reader.GetString(i);
+            i++;
+            var port = reader.IsDBNull(i) ? 0L : Convert.ToInt64(reader.GetValue(i), CultureInfo.InvariantCulture);
+            i++;
+            var enableSsl = !reader.IsDBNull(i) && Convert.ToInt64(reader.GetValue(i), CultureInfo.InvariantCulture) != 0;
+            i++;
+            var virtualHost = reader.IsDBNull(i) ? null : reader.GetString(i);
+            i++;
+            var managementBaseUrl = reader.IsDBNull(i) ? null : reader.GetString(i);
+            i++;
+            var managementTimeout = reader.IsDBNull(i) ? 0L : Convert.ToInt64(reader.GetValue(i), CultureInfo.InvariantCulture);
+            i++;
+            var heartbeat = reader.IsDBNull(i) ? 0L : Convert.ToInt64(reader.GetValue(i), CultureInfo.InvariantCulture);
+            i++;
+            var socketTimeout = reader.IsDBNull(i) ? 0L : Convert.ToInt64(reader.GetValue(i), CultureInfo.InvariantCulture);
+            i++;
+            var rpcTimeout = reader.IsDBNull(i) ? 0L : Convert.ToInt64(reader.GetValue(i), CultureInfo.InvariantCulture);
+            i++;
+            var blockedTimeout = reader.IsDBNull(i) ? 0L : Convert.ToInt64(reader.GetValue(i), CultureInfo.InvariantCulture);
+            i++;
+            var networkRecovery = reader.IsDBNull(i) ? 0L : Convert.ToInt64(reader.GetValue(i), CultureInfo.InvariantCulture);
+            i++;
+            var reconnectBase = reader.IsDBNull(i) ? 0L : Convert.ToInt64(reader.GetValue(i), CultureInfo.InvariantCulture);
+            i++;
+            var reconnectMax = reader.IsDBNull(i) ? 0L : Convert.ToInt64(reader.GetValue(i), CultureInfo.InvariantCulture);
+            i++;
+            var channelMax = reader.IsDBNull(i) ? 0L : Convert.ToInt64(reader.GetValue(i), CultureInfo.InvariantCulture);
+
+            return new NntpSharedRabbitMqConnectivity(
+                HostsCsv: hostsCsv ?? string.Empty,
+                Port: port is < 1 or > int.MaxValue ? 0 : (int)port,
+                EnableSsl: enableSsl,
+                VirtualHost: virtualHost ?? string.Empty,
+                ManagementBaseUrl: managementBaseUrl,
+                ManagementRequestTimeoutSeconds: managementTimeout is < 1 or > int.MaxValue ? 0 : (int)managementTimeout,
+                RequestedHeartbeatSeconds: heartbeat is < 0 or > int.MaxValue ? -1 : (int)heartbeat,
+                SocketTimeoutSeconds: socketTimeout is < 1 or > int.MaxValue ? 0 : (int)socketTimeout,
+                RpcTimeoutSeconds: rpcTimeout is < 1 or > int.MaxValue ? 0 : (int)rpcTimeout,
+                ConnectionBlockedTimeoutSeconds: blockedTimeout is < 1 or > int.MaxValue ? 0 : (int)blockedTimeout,
+                NetworkRecoveryIntervalSeconds: networkRecovery is < 1 or > int.MaxValue ? 0 : (int)networkRecovery,
+                PoolReconnectBaseDelayMs: reconnectBase is < 1 or > int.MaxValue ? 0 : (int)reconnectBase,
+                PoolReconnectMaxDelayMs: reconnectMax is < 1 or > int.MaxValue ? 0 : (int)reconnectMax,
+                RequestedChannelMax: channelMax is < 1 or > int.MaxValue ? 0 : (int)channelMax);
+        }
+
+        /// <summary>Validates shared RabbitMQ connectivity ranges and host CSV shape.</summary>
+        private static NntpSharedRabbitMqConnectivity ValidateRabbitMqConnectivity(NntpSharedRabbitMqConnectivity row)
+        {
+            _ = row.ParseHosts();
+
+            if (row.Port is < 1 or > 65535)
+            {
+                throw new InvalidOperationException("nntpsharedconfig.rabbitmqport must be between 1 and 65535.");
+            }
+
+            if (string.IsNullOrWhiteSpace(row.VirtualHost))
+            {
+                throw new InvalidOperationException("nntpsharedconfig.rabbitmqvirtualhost is required and cannot be empty.");
+            }
+
+            if (row.ManagementBaseUrl is not null)
+            {
+                if (string.IsNullOrWhiteSpace(row.ManagementBaseUrl)
+                    || !Uri.TryCreate(row.ManagementBaseUrl.Trim(), UriKind.Absolute, out var managementUri)
+                    || (managementUri.Scheme != Uri.UriSchemeHttp && managementUri.Scheme != Uri.UriSchemeHttps)
+                    || !string.IsNullOrEmpty(managementUri.UserInfo)
+                    || !string.IsNullOrEmpty(managementUri.Query)
+                    || !string.IsNullOrEmpty(managementUri.Fragment)
+                    || managementUri.AbsolutePath is not ("/" or ""))
+                {
+                    throw new InvalidOperationException(
+                        "nntpsharedconfig.rabbitmqmanagementbaseurl must be an absolute http or https URL without credentials, path, query, or fragment.");
+                }
+            }
+
+            if (row.ManagementRequestTimeoutSeconds is < 1 or > 60)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqmanagementrequesttimeoutseconds must be between 1 and 60.");
+            }
+
+            if (row.RequestedHeartbeatSeconds is < 0 or > 3600)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqrequestedheartbeatseconds must be between 0 and 3600.");
+            }
+
+            if (row.SocketTimeoutSeconds is < 5 or > 600)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqsockettimeoutseconds must be between 5 and 600.");
+            }
+
+            if (row.RpcTimeoutSeconds is < 1 or > 3600)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqrpctimeoutseconds must be between 1 and 3600.");
+            }
+
+            if (row.ConnectionBlockedTimeoutSeconds is < 5 or > 3600
+                || row.ConnectionBlockedTimeoutSeconds < row.RpcTimeoutSeconds)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqconnectionblockedtimeoutseconds must be between 5 and 3600 and >= rabbitmqrpctimeoutseconds.");
+            }
+
+            if (row.NetworkRecoveryIntervalSeconds is < 1 or > 3600)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqnetworkrecoveryintervalseconds must be between 1 and 3600.");
+            }
+
+            if (row.PoolReconnectBaseDelayMs is < 50 or > 60000)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqpoolreconnectbasedelayms must be between 50 and 60000.");
+            }
+
+            if (row.PoolReconnectMaxDelayMs is < 50 or > 300000
+                || row.PoolReconnectMaxDelayMs < row.PoolReconnectBaseDelayMs)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqpoolreconnectmaxdelayms must be between 50 and 300000 and >= rabbitmqpoolreconnectbasedelayms.");
+            }
+
+            if (row.RequestedChannelMax is < 1 or > 65535)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqrequestedchannelmax must be between 1 and 65535.");
+            }
+
+            return row with
+            {
+                HostsCsv = string.Join(',', row.ParseHosts()),
+                VirtualHost = row.VirtualHost.Trim(),
+                ManagementBaseUrl = row.ManagementBaseUrl?.Trim(),
+            };
+        }
+
+        /// <summary>Reads shared RabbitMQ workload columns starting at <paramref name="startingOrdinal"/>.</summary>
+        private static NntpSharedRabbitMqWorkload ReadRabbitMqWorkload(
+            System.Data.Common.DbDataReader reader,
+            int startingOrdinal)
+        {
+            var i = startingOrdinal;
+            int ReadRequiredInt()
+            {
+                var value = reader.IsDBNull(i) ? 0L : Convert.ToInt64(reader.GetValue(i), CultureInfo.InvariantCulture);
+                i++;
+                return value is < int.MinValue or > int.MaxValue ? 0 : (int)value;
+            }
+
+            var channelLease = ReadRequiredInt();
+            var channelPool = ReadRequiredInt();
+            var minConnections = ReadRequiredInt();
+            var maxConnections = ReadRequiredInt();
+            var maxPending = ReadRequiredInt();
+            var scaleDownIdle = ReadRequiredInt();
+            var scaleDownCooldown = ReadRequiredInt();
+            var minLifetime = ReadRequiredInt();
+            var publishConfirm = ReadRequiredInt();
+            var shutdownDrain = ReadRequiredInt();
+            var degraded = reader.IsDBNull(i) ? 0d : Convert.ToDouble(reader.GetValue(i), CultureInfo.InvariantCulture);
+            i++;
+            var unhealthy = ReadRequiredInt();
+            var workRequestMax = ReadRequiredInt();
+            var deliveryLimit = ReadRequiredInt();
+            var queueMaxLength = ReadRequiredInt();
+            var queueTtl = ReadRequiredInt();
+            ushort? prefetch = null;
+            if (!reader.IsDBNull(i))
+            {
+                var raw = Convert.ToInt64(reader.GetValue(i), CultureInfo.InvariantCulture);
+                if (raw is >= 1 and <= 65535)
+                {
+                    prefetch = (ushort)raw;
+                }
+            }
+
+            i++;
+            var diagnosticId = reader.IsDBNull(i) ? null : reader.GetString(i);
+
+            return new NntpSharedRabbitMqWorkload(
+                ChannelLeaseTimeoutSeconds: channelLease,
+                ChannelPoolSize: channelPool,
+                MinConnections: minConnections,
+                MaxConnections: maxConnections,
+                MaxPendingLeaseWaiters: maxPending,
+                ConnectionScaleDownIdleSeconds: scaleDownIdle,
+                ScaleDownCooldownSeconds: scaleDownCooldown,
+                MinimumConnectionLifetimeSeconds: minLifetime,
+                PublishConfirmTimeoutSeconds: publishConfirm,
+                MaximumShutdownDrainTimeoutSeconds: shutdownDrain,
+                DegradedThreshold: degraded,
+                UnhealthyThreshold: unhealthy,
+                WorkRequestMaxPayloadBytes: workRequestMax,
+                ArticleWorkDeliveryLimit: deliveryLimit,
+                ArticleWorkQueueMaxLength: queueMaxLength,
+                ArticleWorkQueueMessageTtlMilliseconds: queueTtl,
+                ConsumerPrefetchCount: prefetch,
+                DiagnosticPayloadCorrelationId: diagnosticId);
+        }
+
+        /// <summary>Validates workload ranges using the same bounds as <c>RabbitMqOptionsValidator</c>.</summary>
+        private static NntpSharedRabbitMqWorkload ValidateRabbitMqWorkload(NntpSharedRabbitMqWorkload row)
+        {
+            if (row.ChannelLeaseTimeoutSeconds is < 1 or > 3600)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqchannelleasetimeoutseconds must be between 1 and 3600.");
+            }
+
+            if (row.ChannelPoolSize is < 1 or > 8192)
+            {
+                throw new InvalidOperationException("nntpsharedconfig.rabbitmqchannelpoolsize must be between 1 and 8192.");
+            }
+
+            if (row.MinConnections is < 1 or > 512 || row.MaxConnections is < 1 or > 512
+                || row.MaxConnections < row.MinConnections)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqminconnections/maxconnections must be between 1 and 512 with max >= min.");
+            }
+
+            if (row.MaxPendingLeaseWaiters is < 0 or > 65536)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqmaxpendingleasewaiters must be between 0 and 65536.");
+            }
+
+            if (row.ConnectionScaleDownIdleSeconds is < 30 or > 86400)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqconnectionscaledownidleseconds must be between 30 and 86400.");
+            }
+
+            if (row.ScaleDownCooldownSeconds is < 0 or > 3600)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqscaledowncooldownseconds must be between 0 and 3600.");
+            }
+
+            if (row.MinimumConnectionLifetimeSeconds is < 30 or > 86400)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqminimumconnectionlifetimeseconds must be between 30 and 86400.");
+            }
+
+            if (row.PublishConfirmTimeoutSeconds is < 1 or > 3600)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqpublishconfirmtimeoutseconds must be between 1 and 3600.");
+            }
+
+            if (row.MaximumShutdownDrainTimeoutSeconds is < 1 or > 3600)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqmaximumshutdowndraintimeoutseconds must be between 1 and 3600.");
+            }
+
+            if (row.DegradedThreshold is <= 0 or > 1)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqdegradedthreshold must be greater than 0 and at most 1.");
+            }
+
+            if (row.UnhealthyThreshold is < 1 or > 120)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqunhealthythreshold must be between 1 and 120.");
+            }
+
+            if (row.WorkRequestMaxPayloadBytes is < 1 or > 4096)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqworkrequestmaxpayloadbytes must be between 1 and 4096.");
+            }
+
+            if (row.ArticleWorkDeliveryLimit is < 1 or > 1000)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqarticleworkdeliverylimit must be between 1 and 1000.");
+            }
+
+            if (row.ArticleWorkQueueMaxLength is < 1 or > 10_000_000)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqarticleworkqueuemaxlength must be between 1 and 10000000.");
+            }
+
+            if (row.ArticleWorkQueueMessageTtlMilliseconds is < 1 or > 86_400_000)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqarticleworkqueuemessagettlmilliseconds must be between 1 and 86400000.");
+            }
+
+            return row with
+            {
+                DiagnosticPayloadCorrelationId = string.IsNullOrWhiteSpace(row.DiagnosticPayloadCorrelationId)
+                    ? null
+                    : row.DiagnosticPayloadCorrelationId.Trim(),
+            };
         }
 
         /// <summary>Rejects a blank credential and stores it without trimming.</summary>

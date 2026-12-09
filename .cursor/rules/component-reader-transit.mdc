@@ -32,7 +32,7 @@ Authoritative document: `docs/nntpd-reader-transit.md` (roles, protocol gating, 
 - Uses the Common `ApplicationLifecycle` / `ApplicationServiceManager` stack via `NntpdHostedService` and `NntpdHostLifetime`. systemd READY follows `ApplicationState.Running` (`SystemdLifecycleNotifier`); startup failure never reports ready.
 - MySQL `ConnectionStrings__NntpDB` and `NNTPD__XTRACEKEY` (32-byte key, 64 hex or Base64) are mandatory environment values. Redis backs session state, transit peer state, and PostFilter quotas and history as enabled for the role.
 - RabbitMQ: these hosts publish Article Work requests to BackFiller (`BackfillArticleRetrievalTopology`), request articles from the Storage fleet (`cache.requests`), consume Storage `cache.broadcast` advertisements (`StorageServerFleetConsumerService`), and publish OverviewDB handoffs (`overviewdb.queue`). Wire changes must be coordinated with the other side.
-- Configuration section is `Nntpd`, plus top-level sections such as `NntpDb`, `Redis`, `Moderation`, `Email`, and `Control`, and the shared `VectorNNTPD.RabbitMQ.json`.
+- Configuration section is `Nntpd`, plus top-level sections such as `NntpDb`, `Redis`, `Moderation`, `Email`, and `Control`. RabbitMQ settings come exclusively from MySQL `nntpsharedconfig` (no `VectorNNTPD.RabbitMQ.json`).
 
 ## Tests
 

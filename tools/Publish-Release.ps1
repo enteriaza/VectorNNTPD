@@ -14,12 +14,13 @@
       release/<platform>/reader/
       release/<platform>/transit/
 
-    Each package contains that host's Native AOT executable, its primary JSON, a copy of
-    VectorNNTPD.RabbitMQ.json, and (linux-64 only) the matching systemd unit, environment
-    example, and README.md. Packages are independently installable; Reader and Transit never
-    share a directory. Publishing stages under a temp directory and validates before
-    replacing release/<platform>/. On failure before the swap, the prior release tree is
-    left intact. On failure after the swap, the previous tree is restored when available.
+    Each package contains that host's Native AOT executable, its primary JSON, and
+    (linux-64 only) the matching systemd unit, environment example, and README.md.
+    RabbitMQ settings come from MySQL nntpsharedconfig (no VectorNNTPD.RabbitMQ.json).
+    Packages are independently installable; Reader and Transit never share a directory.
+    Publishing stages under a temp directory and validates before replacing
+    release/<platform>/. On failure before the swap, the prior release tree is left
+    intact. On failure after the swap, the previous tree is restored when available.
     The script exits 1 on any failure.
 
 .PARAMETER Platform
@@ -76,7 +77,6 @@ $Applications = @(
     }
 )
 
-$SharedConfigFile = 'VectorNNTPD.RabbitMQ.json'
 $DeploySystemd = Join-Path (Join-Path $RepoRoot 'deploy') 'systemd'
 $ReadmeSource = Join-Path $RepoRoot 'README.md'
 
@@ -84,6 +84,7 @@ $ObsoleteNames = @(
     'appsettings.json',
     'RabbitMq.json',
     'VectorNNTP.RabbitMQ.json',
+    'VectorNNTPD.RabbitMQ.json',
     'VectorNNTP.StorageServer.json',
     'VectorNNTP.StorageServer.Development.json',
     'VectorNNTP.BackFiller.json',
@@ -241,11 +242,9 @@ function Test-ServicePackage {
         }
     }
 
-    foreach ($required in @($App.ConfigFile, $SharedConfigFile)) {
-        $path = Join-Path $PackageDir $required
-        if (-not (Test-Path -LiteralPath $path)) {
-            Fail "Missing configuration file in $($App.Package): $path"
-        }
+    $configPath = Join-Path $PackageDir $App.ConfigFile
+    if (-not (Test-Path -LiteralPath $configPath)) {
+        Fail "Missing configuration file in $($App.Package): $configPath"
     }
 
     # Role isolation: other hosts' primary JSON must not appear in this package.

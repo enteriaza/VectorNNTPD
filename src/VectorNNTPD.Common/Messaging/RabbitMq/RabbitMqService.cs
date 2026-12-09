@@ -58,6 +58,12 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
         /// <summary>Options projected at the start of <see cref="StartAsync"/>. <see langword="null"/> until then.</summary>
         private RabbitMqRuntimeOptions? _runtime;
 
+        /// <summary>
+        /// Last AMQP connectivity fingerprint applied via <see cref="ReloadSharedConnectivityIfChanged"/>
+        /// or captured at <see cref="StartAsync"/>. Empty until then.
+        /// </summary>
+        private string _sharedConnectivityFingerprint = string.Empty;
+
         /// <summary>Client-provided connection name captured at start. Empty until then.</summary>
         private string _connectionName = string.Empty;
 
@@ -197,6 +203,40 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
             }
         }
 
+        /// <inheritdoc />
+        public bool ReloadSharedConnectivityIfChanged(string connectivityFingerprint)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(connectivityFingerprint);
+
+            if (Volatile.Read(ref _started) == 0 || Volatile.Read(ref _disposed) == 1)
+            {
+                return false;
+            }
+
+            lock (_gate)
+            {
+                if (_stopping || _runtime is null)
+                {
+                    return false;
+                }
+
+                // Always refresh the frozen runtime from live options so reconnect backoff and
+                // blocked-timeout use the latest shared values even when the fingerprint matches.
+                _runtime = _options.Value.ToRuntimeOptions();
+
+                if (string.Equals(_sharedConnectivityFingerprint, connectivityFingerprint, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                _sharedConnectivityFingerprint = connectivityFingerprint;
+            }
+
+            RabbitMqLogMessages.SharedConnectivityChanged(_logger, ConnectionGeneration);
+            RequestRecovery();
+            return true;
+        }
+
         /// <summary>
         /// Point-in-time check: <paramref name="handle"/> still names the published open generation.
         /// Not a pin; retirement and dispose can begin as soon as this method returns.
@@ -224,7 +264,9 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
 
             try
             {
-                _runtime = _options.Value.ToRuntimeOptions();
+                var options = _options.Value;
+                _runtime = options.ToRuntimeOptions();
+                _sharedConnectivityFingerprint = options.AmqpConnectivityFingerprint();
                 _connectionName = _connectionNameProvider.GetConnectionName();
                 await ConnectAndInstallAsync(startup: true, logConnect: true, cancellationToken).ConfigureAwait(false);
                 _execution = WatchConnectionAsync(_runCts.Token);

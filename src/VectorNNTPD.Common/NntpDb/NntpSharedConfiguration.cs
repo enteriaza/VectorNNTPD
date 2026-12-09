@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using VectorNNTPD.Common.Configuration;
 using VectorNNTPD.Common.Core;
@@ -20,10 +21,12 @@ namespace VectorNNTPD.Common.NntpDb
     /// <param name="CloudFlareApiKey"><c>cloudflareapikey</c>. Secret. Never log.</param>
     /// <param name="RabbitMqPassword"><c>rabbitmqpassword</c>. Secret. Never log.</param>
     /// <param name="RabbitMqUsername">Trimmed <c>rabbitmqusername</c>.</param>
+    /// <param name="RabbitMqConnectivity">Shared AMQP and Management connectivity columns.</param>
+    /// <param name="RabbitMqWorkload">Shared RabbitMQ workload / reserved columns (not Serilog sink targets).</param>
     /// <remarks>
     /// NNTPD and BackFiller publish <paramref name="AcmeAccount"/>, <paramref name="AcmeCertificatePassword"/>,
     /// <paramref name="CloudFlareApiKey"/>, <paramref name="RabbitMqUsername"/>, and <paramref name="RabbitMqPassword"/>
-    /// from this row. Do not log those five values.
+    /// from this row. Do not log those five values. RabbitMQ settings are MySQL-exclusive.
     /// </remarks>
     internal readonly record struct NntpSharedConfiguration(
         int MaxArticleBytes,
@@ -37,7 +40,9 @@ namespace VectorNNTPD.Common.NntpDb
         string AcmeCertificatePassword = NntpSharedConfigurationColumns.PlaceholderAcmeCertificatePassword,
         string CloudFlareApiKey = NntpSharedConfigurationColumns.PlaceholderCloudFlareApiKey,
         string RabbitMqPassword = NntpSharedConfigurationColumns.PlaceholderRabbitMqPassword,
-        string RabbitMqUsername = NntpSharedConfigurationColumns.PlaceholderRabbitMqUsername)
+        string RabbitMqUsername = NntpSharedConfigurationColumns.PlaceholderRabbitMqUsername,
+        NntpSharedRabbitMqConnectivity RabbitMqConnectivity = default,
+        NntpSharedRabbitMqWorkload RabbitMqWorkload = default)
     {
         /// <summary>
         /// Copies the ACME directory, renewal threshold, account email, certificate password,
@@ -56,14 +61,50 @@ namespace VectorNNTPD.Common.NntpDb
             options.DnsSuffix = DnsSuffix;
         }
 
-        /// <summary>Copies the broker username and password onto <paramref name="options"/>.</summary>
-        /// <param name="options">RabbitMQ options read by the connection factory and Management client.</param>
-        /// <remarks>Does not change hosts, virtual host, TLS, or Management settings.</remarks>
+        /// <summary>
+        /// Copies all shared RabbitMQ settings from MySQL onto <paramref name="options"/>.
+        /// </summary>
+        /// <param name="options">Live RabbitMQ options mutated in place.</param>
+        /// <remarks>
+        /// MySQL is the exclusive authority. When connectivity columns are omitted (unit-test candidates),
+        /// only username/password are written so fixtures can supply the rest explicitly.
+        /// </remarks>
         internal void CopyRabbitMqCredentialsTo(RabbitMqOptions options)
         {
             ArgumentNullException.ThrowIfNull(options);
-            options.Username = RabbitMqUsername;
-            options.Password = RabbitMqPassword;
+
+            if (RabbitMqConnectivity.HostsCsv is null)
+            {
+                options.Username = RabbitMqUsername;
+                options.Password = RabbitMqPassword;
+                return;
+            }
+
+            RabbitMqConnectivity.CopyTo(options, RabbitMqUsername, RabbitMqPassword);
+            var workload = RabbitMqWorkload.ChannelLeaseTimeoutSeconds == 0
+                ? NntpSharedRabbitMqWorkload.Placeholder
+                : RabbitMqWorkload;
+            workload.CopyTo(options);
+        }
+
+        /// <summary>
+        /// Non-secret fingerprint of AMQP-affecting shared RabbitMQ connectivity and credentials.
+        /// </summary>
+        /// <remarks>
+        /// Format matches <see cref="RabbitMqOptions.AmqpConnectivityFingerprint"/> after
+        /// <see cref="CopyRabbitMqCredentialsTo"/>. Credential contribution is a process-local
+        /// <see cref="HashCode"/> so same-length rotations still trigger reconnect without logging secrets.
+        /// </remarks>
+        internal string RabbitMqConnectivityFingerprint()
+        {
+            var connectivity = RabbitMqConnectivity.HostsCsv is null
+                ? NntpSharedRabbitMqConnectivity.Placeholder
+                : RabbitMqConnectivity;
+            var hosts = string.Join(',', connectivity.ParseHosts());
+            var credentialHash = HashCode.Combine(RabbitMqUsername, RabbitMqPassword);
+            return string.Create(
+                CultureInfo.InvariantCulture,
+                $"{hosts}|{connectivity.Port}|{connectivity.EnableSsl}|{connectivity.VirtualHost}|{connectivity.RequestedHeartbeatSeconds}|{connectivity.SocketTimeoutSeconds}|{connectivity.RpcTimeoutSeconds}|{connectivity.ConnectionBlockedTimeoutSeconds}|{connectivity.NetworkRecoveryIntervalSeconds}|{connectivity.PoolReconnectBaseDelayMs}|{connectivity.PoolReconnectMaxDelayMs}|{connectivity.RequestedChannelMax}|{credentialHash}");
         }
 
         /// <summary>Builds <c>{prefix}{serverId:00}.{DnsSuffix}</c> and rejects a name that is not a DNS FQDN of at most 253 characters.</summary>
@@ -100,7 +141,9 @@ namespace VectorNNTPD.Common.NntpDb
                 .Append(", AcmeCertificatePassword = ").AppendSecret(AcmeCertificatePassword)
                 .Append(", CloudFlareApiKey = ").AppendSecret(CloudFlareApiKey)
                 .Append(", RabbitMqPassword = ").AppendSecret(RabbitMqPassword)
-                .Append(", RabbitMqUsername = ").AppendSecret(RabbitMqUsername);
+                .Append(", RabbitMqUsername = ").AppendSecret(RabbitMqUsername)
+                .Append(", RabbitMqConnectivity = ").Append(RabbitMqConnectivity)
+                .Append(", RabbitMqWorkload = ").Append(RabbitMqWorkload);
             return true;
         }
     }
@@ -118,6 +161,8 @@ namespace VectorNNTPD.Common.NntpDb
     /// <param name="CloudFlareApiKey">Raw <c>cloudflareapikey</c>, or <see langword="null"/> when the column is null. Secret.</param>
     /// <param name="RabbitMqPassword">Raw <c>rabbitmqpassword</c>, or <see langword="null"/> when the column is null. Secret.</param>
     /// <param name="RabbitMqUsername">Raw <c>rabbitmqusername</c>, or <see langword="null"/> when the column is null.</param>
+    /// <param name="RabbitMqConnectivity">Raw shared AMQP/Management connectivity, or <see langword="null"/> when omitted by a test row source.</param>
+    /// <param name="RabbitMqWorkload">Raw shared RabbitMQ workload columns, or <see langword="null"/> when omitted by a test row source.</param>
     internal readonly record struct NntpSharedConfigurationCandidate(
         long MaxArticleBytes,
         string? SiteName,
@@ -130,7 +175,9 @@ namespace VectorNNTPD.Common.NntpDb
         string? AcmeCertificatePassword = NntpSharedConfigurationColumns.PlaceholderAcmeCertificatePassword,
         string? CloudFlareApiKey = NntpSharedConfigurationColumns.PlaceholderCloudFlareApiKey,
         string? RabbitMqPassword = NntpSharedConfigurationColumns.PlaceholderRabbitMqPassword,
-        string? RabbitMqUsername = NntpSharedConfigurationColumns.PlaceholderRabbitMqUsername)
+        string? RabbitMqUsername = NntpSharedConfigurationColumns.PlaceholderRabbitMqUsername,
+        NntpSharedRabbitMqConnectivity? RabbitMqConnectivity = null,
+        NntpSharedRabbitMqWorkload? RabbitMqWorkload = null)
     {
         /// <summary>
         /// Writes the generated record members with the five do-not-log values replaced by <see cref="SecretRedaction.Marker"/>.
@@ -150,7 +197,9 @@ namespace VectorNNTPD.Common.NntpDb
                 .Append(", AcmeCertificatePassword = ").AppendSecret(AcmeCertificatePassword)
                 .Append(", CloudFlareApiKey = ").AppendSecret(CloudFlareApiKey)
                 .Append(", RabbitMqPassword = ").AppendSecret(RabbitMqPassword)
-                .Append(", RabbitMqUsername = ").AppendSecret(RabbitMqUsername);
+                .Append(", RabbitMqUsername = ").AppendSecret(RabbitMqUsername)
+                .Append(", RabbitMqConnectivity = ").Append(RabbitMqConnectivity)
+                .Append(", RabbitMqWorkload = ").Append(RabbitMqWorkload);
             return true;
         }
     }

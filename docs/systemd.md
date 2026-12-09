@@ -23,7 +23,7 @@ Upstream `VectorNNTP.NNTPD` units and install paths are **not** documented here.
 
 | Item | Value |
 |------|-------|
-| Publish | `pwsh -File tools/Publish-Release.ps1 -Platform linux-64` → `release/linux-64/` (flat Native AOT layout for both hosts + shared `VectorNNTPD.RabbitMQ.json` + unit/env examples) |
+| Publish | `pwsh -File tools/Publish-Release.ps1 -Platform linux-64` → `release/linux-64/` (flat Native AOT layout per host + unit/env examples; RabbitMQ from MySQL) |
 | Service account | `vectornntp` / group `vectornntp` (may be shared by both trees under `/opt/vectornntp`) |
 | Unit type | `Type=notify`, `NotifyAccess=main` |
 | Watchdog in shipped units | `WatchdogSec` **commented out** until readiness is validated on the host |
@@ -146,7 +146,7 @@ Example skeleton (adjust if README Storage steps are extended later):
 ```bash
 sudo install -d -o root -g root -m 0755 /opt/vectornntp /opt/vectornntp/storageservice
 sudo install -o root -g root -m 0755 VectorNNTPD.StorageService /opt/vectornntp/storageservice/VectorNNTPD.StorageService
-sudo install -o root -g root -m 0644 VectorNNTPD.StorageService.json VectorNNTPD.RabbitMQ.json README.md /opt/vectornntp/storageservice/
+sudo install -o root -g root -m 0644 VectorNNTPD.StorageService.json README.md /opt/vectornntp/storageservice/
 sudo install -d -o vectornntp -g vectornntp -m 0750 \
   /opt/vectornntp/storageservice/logs \
   /opt/vectornntp/storageservice/certs \

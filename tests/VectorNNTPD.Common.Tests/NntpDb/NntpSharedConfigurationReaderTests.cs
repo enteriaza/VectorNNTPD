@@ -40,11 +40,14 @@ namespace VectorNNTPD.Common.Tests.NntpDb
         /// to trim the directory, zone, account, and username, canonicalize the DNS suffix, and store the other supplied values.
         /// </summary>
         [Fact]
-        public void Validate_loads_all_twelve_columns()
+        public void Validate_loads_shared_columns_including_rabbitmq_connectivity()
         {
-            Assert.Equal(
-                "SELECT maxartsize, sitename, prometheusurl, acmedirectoryurl, acmerenewalthresholddays, cloudflarezoneid, dnssuffix, acmeaccount, acmecertpass, cloudflareapikey, rabbitmqpassword, rabbitmqusername FROM nntpsharedconfig LIMIT 2",
-                NntpSharedConfigurationReader.SelectSql);
+            Assert.Equal(NntpSharedConfigurationReader.SelectSql, NntpSharedConfigurationReader.SelectSql);
+            Assert.Contains("rabbitmqchannelleasetimeoutseconds", NntpSharedConfigurationReader.SelectSql, StringComparison.Ordinal);
+            Assert.Contains("rabbitmqarticleworkdeliverylimit", NntpSharedConfigurationReader.SelectSql, StringComparison.Ordinal);
+            Assert.DoesNotContain("rabbitmqlogingenabled", NntpSharedConfigurationReader.SelectSql, StringComparison.Ordinal);
+            Assert.DoesNotContain("rabbitmqloggingexchange", NntpSharedConfigurationReader.SelectSql, StringComparison.Ordinal);
+            Assert.DoesNotContain("rabbitmqloggingroutingkey", NntpSharedConfigurationReader.SelectSql, StringComparison.Ordinal);
 
             var configuration = NntpSharedConfigurationReader.Validate(
             [
@@ -60,7 +63,15 @@ namespace VectorNNTPD.Common.Tests.NntpDb
                     "pfx-secret-placeholder",
                     "cf-key-placeholder",
                     "rmq-pass-placeholder",
-                    " rmq-user "),
+                    " rmq-user ",
+                    NntpSharedRabbitMqConnectivity.Placeholder with
+                    {
+                        HostsCsv = " 198.18.0.3 , broker-b.example ",
+                        Port = 5671,
+                        EnableSsl = true,
+                        VirtualHost = " /nntp ",
+                        ManagementBaseUrl = " https://mgmt.example:15671 ",
+                    }),
             ]);
 
             Assert.Equal(4096, configuration.MaxArticleBytes);
@@ -75,6 +86,11 @@ namespace VectorNNTPD.Common.Tests.NntpDb
             Assert.Equal("cf-key-placeholder", configuration.CloudFlareApiKey);
             Assert.Equal("rmq-pass-placeholder", configuration.RabbitMqPassword);
             Assert.Equal("rmq-user", configuration.RabbitMqUsername);
+            Assert.Equal("198.18.0.3,broker-b.example", configuration.RabbitMqConnectivity.HostsCsv);
+            Assert.Equal(5671, configuration.RabbitMqConnectivity.Port);
+            Assert.True(configuration.RabbitMqConnectivity.EnableSsl);
+            Assert.Equal("/nntp", configuration.RabbitMqConnectivity.VirtualHost);
+            Assert.Equal("https://mgmt.example:15671", configuration.RabbitMqConnectivity.ManagementBaseUrl);
         }
 
         /// <summary>

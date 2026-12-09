@@ -50,10 +50,6 @@ internal class Program
             ApplicationJsonConfiguration.UseEntryAssemblyJsonFiles(
                 builder.Configuration,
                 builder.Environment.EnvironmentName);
-            ApplicationJsonConfiguration.AddSharedRabbitMqJsonFile(
-                builder.Configuration,
-                builder.Environment.EnvironmentName,
-                BackFillerJsonFiles.SharedRabbitMqFileName);
             var startupSmoke = BackFillerStartupSmoke.IsRequested(
                 Environment.GetEnvironmentVariable(BackFillerStartupSmoke.EnvironmentVariable));
             if (startupSmoke)

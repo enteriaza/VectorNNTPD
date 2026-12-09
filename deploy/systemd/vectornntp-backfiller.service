@@ -1,8 +1,9 @@
 [Unit]
 Description=VectorNNTP BackFiller
 # Install the flat linux-x64 release directory at this path. It contains
-# VectorNNTPD.BackFillerService, VectorNNTPD.BackFillerService.json, VectorNNTPD.RabbitMQ.json,
+# VectorNNTPD.BackFillerService, VectorNNTPD.BackFillerService.json,
 # README.md, vectornntp-backfiller.service, and backfiller.env.example.
+# RabbitMQ settings come from MySQL nntpsharedconfig (no VectorNNTPD.RabbitMQ.json).
 # Copy the unit to /etc/systemd/system/. Create user and group vectornntp,
 # create logs/ and certs/ owned by that account, and install
 # /etc/vectornntp/backfiller.env before enable.
@@ -24,8 +25,8 @@ Group=vectornntp
 UMask=0027
 
 # The executable directory is the configuration root. The process loads
-# VectorNNTPD.BackFillerService.json and VectorNNTPD.RabbitMQ.json from that directory,
-# not appsettings.json, RabbitMq.json, or the process working directory.
+# VectorNNTPD.BackFillerService.json from that directory, not appsettings.json
+# or the process working directory. RabbitMQ is MySQL-exclusive.
 # Relative logs (logs/) and ACME state (certs/) also resolve there.
 WorkingDirectory=/opt/vectornntp/backfiller
 ExecStart=/opt/vectornntp/backfiller/VectorNNTPD.BackFillerService

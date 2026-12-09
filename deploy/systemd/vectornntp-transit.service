@@ -1,7 +1,7 @@
 [Unit]
 Description=VectorNNTP TransitService
 # Install VectorNNTPD.TransitService, VectorNNTPD.TransitService.json,
-# VectorNNTPD.RabbitMQ.json, and this unit. Create user/group vectornntp,
+# and this unit. RabbitMQ comes from MySQL nntpsharedconfig. Create user/group vectornntp,
 # create logs/ and certs/ owned by that account, and install
 # /etc/vectornntp/transit.env before enable.
 Documentation=file:///opt/vectornntp/transit/README.md

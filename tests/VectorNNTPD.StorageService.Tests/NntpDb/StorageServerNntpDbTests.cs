@@ -158,6 +158,11 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
             Assert.Contains("cloudflareapikey", sql, StringComparison.Ordinal);
             Assert.Contains("rabbitmqusername", sql, StringComparison.Ordinal);
             Assert.Contains("rabbitmqpassword", sql, StringComparison.Ordinal);
+            Assert.Contains("rabbitmqhosts", sql, StringComparison.Ordinal);
+            Assert.Contains("rabbitmqport", sql, StringComparison.Ordinal);
+            Assert.Contains("rabbitmqenablessl", sql, StringComparison.Ordinal);
+            Assert.Contains("rabbitmqvirtualhost", sql, StringComparison.Ordinal);
+            Assert.Contains("rabbitmqmanagementbaseurl", sql, StringComparison.Ordinal);
         }
 
         [Fact]
