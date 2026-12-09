@@ -81,8 +81,8 @@ namespace VectorNNTPD.Common.Tests.Articles
         public void Malformed_article_parse_does_not_allocate_after_warmup()
         {
             var parser = new NntpArticleParser("bf01.usenet.ninja"u8);
-            var missingDate = "Message-ID: <m4@example.test>\r\nNewsgroups: alt.test\r\nFrom: user@example.test\r\n\r\nbody\r\n"u8.ToArray();
-            var invalidMessageId = "Date: Fri, 23 Aug 2024 07:30:10 +0000\r\nMessage-ID: malformed-id\r\nNewsgroups: alt.test\r\nFrom: user@example.test\r\n\r\nbody\r\n"u8.ToArray();
+            var missingDate = "Message-ID: <m4@example.test>\r\nNewsgroups: alt.test\r\nFrom: user@example.test\r\nSubject: test\r\n\r\nbody\r\n"u8.ToArray();
+            var invalidMessageId = "Date: Fri, 23 Aug 2024 07:30:10 +0000\r\nMessage-ID: malformed-id\r\nNewsgroups: alt.test\r\nFrom: user@example.test\r\nSubject: test\r\n\r\nbody\r\n"u8.ToArray();
 
             _ = parser.Parse(missingDate);
             _ = parser.Parse(invalidMessageId);
@@ -153,7 +153,7 @@ namespace VectorNNTPD.Common.Tests.Articles
             var body = System.Text.Encoding.ASCII.GetBytes(
                 $"=ybegin line=128 size=1 name=t.bin\r\n.\r\n=yend size=1 crc32={crc:x8}\r\n");
             var article = System.Text.Encoding.ASCII.GetBytes(
-                "Date: Fri, 23 Aug 2024 07:30:10 +0000\r\nMessage-ID: <m1@example.test>\r\nNewsgroups: alt.test\r\nFrom: user@example.test\r\n\r\n");
+                "Date: Fri, 23 Aug 2024 07:30:10 +0000\r\nMessage-ID: <m1@example.test>\r\nNewsgroups: alt.test\r\nFrom: user@example.test\r\nSubject: test\r\n\r\n");
             var combined = new byte[article.Length + body.Length];
             Buffer.BlockCopy(article, 0, combined, 0, article.Length);
             Buffer.BlockCopy(body, 0, combined, article.Length, body.Length);

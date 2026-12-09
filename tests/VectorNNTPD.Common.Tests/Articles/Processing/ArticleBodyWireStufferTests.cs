@@ -125,7 +125,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                 "Date: Fri, 23 Aug 2024 07:30:10 +0000\r\n"
                 + "Message-ID: <bare-cr-dot@example.test>\r\n"
                 + "Newsgroups: alt.test\r\n"
-                + "From: user@example.test\r\n"
+                + "From: user@example.test\r\nSubject: test\r\n"
                 + "\r\n"
                 + "hello\r.secret\n");
 
@@ -150,7 +150,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                 "Date: Fri, 23 Aug 2024 07:30:10 +0000\r\n"
                 + "Message-ID: <crlf-dot@example.test>\r\n"
                 + "Newsgroups: alt.test\r\n"
-                + "From: user@example.test\r\n"
+                + "From: user@example.test\r\nSubject: test\r\n"
                 + "\r\n"
                 + "hello\r\n.secret\r\n");
 

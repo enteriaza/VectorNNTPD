@@ -342,8 +342,7 @@ namespace VectorNNTPD.Common.Tests.Articles
                 "Date: " + date + "\r\n" +
                 "Message-ID: " + messageId + "\r\n" +
                 "Newsgroups: alt.test\r\n" +
-                "From: user@example.test\r\n" +
-                "Subject: hash\r\n" +
+                "From: user@example.test\r\nSubject: hash\r\n" +
                 "\r\n" +
                 body);
         }
@@ -361,8 +360,7 @@ namespace VectorNNTPD.Common.Tests.Articles
                 "Date: " + date + "\r\n" +
                 "Message-ID: " + messageId + "\r\n" +
                 "Newsgroups: alt.test\r\n" +
-                "From: user@example.test\r\n" +
-                "Subject: hash\r\n" +
+                "From: user@example.test\r\nSubject: hash\r\n" +
                 "\r\n" +
                 body);
         }

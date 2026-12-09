@@ -11,8 +11,9 @@ namespace VectorNNTPD.Common.Articles.OverviewDb
     /// </para>
     /// <para>
     /// Textual overview fields are raw header value octets (<see cref="byte"/>[]), matching
-    /// <c>ArticleRecord</c> ranges and the article parser's permitted header bytes (including
-    /// <c>0x80</c>–<c>0xFF</c>). They are not UTF-8-decoded strings.
+    /// <c>ArticleRecord</c> ranges. CanonicalV1 admission requires US-ASCII header bodies; the
+    /// codec still preserves arbitrary octets already present on the overview wire (legacy payloads).
+    /// They are not UTF-8-decoded strings.
     /// </para>
     /// </remarks>
     internal sealed class OverviewArticleV1

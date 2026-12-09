@@ -81,12 +81,16 @@ namespace VectorNNTPD.BackFillerService.Tests.Articles
             await Assert.ThrowsAsync<EndOfStreamException>(() => ReadPayloadAsync(Load(name)));
         }
 
-        /// <summary>Accepted INN samples retain stuffed body bytes through canonical materialization.</summary>
+        /// <summary>Accepted CanonicalV1 INN samples retain stuffed body bytes through materialization.</summary>
+        /// <remarks>
+        /// Fixture <c>7</c> is a wire-format sample without <c>From</c>; under CanonicalV1 admission it is
+        /// rejected (<see cref="Fixture_7_without_from_is_rejected_as_missing_from"/>).
+        /// </remarks>
         [Fact]
         public void Accepted_articles_keep_the_stuffed_body_through_canonical_materialization()
         {
             var parser = new NntpArticleParser("backfiller.test");
-            foreach (var name in new[] { "1", "2", "3", "6", "7", "xref" })
+            foreach (var name in new[] { "1", "2", "3", "6", "xref" })
             {
                 var logical = Load(name);
                 var parsed = parser.Parse(logical);
@@ -107,6 +111,17 @@ namespace VectorNNTPD.BackFillerService.Tests.Articles
                 Assert.Equal(stuffed.AsSpan(BodyStart(stuffed)).ToArray(), canonicalBody.ToArray());
                 Assert.Equal(CountLeadingDotLines(logicalBody), ArticleBodyWireStuffer.CountExtraDots(logicalBody));
             }
+        }
+
+        /// <summary>
+        /// INN fixture <c>7</c> omits From and must not admit as CanonicalV1 (M9 mandatory-header contract).
+        /// </summary>
+        [Fact]
+        public void Fixture_7_without_from_is_rejected_as_missing_from()
+        {
+            var parsed = new NntpArticleParser("backfiller.test").Parse(Load("7"));
+            Assert.False(parsed.IsAccepted);
+            Assert.Equal(NntpArticleParseFailureCode.MissingFrom, parsed.FailureCode);
         }
 
         /// <summary>NUL in the body of <c>bad-nul-body</c> remains an accepted parse (legacy INN behavior).</summary>

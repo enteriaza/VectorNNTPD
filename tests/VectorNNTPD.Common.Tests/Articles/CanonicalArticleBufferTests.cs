@@ -295,8 +295,7 @@ namespace VectorNNTPD.Common.Tests.Articles
                 + "Date: Fri, 23 Aug 2024 07:30:10 +0000\r\n"
                 + "Message-ID: " + messageId + "\r\n"
                 + "Newsgroups: alt.test\r\n"
-                + "From: user@example.test\r\n"
-                + "Subject: s\r\n"
+                + "From: user@example.test\r\nSubject: s\r\n"
                 + "\r\n"
                 + body;
             return Encoding.ASCII.GetBytes(text);

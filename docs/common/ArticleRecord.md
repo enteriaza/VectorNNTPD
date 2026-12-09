@@ -320,7 +320,7 @@ Empty input → `EmptyArticle`. Oversize article → `ArticleTooLarge`.
 
 ### Header syntax and terminators
 
-Headers are split on CR, LF, or CRLF. A zero-length line is the header/body separator. Continuation lines start with SP or HTAB and extend the previous value (folded bytes are kept in the value range). Illegal header bytes: NUL or other controls except TAB → `ContainsIllegalControlByte`. Missing colon / empty name / continuation without a header → `MalformedHeader` / `MalformedHeaderContinuation` / `MissingHeaderBodySeparator`.
+Headers are split on CR, LF, or CRLF. A zero-length line is the header/body separator. Continuation lines start with SP or HTAB and extend the previous value (folded bytes are kept in the value range). Illegal header bytes: NUL or other controls except TAB → `ContainsIllegalControlByte`. Bytes above `0x7F` on a physical header line → `NonAsciiHeaderBody` (CanonicalV1 US-ASCII; validated on raw bytes before any decode). Missing colon / empty name / continuation without a header → `MalformedHeader` / `MalformedHeaderContinuation` / `MissingHeaderBodySeparator`. Article body octets are not subject to the US-ASCII header rule.
 
 ### Required vs optional
 
@@ -329,9 +329,9 @@ Headers are split on CR, LF, or CRLF. A zero-length line is the header/body sepa
 | Message-ID | Required, not duplicate, unfold + `IsValidMessageId` (no strip in this path) |
 | Newsgroups | Required, not duplicate, length 1…4096. A CRLF followed by SP or HTAB unfolds to one SP before comma-token checks. Bare CR, bare LF, and CRLF without that whitespace are `InvalidNewsgroups`. SP and HTAB are allowed before the first name, after the last name, and immediately beside a comma. Whitespace inside a name is `InvalidNewsgroups`. |
 | Date-family | At least one resolvable candidate (see §8) |
-| Path | At most one; may be absent; invalid tokens/controls/length → `InvalidPath` |
-| From | Optional; if present, unfold, must contain `@` not at ends, printable ASCII, non-empty |
-| Subject | Optional; identified only |
+| Path | At most one; may be absent (CanonicalV1 product decision: materializer inserts tracker + local FQDN); invalid tokens/controls/length → `InvalidPath`. RFC 5536 §3.1 lists Path as mandatory for conformant Netnews articles; CanonicalV1 deliberately allows absence and synthesizes Path on materialize. |
+| From | **Required**, exactly one. Unfold; must contain `@` not at ends; printable ASCII plus HTAB (`0x09`, `0x20..0x7E`); non-empty / not whitespace-only. Missing → `MissingFrom`; duplicate → `DuplicateFrom`; otherwise `InvalidFrom`. Supported syntax is this pragmatic mailbox subset (including `display-name <addr>` forms with a medial `@`), not a full RFC 5322 `mailbox-list` parser. |
+| Subject | **Required**, exactly one. Raw field body must contain at least one VCHAR (`0x21..0x7E`); WSP (SP/HTAB) and valid folds allowed; empty / whitespace-only / bad fold / other controls → `InvalidSubject`. Missing → `MissingSubject`; duplicate → `DuplicateSubject`. No undocumented subject-length ceiling beyond `MaxHeaderValueBytes`. |
 | References | Optional; identified only; **duplicates are accepted** |
 | Content-Type / CTE | Optional; used for coarse `NntpArticleType` and Diablo `ArtType` |
 

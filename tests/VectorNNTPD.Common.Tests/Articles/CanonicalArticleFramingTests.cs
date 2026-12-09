@@ -49,7 +49,7 @@ namespace VectorNNTPD.Common.Tests.Articles
         [Fact]
         public void Header_canonicalization_hashes_and_frames_the_rewritten_image()
         {
-            var source = Article("<rewrite@example.test>", "body\r\n", "Path: peer.example\r\n");
+            var source = Article("<rewrite@example.test>", "body\r\n", "Subject: rewrite\r\nPath: peer.example\r\n");
             var created = ArticleRecordFactory.TryCreate(new NntpArticleParser("backfiller.test"), source, ArticlePathMode.Traverse);
             Assert.True(created.IsAccepted, created.MaterializeFailure.ToString());
             Assert.False(created.Record.ArtData.Span.SequenceEqual(source));
@@ -67,7 +67,7 @@ namespace VectorNNTPD.Common.Tests.Articles
         [Fact]
         public void Chunked_hash_of_the_finished_logical_image_matches_the_one_shot_hash()
         {
-            var created = Create(".X-Dot: kept\r\n", ".\r\nplain\r\n");
+            var created = Create("Subject: chunked\r\n.X-Dot: kept\r\n", ".\r\nplain\r\n");
             var logical = created.Record.ArtData.Span;
             Assert.Equal(created.Record.ArtHash, XxHash3.HashToUInt64(logical));
             foreach (var chunkSize in new[] { 1, 2, 3, 7, 64, logical.Length })
@@ -204,7 +204,6 @@ namespace VectorNNTPD.Common.Tests.Articles
                 + "Message-ID: " + messageId + "\r\n"
                 + "Newsgroups: alt.test\r\n"
                 + "From: user@example.test\r\n"
-                + "Subject: s\r\n"
                 + extraHeader
                 + "\r\n"
                 + body);
