@@ -33,9 +33,15 @@ namespace VectorNNTPD.BackFillerService.Hosting
             _service.StartAsync(cancellationToken);
 
         /// <summary>Forwards host stop to <see cref="RabbitMqService.StopAsync"/>.</summary>
-        /// <param name="cancellationToken">Forwarded to <see cref="RabbitMqService.StopAsync"/>.</param>
+        /// <param name="cancellationToken">
+        /// Host stopping token forwarded unchanged; <see cref="RabbitMqService.StopAsync"/> bounds recovery and
+        /// connection-disposal waits by this deadline.
+        /// </param>
         /// <returns>The task returned by <see cref="RabbitMqService.StopAsync"/>.</returns>
-        /// <remarks>Exceptions from the RabbitMQ service propagate.</remarks>
+        /// <remarks>
+        /// Exceptions and <see cref="OperationCanceledException"/> from the RabbitMQ service propagate so the host
+        /// does not treat an abandoned cleanup as a successful graceful stop.
+        /// </remarks>
         public Task StopAsync(CancellationToken cancellationToken) =>
             _service.StopAsync(cancellationToken);
     }

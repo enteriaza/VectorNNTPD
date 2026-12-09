@@ -256,5 +256,25 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
             Level = LogLevel.Information,
             Message = "Shared RabbitMQ connectivity changed; requesting connection recovery (generation {Generation})")]
         internal static partial void SharedConnectivityChanged(ILogger logger, long Generation);
+
+        /// <summary>
+        /// Logs event 2823 (warning): shutdown abandoned waiting for the recovery watch after the host deadline.
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        [LoggerMessage(
+            EventId = 2823,
+            Level = LogLevel.Warning,
+            Message = "RabbitMQ recovery watch abandoned after shutdown deadline; observing completion without blocking")]
+        internal static partial void RecoveryWatchAbandonedAfterDeadline(ILogger logger);
+
+        /// <summary>
+        /// Logs event 2824 (warning): shutdown abandoned waiting for connection disposal after the host deadline.
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        [LoggerMessage(
+            EventId = 2824,
+            Level = LogLevel.Warning,
+            Message = "RabbitMQ connection disposal abandoned after shutdown deadline; observing completion without blocking")]
+        internal static partial void ConnectionDisposeAbandonedAfterDeadline(ILogger logger);
     }
 }
