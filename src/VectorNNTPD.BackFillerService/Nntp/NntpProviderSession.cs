@@ -604,6 +604,12 @@ namespace VectorNNTPD.BackFillerService.Nntp
                             ArticleWorkStageProfiler.Installed?.RecordTimeout(ArticleWorkStageId.ArticlePayloadReceive);
                             return MarkUnhealthy(ArticleRetrievalKind.ProviderFailure, code, "ARTICLE receive timed out.");
                         }
+                        catch (NntpMultilineFramingException ex)
+                        {
+                            // Bare-LF or other malformed multiline terminator: stream may be desynchronised.
+                            ArticleWorkStageProfiler.Installed?.RecordFailure(ArticleWorkStageId.ArticlePayloadReceive);
+                            return MarkUnhealthy(ArticleRetrievalKind.ProviderFailure, code, ex.Message);
+                        }
                         catch (InvalidOperationException ex) when (ex.Message.Contains("MaxArticleBytes", StringComparison.Ordinal))
                         {
                             // Destuffed size exceeded the hard ceiling: permanently unusable for Article Work.
@@ -679,6 +685,11 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     {
                         ArticleWorkStageProfiler.Installed?.RecordTimeout(ArticleWorkStageId.ArticlePayloadReceive);
                         return MarkUnhealthy(ArticleRetrievalKind.ProviderFailure, code, "ARTICLE receive timed out.");
+                    }
+                    catch (NntpMultilineFramingException ex)
+                    {
+                        ArticleWorkStageProfiler.Installed?.RecordFailure(ArticleWorkStageId.ArticlePayloadReceive);
+                        return MarkUnhealthy(ArticleRetrievalKind.ProviderFailure, code, ex.Message);
                     }
                     catch (InvalidOperationException ex) when (ex.Message.Contains("MaxArticleBytes", StringComparison.Ordinal))
                     {

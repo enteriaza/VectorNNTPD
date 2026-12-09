@@ -2456,7 +2456,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
         /// <param name="connectTimeout">Connect and STARTTLS budget. Two seconds when null.</param>
         /// <param name="commandTimeout">Per-line command budget. Two seconds when null.</param>
         /// <param name="establishmentTimeout">Absolute connect-through-Ready budget. Thirty seconds when null.</param>
-        private static NntpProviderSession CreateSession(
+        /// <summary>Builds a default Giganews session for protocol and lifecycle tests (including M6 framing).</summary>
+        internal static NntpProviderSession CreateSession(
             bool useTls = false,
             string? user = null,
             string? password = null,
