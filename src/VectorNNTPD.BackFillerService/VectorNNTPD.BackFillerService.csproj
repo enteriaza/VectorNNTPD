@@ -15,6 +15,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="VectorNNTPD.BackFillerService.Tests" />
+    <!-- Local WSL H2 SIGTERM/systemd harness under .artifacts/h2-wsl-shutdown (not shipped). -->
+    <InternalsVisibleTo Include="H2WslShutdownHarness" />
   </ItemGroup>
 
   <ItemGroup>

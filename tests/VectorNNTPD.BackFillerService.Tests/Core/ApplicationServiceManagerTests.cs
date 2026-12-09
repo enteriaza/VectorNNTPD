@@ -246,6 +246,55 @@ namespace VectorNNTPD.BackFillerService.Tests.Core
         }
 
         /// <summary>
+        /// H2: a service that ignores its stop token cannot prevent reverse-order stop of remaining services.
+        /// </summary>
+        [Fact]
+        public async Task StopAsync_continues_reverse_order_when_service_ignores_cancellation()
+        {
+            var budget = TimeSpan.FromMilliseconds(50);
+            var order = new List<string>();
+            var stuck = new CancellationIgnoringStopService("stuck");
+            var later = new TrackingService("later", order);
+            var manager = CreateManager([later, stuck], budget);
+            await manager.StartAsync(CancellationToken.None);
+
+            var timeout = await Assert.ThrowsAsync<TimeoutException>(() => manager.StopAsync(CancellationToken.None));
+            Assert.Contains("stuck", timeout.Message, StringComparison.Ordinal);
+            Assert.True(stuck.StopObserved);
+            Assert.Equal(["start:later", "stop:later"], order);
+            Assert.Empty(manager.StartedServices);
+            stuck.Release();
+            await stuck.StopCompletion.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+
+        /// <summary>
+        /// H2: host cancellation during an ignoring stop does not wait the full grace budget and still stops later services.
+        /// </summary>
+        [Fact]
+        public async Task StopAsync_host_cancellation_during_ignoring_service_continues_reverse_order()
+        {
+            var order = new List<string>();
+            var stuckEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var stuck = new CancellationIgnoringStopService("stuck", stuckEntered);
+            var later = new TrackingService("later", order);
+            var manager = CreateManager([later, stuck], TimeSpan.FromSeconds(30));
+            await manager.StartAsync(CancellationToken.None);
+
+            using var host = new CancellationTokenSource();
+            var stopTask = manager.StopAsync(host.Token);
+            await stuckEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            host.Cancel();
+
+            var completed = await Task.WhenAny(stopTask, Task.Delay(TimeSpan.FromSeconds(2)));
+            Assert.Same(stopTask, completed);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stopTask);
+            Assert.Equal(["start:later", "stop:later"], order);
+            Assert.Empty(manager.StartedServices);
+            stuck.Release();
+            await stuck.StopCompletion.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+
+        /// <summary>
         /// BF-REL-08: a throwing UnexpectedServiceTermination handler faults the monitor but StopAsync still
         /// stops every started service in reverse order and then surfaces the handler exception.
         /// </summary>
@@ -580,6 +629,58 @@ namespace VectorNNTPD.BackFillerService.Tests.Core
                     (completion, cancellationToken));
                 await completion.Task.ConfigureAwait(false);
             }
+        }
+
+        /// <summary>
+        /// StopAsync ignores cancellation until <see cref="Release"/> is called (H2 uncooperative service).
+        /// </summary>
+        private sealed class CancellationIgnoringStopService : IApplicationService
+        {
+            /// <summary>Completes when stop is allowed to finish after the manager abandons the wait.</summary>
+            private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            /// <summary>Completes when the abandoned stop task actually returns.</summary>
+            private readonly TaskCompletionSource _stopCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            /// <summary>Optional signal completed when <see cref="StopAsync"/> begins.</summary>
+            private readonly TaskCompletionSource? _stopEntered;
+
+            /// <summary>Creates a stop that ignores the supplied token until released.</summary>
+            /// <param name="name">Logical service name.</param>
+            /// <param name="stopEntered">When set, completed as soon as stop begins.</param>
+            internal CancellationIgnoringStopService(string name, TaskCompletionSource? stopEntered = null)
+            {
+                Name = name;
+                _stopEntered = stopEntered;
+            }
+
+            /// <inheritdoc />
+            public string Name { get; }
+
+            /// <inheritdoc />
+            public Task? Execution => null;
+
+            /// <summary>True after <see cref="StopAsync"/> has been entered.</summary>
+            internal bool StopObserved { get; private set; }
+
+            /// <summary>Task that completes when the ignored stop finally returns after <see cref="Release"/>.</summary>
+            internal Task StopCompletion => _stopCompletion.Task;
+
+            /// <inheritdoc />
+            public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+            /// <inheritdoc />
+            public async Task StopAsync(CancellationToken cancellationToken)
+            {
+                StopObserved = true;
+                _stopEntered?.TrySetResult();
+                _ = cancellationToken;
+                await _release.Task.ConfigureAwait(false);
+                _stopCompletion.TrySetResult();
+            }
+
+            /// <summary>Allows the abandoned stop task to complete so it is not left hanging past the test.</summary>
+            internal void Release() => _release.TrySetResult();
         }
 
         /// <summary>Throws a configured exception from <see cref="StopAsync"/>.</summary>

@@ -257,6 +257,10 @@ namespace VectorNNTPD.BackFillerService.Core
         /// later services still receive the canceled token and are logged as aborted after budget. When the
         /// caller token is canceled, stops are logged as canceled and this method rethrows that cancellation
         /// after the remaining services are offered a stop (matching Common's precedence: caller cancel over budget).
+        /// Each <see cref="IApplicationService.StopAsync"/> is awaited with
+        /// <see cref="Task.WaitAsync(CancellationToken)"/> on the linked budget token so a service that ignores
+        /// cancellation cannot prevent reverse-order stop of the remaining services; abandoned stop tasks are
+        /// observed without blocking the manager.
         /// </remarks>
         internal async Task StopAsync(CancellationToken cancellationToken)
         {
@@ -292,18 +296,21 @@ namespace VectorNNTPD.BackFillerService.Core
                 {
                     var service = toStop[i];
                     TryLogLifecycle(() => ApplicationServiceManagerLogMessages.StoppingService(_logger, service.Name));
+                    var stopTask = service.StopAsync(timeoutCts.Token);
                     try
                     {
-                        await service.StopAsync(timeoutCts.Token).ConfigureAwait(false);
+                        await stopTask.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
                         // Caller cancel takes precedence when both the budget timer and the caller fire together.
                         externallyCanceled = true;
+                        ObserveAbandonedStop(service, stopTask);
                         TryLogLifecycle(() => ApplicationServiceManagerLogMessages.ServiceStopCanceled(_logger, service.Name));
                     }
                     catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested)
                     {
+                        ObserveAbandonedStop(service, stopTask);
                         if (!budgetTimedOut)
                         {
                             budgetTimedOut = true;
@@ -381,13 +388,15 @@ namespace VectorNNTPD.BackFillerService.Core
             for (var i = toStop.Length - 1; i >= 0; i--)
             {
                 var service = toStop[i];
+                var stopTask = service.StopAsync(timeoutCts.Token);
                 try
                 {
-                    await service.StopAsync(timeoutCts.Token).ConfigureAwait(false);
+                    await stopTask.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
                 }
                 // codeql[cs/catch-of-all-exceptions] A service start or stop failure must be recorded without abandoning the remaining services.
                 catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
                 {
+                    ObserveAbandonedStop(service, stopTask);
                     TryLogLifecycle(() =>
                         ApplicationServiceManagerLogMessages.ServiceRollbackFailed(_logger, ex, service.Name));
                 }
@@ -399,6 +408,53 @@ namespace VectorNNTPD.BackFillerService.Core
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Observes a stop task that is no longer awaited because the shared shutdown deadline canceled the wait.
+        /// </summary>
+        /// <param name="service">Service whose stop was abandoned.</param>
+        /// <param name="stopTask">In-flight or completed <see cref="IApplicationService.StopAsync"/> task.</param>
+        /// <remarks>
+        /// Completed tasks are observed immediately. Incomplete tasks are continued so a later fault is logged
+        /// and does not become an unobserved task exception. The manager does not await the continuation.
+        /// </remarks>
+        private void ObserveAbandonedStop(IApplicationService service, Task stopTask)
+        {
+            if (stopTask.IsCompleted)
+            {
+                if (stopTask.IsFaulted)
+                {
+                    _ = stopTask.Exception;
+                }
+
+                return;
+            }
+
+            TryLogLifecycle(() =>
+                ApplicationServiceManagerLogMessages.ServiceStopAbandonedAfterDeadline(_logger, service.Name));
+            _ = stopTask.ContinueWith(
+                static (task, state) =>
+                {
+                    var (manager, name) = ((ApplicationServiceManager, string))state!;
+                    if (!task.IsFaulted)
+                    {
+                        return;
+                    }
+
+                    var exception = task.Exception?.GetBaseException();
+                    if (exception is null)
+                    {
+                        return;
+                    }
+
+                    manager.TryLogLifecycle(() =>
+                        ApplicationServiceManagerLogMessages.ServiceStopFailed(manager._logger, exception, name));
+                },
+                (this, service.Name),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
         }
 
         /// <summary>
