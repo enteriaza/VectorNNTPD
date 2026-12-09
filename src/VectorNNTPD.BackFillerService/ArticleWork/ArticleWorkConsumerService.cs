@@ -586,12 +586,18 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
 
         /// <summary>
         /// Returns whether a tracked session still owns an open broker consumer.
-        /// <see cref="ArticleWorkConsumerState.Running"/> alone is not sufficient after channel failure.
         /// </summary>
         /// <param name="session">Tracked session candidate.</param>
         /// <returns>
-        /// <see langword="true"/> when the session is running and its consume channel reports itself open.
+        /// <see langword="true"/> when the session is <see cref="ArticleWorkConsumerState.Running"/>
+        /// and its consume channel reports itself open.
         /// </returns>
+        /// <remarks>
+        /// Session lifecycle and channel openness are distinct: a faulted session must reach
+        /// <see cref="ArticleWorkConsumerState.Retiring"/> (or later) before reconcile notification so that
+        /// this check rejects it even when the channel still reports open (M2). A closed channel alone also
+        /// makes a still-<see cref="ArticleWorkConsumerState.Running"/> session unhealthy.
+        /// </remarks>
         private static bool IsHealthyRunningSession(ArticleWorkConsumerSession session) =>
             session.State == ArticleWorkConsumerState.Running
             && session.Channel is { IsOpen: true };

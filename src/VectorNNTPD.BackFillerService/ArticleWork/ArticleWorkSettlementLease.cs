@@ -11,7 +11,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
     /// Broker ACK, REJECT, Basic.Cancel, and the consume-channel dispose mark share one gate per wrapper.
     /// The attempt is claimed before the broker RPC so concurrent callers cannot double-settle, but a claimed
     /// attempt is not reported as <see cref="ArticleWorkSettlementStatus.Settled"/> unless the RPC completes.
-    /// Failed or ambiguous RPCs abort the channel (outside the gate) and leave the delivery for redelivery.
+    /// Failed or ambiguous RPCs abort the channel before releasing the settlement gate (Abort itself does not
+    /// wait on that gate) and leave the delivery for redelivery.
     /// </remarks>
     internal sealed class ArticleWorkSettlementLease
     {
@@ -142,7 +143,11 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                         {
                             failure = ex;
                             var status = ClassifyBrokerFailure(ex);
-                            return new ArticleWorkSettlementResult(status, ChannelRetirementInitiated: false);
+                            // Abort before releasing the gate. Abort does not wait on this gate (H4/H5),
+                            // so holding exclusivity cannot deadlock, and a queued waiter cannot ACK/REJECT
+                            // on a channel that is about to be marked unsuitable.
+                            var retiredInside = TryAbortChannelAfterUnconfirmedSettlement(status);
+                            return new ArticleWorkSettlementResult(status, retiredInside);
                         }
                     })
                 .ConfigureAwait(false);
@@ -152,8 +157,6 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 return gated;
             }
 
-            // Abort outside the settlement gate so retirement cannot deadlock with exclusive dispose/cancel.
-            var retired = TryAbortChannelAfterUnconfirmedSettlement(gated.Status);
             ArticleWorkLogMessages.SettlementUnconfirmed(
                 logger,
                 failure,
@@ -164,8 +167,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 logContext.Backbone ?? string.Empty,
                 _deliveryTag,
                 _generation,
-                retired);
-            return new ArticleWorkSettlementResult(gated.Status, retired);
+                gated.ChannelRetirementInitiated);
+            return gated;
         }
 
         /// <summary>

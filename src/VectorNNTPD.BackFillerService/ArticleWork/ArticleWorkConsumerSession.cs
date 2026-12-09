@@ -516,7 +516,23 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// Channel-fault retirement uses <see cref="CancellationToken.None"/> but still creates the budget CTS so a
         /// later shutdown or <see cref="RetireForRecoveryAsync"/> token can cancel an in-flight <c>FinishActiveArticles</c> wait.
         /// </remarks>
-        internal Task RetireAsync(CancellationToken shutdownToken)
+        internal Task RetireAsync(CancellationToken shutdownToken) =>
+            RetireAsync(shutdownToken, afterRetiringVisible: null);
+
+        /// <summary>
+        /// Publishes retirement, optionally runs <paramref name="afterRetiringVisible"/> while
+        /// <see cref="ArticleWorkConsumerState.Retiring"/> is visible and before <see cref="RetireCoreAsync"/> proceeds,
+        /// then releases the retirement start gate.
+        /// </summary>
+        /// <param name="shutdownToken">Host shutdown or recovery budget linked onto the session retirement budget.</param>
+        /// <param name="afterRetiringVisible">
+        /// Optional callback invoked after <see cref="ArticleWorkConsumerState.Retiring"/> is published and outside
+        /// <see cref="_gate"/>, but before <see cref="RetireCoreAsync"/> is released past its start await.
+        /// Used by channel-fault handling so reconcile cannot observe a still-<see cref="ArticleWorkConsumerState.Running"/>
+        /// session (M2). Exceptions are observed by the caller; the start gate is always released in <c>finally</c>.
+        /// </param>
+        /// <returns>The single retirement task for this session.</returns>
+        private Task RetireAsync(CancellationToken shutdownToken, Action? afterRetiringVisible)
         {
             TaskCompletionSource started;
             Task retireTask;
@@ -550,7 +566,17 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 _queueCts.Cancel();
             }
 
-            started.TrySetResult();
+            try
+            {
+                afterRetiringVisible?.Invoke();
+            }
+            finally
+            {
+                // Release RetireCore only after retiring is visible and the optional fault-reconcile notify has run.
+                // Otherwise RetireCore can complete synchronously on this thread before OnChannelFaulted notifies.
+                started.TrySetResult();
+            }
+
             return retireTask;
         }
 
@@ -807,6 +833,11 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <remarks>
         /// Late callbacks from a retired channel are ignored via identity check.
         /// Expected application cancel and disposal do not raise <see cref="IRabbitMqManualAckChannel.ChannelFaulted"/>.
+        /// <see cref="RetireAsync(CancellationToken)"/> publishes <see cref="ArticleWorkConsumerState.Retiring"/>
+        /// under <see cref="_gate"/> before releasing <see cref="RetireCoreAsync"/> past its start gate.
+        /// Channel-fault handling notifies reconcile in that window so concurrent membership cannot observe
+        /// <see cref="ArticleWorkConsumerState.Running"/> even when the channel still reports open (M2).
+        /// The reconcile callback runs outside <see cref="_gate"/>.
         /// </remarks>
         private void OnChannelFaulted(object? sender, RabbitMqChannelFaultedEventArgs eventArgs)
         {
@@ -824,8 +855,11 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 Generation,
                 eventArgs.Kind,
                 eventArgs.Reason);
-            UnexpectedChannelFault?.Invoke();
-            _ = RetireAsync();
+
+            // M2: publish Retiring, notify reconcile while RetireCore is still gated, then release RetireCore.
+            _ = RetireAsync(
+                CancellationToken.None,
+                afterRetiringVisible: () => UnexpectedChannelFault?.Invoke());
         }
 
         /// <summary>

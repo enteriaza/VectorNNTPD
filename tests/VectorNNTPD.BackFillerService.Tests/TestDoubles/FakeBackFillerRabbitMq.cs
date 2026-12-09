@@ -628,26 +628,44 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         }
 
         /// <summary>
-        /// Marks the channel closed and raises <see cref="ChannelFaulted"/> as an unexpected channel shutdown.
+        /// Raises <see cref="ChannelFaulted"/> as an unexpected channel shutdown.
         /// Leaves the process connection open.
         /// </summary>
         /// <param name="reason">Fault reason text.</param>
-        internal void SimulateChannelShutdown(string reason = "channel closed by broker")
+        /// <param name="closeChannel">
+        /// When <see langword="true"/> (default), sets <see cref="IsOpen"/> to <see langword="false"/> before raising.
+        /// When <see langword="false"/>, leaves the channel open so tests can assert session retirement ordering
+        /// without masking eligibility via channel-closed checks (M2).
+        /// </param>
+        internal void SimulateChannelShutdown(string reason = "channel closed by broker", bool closeChannel = true)
         {
-            IsOpen = false;
+            if (closeChannel)
+            {
+                IsOpen = false;
+            }
+
             ChannelFaulted?.Invoke(
                 this,
                 new RabbitMqChannelFaultedEventArgs(RabbitMqChannelFaultKind.ChannelShutdown, reason));
         }
 
         /// <summary>
-        /// Marks the channel closed and raises <see cref="ChannelFaulted"/> as a broker-originated consumer cancellation.
+        /// Raises <see cref="ChannelFaulted"/> as a broker-originated consumer cancellation.
         /// Leaves the process connection open.
         /// </summary>
         /// <param name="reason">Fault reason text.</param>
-        internal void SimulateConsumerCancelled(string reason = "consumer cancelled by broker")
+        /// <param name="closeChannel">
+        /// When <see langword="true"/> (default), sets <see cref="IsOpen"/> to <see langword="false"/> before raising.
+        /// When <see langword="false"/>, leaves the channel open so tests can assert session retirement ordering
+        /// without masking eligibility via channel-closed checks (M2).
+        /// </param>
+        internal void SimulateConsumerCancelled(string reason = "consumer cancelled by broker", bool closeChannel = true)
         {
-            IsOpen = false;
+            if (closeChannel)
+            {
+                IsOpen = false;
+            }
+
             ChannelFaulted?.Invoke(
                 this,
                 new RabbitMqChannelFaultedEventArgs(RabbitMqChannelFaultKind.ConsumerCancelled, reason));
