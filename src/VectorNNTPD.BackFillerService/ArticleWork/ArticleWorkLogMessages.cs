@@ -679,5 +679,50 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             string backbone,
             long generation,
             string reason);
+
+        /// <summary>Writes a Debug event when the coalescing reconcile worker starts.</summary>
+        [LoggerMessage(
+            EventId = 5336,
+            Level = LogLevel.Debug,
+            Message = "Article Work coalescing reconcile worker started")]
+        internal static partial void ConsumerCoalescingReconcileWorkerStarted(ILogger logger);
+
+        /// <summary>Writes a Debug event when the coalescing reconcile worker stops.</summary>
+        [LoggerMessage(
+            EventId = 5337,
+            Level = LogLevel.Debug,
+            Message = "Article Work coalescing reconcile worker stopped")]
+        internal static partial void ConsumerCoalescingReconcileWorkerStopped(ILogger logger);
+
+        /// <summary>Writes a Debug event when a coalescing reconcile pass begins.</summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="TargetVersion">Request version this pass intends to cover.</param>
+        [LoggerMessage(
+            EventId = 5338,
+            Level = LogLevel.Debug,
+            Message = "Article Work coalescing reconcile pass started targetVersion={TargetVersion}")]
+        internal static partial void ConsumerCoalescingReconcilePassStarted(ILogger logger, long TargetVersion);
+
+        /// <summary>Writes a Debug event when a coalescing reconcile pass finishes.</summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="ObservedVersion">Version published as observed.</param>
+        /// <param name="RequestVersion">Latest request version after the pass (may be higher when coalesced).</param>
+        [LoggerMessage(
+            EventId = 5339,
+            Level = LogLevel.Debug,
+            Message = "Article Work coalescing reconcile pass completed observedVersion={ObservedVersion} requestVersion={RequestVersion}")]
+        internal static partial void ConsumerCoalescingReconcilePassCompleted(
+            ILogger logger,
+            long ObservedVersion,
+            long RequestVersion);
+
+        /// <summary>Writes a Warning event when the coalescing reconcile worker faults unexpectedly.</summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="Reason">Non-secret failure text.</param>
+        [LoggerMessage(
+            EventId = 5340,
+            Level = LogLevel.Warning,
+            Message = "Article Work coalescing reconcile worker faulted: {Reason}")]
+        internal static partial void ConsumerCoalescingReconcileWorkerFaulted(ILogger logger, string Reason);
     }
 }

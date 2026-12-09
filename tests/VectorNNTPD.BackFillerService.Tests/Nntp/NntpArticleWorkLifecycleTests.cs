@@ -260,58 +260,56 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
         }
 
         /// <summary>
-        /// Consumer reconcile exceptions are logged without breaking registry operation.
+        /// Active-session changes publish capacity only and do not mint a registry-side fire-and-forget reconcile (M3).
         /// </summary>
-
         [Fact]
-
-        public async Task Unexpected_consumer_reconcile_failure_is_logged_and_the_registry_stays_usable()
+        public async Task Session_loss_publishes_capacity_without_direct_consumer_reconcile()
         {
-            await AssertReconcileFailureIsObserved(new NotSupportedException("reconcile boom"), "reconcile boom");
-        }
-
-        /// <summary>
-        /// Canceled consumer reconcile is logged and does not propagate to callers.
-        /// </summary>
-
-        [Fact]
-
-        public async Task Cancelled_consumer_reconcile_is_logged_and_does_not_escape()
-        {
-            await AssertReconcileFailureIsObserved(
-                new OperationCanceledException("reconcile canceled"),
-                "reconcile canceled");
-        }
-
-
-        /// <summary>
-        /// Applies a one-session snapshot, acquires a lease, and checks that <paramref name="failure"/> is logged while one session remains.
-        /// </summary>
-        /// <param name="failure">Exception the scripted consumer returns from reconcile.</param>
-        /// <param name="expectedText">Text that must appear in the registry log.</param>
-        private static async Task AssertReconcileFailureIsObserved(Exception failure, string expectedText)
-        {
-            var logger = new CollectingLogger<NntpProviderRegistry>();
             var catalog = new ProviderConfigurationCatalog();
             var transport = new ScriptedNntpTransportFactory();
             NntpSessionPoolTests.EnqueueReadyServers(transport, count: 2);
             var capacity = new BackboneUsableCapacityState();
-            var consumers = new ScriptedConsumers { ReconcileException = failure };
-            await using var registry = CreateRegistry(catalog, transport, capacity, consumers, logger);
+            var consumers = new ScriptedConsumers();
+            var snapshots = 0;
+            capacity.SnapshotPublished += (_, _) => Interlocked.Increment(ref snapshots);
+            await using var registry = CreateRegistry(catalog, transport, capacity, consumers);
 
             await registry.ApplySnapshotAsync([CreateProvider("Giganews", maxSessions: 1)], CancellationToken.None);
             Assert.True(registry.TryGetPool("Giganews", out var pool));
             consumers.IsRunning = true;
+            var reconcileCallsBefore = consumers.ReconcileCalls;
+            var snapshotsBefore = Volatile.Read(ref snapshots);
+
             await using (var lease = await pool.AcquireAsync(CancellationToken.None))
             {
                 lease.Retire();
             }
 
-            await WaitUntilAsync(() =>
-                logger.Messages.Any(message =>
-                    message.Contains(expectedText, StringComparison.Ordinal)
-                    && message.Contains("consumers", StringComparison.Ordinal))
-                && pool.ActiveSessionCount == 1);
+            await WaitUntilAsync(() => pool.ActiveSessionCount == 1 && Volatile.Read(ref snapshots) > snapshotsBefore);
+            Assert.Equal(reconcileCallsBefore, consumers.ReconcileCalls);
+            Assert.True(capacity.HasUsableCapacityForBackbone("Giganews"));
+        }
+
+        /// <summary>
+        /// ApplySnapshot still awaits consumer reconcile when consumers are running; failures propagate to the apply path.
+        /// </summary>
+        [Fact]
+        public async Task Apply_snapshot_awaits_running_consumer_reconcile()
+        {
+            var catalog = new ProviderConfigurationCatalog();
+            var transport = new ScriptedNntpTransportFactory();
+            NntpSessionPoolTests.EnqueueReadyServers(transport, count: 1);
+            var capacity = new BackboneUsableCapacityState();
+            var consumers = new ScriptedConsumers
+            {
+                IsRunning = true,
+                ReconcileException = new NotSupportedException("reconcile boom"),
+            };
+            await using var registry = CreateRegistry(catalog, transport, capacity, consumers);
+
+            var ex = await Assert.ThrowsAsync<NotSupportedException>(
+                () => registry.ApplySnapshotAsync([CreateProvider("Giganews", maxSessions: 1)], CancellationToken.None));
+            Assert.Equal("reconcile boom", ex.Message);
             Assert.True(consumers.ReconcileCalls >= 1);
         }
 

@@ -545,11 +545,13 @@ namespace VectorNNTPD.BackFillerService.Nntp
         }
 
         /// <summary>
-        /// Publishes capacity and, when consumers are running, starts a reconcile that is not tied to the caller's cancellation token.
+        /// Publishes capacity after a pool's active-session count changes.
         /// </summary>
         /// <remarks>
-        /// Returns immediately when the registry is disposed or consumers are not running.
-        /// The reconcile task is not observed here; its failures are logged by <see cref="ReconcileConsumersObservedAsync"/>.
+        /// Returns immediately when the registry is disposed.
+        /// Does not schedule Article Work reconcile directly: <see cref="BackboneUsableCapacityState.PublishSnapshot"/>
+        /// raises <see cref="IBackboneUsableCapacityProvider.SnapshotPublished"/>, and the consumer coalescing worker
+        /// handles membership (M3). Avoids a second fire-and-forget <see cref="IArticleWorkConsumerReconciliation.ReconcileAsync"/>.
         /// </remarks>
         private void OnPoolActiveSessionCountChanged()
         {
@@ -559,51 +561,6 @@ namespace VectorNNTPD.BackFillerService.Nntp
             }
 
             PublishCapacity();
-            if (Consumers is not { IsRunning: true })
-            {
-                return;
-            }
-
-            _ = ReconcileConsumersObservedAsync();
-        }
-
-        /// <summary>Runs <see cref="IArticleWorkConsumerReconciliation.ReconcileAsync"/> with <see cref="CancellationToken.None"/>.</summary>
-        /// <remarks>
-        /// Exceptions are logged through <see cref="NntpLogMessages.SessionReplenishFailed"/> with backbone text <c>consumers</c> and are not rethrown.
-        /// </remarks>
-        private async Task ReconcileConsumersObservedAsync()
-        {
-            try
-            {
-                await Consumers!.ReconcileAsync(CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException ex)
-            {
-                NntpLogMessages.SessionReplenishFailed(_logger, "consumers", ex.Message);
-            }
-            // codeql[cs/catch-of-all-exceptions] An observed reconcile task must log every failure, including a failure of that log.
-            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
-            {
-                try
-                {
-                    NntpLogMessages.SessionReplenishFailed(_logger, "consumers", ex.Message);
-                }
-                // codeql[cs/catch-of-all-exceptions] An observed reconcile task must log every failure, including a failure of that log.
-                catch (Exception logFailure) when (!ExceptionHelpers.IsFatal(logFailure))
-                {
-                    try
-                    {
-                        Serilog.Debugging.SelfLog.WriteLine(
-                            "NNTP consumer reconcile failure log failed: {0}",
-                            logFailure);
-                    }
-                    // codeql[cs/catch-of-all-exceptions] An observed reconcile task must log every failure, including a failure of that log.
-                    catch (Exception selfLogFailure) when (!ExceptionHelpers.IsFatal(selfLogFailure))
-                    {
-                        // The reconcile task is unobserved. Its failure must not become an unhandled task exception.
-                    }
-                }
-            }
         }
 
         /// <summary>
