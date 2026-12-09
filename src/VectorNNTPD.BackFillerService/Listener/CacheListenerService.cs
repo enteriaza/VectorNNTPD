@@ -690,6 +690,7 @@ namespace VectorNNTPD.BackFillerService.Listener
         /// <see cref="CacheListenerLogMessages.ConnectionFailed"/> through the rate limiter.
         /// <see cref="ReleaseAdmit"/> runs exactly once, in the <c>finally</c>, on every path.
         /// </remarks>
+        // codeql[cs/missed-using-statement] Accepted socket ownership transfers to NntpConnection on successful StartTlsAsync; disposed in finally only when ownership was not transferred. A using on the parameter would dispose under the live session. StartTlsAsync also disposes the socket on handshake failure before rethrowing.
         private async Task ProcessAsync(Socket accepted, string remote, CancellationToken cancellationToken)
         {
             var handshakeCompleted = false;

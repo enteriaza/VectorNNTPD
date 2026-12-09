@@ -35,13 +35,13 @@ namespace VectorNNTPD.BackFillerService.Diagnostics
             if (!_options.Enabled)
             {
                 ArticleWorkStageProfiler.Install(null);
-                _logger.LogInformation("Lab Article Work stage profiling is disabled.");
+                ArticleWorkStageProfilingLogMessages.ProfilingDisabled(_logger);
                 return Task.CompletedTask;
             }
 
             ArticleWorkStageProfiler.Install(_profiler);
-            _logger.LogInformation(
-                "Lab Article Work stage profiling enabled. ExportDirectory={ExportDirectory} IntervalSeconds={IntervalSeconds}",
+            ArticleWorkStageProfilingLogMessages.ProfilingEnabled(
+                _logger,
                 string.IsNullOrWhiteSpace(_options.ExportDirectory) ? "(none)" : _options.ExportDirectory,
                 _options.ExportIntervalSeconds);
 
@@ -71,11 +71,11 @@ namespace VectorNNTPD.BackFillerService.Diagnostics
                 }
                 catch (OperationCanceledException)
                 {
-                    _logger.LogTrace("Stage profiling export loop wait cancelled during stop.");
+                    ArticleWorkStageProfilingLogMessages.ExportLoopWaitCancelledDuringStop(_logger);
                 }
                 catch (Exception ex) when (IsExportIoFailure(ex))
                 {
-                    _logger.LogDebug(ex, "Stage profiling export loop ended with I/O error.");
+                    ArticleWorkStageProfilingLogMessages.ExportLoopEndedWithIoError(_logger, ex);
                 }
             }
 
@@ -87,7 +87,7 @@ namespace VectorNNTPD.BackFillerService.Diagnostics
                 }
                 catch (Exception ex) when (IsExportIoFailure(ex))
                 {
-                    _logger.LogWarning(ex, "Failed to write final stage profiling snapshot.");
+                    ArticleWorkStageProfilingLogMessages.FinalSnapshotWriteFailed(_logger, ex);
                 }
             }
 
@@ -118,7 +118,7 @@ namespace VectorNNTPD.BackFillerService.Diagnostics
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                _logger.LogTrace("Stage profiling export loop cancelled.");
+                ArticleWorkStageProfilingLogMessages.ExportLoopCancelled(_logger);
             }
         }
 

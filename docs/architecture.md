@@ -123,7 +123,7 @@ Provider queue type is derived from the configured unique `RabbitMQ:Hosts` count
 | InvalidArticle | Basic.Ack | Yes. Includes an article `ArticleWorkDeliveryFraming` cannot send. That rejection happens before retention, so the article is not stored. |
 | InvalidRequest | Basic.Ack | Yes when `CorrelationId` is present and `ReplyTo` is an Article Work reply queue name (below). Otherwise ACK without publication |
 | ProviderFailure | Basic.Ack | Yes. Correlated failure reply (`outcome=ProviderFailure`). Must not NACK-requeue: classic queues lack enforceable delivery-count exhaustion and requeue without a reply caused unbounded redelivery plus client timeout republish. |
-| Cancelled | Basic.Nack, requeue true while delivery count &lt; limit; otherwise NACK without requeue | No. Cooperative cancel / shutdown may resume the delivery later. |
+| Cancelled | Basic.Reject (`basic.reject` via `BasicRejectAsync`), requeue true while delivery count &lt; limit; otherwise reject without requeue | No. Cooperative cancel / shutdown may resume the delivery later. |
 | UnexpectedFailure | Basic.Ack | Yes. Correlated failure reply (`outcome=UnexpectedFailure`). |
 | RetentionRejected | Basic.Ack | Yes. Correlated failure reply (`outcome=RetentionRejected`). |
 
@@ -203,5 +203,5 @@ This process does not implement:
 
 - a complete RFC 3977 server, a cleartext NNTP listener, listener `CAPABILITIES`, `GROUP`, `HEAD`, `BODY`, `STAT`, posting, or authentication
 - NNTP compression, streaming feeds, or `LIST` extensions
-- PGPVERIFY or SPAMD (`docs/standards/pgpverify/` and `docs/standards/spamd/` are not in this repository)
+- PGPVERIFY or SPAMD (local standards text is present under [`docs/standards/pgpverify/`](standards/pgpverify/) and [`docs/standards/spamd/`](standards/spamd/); this process does not implement either)
 - a BenchmarkDotNet project or a `TransitPublisherTests` baseline
