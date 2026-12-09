@@ -5,12 +5,13 @@ using VectorNNTPD.Common.Core;
 namespace VectorNNTPD.BackFillerService.ArticleWork
 {
     /// <summary>
-    /// Exactly-once settlement token bound to one channel generation and delivery tag.
+    /// One-attempt settlement token bound to one channel generation and delivery tag.
     /// </summary>
     /// <remarks>
-    /// Broker ACK, NACK, Basic.Cancel, and the consume-channel dispose mark share one gate per wrapper.
-    /// A cancelled queued delivery may settle while an active article is still inside the handler, and those
-    /// channel calls must not overlap. Client close runs after the gate is released.
+    /// Broker ACK, REJECT, Basic.Cancel, and the consume-channel dispose mark share one gate per wrapper.
+    /// The attempt is claimed before the broker RPC so concurrent callers cannot double-settle, but a claimed
+    /// attempt is not reported as <see cref="ArticleWorkSettlementStatus.Settled"/> unless the RPC completes.
+    /// Failed or ambiguous RPCs abort the channel (outside the gate) and leave the delivery for redelivery.
     /// </remarks>
     internal sealed class ArticleWorkSettlementLease
     {
@@ -31,9 +32,9 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
 
         /// <summary>
         /// One after this lease has claimed its only settlement attempt.
-        /// Stays set when the broker RPC then fails.
+        /// Stays set when the broker RPC then fails or is ambiguous.
         /// </summary>
-        private int _settled;
+        private int _attemptClaimed;
 
         /// <summary>
         /// Initializes a new settlement lease.
@@ -51,71 +52,109 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         }
 
         /// <summary>
-        /// Whether this lease has already consumed its one settlement attempt, including when the broker RPC then failed.
+        /// Whether this lease has already consumed its one settlement attempt, including when the broker RPC then failed or was ambiguous.
         /// </summary>
         /// <remarks>
-        /// Set before the broker RPC. Remains <see langword="true"/> when that RPC throws, so the failed attempt is not retried on this lease.
+        /// This is attempt ownership, not confirmed broker settlement. Use <see cref="ArticleWorkSettlementResult"/> for the outcome.
         /// </remarks>
-        internal bool IsSettled => Volatile.Read(ref _settled) == 1;
+        internal bool IsAttemptClaimed => Volatile.Read(ref _attemptClaimed) == 1;
 
         /// <summary>
-        /// Attempts ACK or NACK on the original channel only.
+        /// Attempts ACK or REJECT on the original channel only and returns a structured result.
         /// </summary>
         /// <param name="disposition">Settlement plan.</param>
         /// <param name="channelStillCurrent">
         /// <see langword="true"/> when the lease generation is still the process current generation
         /// and the channel is still the session channel.
         /// </param>
+        /// <param name="logContext">Request/Message-ID/backbone correlation for diagnostics.</param>
+        /// <param name="logger">Logger for failed/ambiguous settlement. Must not receive credentials or payloads.</param>
         /// <param name="cancellationToken">
         /// Observed after this call acquires the channel gate and before the lease is claimed.
         /// A cancelled token does not call the broker and does not claim the lease, so a later call can still settle once.
         /// Article Work passes <see cref="CancellationToken.None"/> because broker settlement is not cancelled with the handler.
         /// </param>
-        /// <returns>
-        /// <see langword="true"/> when this call performed settlement on the original channel.
-        /// <see langword="false"/> when the lease was already settled, the token was cancelled before the claim,
-        /// the channel is stale, or the broker RPC failed. A failed RPC leaves the lease claimed.
-        /// </returns>
-        internal Task<bool> TrySettleAsync(
+        /// <returns>Structured settlement outcome; never reports <see cref="ArticleWorkSettlementStatus.Settled"/> on RPC failure.</returns>
+        internal async Task<ArticleWorkSettlementResult> TrySettleAsync(
             ArticleWorkDisposition disposition,
             bool channelStillCurrent,
-            CancellationToken cancellationToken) =>
-            ExclusiveAsync(_channel, async () =>
+            ArticleWorkSettlementLogContext logContext,
+            ILogger logger,
+            CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(logger);
+
+            Exception? failure = null;
+            string operation = disposition.Acknowledge ? "ACK" : "REJECT";
+            var gated = await ExclusiveAsync(
+                    _channel,
+                    async () =>
+                    {
+                        // Attempt ownership outranks channel eligibility so a post-abort retry is AlreadySettled,
+                        // not NotAttempted, and never issues a second broker RPC.
+                        if (Volatile.Read(ref _attemptClaimed) == 1)
+                        {
+                            return new ArticleWorkSettlementResult(ArticleWorkSettlementStatus.AlreadySettled, false);
+                        }
+
+                        if (cancellationToken.IsCancellationRequested
+                            || !channelStillCurrent
+                            || _channel.Generation != _generation
+                            || !_channel.IsOpen)
+                        {
+                            return new ArticleWorkSettlementResult(ArticleWorkSettlementStatus.NotAttempted, false);
+                        }
+
+                        if (Interlocked.Exchange(ref _attemptClaimed, 1) == 1)
+                        {
+                            return new ArticleWorkSettlementResult(ArticleWorkSettlementStatus.AlreadySettled, false);
+                        }
+
+                        try
+                        {
+                            if (disposition.Acknowledge)
+                            {
+                                await _channel.BasicAckAsync(_deliveryTag, CancellationToken.None).ConfigureAwait(false);
+                            }
+                            else
+                            {
+                                // basic.reject (not basic.nack): quorum x-delivery-count must increment on RMQ 4.3+.
+                                await _channel.BasicRejectAsync(_deliveryTag, disposition.Requeue, CancellationToken.None)
+                                    .ConfigureAwait(false);
+                            }
+
+                            return new ArticleWorkSettlementResult(ArticleWorkSettlementStatus.Settled, false);
+                        }
+                        // codeql[cs/catch-of-all-exceptions] Settlement must classify every non-fatal broker failure without retrying.
+                        catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                        {
+                            failure = ex;
+                            var status = ClassifyBrokerFailure(ex);
+                            return new ArticleWorkSettlementResult(status, ChannelRetirementInitiated: false);
+                        }
+                    })
+                .ConfigureAwait(false);
+
+            if (gated.Status is not (ArticleWorkSettlementStatus.Failed or ArticleWorkSettlementStatus.Ambiguous))
             {
-                if (cancellationToken.IsCancellationRequested
-                    || !channelStillCurrent
-                    || _channel.Generation != _generation
-                    || !_channel.IsOpen)
-                {
-                    return false;
-                }
+                return gated;
+            }
 
-                if (Interlocked.Exchange(ref _settled, 1) == 1)
-                {
-                    return false;
-                }
-
-                try
-                {
-                    if (disposition.Acknowledge)
-                    {
-                        await _channel.BasicAckAsync(_deliveryTag, CancellationToken.None).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        // basic.reject (not basic.nack): quorum x-delivery-count must increment on RMQ 4.3+.
-                        await _channel.BasicRejectAsync(_deliveryTag, disposition.Requeue, CancellationToken.None)
-                            .ConfigureAwait(false);
-                    }
-
-                    return true;
-                }
-                // codeql[cs/catch-of-all-exceptions] Settlement cleanup must finish even when an unexpected exception is thrown.
-                catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
-                {
-                    return false;
-                }
-            });
+            // Abort outside the settlement gate so retirement cannot deadlock with exclusive dispose/cancel.
+            var retired = TryAbortChannelAfterUnconfirmedSettlement(gated.Status);
+            ArticleWorkLogMessages.SettlementUnconfirmed(
+                logger,
+                failure,
+                gated.Status.ToString(),
+                operation,
+                logContext.RequestId ?? string.Empty,
+                logContext.MessageId ?? string.Empty,
+                logContext.Backbone ?? string.Empty,
+                _deliveryTag,
+                _generation,
+                retired);
+            return new ArticleWorkSettlementResult(gated.Status, retired);
+        }
 
         /// <summary>
         /// Runs <paramref name="action"/> with exclusive use of <paramref name="channel"/>'s settlement gate.
@@ -135,7 +174,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         }
 
         /// <summary>
-        /// Serializes <paramref name="action"/> with ACK, NACK, and other exclusive operations on <paramref name="channel"/>.
+        /// Serializes <paramref name="action"/> with ACK, REJECT, and other exclusive operations on <paramref name="channel"/>.
         /// </summary>
         /// <typeparam name="T">Result of <paramref name="action"/>.</typeparam>
         /// <param name="channel">Consume-channel wrapper.</param>
@@ -191,13 +230,55 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             && ReferenceEquals(channel, _channel)
             && channel.Generation == _generation;
 
+        /// <summary>
+        /// Classifies a broker-call exception as definite non-delivery (<see cref="ArticleWorkSettlementStatus.Failed"/>)
+        /// or unconfirmed (<see cref="ArticleWorkSettlementStatus.Ambiguous"/>).
+        /// </summary>
+        private static ArticleWorkSettlementStatus ClassifyBrokerFailure(Exception ex)
+        {
+            if (ex is ObjectDisposedException)
+            {
+                return ArticleWorkSettlementStatus.Failed;
+            }
+
+            if (ex is InvalidOperationException
+                && ex.Message.Contains("not open", StringComparison.OrdinalIgnoreCase))
+            {
+                return ArticleWorkSettlementStatus.Failed;
+            }
+
+            // AlreadyClosedException and most I/O / protocol failures are treated as ambiguous:
+            // the frame may already have been accepted by the broker.
+            return ArticleWorkSettlementStatus.Ambiguous;
+        }
+
+        /// <summary>
+        /// Aborts the lease channel after an unconfirmed settlement without awaiting the settlement gate.
+        /// </summary>
+        /// <param name="status">Failed or Ambiguous status used in the abort reason.</param>
+        /// <returns><see langword="true"/> when abort was invoked without throwing.</returns>
+        private bool TryAbortChannelAfterUnconfirmedSettlement(ArticleWorkSettlementStatus status)
+        {
+            try
+            {
+                _channel.Abort($"Article Work settlement {status}");
+                return true;
+            }
+            // codeql[cs/catch-of-all-exceptions] Settlement diagnostics must continue even when abort throws.
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                _ = ex;
+                return false;
+            }
+        }
+
         /// <summary>Async mutex and waiter count for one consume channel.</summary>
         private sealed class SettlementGate
         {
             /// <summary>Settlements currently blocked before they may call the channel.</summary>
             internal int Waiters;
 
-            /// <summary>Allows one ACK or NACK on the channel.</summary>
+            /// <summary>Allows one ACK or REJECT on the channel.</summary>
             internal SemaphoreSlim Semaphore { get; } = new(1, 1);
         }
     }

@@ -676,7 +676,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 _publisher,
                 _runtime.RabbitMq.WorkRequestMaxPayloadBytes,
                 _runtime.RabbitMq.DeliveryLimit,
-                treatMissingRedeliveryCountAsExhausted: _runtime.RabbitMq.QueueTopology.RequiresQuorumHealth);
+                treatMissingRedeliveryCountAsExhausted: _runtime.RabbitMq.QueueTopology.RequiresQuorumHealth,
+                logger: _logger);
             var prefetch = _runtime.RabbitMq.ConsumerPrefetchCount is { } configured and > 0
                 ? configured
                 : (ushort)1;

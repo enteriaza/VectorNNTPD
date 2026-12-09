@@ -110,7 +110,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Integration
             Assert.Equal(ArticleWorkOutcome.Success, closedOutcome);
             Assert.Empty(closed.Settlements);
         }
-        /// <summary>Ack exception after successful publish leaves no settlement while retention keeps the article.</summary>
+        /// <summary>Ack exception after successful publish leaves no settlement, aborts the channel, and keeps retention.</summary>
 
         [Fact]
         public async Task Confirm_then_ack_failure_does_not_record_an_ack()
@@ -127,6 +127,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Integration
             Assert.Equal(ArticleWorkOutcome.Success, outcome);
             Assert.Single(harness.PublishChannel.Publications);
             Assert.Empty(channel.Settlements);
+            Assert.True(channel.AbortCount >= 1);
             Assert.Equal(1, harness.Retention.RetainedCount);
         }
         /// <summary>Second retain for same message id is AlreadyPresent; delivery serves first body bytes.</summary>

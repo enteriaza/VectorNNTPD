@@ -171,6 +171,35 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             long generation);
 
         /// <summary>
+        /// Writes a Warning when broker ACK/REJECT fails or is ambiguous after the lease claimed its one attempt.
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="exception">Broker or client exception attached to the event.</param>
+        /// <param name="Status">Structured settlement status (<c>Failed</c> or <c>Ambiguous</c>).</param>
+        /// <param name="Operation"><c>ACK</c> or <c>REJECT</c>.</param>
+        /// <param name="RequestId">Article Work request id when known; empty otherwise.</param>
+        /// <param name="MessageId">Article Message-ID when known; empty otherwise.</param>
+        /// <param name="Backbone">Provider backbone when known; empty otherwise.</param>
+        /// <param name="DeliveryTag">Channel-scoped delivery tag.</param>
+        /// <param name="Generation">Connection generation bound to the lease.</param>
+        /// <param name="ChannelRetirementInitiated">Whether the consume channel was aborted by this settlement.</param>
+        [LoggerMessage(
+            EventId = 5335,
+            Level = LogLevel.Warning,
+            Message = "Article Work broker settlement {Status} operation={Operation} requestId={RequestId} messageId={MessageId} backbone={Backbone} deliveryTag={DeliveryTag} generation={Generation} channelRetirementInitiated={ChannelRetirementInitiated}")]
+        internal static partial void SettlementUnconfirmed(
+            ILogger logger,
+            Exception? exception,
+            string Status,
+            string Operation,
+            string RequestId,
+            string MessageId,
+            string Backbone,
+            ulong DeliveryTag,
+            long Generation,
+            bool ChannelRetirementInitiated);
+
+        /// <summary>
         /// Writes an Information event when a publish-channel rebuild has a current connection and before the channel is created.
         /// </summary>
         /// <param name="logger">Logger that receives the event.</param>
