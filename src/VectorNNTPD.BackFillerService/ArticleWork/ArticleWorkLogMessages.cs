@@ -293,6 +293,36 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             string reason);
 
         /// <summary>
+        /// Writes a Warning when reply serialization or reply-coordinate validation fails before publish.
+        /// </summary>
+        /// <remarks>
+        /// The failure is deterministic for this intent. The delivery pipeline settles NACK without requeue so classic
+        /// queues cannot re-download the article for a response that will never serialize. Request id, correlation,
+        /// ReplyTo, and outcome are logged; credentials and article bodies are not.
+        /// </remarks>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="requestId">Request id in <c>D</c> format, or <c>(none)</c>.</param>
+        /// <param name="messageId">Work Message-ID when known, or <c>(none)</c>.</param>
+        /// <param name="backbone">Provider backbone label when known, or <c>(none)</c>.</param>
+        /// <param name="correlationId">AMQP correlation id from the original work, or <c>(none)</c>.</param>
+        /// <param name="replyTo">AMQP ReplyTo when present, or <c>(none)</c>.</param>
+        /// <param name="outcome">Handler outcome that required the reply.</param>
+        /// <param name="reason">Validation exception message (non-secret).</param>
+        [LoggerMessage(
+            EventId = 5331,
+            Level = LogLevel.Warning,
+            Message = "Article Work reply validation failed requestId={RequestId} messageId={MessageId} backbone={Backbone} correlationId={CorrelationId} replyTo={ReplyTo} outcome={Outcome}: {Reason}. Work will not be requeued for refetch.")]
+        internal static partial void ReplyValidationTerminal(
+            ILogger logger,
+            string requestId,
+            string messageId,
+            string backbone,
+            string correlationId,
+            string replyTo,
+            string outcome,
+            string reason);
+
+        /// <summary>
         /// Writes a Debug event after the broker confirms a response, and the publication generation and channel are still current.
         /// </summary>
         /// <param name="logger">Logger that receives the event.</param>

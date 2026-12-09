@@ -130,7 +130,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
         public void Success_rejects_invalid_fqdn(string? fqdn)
         {
             var intent = SuccessIntent() with { Fqdn = fqdn };
-            Assert.Throws<InvalidOperationException>(() => ArticleWorkResponseWireProtocol.SerializeV1(intent));
+            Assert.Throws<ArticleWorkResponseValidationException>(() => ArticleWorkResponseWireProtocol.SerializeV1(intent));
         }
 
         /// <summary>
@@ -145,7 +145,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
         public void Success_rejects_invalid_listener_port(int? port)
         {
             var intent = SuccessIntent() with { ListenerPort = port };
-            Assert.Throws<InvalidOperationException>(() => ArticleWorkResponseWireProtocol.SerializeV1(intent));
+            Assert.Throws<ArticleWorkResponseValidationException>(() => ArticleWorkResponseWireProtocol.SerializeV1(intent));
         }
 
         /// <summary>
@@ -155,7 +155,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
         public void Success_rejects_missing_article_id()
         {
             var intent = SuccessIntent() with { ArticleIdHex = null };
-            Assert.Throws<InvalidOperationException>(() => ArticleWorkResponseWireProtocol.SerializeV1(intent));
+            Assert.Throws<ArticleWorkResponseValidationException>(() => ArticleWorkResponseWireProtocol.SerializeV1(intent));
         }
 
         /// <summary>
@@ -189,7 +189,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
                 ArticleWorkTestDeliveries.CanonicalReplyTo,
                 "cancelled");
 
-            Assert.Throws<InvalidOperationException>(() => ArticleWorkResponseWireProtocol.SerializeV1(intent));
+            Assert.Throws<ArticleWorkResponseValidationException>(() => ArticleWorkResponseWireProtocol.SerializeV1(intent));
         }
 
         /// <summary>

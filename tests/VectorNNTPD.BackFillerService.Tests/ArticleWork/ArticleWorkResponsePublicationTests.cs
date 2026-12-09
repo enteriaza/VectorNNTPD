@@ -448,7 +448,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
         {
             await using var context = await PublicationContext.StartAsync(FakePublishConfirmBehavior.Confirm);
 
-            await Assert.ThrowsAsync<InvalidOperationException>(
+            await Assert.ThrowsAsync<ArticleWorkResponseValidationException>(
                 () => context.Publisher.PublishAsync(
                     CreateSuccessIntent("corr-x", "backfiller.giganews"),
                     CancellationToken.None));
@@ -944,6 +944,46 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
 
             Assert.Equal(ArticleWorkOutcome.UnexpectedFailure, outcome);
             Assert.Equal(1, handler.HandleCount);
+            var settlement = Assert.Single(channel.Settlements);
+            Assert.False(settlement.Acknowledge);
+            Assert.False(settlement.Requeue);
+        }
+
+        /// <summary>
+        /// Real publisher + pipeline: Success with a non-canonical FQDN fails SerializeV1 validation and
+        /// settles NACK without requeue after a single handler invocation (BF-REL-02 hot-loop regression).
+        /// </summary>
+        [Fact]
+        public async Task Deterministic_reply_validation_failure_nacks_without_requeue_and_does_not_loop_handler()
+        {
+            await using var context = await PublicationContext.StartAsync(FakePublishConfirmBehavior.Confirm);
+            var handler = new ControllableArticleWorkHandler
+            {
+                Outcome = ArticleWorkOutcome.Success,
+                Fqdn = "not-a-canonical-fqdn",
+                ListenerPort = ArticleWorkTestDeliveries.CanonicalListenerPort,
+                ArticleId = VectorNNTPD.Common.Articles.ArticleId.ParseLowerHex(
+                    ArticleWorkTestDeliveries.CanonicalArticleIdHex),
+            };
+            var channel = new FakeBackFillerRabbitMqChannel(1);
+            var pipeline = new ArticleWorkDeliveryPipeline(
+                handler,
+                context.Publisher,
+                maxPayloadBytes: 1024,
+                deliveryLimit: 10,
+                treatMissingRedeliveryCountAsExhausted: false);
+
+            var outcome = await pipeline.ProcessAsync(
+                ArticleWorkTestDeliveries.Canonical(),
+                "Giganews",
+                channel,
+                static () => true,
+                CancellationToken.None,
+                allowCancelRequeue: static () => false);
+
+            Assert.Equal(ArticleWorkOutcome.UnexpectedFailure, outcome);
+            Assert.Equal(1, handler.HandleCount);
+            Assert.Empty(context.PublishChannel.Publications);
             var settlement = Assert.Single(channel.Settlements);
             Assert.False(settlement.Acknowledge);
             Assert.False(settlement.Requeue);

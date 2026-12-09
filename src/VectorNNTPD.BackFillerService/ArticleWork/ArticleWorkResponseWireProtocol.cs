@@ -42,8 +42,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// </param>
         /// <returns>Compact UTF-8 JSON with the property names declared by this type.</returns>
         /// <exception cref="ArgumentNullException">Thrown when <paramref name="intent"/> is null.</exception>
-        /// <exception cref="InvalidOperationException">
-        /// Thrown when <paramref name="intent"/> is not a publishable v1 response.
+        /// <exception cref="ArticleWorkResponseValidationException">
+        /// Thrown when <paramref name="intent"/> is not a publishable v1 response (<see cref="ArticleWorkResponseValidationException"/>).
         /// <see cref="ArticleWorkOutcome.Cancelled"/> is rejected (cancel settles by NACK-requeue without a terminal reply).
         /// Success requires a canonical FQDN from <see cref="VatpEndpointFields.IsCanonicalFqdn"/>,
         /// a port accepted by <see cref="VatpEndpointFields.IsCanonicalPort"/>, and a 64-character lowercase
@@ -114,7 +114,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <returns>
         /// Wire <c>outcome</c> name for a publishable terminal response.
         /// </returns>
-        /// <exception cref="InvalidOperationException">
+        /// <exception cref="ArticleWorkResponseValidationException">
         /// Thrown when <paramref name="outcome"/> is not a publishable terminal response.
         /// </exception>
         internal static string OutcomeName(ArticleWorkOutcome outcome) =>
@@ -127,14 +127,14 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 ArticleWorkOutcome.ProviderFailure => "ProviderFailure",
                 ArticleWorkOutcome.UnexpectedFailure => "UnexpectedFailure",
                 ArticleWorkOutcome.RetentionRejected => "RetentionRejected",
-                _ => throw new InvalidOperationException($"Outcome '{outcome}' is not a publishable terminal response."),
+                _ => throw new ArticleWorkResponseValidationException($"Outcome '{outcome}' is not a publishable terminal response."),
             };
 
         /// <summary>
         /// Rejects an intent that <see cref="SerializeV1"/> must not write.
         /// </summary>
         /// <param name="intent">Intent already known to be non-null.</param>
-        /// <exception cref="InvalidOperationException">Thrown when a required field is missing or a forbidden field is present.</exception>
+        /// <exception cref="ArticleWorkResponseValidationException">Thrown when a required field is missing or a forbidden field is present.</exception>
         /// <remarks>
         /// Does not inspect AMQP <c>CorrelationId</c> or <c>ReplyTo</c>. Those are enforced by the publisher.
         /// <see cref="ArticleWorkOutcome.InvalidRequest"/> may omit request id, message id, and backbone.
@@ -148,24 +148,24 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                     RequireIdentity(intent);
                     if (!VatpEndpointFields.IsCanonicalFqdn(intent.Fqdn))
                     {
-                        throw new InvalidOperationException("Success response requires a lowercase dotted DNS fqdn.");
+                        throw new ArticleWorkResponseValidationException("Success response requires a lowercase dotted DNS fqdn.");
                     }
 
                     if (intent.ListenerPort is not { } listenerPort || !VatpEndpointFields.IsCanonicalPort(listenerPort))
                     {
-                        throw new InvalidOperationException("Success response requires a listenerPort in the range 1–65535.");
+                        throw new ArticleWorkResponseValidationException("Success response requires a listenerPort in the range 1–65535.");
                     }
 
                     if (string.IsNullOrWhiteSpace(intent.ArticleIdHex)
                         || !ArticleId.TryParseLowerHex(intent.ArticleIdHex, out _))
                     {
-                        throw new InvalidOperationException(
+                        throw new ArticleWorkResponseValidationException(
                             "Success response requires a 64-character lowercase hexadecimal articleId.");
                     }
 
                     if (intent.Error is not null)
                     {
-                        throw new InvalidOperationException("Success response must not include error.");
+                        throw new ArticleWorkResponseValidationException("Success response must not include error.");
                     }
 
                     return;
@@ -178,17 +178,17 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                     RequireIdentity(intent);
                     if (intent.Fqdn is not null || intent.ListenerPort is not null)
                     {
-                        throw new InvalidOperationException("Terminal failure response must not include fqdn or listenerPort.");
+                        throw new ArticleWorkResponseValidationException("Terminal failure response must not include fqdn or listenerPort.");
                     }
 
                     if (intent.ArticleIdHex is not null)
                     {
-                        throw new InvalidOperationException("Terminal failure response must not include articleId.");
+                        throw new ArticleWorkResponseValidationException("Terminal failure response must not include articleId.");
                     }
 
                     if (string.IsNullOrWhiteSpace(intent.Error))
                     {
-                        throw new InvalidOperationException("Terminal failure response requires a non-empty error.");
+                        throw new ArticleWorkResponseValidationException("Terminal failure response requires a non-empty error.");
                     }
 
                     return;
@@ -196,28 +196,28 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 case ArticleWorkOutcome.InvalidRequest:
                     if (intent.RequestId is { } empty && empty == Guid.Empty)
                     {
-                        throw new InvalidOperationException("InvalidRequest must not use Guid.Empty.");
+                        throw new ArticleWorkResponseValidationException("InvalidRequest must not use Guid.Empty.");
                     }
 
                     if (intent.Fqdn is not null || intent.ListenerPort is not null)
                     {
-                        throw new InvalidOperationException("InvalidRequest must not include fqdn or listenerPort.");
+                        throw new ArticleWorkResponseValidationException("InvalidRequest must not include fqdn or listenerPort.");
                     }
 
                     if (intent.ArticleIdHex is not null)
                     {
-                        throw new InvalidOperationException("InvalidRequest must not include articleId.");
+                        throw new ArticleWorkResponseValidationException("InvalidRequest must not include articleId.");
                     }
 
                     if (string.IsNullOrWhiteSpace(intent.Error))
                     {
-                        throw new InvalidOperationException("InvalidRequest requires a non-empty error.");
+                        throw new ArticleWorkResponseValidationException("InvalidRequest requires a non-empty error.");
                     }
 
                     return;
 
                 default:
-                    throw new InvalidOperationException($"Outcome '{intent.Outcome}' is not a publishable terminal response.");
+                    throw new ArticleWorkResponseValidationException($"Outcome '{intent.Outcome}' is not a publishable terminal response.");
             }
         }
 
@@ -225,22 +225,22 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// Requires a non-empty request id, message id, and backbone for outcomes other than <see cref="ArticleWorkOutcome.InvalidRequest"/>.
         /// </summary>
         /// <param name="intent">Success, article-not-found, or invalid-article intent.</param>
-        /// <exception cref="InvalidOperationException">Thrown when any of those identities is missing or the request id is <see cref="Guid.Empty"/>.</exception>
+        /// <exception cref="ArticleWorkResponseValidationException">Thrown when any of those identities is missing or the request id is <see cref="Guid.Empty"/>.</exception>
         private static void RequireIdentity(ArticleWorkResponseIntent intent)
         {
             if (intent.RequestId is not { } requestId || requestId == Guid.Empty)
             {
-                throw new InvalidOperationException("Terminal non-InvalidRequest response requires requestId.");
+                throw new ArticleWorkResponseValidationException("Terminal non-InvalidRequest response requires requestId.");
             }
 
             if (string.IsNullOrWhiteSpace(intent.MessageId))
             {
-                throw new InvalidOperationException("Terminal non-InvalidRequest response requires messageId.");
+                throw new ArticleWorkResponseValidationException("Terminal non-InvalidRequest response requires messageId.");
             }
 
             if (string.IsNullOrWhiteSpace(intent.Backbone))
             {
-                throw new InvalidOperationException("Terminal non-InvalidRequest response requires backbone.");
+                throw new ArticleWorkResponseValidationException("Terminal non-InvalidRequest response requires backbone.");
             }
         }
     }

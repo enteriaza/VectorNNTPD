@@ -57,8 +57,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// Only <see cref="ArticleWorkOutcome.InvalidRequest"/> uses this to decide publication.
         /// </param>
         /// <param name="cancellationRequested">
-        /// When <see langword="true"/>, forces <see cref="ArticleWorkOutcome.Cancelled"/> settlement
-        /// (NACK requeue when retries remain, no terminal response) and ignores <paramref name="outcome"/>.
+        /// When <see langword="true"/>, forces cancel settlement (no terminal response) and ignores <paramref name="outcome"/>.
+        /// Requeue then follows <paramref name="allowCancelRequeue"/> and the delivery-limit rules below.
         /// </param>
         /// <param name="deliveryCount">
         /// Broker <c>x-delivery-count</c> when present. Pass the raw header value; this method applies
@@ -73,9 +73,15 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <param name="treatMissingRedeliveryCountAsExhausted">
         /// Quorum queues pass <see langword="true"/>; classic queues pass <see langword="false"/>.
         /// </param>
+        /// <param name="allowCancelRequeue">
+        /// When <see langword="false"/>, cancel settlement is NACK without requeue even if the delivery limit has
+        /// not been exhausted. Classic consumers pass <see langword="true"/> only while the session is retiring or
+        /// shutting down so cancel cannot hot-loop outside that window. Quorum consumers typically pass
+        /// <see langword="true"/> and still rely on <c>x-delivery-count</c> / <paramref name="deliveryLimit"/>.
+        /// </param>
         /// <returns>
         /// The disposition to apply. An unrecognized <paramref name="outcome"/> is NACK requeue without publication
-        /// unless the delivery limit is exhausted.
+        /// unless the delivery limit is exhausted or cancel requeue is disallowed.
         /// </returns>
         /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="deliveryLimit"/> is less than 1.</exception>
         internal static ArticleWorkDisposition Create(
@@ -85,7 +91,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             int? deliveryCount,
             bool redelivered,
             int deliveryLimit,
-            bool treatMissingRedeliveryCountAsExhausted = true)
+            bool treatMissingRedeliveryCountAsExhausted = true,
+            bool allowCancelRequeue = true)
         {
             var effectiveCount = ResolveEffectiveDeliveryCount(
                 deliveryCount,
@@ -94,9 +101,10 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 treatMissingRedeliveryCountAsExhausted);
             var retriesExhausted = effectiveCount >= deliveryLimit;
 
-            if (cancellationRequested)
+            if (cancellationRequested || outcome == ArticleWorkOutcome.Cancelled)
             {
-                return CreateRetryable(retriesExhausted);
+                // Classic queues have no delivery-count header: cancel requeue is gated on shutdown/retirement.
+                return CreateRetryable(retriesExhausted || !allowCancelRequeue);
             }
 
             return outcome switch
@@ -115,8 +123,6 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                     or ArticleWorkOutcome.UnexpectedFailure
                     or ArticleWorkOutcome.RetentionRejected =>
                     new ArticleWorkDisposition(Acknowledge: true, Requeue: false, PublishResponse: true),
-                // Cooperative cancel / shutdown: requeue while delivery-limit retries remain so work can resume.
-                ArticleWorkOutcome.Cancelled => CreateRetryable(retriesExhausted),
                 _ => CreateRetryable(retriesExhausted),
             };
         }

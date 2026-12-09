@@ -811,8 +811,20 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             // prevent any downstream code from reparsing the body with a different limit.
             var parsed = ArticleWorkRequestParser.Parse(delivery, _backbone, _pipeline.MaxPayloadBytes);
 
+            // Quorum retains delivery-limit cancel retry. Classic requeues cancel only while retiring/shutting down
+            // (or recovery force-cancel). Probe at settlement time so mid-flight stall recovery still requeues.
+            bool AllowCancelRequeue() =>
+                _pipeline.TreatMissingRedeliveryCountAsExhausted || IsCancelRequeueWindowOpen();
+
             var outcome = await _pipeline
-                .ProcessAsync(delivery, _backbone, channel, ChannelStillCurrent, cancellationToken, parsed)
+                .ProcessAsync(
+                    delivery,
+                    _backbone,
+                    channel,
+                    ChannelStillCurrent,
+                    cancellationToken,
+                    parsed,
+                    AllowCancelRequeue)
                 .ConfigureAwait(false);
 
             if (outcome == ArticleWorkOutcome.InvalidRequest)
@@ -880,6 +892,26 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// </remarks>
         private Task SettleCancelledAsync(RabbitMqManualAckDelivery delivery) =>
             ProcessCurrentAsync(delivery, new CancellationToken(canceled: true));
+
+        /// <summary>
+        /// Whether classic cancel settlement may requeue: session retirement / recovery force-cancel only.
+        /// </summary>
+        /// <returns>
+        /// <see langword="true"/> when the session is <see cref="ArticleWorkConsumerState.Retiring"/> or recovery
+        /// forced cancel-on-retire. Outside that window, classic cancel is NACK without requeue.
+        /// </returns>
+        private bool IsCancelRequeueWindowOpen()
+        {
+            if (Volatile.Read(ref _forceCancelWorkOnRetire) == 1)
+            {
+                return true;
+            }
+
+            lock (_gate)
+            {
+                return _state == ArticleWorkConsumerState.Retiring;
+            }
+        }
 
         /// <summary>Admits a callback only while the session is running.</summary>
         /// <returns>

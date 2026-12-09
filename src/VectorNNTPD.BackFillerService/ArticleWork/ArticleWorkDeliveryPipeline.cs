@@ -101,14 +101,22 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <see cref="OperationCanceledException"/> from the handler is classified the same way when this token is cancelled.
         /// The invalid-request path still publishes when replyable; this token only cancels that publication.
         /// </param>
+        /// <param name="allowCancelRequeue">
+        /// Evaluated again at disposition and cancel-settlement time. When it returns <see langword="false"/>, cancel
+        /// settlement is NACK without requeue even when the delivery limit has not been exhausted. Classic consumers
+        /// return <see langword="true"/> only while retiring or shutting down (must not be snapshotted at admission).
+        /// Quorum consumers typically omit this and rely on delivery-count exhaustion.
+        /// <see langword="null"/> means always allow cancel requeue (existing call-site default).
+        /// </param>
         /// <returns>
         /// The <see cref="ArticleWorkOutcome"/> classification for the delivery. Diagnostic parse failures are returned
         /// through the optional <c>preParsed</c> value and are not reparsed by diagnostic code. Returns
         /// <see cref="ArticleWorkOutcome.UnexpectedFailure"/> when a required publication is cancelled or fails with a
         /// transient or ambiguous error; those paths NACK-requeue (while the delivery limit allows) and do not ACK.
-        /// A confirmed mandatory unroutable reply (<see cref="RabbitMqPublicationUnroutableException"/>) settles
-        /// NACK without requeue so a permanently missing ReplyTo cannot re-fetch indefinitely. Successful article
-        /// retrieval is not the same as successful RPC delivery in that case.
+        /// A confirmed mandatory unroutable reply (<see cref="RabbitMqPublicationUnroutableException"/>) and a deterministic
+        /// reply-validation failure (<see cref="ArticleWorkResponseValidationException"/>) settle NACK without requeue so
+        /// classic queues cannot re-fetch indefinitely. Successful article retrieval is not the same as successful RPC
+        /// delivery in those cases.
         /// A handler result of <see cref="ArticleWorkOutcome.InvalidRequest"/> is treated as
         /// <see cref="ArticleWorkOutcome.UnexpectedFailure"/>. When <see cref="IArticleWorkResponsePublisher.CompletesSuccessPublication"/>
         /// is <see langword="false"/>, Success is NACK-requeued without publication, and this method still returns
@@ -122,14 +130,17 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// Settlement calls use <see cref="CancellationToken.None"/>. A stale <paramref name="channelStillCurrent"/> result, or a lease
         /// that is not the original channel, returns without ACK or NACK. After the handler returns, a cancelled token forces
         /// <see cref="ArticleWorkOutcome.Cancelled"/> settlement even when the handler outcome was terminal. A required publication that
-        /// is cancelled or fails NACK-requeues and returns <see cref="ArticleWorkOutcome.UnexpectedFailure"/>, including when the planned
-        /// disposition was ACK. The lease still attempts settlement once; a failed NACK is not retried on that lease. Any
+        /// is cancelled or fails transiently NACK-requeues and returns <see cref="ArticleWorkOutcome.UnexpectedFailure"/>, including when the planned
+        /// disposition was ACK — except deterministic validation/unroutable failures, which are terminal without requeue.
+        /// Cancel requeue additionally requires <paramref name="allowCancelRequeue"/> to return <see langword="true"/>
+        /// at settlement time. The lease still attempts settlement once;
+        /// a failed NACK is not retried on that lease. Any
         /// <see cref="ArticleWorkHandlerResult.Article"/> is disposed before settlement. Other handler exceptions become
         /// <see cref="ArticleWorkOutcome.UnexpectedFailure"/>; the prepared error text is
         /// <see cref="NntpExceptionDiagnostics.FormatReason"/> (type and message when present). Handler
         /// <see cref="ArticleWorkOutcome.UnexpectedFailure"/> (and ProviderFailure / RetentionRejected) settle ACK with
         /// a correlated terminal RPC reply under the current disposition map; that is distinct from a failed reply
-        /// publish, which still NACK-requeues via <see cref="CreateRetryDisposition"/>.
+        /// publish, which still NACK-requeues via <see cref="CreateRetryDisposition"/> when the failure is transient.
         /// SECURITY: The diagnostic reason is captured from the parse failure and returned directly. This ensures the configured payload
         /// limit is never bypassed by diagnostic code that might reparse the body with an unbounded limit.
         /// </remarks>
@@ -139,12 +150,14 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             IRabbitMqManualAckChannel channel,
             Func<bool> channelStillCurrent,
             CancellationToken cancellationToken,
-            ArticleWorkParseResult? preParsed = null)
+            ArticleWorkParseResult? preParsed = null,
+            Func<bool>? allowCancelRequeue = null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(consumingBackbone);
             ArgumentNullException.ThrowIfNull(channel);
             LastEscapedHandlerFailureError = null;
             ArgumentNullException.ThrowIfNull(channelStillCurrent);
+            bool CancelRequeueAllowed() => allowCancelRequeue?.Invoke() ?? true;
 
             var pipelineStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
             var profiler = ArticleWorkStageProfiler.Installed;
@@ -168,7 +181,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                         delivery.DeliveryCount,
                         delivery.Redelivered,
                         _deliveryLimit,
-                        _treatMissingRedeliveryCountAsExhausted);
+                        _treatMissingRedeliveryCountAsExhausted,
+                        CancelRequeueAllowed());
                     if (!channelStillCurrent() || !lease.IsOriginalChannel(channel))
                     {
                         return ArticleWorkOutcome.InvalidRequest;
@@ -198,7 +212,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                             channel,
                             channelStillCurrent,
                             delivery.DeliveryCount,
-                            delivery.Redelivered)
+                            delivery.Redelivered,
+                            CancelRequeueAllowed)
                         .ConfigureAwait(false);
                     return publishOutcome;
                 }
@@ -256,7 +271,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                     delivery.DeliveryCount,
                     delivery.Redelivered,
                     _deliveryLimit,
-                    _treatMissingRedeliveryCountAsExhausted);
+                    _treatMissingRedeliveryCountAsExhausted,
+                    CancelRequeueAllowed());
 
                 if (!channelStillCurrent() || !lease.IsOriginalChannel(channel))
                 {
@@ -303,7 +319,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                         channel,
                         channelStillCurrent,
                         delivery.DeliveryCount,
-                        delivery.Redelivered)
+                        delivery.Redelivered,
+                        CancelRequeueAllowed)
                     .ConfigureAwait(false);
                 return finalOutcome;
             }
@@ -339,7 +356,34 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         }
 
         /// <summary>
-        /// Builds NACK requeue/discard for publish-path retries (not handler <see cref="ArticleWorkOutcome.UnexpectedFailure"/>).
+        /// Settles a cancel-shaped publish failure using the same cancel gate as the disposition planner.
+        /// </summary>
+        private async Task SettleCancelledPublishAsync(
+            ArticleWorkSettlementLease lease,
+            IRabbitMqManualAckChannel channel,
+            Func<bool> channelStillCurrent,
+            int? deliveryCount,
+            bool redelivered,
+            Func<bool> allowCancelRequeue)
+        {
+            var cancel = ArticleWorkDispositionPlanner.Create(
+                ArticleWorkOutcome.Cancelled,
+                replyable: false,
+                cancellationRequested: true,
+                deliveryCount,
+                redelivered,
+                _deliveryLimit,
+                _treatMissingRedeliveryCountAsExhausted,
+                allowCancelRequeue());
+            await lease.TrySettleAsync(
+                    cancel,
+                    channelStillCurrent() && lease.IsOriginalChannel(channel),
+                    CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Builds NACK requeue/discard for transient publish-path retries (not handler <see cref="ArticleWorkOutcome.UnexpectedFailure"/>).
         /// </summary>
         /// <param name="deliveryCount">Broker <c>x-delivery-count</c> when present; otherwise null.</param>
         /// <param name="redelivered">AMQP redelivered flag for missing-count handling.</param>
@@ -347,8 +391,9 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// ACK false, publish false, and requeue while the effective count is below <see cref="DeliveryLimit"/>.
         /// </returns>
         /// <remarks>
-        /// Must not use the planner's terminal UnexpectedFailure arm (ACK + reply). A failed or incomplete
+        /// Must not use the planner's terminal UnexpectedFailure arm (ACK + reply). A transient or incomplete
         /// reply publish must leave the delivery eligible for requeue while retries remain.
+        /// Deterministic validation and unroutable failures use terminal settlement instead.
         /// </remarks>
         private ArticleWorkDisposition CreateRetryDisposition(int? deliveryCount, bool redelivered)
         {
@@ -374,14 +419,19 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <param name="channelStillCurrent">Rechecked immediately before settlement. A stale or replacement channel is not settled.</param>
         /// <param name="deliveryCount">Broker <c>x-delivery-count</c> for this delivery.</param>
         /// <param name="redelivered">AMQP redelivered flag for missing-count handling.</param>
+        /// <param name="allowCancelRequeue">
+        /// Evaluated at cancel settlement when publication was cancelled. Classic non-shutdown callers return
+        /// <see langword="false"/> so cancel cannot hot-loop.
+        /// </param>
         /// <returns>
         /// <paramref name="outcome"/> when the original disposition is submitted.
-        /// <see cref="ArticleWorkOutcome.UnexpectedFailure"/> when publication was cancelled, failed transiently, or was permanently unroutable.
+        /// <see cref="ArticleWorkOutcome.UnexpectedFailure"/> when publication was cancelled, failed transiently,
+        /// failed deterministic validation, or was permanently unroutable.
         /// </returns>
         /// <remarks>
         /// Broker RPCs use <see cref="CancellationToken.None"/>. A lost publisher confirm is reported as failure, so the
         /// requeue can publish another reply with the same correlation id. That is not exactly-once delivery.
-        /// A confirmed mandatory unroutable return is terminal (NACK without requeue): the ReplyTo queue is gone and
+        /// A confirmed mandatory unroutable return and a reply-validation failure are terminal (NACK without requeue):
         /// refetching cannot repair RPC delivery. Article retrieval may already have succeeded; that is not RPC delivery.
         /// </remarks>
         private async Task<ArticleWorkOutcome> CompleteAfterPublishAttemptAsync(
@@ -392,9 +442,10 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             IRabbitMqManualAckChannel channel,
             Func<bool> channelStillCurrent,
             int? deliveryCount,
-            bool redelivered)
+            bool redelivered,
+            Func<bool> allowCancelRequeue)
         {
-            if (published == ArticleWorkPublishAttempt.Unroutable)
+            if (published is ArticleWorkPublishAttempt.Unroutable or ArticleWorkPublishAttempt.ValidationFailed)
             {
                 var terminal = new ArticleWorkDisposition(Acknowledge: false, Requeue: false, PublishResponse: false);
                 await lease.TrySettleAsync(
@@ -405,7 +456,20 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 return ArticleWorkOutcome.UnexpectedFailure;
             }
 
-            if (published != ArticleWorkPublishAttempt.Confirmed)
+            if (published == ArticleWorkPublishAttempt.Cancelled)
+            {
+                await SettleCancelledPublishAsync(
+                        lease,
+                        channel,
+                        channelStillCurrent,
+                        deliveryCount,
+                        redelivered,
+                        allowCancelRequeue)
+                    .ConfigureAwait(false);
+                return ArticleWorkOutcome.UnexpectedFailure;
+            }
+
+            if (published == ArticleWorkPublishAttempt.Failed)
             {
                 await SettleRetryableAsync(lease, channel, channelStillCurrent, deliveryCount, redelivered)
                     .ConfigureAwait(false);
@@ -439,6 +503,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <see cref="ArticleWorkPublishAttempt.Confirmed"/> when publication is not required or <see cref="IArticleWorkResponsePublisher.PublishAsync"/> completes.
         /// <see cref="ArticleWorkPublishAttempt.Cancelled"/> when it throws <see cref="OperationCanceledException"/>.
         /// <see cref="ArticleWorkPublishAttempt.Unroutable"/> when it throws <see cref="RabbitMqPublicationUnroutableException"/>.
+        /// <see cref="ArticleWorkPublishAttempt.ValidationFailed"/> when it throws <see cref="ArticleWorkResponseValidationException"/>.
         /// <see cref="ArticleWorkPublishAttempt.Failed"/> when it throws any other exception. Exceptions are not propagated.
         /// </returns>
         private async Task<ArticleWorkPublishAttempt> TryPublishIfRequiredAsync(
@@ -490,6 +555,10 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             {
                 return ArticleWorkPublishAttempt.Unroutable;
             }
+            catch (ArticleWorkResponseValidationException)
+            {
+                return ArticleWorkPublishAttempt.ValidationFailed;
+            }
             // codeql[cs/catch-of-all-exceptions] A delivery failure must be settled or logged by this pipeline boundary.
             catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
             {
@@ -512,7 +581,12 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             Unroutable,
 
             /// <summary>
-            /// The publisher threw an exception other than cancellation or confirmed unroutable
+            /// The publisher threw <see cref="ArticleWorkResponseValidationException"/> (deterministic reply shape).
+            /// </summary>
+            ValidationFailed,
+
+            /// <summary>
+            /// The publisher threw an exception other than cancellation, confirmed unroutable, or validation
             /// (transient or ambiguous failure).
             /// </summary>
             Failed,
