@@ -424,10 +424,12 @@ namespace VectorNNTPD.BackFillerService.Configuration
         /// Openable request ids must be 1–256. Those range checks run before the memory probe.
         /// Any exception from <see cref="IPhysicalMemoryProvider.GetTotalPhysicalMemoryBytes"/> adds one host-memory
         /// failure and returns without assuming the minimum is met.
-        /// Detected RAM below <see cref="BackFillerArticleRetentionOptions.MinimumPhysicalMemoryBytes"/> fails startup.
-        /// Otherwise, the configured gibibytes must not exceed 80 per cent of total physical memory, truncated down to
-        /// whole gibibytes with no artificial floor, and must not exceed the largest <see cref="int"/> whose product with
+        /// Detected host physical RAM below <see cref="BackFillerArticleRetentionOptions.MinimumPhysicalMemoryBytes"/> fails startup.
+        /// Otherwise the configured gibibytes must not exceed 80 per cent of the effective memory limit
+        /// (<c>min(host physical, positive GC-visible total available)</c>), truncated down to whole gibibytes with no
+        /// artificial floor, and must not exceed the largest <see cref="int"/> whose product with
         /// <see cref="BackFillerArticleRetentionOptions.BytesPerGibibyte"/> fits in <see cref="long"/>.
+        /// A missing or non-positive GC value leaves the effective limit equal to host physical memory.
         /// </remarks>
         private void ValidateArticleRetention(BackFillerOptions options, List<string> failures)
         {
@@ -473,11 +475,28 @@ namespace VectorNNTPD.BackFillerService.Configuration
                 return;
             }
 
-            var maximumPolicyGigabytes = ComputePhysicalMemoryRetentionCeilingGigabytes(totalPhysicalMemoryBytes);
+            long? gcTotalAvailableMemoryBytes;
+            try
+            {
+                gcTotalAvailableMemoryBytes = _physicalMemoryProvider.TryGetGcTotalAvailableMemoryBytes();
+            }
+            // codeql[cs/catch-of-all-exceptions] A GC probe failure must not abort validation; fall back to host physical memory.
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                gcTotalAvailableMemoryBytes = null;
+            }
+
+            var effectiveMemoryBytes = SelectEffectiveMemoryBytesForRetention(
+                totalPhysicalMemoryBytes,
+                gcTotalAvailableMemoryBytes);
+            var maximumPolicyGigabytes = ComputePhysicalMemoryRetentionCeilingGigabytes(effectiveMemoryBytes);
             if (retention.MaximumRetainedPayloadGigabytes > maximumPolicyGigabytes)
             {
-                failures.Add(
-                    $"BackFiller:ArticleRetention:MaximumRetainedPayloadGigabytes exceeds the allowed 80% physical-memory ceiling ({maximumPolicyGigabytes} GiB).");
+                failures.Add(FormatRetentionCeilingFailure(
+                    maximumPolicyGigabytes,
+                    totalPhysicalMemoryBytes,
+                    gcTotalAvailableMemoryBytes,
+                    effectiveMemoryBytes));
             }
 
             var maxSupportedGigabytes = (int)Math.Min(int.MaxValue, long.MaxValue / BackFillerArticleRetentionOptions.BytesPerGibibyte);
@@ -488,13 +507,62 @@ namespace VectorNNTPD.BackFillerService.Configuration
         }
 
         /// <summary>
-        /// Truncates 80% of <paramref name="totalPhysicalMemoryBytes"/> down to whole gibibytes with no floor.
+        /// Selects the effective memory budget for the retention ceiling: the lesser of host physical RAM and a
+        /// positive GC-visible total, otherwise host physical RAM alone.
         /// </summary>
-        /// <param name="totalPhysicalMemoryBytes">Detected total physical RAM in bytes.</param>
+        /// <param name="totalPhysicalMemoryBytes">Detected host physical RAM in bytes (already past the minimum floor).</param>
+        /// <param name="gcTotalAvailableMemoryBytes">
+        /// GC-visible total available memory, or <see langword="null"/> / non-positive when unavailable.
+        /// </param>
+        /// <returns>Positive effective byte count used with the 80% ceiling rule.</returns>
+        /// <remarks>
+        /// GC-visible memory is an upper constraint on the process, not a replacement for physical detection and not
+        /// currently free RAM. Invalid GC values must not reduce the budget to zero or raise it above physical RAM.
+        /// </remarks>
+        internal static long SelectEffectiveMemoryBytesForRetention(
+            long totalPhysicalMemoryBytes,
+            long? gcTotalAvailableMemoryBytes)
+        {
+            if (gcTotalAvailableMemoryBytes is not > 0)
+            {
+                return totalPhysicalMemoryBytes;
+            }
+
+            return Math.Min(totalPhysicalMemoryBytes, gcTotalAvailableMemoryBytes.Value);
+        }
+
+        /// <summary>
+        /// Truncates 80% of <paramref name="effectiveMemoryBytes"/> down to whole gibibytes with no floor.
+        /// </summary>
+        /// <param name="effectiveMemoryBytes">
+        /// Effective memory limit in bytes (host physical RAM, or the lesser of physical and GC-visible total).
+        /// </param>
         /// <returns>Maximum allowed <see cref="BackFillerArticleRetentionOptions.MaximumRetainedPayloadGigabytes"/>.</returns>
-        internal static int ComputePhysicalMemoryRetentionCeilingGigabytes(long totalPhysicalMemoryBytes) =>
-            (int)(totalPhysicalMemoryBytes * BackFillerArticleRetentionOptions.PhysicalMemoryCeilingRatio
+        internal static int ComputePhysicalMemoryRetentionCeilingGigabytes(long effectiveMemoryBytes) =>
+            (int)(effectiveMemoryBytes * BackFillerArticleRetentionOptions.PhysicalMemoryCeilingRatio
                   / BackFillerArticleRetentionOptions.BytesPerGibibyte);
+
+        /// <summary>
+        /// Builds the retention-ceiling failure message including host physical, GC-visible, and effective byte counts.
+        /// </summary>
+        /// <param name="maximumPolicyGigabytes">Truncated 80% ceiling in whole gibibytes.</param>
+        /// <param name="totalPhysicalMemoryBytes">Detected host physical RAM.</param>
+        /// <param name="gcTotalAvailableMemoryBytes">GC-visible total when positive; otherwise unavailable.</param>
+        /// <param name="effectiveMemoryBytes">Effective limit used for the ceiling.</param>
+        /// <returns>Operator-facing failure string (no secrets).</returns>
+        private static string FormatRetentionCeilingFailure(
+            int maximumPolicyGigabytes,
+            long totalPhysicalMemoryBytes,
+            long? gcTotalAvailableMemoryBytes,
+            long effectiveMemoryBytes)
+        {
+            var gcText = gcTotalAvailableMemoryBytes is > 0
+                ? $"{gcTotalAvailableMemoryBytes.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)} bytes"
+                : "unavailable";
+            return
+                $"BackFiller:ArticleRetention:MaximumRetainedPayloadGigabytes exceeds the allowed 80% physical-memory ceiling ({maximumPolicyGigabytes} GiB); "
+                + $"host physical {totalPhysicalMemoryBytes} bytes, GC-visible total available {gcText}, effective {effectiveMemoryBytes} bytes.";
+        }
 
         /// <summary>
         /// Appends a failure when the RabbitMQ shutdown drain is longer than the BackFiller grace period.

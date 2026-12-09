@@ -425,6 +425,120 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
         }
 
         /// <summary>
+        /// BF-REL-09: when GC-visible total available memory is below host physical RAM, the lower effective
+        /// limit controls the 80% retention ceiling. A budget accepted on physical RAM alone is rejected.
+        /// </summary>
+        [Fact]
+        public void Validate_uses_lower_gc_visible_limit_for_retention_ceiling()
+        {
+            const long hostPhysicalBytes = 64L * BackFillerArticleRetentionOptions.BytesPerGibibyte;
+            const long gcVisibleBytes = 16L * BackFillerArticleRetentionOptions.BytesPerGibibyte;
+            Assert.Equal(51, BackFillerOptionsValidator.ComputePhysicalMemoryRetentionCeilingGigabytes(hostPhysicalBytes));
+            Assert.Equal(12, BackFillerOptionsValidator.ComputePhysicalMemoryRetentionCeilingGigabytes(gcVisibleBytes));
+            Assert.Equal(
+                gcVisibleBytes,
+                BackFillerOptionsValidator.SelectEffectiveMemoryBytesForRetention(hostPhysicalBytes, gcVisibleBytes));
+
+            var options = BackFillerTestOptions.CreateValid();
+            // 13 GiB fits the 51 GiB physical-only ceiling but exceeds the 12 GiB effective (GC) ceiling.
+            options.ArticleRetention.MaximumRetainedPayloadGigabytes = 13;
+
+            Assert.True(
+                BackFillerTestOptions
+                    .CreateValidator(memory: new FakePhysicalMemoryProvider(hostPhysicalBytes))
+                    .Validate(null, options)
+                    .Succeeded);
+
+            var result = BackFillerTestOptions
+                .CreateValidator(memory: new FakePhysicalMemoryProvider(hostPhysicalBytes, gcVisibleBytes))
+                .Validate(null, options);
+            Assert.True(result.Failed);
+            Assert.Contains(
+                result.Failures!,
+                static f => f.Contains("80% physical-memory ceiling (12 GiB)", StringComparison.Ordinal)
+                    && f.Contains($"host physical {hostPhysicalBytes} bytes", StringComparison.Ordinal)
+                    && f.Contains($"GC-visible total available {gcVisibleBytes} bytes", StringComparison.Ordinal)
+                    && f.Contains($"effective {gcVisibleBytes} bytes", StringComparison.Ordinal));
+        }
+
+        /// <summary>
+        /// BF-REL-09: GC-visible memory at or above host physical RAM does not raise the effective ceiling.
+        /// </summary>
+        [Theory]
+        [InlineData(null)]
+        [InlineData(0L)]
+        [InlineData(-1L)]
+        [InlineData(8L * 1024 * 1024 * 1024)]
+        [InlineData(64L * 1024 * 1024 * 1024)]
+        public void Validate_falls_back_or_caps_gc_visible_memory_without_raising_physical_ceiling(long? gcVisibleBytes)
+        {
+            var hostPhysicalBytes = BackFillerArticleRetentionOptions.MinimumPhysicalMemoryBytes;
+            var options = BackFillerTestOptions.CreateValid();
+            options.ArticleRetention.MaximumRetainedPayloadGigabytes = 6;
+
+            var result = BackFillerTestOptions
+                .CreateValidator(memory: new FakePhysicalMemoryProvider(hostPhysicalBytes, gcVisibleBytes))
+                .Validate(null, options);
+            Assert.True(result.Succeeded);
+            Assert.Equal(
+                hostPhysicalBytes,
+                BackFillerOptionsValidator.SelectEffectiveMemoryBytesForRetention(hostPhysicalBytes, gcVisibleBytes is > 0 ? gcVisibleBytes : null));
+        }
+
+        /// <summary>
+        /// BF-REL-09: a throwing GC probe falls back to host physical memory and still applies the 80% rule.
+        /// </summary>
+        [Fact]
+        public void Validate_falls_back_to_physical_when_gc_probe_throws()
+        {
+            var hostPhysicalBytes = BackFillerArticleRetentionOptions.MinimumPhysicalMemoryBytes;
+            var options = BackFillerTestOptions.CreateValid();
+            options.ArticleRetention.MaximumRetainedPayloadGigabytes = 7;
+
+            var result = BackFillerTestOptions
+                .CreateValidator(memory: new ThrowingGcPhysicalMemoryProvider(hostPhysicalBytes))
+                .Validate(null, options);
+            Assert.True(result.Failed);
+            Assert.Contains(
+                result.Failures!,
+                static f => f.Contains("80% physical-memory ceiling (6 GiB)", StringComparison.Ordinal)
+                    && f.Contains("GC-visible total available unavailable", StringComparison.Ordinal));
+        }
+
+        /// <summary>
+        /// BF-REL-09: retention within the GC-constrained effective ceiling remains accepted.
+        /// </summary>
+        [Fact]
+        public void Validate_accepts_retention_within_gc_constrained_effective_ceiling()
+        {
+            const long hostPhysicalBytes = 64L * BackFillerArticleRetentionOptions.BytesPerGibibyte;
+            const long gcVisibleBytes = 16L * BackFillerArticleRetentionOptions.BytesPerGibibyte;
+            var options = BackFillerTestOptions.CreateValid();
+            options.ArticleRetention.MaximumRetainedPayloadGigabytes = 12;
+
+            var result = BackFillerTestOptions
+                .CreateValidator(memory: new FakePhysicalMemoryProvider(hostPhysicalBytes, gcVisibleBytes))
+                .Validate(null, options);
+            Assert.True(result.Succeeded);
+        }
+
+        /// <summary>
+        /// SelectEffectiveMemoryBytesForRetention never returns a GC-driven zero when physical RAM is positive.
+        /// </summary>
+        [Fact]
+        public void SelectEffectiveMemoryBytesForRetention_ignores_non_positive_gc_values()
+        {
+            const long physical = 16L * BackFillerArticleRetentionOptions.BytesPerGibibyte;
+            Assert.Equal(physical, BackFillerOptionsValidator.SelectEffectiveMemoryBytesForRetention(physical, null));
+            Assert.Equal(physical, BackFillerOptionsValidator.SelectEffectiveMemoryBytesForRetention(physical, 0));
+            Assert.Equal(physical, BackFillerOptionsValidator.SelectEffectiveMemoryBytesForRetention(physical, -8));
+            Assert.Equal(8L * BackFillerArticleRetentionOptions.BytesPerGibibyte,
+                BackFillerOptionsValidator.SelectEffectiveMemoryBytesForRetention(
+                    physical,
+                    8L * BackFillerArticleRetentionOptions.BytesPerGibibyte));
+        }
+
+        /// <summary>
         /// Invalid or incomplete configuration is rejected with an expected failure message.
         /// </summary>
 

@@ -5,14 +5,18 @@ using System.Runtime.Versioning;
 namespace VectorNNTPD.BackFillerService.Configuration
 {
     /// <summary>
-    /// Resolves total physical RAM from the operating system for host and retention startup validation.
+    /// Resolves total physical RAM from the operating system and GC-visible total available memory
+    /// for host and retention startup validation.
     /// </summary>
     /// <remarks>
     /// Linux reads <c>/proc/meminfo</c> <c>MemTotal</c> (kB × 1024).
     /// Windows uses <c>GlobalMemoryStatusEx</c> <c>ullTotalPhys</c>.
-    /// There is no GC, available-memory, or cgroup fallback.
+    /// Physical detection has no available-memory or direct cgroup-filesystem fallback.
+    /// <see cref="TryGetGcTotalAvailableMemoryBytes"/> separately reports
+    /// <see cref="GCMemoryInfo.TotalAvailableMemoryBytes"/> so retention validation can take the lower
+    /// of host physical RAM and the runtime-visible limit (including limits the GC observes from cgroups).
     /// <see cref="BackFillerOptionsValidator"/> requires at least
-    /// <see cref="BackFillerArticleRetentionOptions.MinimumPhysicalMemoryBytes"/>.
+    /// <see cref="BackFillerArticleRetentionOptions.MinimumPhysicalMemoryBytes"/> of host physical RAM.
     /// </remarks>
     internal sealed partial class OsPhysicalMemoryProvider : IPhysicalMemoryProvider
     {
@@ -34,6 +38,17 @@ namespace VectorNNTPD.BackFillerService.Configuration
 
             throw new PlatformNotSupportedException(
                 "Total physical memory detection is supported only on Linux and Windows.");
+        }
+
+        /// <inheritdoc />
+        /// <remarks>
+        /// Reads <see cref="GCMemoryInfo.TotalAvailableMemoryBytes"/> from <see cref="GC.GetGCMemoryInfo()"/> once.
+        /// A non-positive value is treated as unavailable so it cannot collapse the effective budget to zero.
+        /// </remarks>
+        public long? TryGetGcTotalAvailableMemoryBytes()
+        {
+            var bytes = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+            return bytes > 0 ? bytes : null;
         }
 
         /// <summary>
