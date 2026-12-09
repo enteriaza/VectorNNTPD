@@ -417,5 +417,20 @@ namespace VectorNNTPD.BackFillerService.Nntp
             Level = LogLevel.Warning,
             Message = "NNTP retiring provider pool cleanup timed out; ownership retained backbone={Backbone}")]
         internal static partial void RetiringPoolCleanupTimedOut(ILogger logger, string Backbone);
+
+        /// <summary>
+        /// Written when the absolute session-establishment budget expires before the session reaches Ready.
+        /// </summary>
+        /// <param name="logger">Logger that receives the warning.</param>
+        /// <param name="Session"><see cref="NntpProviderSession.WireLogIdentity"/> for the session.</param>
+        /// <param name="TimeoutSeconds">Configured establishment timeout in whole seconds.</param>
+        [LoggerMessage(
+            EventId = 5430,
+            Level = LogLevel.Warning,
+            Message = "NNTP session establishment deadline expired session={Session} establishmentTimeoutSeconds={TimeoutSeconds}")]
+        internal static partial void SessionEstablishmentDeadlineExpired(
+            ILogger logger,
+            string Session,
+            int TimeoutSeconds);
     }
 }

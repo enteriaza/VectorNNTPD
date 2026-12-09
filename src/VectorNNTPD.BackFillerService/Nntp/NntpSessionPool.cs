@@ -1896,7 +1896,14 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 {
                     var reason = failure?.Reason ?? "connect failed";
                     TryLogSessionEstablishmentFailed(connectionNumber, reason);
-                    OnConnectAuthenticationFailed(reason);
+                    // Establishment deadline expiry is not upstream auth failure (BF-REL-03).
+                    if (!string.Equals(
+                            reason,
+                            NntpProviderSession.EstablishmentTimedOutReason,
+                            StringComparison.Ordinal))
+                    {
+                        OnConnectAuthenticationFailed(reason);
+                    }
                 }
 
                 throw new NntpProviderConnectException(

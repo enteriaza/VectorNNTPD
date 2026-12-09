@@ -518,6 +518,57 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
             Assert.Equal(4, runtime.Nntp.MaxConcurrentSessionEstablishments);
         }
 
+        /// <summary>Default establishment timeout is 120 seconds and validates.</summary>
+        [Fact]
+        public void Validate_uses_default_establishment_timeout_when_omitted()
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            Assert.Equal(
+                BackFillerNntpOptions.DefaultEstablishmentTimeoutSeconds,
+                options.Nntp.EstablishmentTimeoutSeconds);
+            Assert.True(BackFillerTestOptions.CreateValidator().Validate(null, options).Succeeded);
+        }
+
+        /// <summary>Valid establishment timeout overrides are accepted.</summary>
+        [Theory]
+        [InlineData(1)]
+        [InlineData(120)]
+        [InlineData(600)]
+        public void Validate_accepts_valid_establishment_timeout_seconds(int value)
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            options.Nntp.EstablishmentTimeoutSeconds = value;
+            Assert.True(BackFillerTestOptions.CreateValidator().Validate(null, options).Succeeded);
+        }
+
+        /// <summary>Zero, negative, and excessive establishment timeouts fail validation.</summary>
+        [Theory]
+        [InlineData(0)]
+        [InlineData(-1)]
+        [InlineData(601)]
+        public void Validate_fails_for_invalid_establishment_timeout_seconds(int value)
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            options.Nntp.EstablishmentTimeoutSeconds = value;
+            var result = BackFillerTestOptions.CreateValidator().Validate(null, options);
+            Assert.True(result.Failed);
+            Assert.Contains(
+                result.Failures!,
+                static f => f.Contains("BackFiller:Nntp:EstablishmentTimeoutSeconds", StringComparison.Ordinal));
+        }
+
+        /// <summary>Runtime options project establishment timeout as a TimeSpan.</summary>
+        [Fact]
+        public void Runtime_options_project_establishment_timeout()
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            options.Nntp.EstablishmentTimeoutSeconds = 90;
+            var runtime = BackFillerRuntimeOptionsFactory.Create(
+                options,
+                BackFillerTestOptions.CreateValidNntpDb());
+            Assert.Equal(TimeSpan.FromSeconds(90), runtime.Nntp.EstablishmentTimeout);
+        }
+
         /// <summary>Contract: the per-provider connection ceiling defaults to the 256 hard maximum and passes validation.</summary>
         [Fact]
         public void Validate_uses_hard_maximum_connections_per_provider_when_omitted()

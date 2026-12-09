@@ -432,6 +432,18 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         /// <summary>When set, the server closes after writing the CAPABILITIES response.</summary>
         public bool CompleteAfterCapabilities { get; set; }
 
+        /// <summary>
+        /// When set, each CAPABILITIES body line (and the terminator) is delayed by this duration after the 101 status.
+        /// Used to drip-feed lines inside <c>CommandTimeout</c> while exceeding <c>EstablishmentTimeout</c>.
+        /// </summary>
+        public TimeSpan? CapabilitiesLineDelay { get; set; }
+
+        /// <summary>
+        /// Extra synthetic capability labels written before the terminator when <see cref="CapabilitiesResponse"/> is null.
+        /// Combined with <see cref="CapabilitiesLineDelay"/> for drip-feed establishment tests.
+        /// </summary>
+        public int CapabilitiesPadLineCount { get; set; }
+
         /// <summary>STARTTLS command response. Used only when the client issues STARTTLS.</summary>
         public string StartTlsResponse { get; set; } = "382 Continue with TLS negotiation\r\n";
 
@@ -520,6 +532,17 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
 
                     if (text.Equals("CAPABILITIES", StringComparison.OrdinalIgnoreCase))
                     {
+                        if (CapabilitiesLineDelay is { } lineDelay)
+                        {
+                            var dripFlush = await WriteCapabilitiesDripAsync(lineDelay).ConfigureAwait(false);
+                            if (CompleteAfterCapabilities || dripFlush.IsCompleted)
+                            {
+                                break;
+                            }
+
+                            continue;
+                        }
+
                         var capabilities = Encoding.ASCII.GetBytes(BuildCapabilitiesResponse());
                         _toClient.Writer.Write(capabilities);
                         var capabilitiesFlush = await _toClient.Writer.FlushAsync().ConfigureAwait(false);
@@ -619,6 +642,81 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
 
             var body = new StringBuilder();
             body.Append("101 Capability list follows\r\n");
+            AppendCapabilityBodyLines(body);
+            body.Append(".\r\n");
+            return body.ToString();
+        }
+
+        /// <summary>
+        /// Writes the 101 status, then each body line and terminator with <paramref name="lineDelay"/> between flushes.
+        /// </summary>
+        /// <param name="lineDelay">Delay before each body line and before the terminator.</param>
+        /// <returns>The last flush result.</returns>
+        private async ValueTask<FlushResult> WriteCapabilitiesDripAsync(TimeSpan lineDelay)
+        {
+            if (CapabilitiesResponse is not null)
+            {
+                // Override path: split on CRLF and drip each line so the production reader still sees per-line budgets.
+                var text = CapabilitiesResponse.EndsWith("\r\n", StringComparison.Ordinal)
+                    ? CapabilitiesResponse
+                    : CapabilitiesResponse + "\r\n";
+                var lines = text.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+                FlushResult last = default;
+                for (var i = 0; i < lines.Length; i++)
+                {
+                    if (i > 0 && lineDelay > TimeSpan.Zero)
+                    {
+                        await Task.Delay(lineDelay).ConfigureAwait(false);
+                    }
+
+                    _toClient.Writer.Write(Encoding.ASCII.GetBytes(lines[i] + "\r\n"));
+                    last = await _toClient.Writer.FlushAsync().ConfigureAwait(false);
+                    if (last.IsCompleted)
+                    {
+                        return last;
+                    }
+                }
+
+                return last;
+            }
+
+            _toClient.Writer.Write("101 Capability list follows\r\n"u8);
+            var statusFlush = await _toClient.Writer.FlushAsync().ConfigureAwait(false);
+            if (statusFlush.IsCompleted)
+            {
+                return statusFlush;
+            }
+
+            var body = new StringBuilder();
+            AppendCapabilityBodyLines(body);
+            foreach (var line in body.ToString().Split("\r\n", StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (lineDelay > TimeSpan.Zero)
+                {
+                    await Task.Delay(lineDelay).ConfigureAwait(false);
+                }
+
+                _toClient.Writer.Write(Encoding.ASCII.GetBytes(line + "\r\n"));
+                var lineFlush = await _toClient.Writer.FlushAsync().ConfigureAwait(false);
+                if (lineFlush.IsCompleted)
+                {
+                    return lineFlush;
+                }
+            }
+
+            if (lineDelay > TimeSpan.Zero)
+            {
+                await Task.Delay(lineDelay).ConfigureAwait(false);
+            }
+
+            _toClient.Writer.Write(".\r\n"u8);
+            return await _toClient.Writer.FlushAsync().ConfigureAwait(false);
+        }
+
+        /// <summary>Appends capability labels (without the 101 status or terminator) to <paramref name="body"/>.</summary>
+        /// <param name="body">Builder receiving CRLF-terminated capability lines.</param>
+        private void AppendCapabilityBodyLines(StringBuilder body)
+        {
             body.Append("VERSION 2\r\n");
             body.Append("READER\r\n");
             if (AdvertiseStartTls)
@@ -632,8 +730,12 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
                 body.Append("COMPRESS DEFLATE\r\n");
             }
 
-            body.Append(".\r\n");
-            return body.ToString();
+            for (var i = 0; i < CapabilitiesPadLineCount; i++)
+            {
+                body.Append("IHAVE");
+                body.Append(i);
+                body.Append("\r\n");
+            }
         }
     }
 
@@ -695,7 +797,8 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
             if (owner is not null && owner.TryBeginInitialReadHold())
             {
                 owner.InitialReadEntered?.TrySetResult();
-                await owner.HoldInitialRead!.Task.ConfigureAwait(false);
+                // Observe the read token so establishment/command deadlines cancel a held greeting read.
+                await owner.HoldInitialRead!.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
 
             while (true)

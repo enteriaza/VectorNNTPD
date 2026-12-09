@@ -431,6 +431,22 @@ namespace VectorNNTPD.BackFillerService.Configuration
         /// <summary>Maximum accepted concurrent establishment limit.</summary>
         internal const int MaximumMaxConcurrentSessionEstablishments = 1024;
 
+        /// <summary>
+        /// Default absolute session-establishment budget in seconds (connect through Ready).
+        /// </summary>
+        /// <remarks>
+        /// Two minutes covers TCP/TLS, greeting, CAPABILITIES, optional STARTTLS, and AUTHINFO under normal
+        /// provider latency while preventing a drip-fed CAPABILITIES list from holding a global establishment
+        /// slot for on the order of <c>MaxCapabilityLines × CommandTimeout</c> (~128 minutes at defaults).
+        /// </remarks>
+        internal const int DefaultEstablishmentTimeoutSeconds = 120;
+
+        /// <summary>Minimum accepted establishment timeout in seconds.</summary>
+        internal const int MinimumEstablishmentTimeoutSeconds = 1;
+
+        /// <summary>Maximum accepted establishment timeout in seconds (ten minutes).</summary>
+        internal const int MaximumEstablishmentTimeoutSeconds = 600;
+
         /// <summary>Default TCP send-buffer limit for one upstream provider socket, in bytes. One MiB.</summary>
         /// <remarks>
         /// Upstream sends are short commands. One MiB is independent of <see cref="DefaultReceiveBufferBytes"/>.
@@ -458,6 +474,18 @@ namespace VectorNNTPD.BackFillerService.Configuration
         /// <c>MaxSessions</c> per provider.
         /// </remarks>
         public int MaxConcurrentSessionEstablishments { get; set; } = DefaultMaxConcurrentSessionEstablishments;
+
+        /// <summary>
+        /// Absolute budget in seconds for establishing one upstream NNTP session (TCP through Ready).
+        /// </summary>
+        /// <remarks>
+        /// Default <see cref="DefaultEstablishmentTimeoutSeconds"/>. Range
+        /// <see cref="MinimumEstablishmentTimeoutSeconds"/>–<see cref="MaximumEstablishmentTimeoutSeconds"/>.
+        /// Zero and negative values are invalid. Does not replace <c>ConnectTimeout</c> or <c>CommandTimeout</c>
+        /// (still applied per operation inside this budget). The establishment deadline wins when it expires first.
+        /// Does not include time waiting for <see cref="MaxConcurrentSessionEstablishments"/>.
+        /// </remarks>
+        public int EstablishmentTimeoutSeconds { get; set; } = DefaultEstablishmentTimeoutSeconds;
 
         /// <summary>Requested TCP send-buffer limit, in bytes, for each upstream provider socket.</summary>
         /// <remarks>

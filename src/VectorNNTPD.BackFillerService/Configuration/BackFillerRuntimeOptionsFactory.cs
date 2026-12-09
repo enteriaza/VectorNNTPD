@@ -206,6 +206,7 @@ namespace VectorNNTPD.BackFillerService.Configuration
                 MaxConnectionsPerProvider: accounts.MaxConnectionsPerProvider,
                 Nntp: new BackFillerNntpRuntimeOptions(
                     nntp.MaxConcurrentSessionEstablishments,
+                    TimeSpan.FromSeconds(nntp.EstablishmentTimeoutSeconds),
                     nntp.SendBufferBytes,
                     nntp.ReceiveBufferBytes),
                 TcpKeepAlive: new TcpKeepAliveSettings(

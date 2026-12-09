@@ -104,6 +104,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 transport,
                 NntpSessionOptions.Default with
                 {
+                    EstablishmentTimeout = runtime.Nntp.EstablishmentTimeout,
                     TcpSendBufferBytes = runtime.Nntp.SendBufferBytes,
                     TcpReceiveBufferBytes = runtime.Nntp.ReceiveBufferBytes,
                     TcpKeepAlive = runtime.TcpKeepAlive,

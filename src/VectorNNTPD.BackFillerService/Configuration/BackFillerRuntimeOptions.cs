@@ -176,10 +176,14 @@ namespace VectorNNTPD.BackFillerService.Configuration
     /// Application-wide limit on concurrent provider-session establishment (TCP through Ready).
     /// Does not cap per-provider steady-state <c>MaxSessions</c>.
     /// </param>
+    /// <param name="EstablishmentTimeout">
+    /// Absolute budget for one session establishment (connect through Ready). Gate wait is excluded.
+    /// </param>
     /// <param name="SendBufferBytes">TCP send-buffer limit for each upstream provider socket.</param>
     /// <param name="ReceiveBufferBytes">TCP receive-buffer limit for each upstream provider socket.</param>
     internal sealed record BackFillerNntpRuntimeOptions(
         int MaxConcurrentSessionEstablishments,
+        TimeSpan EstablishmentTimeout,
         int SendBufferBytes,
         int ReceiveBufferBytes);
 

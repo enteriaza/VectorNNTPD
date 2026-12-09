@@ -312,6 +312,16 @@ namespace VectorNNTPD.BackFillerService.Configuration
                     + $"{BackFillerNntpOptions.MaximumMaxConcurrentSessionEstablishments}.");
             }
 
+            if (nntp.EstablishmentTimeoutSeconds
+                is < BackFillerNntpOptions.MinimumEstablishmentTimeoutSeconds
+                or > BackFillerNntpOptions.MaximumEstablishmentTimeoutSeconds)
+            {
+                failures.Add(
+                    "BackFiller:Nntp:EstablishmentTimeoutSeconds must be between "
+                    + $"{BackFillerNntpOptions.MinimumEstablishmentTimeoutSeconds} and "
+                    + $"{BackFillerNntpOptions.MaximumEstablishmentTimeoutSeconds}.");
+            }
+
             ValidateBufferSize("BackFiller:Nntp:SendBufferBytes", nntp.SendBufferBytes, failures);
             ValidateBufferSize("BackFiller:Nntp:ReceiveBufferBytes", nntp.ReceiveBufferBytes, failures);
         }

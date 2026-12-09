@@ -287,7 +287,10 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// A 200 or 201 greeting is required. <c>CAPABILITIES</c> is always sent. <c>STARTTLS</c> is sent only when advertised and <see cref="BackFillerProviderDefinition.UseTls"/> is false.
         /// Protocol, timeout, socket, and I/O failures return a non-reusable <see cref="ArticleRetrievalResult"/> with <see cref="State"/> <see cref="NntpSessionState.Retiring"/>.
         /// <see cref="SocketException"/> is classified here. The reason stored on that result is the exception type name, not the socket message.
-        /// The transport connect budget is <see cref="NntpSessionOptions.ConnectTimeout"/>. The greeting and later status lines use <see cref="NntpSessionOptions.CommandTimeout"/>.
+        /// The absolute establishment budget is <see cref="NntpSessionOptions.EstablishmentTimeout"/> and starts when this method begins.
+        /// It covers transport connect, greeting, CAPABILITIES (every multiline line), STARTTLS, TLS handshake, and AUTHINFO.
+        /// Per-operation <see cref="NntpSessionOptions.ConnectTimeout"/> and <see cref="NntpSessionOptions.CommandTimeout"/> still apply inside that budget;
+        /// reading another CAPABILITIES line does not reset the establishment deadline.
         /// The connected stream is published under <see cref="_transportGate"/> after <see cref="INntpTransportFactory.ConnectAsync"/> returns.
         /// The gate is not held across that connect. Disposal that wins first leaves the fields clear, and this method disposes the unpublished stream once.
         /// The caller still owns disposal of this session when a failure result is returned.
@@ -305,9 +308,13 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 _provider.Host,
                 _provider.Port,
                 _provider.UseTls ? "true" : "false");
+            using var establishmentCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             try
             {
-                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                establishmentCts.CancelAfter(_options.EstablishmentTimeout);
+                var establishmentToken = establishmentCts.Token;
+
+                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(establishmentToken);
                 connectCts.CancelAfter(_options.ConnectTimeout);
                 var connected = await transport.ConnectAsync(_provider, _options, connectCts.Token).ConfigureAwait(false);
                 if (!TryPublishConnectedTransport(connected))
@@ -320,7 +327,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                         sessionReusable: false);
                 }
 
-                var greeting = await ReadStatusLineAsync(cancellationToken).ConfigureAwait(false);
+                var greeting = await ReadStatusLineAsync(establishmentToken).ConfigureAwait(false);
                 if (greeting is null)
                 {
                     return FailClosed(ArticleRetrievalKind.ProviderFailure, null, "NNTP greeting was empty.", reusable: false);
@@ -337,13 +344,13 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     return FailClosed(ArticleRetrievalKind.ProviderFailure, parsedGreeting.Code, parsedGreeting.Text, reusable: false);
                 }
 
-                var startTls = await NegotiateCapabilitiesAndStartTlsAsync(cancellationToken).ConfigureAwait(false);
+                var startTls = await NegotiateCapabilitiesAndStartTlsAsync(establishmentToken).ConfigureAwait(false);
                 if (startTls is not null)
                 {
                     return startTls;
                 }
 
-                var auth = await AuthenticateIfConfiguredAsync(cancellationToken).ConfigureAwait(false);
+                var auth = await AuthenticateIfConfiguredAsync(establishmentToken).ConfigureAwait(false);
                 if (auth is not null)
                 {
                     return auth;
@@ -365,6 +372,19 @@ namespace VectorNNTPD.BackFillerService.Nntp
             }
             catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
             {
+                if (establishmentCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                {
+                    NntpLogMessages.SessionEstablishmentDeadlineExpired(
+                        _logger,
+                        _wireIdentity,
+                        (int)_options.EstablishmentTimeout.TotalSeconds);
+                    return FailClosed(
+                        ArticleRetrievalKind.ProviderFailure,
+                        null,
+                        EstablishmentTimedOutReason,
+                        reusable: false);
+                }
+
                 return FailClosed(ArticleRetrievalKind.ProviderFailure, null, "NNTP connect timed out.", reusable: false);
             }
             catch (Exception ex) when (ex is SocketException or IOException or ObjectDisposedException or InvalidOperationException or AuthenticationException or FormatException or InvalidDataException or TimeoutException)
@@ -372,6 +392,12 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 return FailClosed(ArticleRetrievalKind.ProviderFailure, null, NntpExceptionDiagnostics.FormatReason(ex), reusable: false);
             }
         }
+
+        /// <summary>
+        /// Reason stored when <see cref="NntpSessionOptions.EstablishmentTimeout"/> expires before Ready.
+        /// Pool connect backoff treats this as non-authentication (does not arm BF-REL-03).
+        /// </summary>
+        internal const string EstablishmentTimedOutReason = "NNTP establishment timed out.";
 
         /// <summary>Issues ARTICLE with the exact Message-ID text after ASCII encoding.</summary>
         /// <param name="messageId">Argument appended to <c>ARTICLE </c>. Sent as ASCII with no angle-bracket check. CR and LF are not rejected.</param>

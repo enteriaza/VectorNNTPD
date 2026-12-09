@@ -13,6 +13,12 @@ namespace VectorNNTPD.BackFillerService.Nntp
     /// <param name="ConnectTimeout">TCP connect and TLS handshake budget.</param>
     /// <param name="CommandTimeout">Command write and single-line status read budget.</param>
     /// <param name="ReceiveTimeout">Multiline ARTICLE payload read budget.</param>
+    /// <param name="EstablishmentTimeout">
+    /// Absolute budget for one session establishment from transport connect through Ready.
+    /// Covers connect, greeting, CAPABILITIES (including every multiline line), STARTTLS, TLS handshake, and AUTHINFO.
+    /// Per-operation <paramref name="ConnectTimeout"/> and <paramref name="CommandTimeout"/> still apply inside this budget;
+    /// the establishment deadline wins when it expires first.
+    /// </param>
     /// <param name="TcpSendBufferBytes">
     /// Requested TCP send-buffer limit for the upstream socket. Independent of <paramref name="TcpReceiveBufferBytes"/>
     /// and of <paramref name="ReceiveBufferBytes"/>.
@@ -34,6 +40,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         TimeSpan ConnectTimeout,
         TimeSpan CommandTimeout,
         TimeSpan ReceiveTimeout,
+        TimeSpan EstablishmentTimeout,
         int TcpSendBufferBytes,
         int TcpReceiveBufferBytes,
         TcpKeepAliveSettings TcpKeepAlive = default,
@@ -41,12 +48,14 @@ namespace VectorNNTPD.BackFillerService.Nntp
     {
         /// <summary>
         /// Reader buffer 64 KiB, TCP send 1 MiB, TCP receive 2 MiB, 16 KiB status lines, 5 MiB articles,
-        /// 30 s connect/command, 2 min receive, and <see cref="TcpKeepAliveSettings.Default"/> keepalive.
+        /// 30 s connect/command, 2 min establishment and receive, and <see cref="TcpKeepAliveSettings.Default"/> keepalive.
         /// </summary>
         /// <remarks>
         /// The TCP sizes match <see cref="Configuration.BackFillerNntpOptions"/> defaults.
         /// One upstream session therefore requests 3 MiB of kernel socket buffering, not a 3 MiB managed allocation.
         /// The reader allocation stays 64 KiB.
+        /// <see cref="EstablishmentTimeout"/> matches
+        /// <see cref="Configuration.BackFillerNntpOptions.DefaultEstablishmentTimeoutSeconds"/>.
         /// </remarks>
         internal static NntpSessionOptions Default { get; } = new(
             ReceiveBufferBytes: 64 * 1024,
@@ -55,6 +64,8 @@ namespace VectorNNTPD.BackFillerService.Nntp
             ConnectTimeout: TimeSpan.FromSeconds(30),
             CommandTimeout: TimeSpan.FromSeconds(30),
             ReceiveTimeout: TimeSpan.FromMinutes(2),
+            EstablishmentTimeout: TimeSpan.FromSeconds(
+                Configuration.BackFillerNntpOptions.DefaultEstablishmentTimeoutSeconds),
             TcpSendBufferBytes: Configuration.BackFillerNntpOptions.DefaultSendBufferBytes,
             TcpReceiveBufferBytes: Configuration.BackFillerNntpOptions.DefaultReceiveBufferBytes,
             TcpKeepAlive: TcpKeepAliveSettings.Default);

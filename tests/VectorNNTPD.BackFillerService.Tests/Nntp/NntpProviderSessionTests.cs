@@ -599,6 +599,114 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
         }
 
         /// <summary>
+        /// BF-REL-07: CAPABILITIES lines that arrive inside each CommandTimeout still fail when the shared
+        /// establishment deadline elapses before the terminator.
+        /// </summary>
+        [Fact]
+        public async Task Connect_capabilities_drip_feed_fails_within_establishment_deadline()
+        {
+            var factory = new ScriptedNntpTransportFactory();
+            var server = new ScriptedNntpServer
+            {
+                CapabilitiesLineDelay = TimeSpan.FromMilliseconds(40),
+                CapabilitiesPadLineCount = 40,
+            };
+            factory.Enqueue(server);
+            var session = CreateSession(
+                commandTimeout: TimeSpan.FromSeconds(2),
+                establishmentTimeout: TimeSpan.FromMilliseconds(250));
+            var started = Stopwatch.GetTimestamp();
+
+            var result = await session.ConnectAsync(factory, CancellationToken.None);
+            var elapsed = Stopwatch.GetElapsedTime(started);
+
+            Assert.Equal(ArticleRetrievalKind.ProviderFailure, result!.Kind);
+            Assert.Equal(NntpProviderSession.EstablishmentTimedOutReason, result.Reason);
+            Assert.False(result.SessionReusable);
+            Assert.Equal(NntpSessionState.Retiring, session.State);
+            Assert.True(elapsed < TimeSpan.FromSeconds(2), $"Elapsed {elapsed} exceeded a single CommandTimeout.");
+            await session.DisposeAsync();
+            Assert.Equal(1, server.ClientStreamDisposeCount);
+        }
+
+        /// <summary>
+        /// BF-REL-07: a peer that accepts TCP but never completes a greeting fails when the establishment deadline expires.
+        /// </summary>
+        [Fact]
+        public async Task Connect_missing_greeting_fails_within_establishment_deadline()
+        {
+            var factory = new ScriptedNntpTransportFactory();
+            var holdGreeting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var server = new ScriptedNntpServer
+            {
+                HoldInitialRead = holdGreeting,
+                InitialReadEntered = entered,
+            };
+            factory.Enqueue(server);
+            var session = CreateSession(
+                commandTimeout: TimeSpan.FromSeconds(5),
+                establishmentTimeout: TimeSpan.FromMilliseconds(250));
+            var started = Stopwatch.GetTimestamp();
+            try
+            {
+                var connect = session.ConnectAsync(factory, CancellationToken.None);
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var result = await connect.WaitAsync(TimeSpan.FromSeconds(5));
+                var elapsed = Stopwatch.GetElapsedTime(started);
+
+                Assert.Equal(ArticleRetrievalKind.ProviderFailure, result!.Kind);
+                Assert.Equal(NntpProviderSession.EstablishmentTimedOutReason, result.Reason);
+                Assert.True(elapsed < TimeSpan.FromSeconds(2));
+                Assert.Equal(NntpSessionState.Retiring, session.State);
+            }
+            finally
+            {
+                holdGreeting.TrySetResult();
+                await session.DisposeAsync();
+            }
+        }
+
+        /// <summary>
+        /// BF-REL-07: caller cancellation remains Cancelled and is distinct from establishment deadline expiry.
+        /// </summary>
+        [Fact]
+        public async Task Connect_caller_cancellation_is_not_establishment_deadline()
+        {
+            var factory = new ScriptedNntpTransportFactory();
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var server = new ScriptedNntpServer
+            {
+                HoldAuthInfoPassWrite = release,
+                AuthInfoPassWriteEntered = entered,
+            };
+            server.Respond(static command => command.StartsWith("AUTHINFO USER", StringComparison.Ordinal)
+                ? "381 password required\r\n"
+                : "281 ok\r\n");
+            factory.Enqueue(server);
+            var session = CreateSession(
+                user: "acct",
+                password: "secret",
+                establishmentTimeout: TimeSpan.FromSeconds(30));
+            using var cancel = new CancellationTokenSource();
+            try
+            {
+                var connect = session.ConnectAsync(factory, cancel.Token);
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                cancel.Cancel();
+                var result = await connect.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal(ArticleRetrievalKind.Cancelled, result!.Kind);
+                Assert.NotEqual(NntpProviderSession.EstablishmentTimedOutReason, result.Reason);
+            }
+            finally
+            {
+                release.TrySetResult();
+                await session.DisposeAsync();
+            }
+        }
+
+        /// <summary>
         /// Mapper auth-disable (SQL NULL username or password) connects without AUTHINFO and remains usable.
         /// </summary>
         [Fact]
@@ -2346,19 +2454,24 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
         /// <param name="password">AUTHINFO password paired with <paramref name="user"/>.</param>
         /// <param name="logger">Logger for the session. Null uses <see cref="NullLogger"/>.</param>
         /// <param name="connectTimeout">Connect and STARTTLS budget. Two seconds when null.</param>
+        /// <param name="commandTimeout">Per-line command budget. Two seconds when null.</param>
+        /// <param name="establishmentTimeout">Absolute connect-through-Ready budget. Thirty seconds when null.</param>
         private static NntpProviderSession CreateSession(
             bool useTls = false,
             string? user = null,
             string? password = null,
             ILogger? logger = null,
-            TimeSpan? connectTimeout = null) =>
+            TimeSpan? connectTimeout = null,
+            TimeSpan? commandTimeout = null,
+            TimeSpan? establishmentTimeout = null) =>
             new(
                 new BackFillerProviderDefinition("Giganews", "127.0.0.1", 119, useTls, user, password, 0, 1),
                 NntpSessionOptions.Default with
                 {
-                    CommandTimeout = TimeSpan.FromSeconds(2),
+                    CommandTimeout = commandTimeout ?? TimeSpan.FromSeconds(2),
                     ReceiveTimeout = TimeSpan.FromSeconds(2),
                     ConnectTimeout = connectTimeout ?? TimeSpan.FromSeconds(2),
+                    EstablishmentTimeout = establishmentTimeout ?? TimeSpan.FromSeconds(30),
                 },
                 logger ?? NullLogger.Instance);
 
