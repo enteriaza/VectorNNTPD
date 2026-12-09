@@ -156,6 +156,21 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         internal static partial void ConsumerShutdownGraceExpired(ILogger logger, string backbone, long generation);
 
         /// <summary>
+        /// Writes a Warning event when grace expiry aborts the consume channel to unblock stuck ACK/Basic.Cancel.
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="backbone">Provider backbone whose consume channel was aborted.</param>
+        /// <param name="generation">Connection generation captured when the session started.</param>
+        [LoggerMessage(
+            EventId = 5334,
+            Level = LogLevel.Warning,
+            Message = "Article Work consumer aborted channel after shutdown grace backbone={Backbone} generation={Generation}; in-flight settlement is ambiguous and left for redelivery")]
+        internal static partial void ConsumerShutdownGraceAbortedChannel(
+            ILogger logger,
+            string backbone,
+            long generation);
+
+        /// <summary>
         /// Writes an Information event when a publish-channel rebuild has a current connection and before the channel is created.
         /// </summary>
         /// <param name="logger">Logger that receives the event.</param>

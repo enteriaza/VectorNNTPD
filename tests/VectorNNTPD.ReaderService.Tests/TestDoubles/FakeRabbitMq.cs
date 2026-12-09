@@ -1160,6 +1160,13 @@ internal sealed class FakeRabbitMqManualAckChannel : IRabbitMqManualAckChannel
         return Task.CompletedTask;
     }
 
+    /// <inheritdoc />
+    public void Abort(string reason)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        IsOpen = false;
+    }
+
     /// <summary>Delivers one message to the registered manual-ack consumer.</summary>
     public Task DeliverAsync(
         ulong deliveryTag,

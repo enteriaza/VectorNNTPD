@@ -354,6 +354,12 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         public Task BasicRejectAsync(ulong deliveryTag, bool requeue, CancellationToken cancellationToken) =>
             Task.CompletedTask;
 
+        public void Abort(string reason)
+        {
+            _ = reason;
+            IsOpen = false;
+        }
+
         public Task DeliverAsync(
             ulong deliveryTag,
             ReadOnlyMemory<byte> body,

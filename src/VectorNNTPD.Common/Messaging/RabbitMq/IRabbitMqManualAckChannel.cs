@@ -108,5 +108,22 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
         /// <c>x-delivery-count</c> increments under RabbitMQ 4.3+ rules.
         /// </remarks>
         Task BasicRejectAsync(ulong deliveryTag, bool requeue, CancellationToken cancellationToken);
+
+        /// <summary>
+        /// Force-closes this channel without waiting for settlement exclusivity.
+        /// </summary>
+        /// <param name="reason">Stable operator-facing reason (no credentials or payloads).</param>
+        /// <remarks>
+        /// <para>
+        /// Unlike <see cref="IAsyncDisposable.DisposeAsync"/>, abort must not wait for an in-flight ACK, NACK,
+        /// or Basic.Cancel that holds a caller settlement gate. In-flight broker RPCs fail; any delivery whose
+        /// settlement did not complete is left for broker redelivery (settlement is ambiguous).
+        /// </para>
+        /// <para>
+        /// Idempotent with dispose: a later <see cref="IAsyncDisposable.DisposeAsync"/> is a no-op close.
+        /// Expected application abort does not raise <see cref="ChannelFaulted"/>.
+        /// </para>
+        /// </remarks>
+        void Abort(string reason);
     }
 }

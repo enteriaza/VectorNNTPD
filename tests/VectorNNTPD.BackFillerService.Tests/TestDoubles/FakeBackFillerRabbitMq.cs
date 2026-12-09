@@ -399,6 +399,9 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         /// <summary>basic.cancel calls observed on this channel.</summary>
         public int CancelCount { get; private set; }
 
+        /// <summary><see cref="Abort"/> calls observed on this channel.</summary>
+        public int AbortCount { get; private set; }
+
         /// <summary>Prefetch from the most recent consume call.</summary>
         public ushort? LastPrefetch { get; private set; }
 
@@ -611,6 +614,17 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
             cancellationToken.ThrowIfCancellationRequested();
             CancelCount++;
             return Task.CompletedTask;
+        }
+
+        /// <inheritdoc />
+        public void Abort(string reason)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+            AbortCount++;
+            IsOpen = false;
+            // Fail gated broker ops so the settlement lease releases the exclusive gate.
+            AckGate?.TrySetException(new InvalidOperationException("channel aborted: " + reason));
+            NackGate?.TrySetException(new InvalidOperationException("channel aborted: " + reason));
         }
 
         /// <summary>
