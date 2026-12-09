@@ -395,11 +395,11 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 }
             }
 
-            foreach (var session in retire)
-            {
-                await session.RetireAsync(cancellationToken).ConfigureAwait(false);
-                await session.DisposeAsync().ConfigureAwait(false);
-            }
+            await RetireAndDisposeSessionsConcurrentlyAsync(
+                    retire,
+                    static (session, token) => session.RetireAsync(token),
+                    cancellationToken)
+                .ConfigureAwait(false);
         }
 
         /// <summary>
@@ -715,14 +715,13 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 }
             }
 
-            foreach (var session in stale)
-            {
-                var retire = stalled.Contains(session)
-                    ? session.RetireForRecoveryAsync(cancellationToken)
-                    : session.RetireAsync(cancellationToken);
-                await retire.ConfigureAwait(false);
-                await session.DisposeAsync().ConfigureAwait(false);
-            }
+            await RetireAndDisposeSessionsConcurrentlyAsync(
+                    stale,
+                    (session, token) => stalled.Contains(session)
+                        ? session.RetireForRecoveryAsync(token)
+                        : session.RetireAsync(token),
+                    cancellationToken)
+                .ConfigureAwait(false);
 
             var infrastructureUnavailable = false;
             if (desired.Count > 0)
@@ -1121,15 +1120,84 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <param name="sessions">Sessions to retire. The caller has removed them from the tracked set.</param>
         /// <param name="cancellationToken">Passed to retirement. Disposal uses no extra budget.</param>
         /// <returns>A task that completes when every session has been retired and disposed of.</returns>
-        /// <remarks>Does not take <see cref="_gate"/>. A failure from one session prevents later sessions in <paramref name="sessions"/> from being retired.</remarks>
-        private static async Task RetireTrackedSessionsAsync(
+        /// <remarks>
+        /// Does not take <see cref="_gate"/>. Independent sessions retire concurrently; one failure is logged and does not
+        /// prevent the others. Session count is bounded by configured provider connection limits.
+        /// </remarks>
+        private Task RetireTrackedSessionsAsync(
             List<ArticleWorkConsumerSession> sessions,
+            CancellationToken cancellationToken) =>
+            RetireAndDisposeSessionsConcurrentlyAsync(
+                sessions,
+                static (session, token) => session.RetireAsync(token),
+                cancellationToken);
+
+        /// <summary>
+        /// Starts retirement for every session, then awaits completion and disposal concurrently.
+        /// </summary>
+        /// <param name="sessions">Sessions already removed from <see cref="_sessions"/>.</param>
+        /// <param name="startRetire">Starts the shared retirement task for one session (ordinary or recovery).</param>
+        /// <param name="cancellationToken">Propagated into each retirement budget for escalation/shutdown.</param>
+        /// <returns>A task that completes when every retire/dispose attempt has finished.</returns>
+        /// <remarks>
+        /// All retirements are started before any await of the batch. Non-fatal per-session failures are logged
+        /// (<see cref="ArticleWorkLogMessages.ConsumerSessionRetireFailed"/>) and do not cancel siblings.
+        /// Host cancellation still escalates each session's retirement budget.
+        /// </remarks>
+        private async Task RetireAndDisposeSessionsConcurrentlyAsync(
+            List<ArticleWorkConsumerSession> sessions,
+            Func<ArticleWorkConsumerSession, CancellationToken, Task> startRetire,
             CancellationToken cancellationToken)
         {
-            foreach (var session in sessions)
+            if (sessions.Count == 0)
             {
-                await session.RetireAsync(cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            var tasks = new Task[sessions.Count];
+            for (var i = 0; i < sessions.Count; i++)
+            {
+                var session = sessions[i];
+                tasks[i] = RetireAndDisposeObservedAsync(session, startRetire, cancellationToken);
+            }
+
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Retires and disposes one session, logging non-fatal failures so concurrent siblings keep running.
+        /// </summary>
+        private async Task RetireAndDisposeObservedAsync(
+            ArticleWorkConsumerSession session,
+            Func<ArticleWorkConsumerSession, CancellationToken, Task> startRetire,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                await startRetire(session, cancellationToken).ConfigureAwait(false);
+            }
+            // codeql[cs/catch-of-all-exceptions] One session must not block concurrent teardown of the others.
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex) && ex is not OperationCanceledException)
+            {
+                ArticleWorkLogMessages.ConsumerSessionRetireFailed(
+                    _logger,
+                    session.Backbone,
+                    session.Generation,
+                    ex.Message);
+            }
+
+            try
+            {
                 await session.DisposeAsync().ConfigureAwait(false);
+            }
+            // codeql[cs/catch-of-all-exceptions] Disposal failures are observed per session during concurrent teardown.
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex) && ex is not OperationCanceledException)
+            {
+                ArticleWorkLogMessages.ConsumerSessionRetireFailed(
+                    _logger,
+                    session.Backbone,
+                    session.Generation,
+                    ex.Message);
             }
         }
 

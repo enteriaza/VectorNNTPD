@@ -601,5 +601,39 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             ILogger logger,
             int desiredSlots,
             int previousUnavailablePasses);
+
+        /// <summary>
+        /// Writes an Information event when a later shutdown or recovery caller cancels the shared retirement budget
+        /// of an already-running session retirement (for example after a channel-fault start with no budget).
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="backbone">Provider backbone label.</param>
+        /// <param name="generation">Connection generation of the retiring session.</param>
+        [LoggerMessage(
+            EventId = 5332,
+            Level = LogLevel.Information,
+            Message = "Article Work consumer retirement budget escalated backbone={Backbone} generation={Generation}")]
+        internal static partial void ConsumerRetirementBudgetEscalated(
+            ILogger logger,
+            string backbone,
+            long generation);
+
+        /// <summary>
+        /// Writes a Warning event when one session's retire/dispose fails during concurrent membership teardown
+        /// and other sessions continue.
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="backbone">Provider backbone label.</param>
+        /// <param name="generation">Connection generation of the failing session.</param>
+        /// <param name="reason">Non-secret failure text.</param>
+        [LoggerMessage(
+            EventId = 5333,
+            Level = LogLevel.Warning,
+            Message = "Article Work consumer session retire failed backbone={Backbone} generation={Generation}: {Reason}")]
+        internal static partial void ConsumerSessionRetireFailed(
+            ILogger logger,
+            string backbone,
+            long generation,
+            string reason);
     }
 }
