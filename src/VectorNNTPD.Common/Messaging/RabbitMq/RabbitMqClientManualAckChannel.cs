@@ -231,6 +231,75 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
         }
 
         /// <inheritdoc />
+        public void Abort(string reason)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+
+            // Application-initiated tear-down: suppress unexpected ChannelFaulted from the client shutdown callback.
+            Interlocked.Exchange(ref _applicationCancel, 1);
+
+            if (Interlocked.Exchange(ref _disposed, 1) == 1)
+            {
+                return;
+            }
+
+            DetachConsumer();
+            _channel.ChannelShutdownAsync -= OnChannelShutdownAsync;
+            // Do not wait for settlement exclusivity; that wait is what grace abort must break.
+            Volatile.Write(ref _exclusiveDispose, null);
+
+            var abortTask = AbortClientChannelAsync();
+            _ = abortTask.ContinueWith(
+                static (task, state) =>
+                {
+                    _ = state;
+                    if (task.IsFaulted)
+                    {
+                        SelfLog.WriteLine(
+                            "RabbitMQ manual-ack channel abort failed and disposal will continue. " + task.Exception);
+                    }
+                },
+                reason,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
+        /// <summary>
+        /// Aborts then disposes the owned client channel. Failures are swallowed so grace abort remains non-throwing.
+        /// </summary>
+        private async Task AbortClientChannelAsync()
+        {
+            try
+            {
+                await _channel.AbortAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is AlreadyClosedException
+                or OperationInterruptedException
+                or IOException
+                or ObjectDisposedException
+                or TimeoutException)
+            {
+                SelfLog.WriteLine("RabbitMQ channel abort failed and disposal will continue. " + ex);
+            }
+            finally
+            {
+                try
+                {
+                    await _channel.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is AlreadyClosedException
+                    or OperationInterruptedException
+                    or IOException
+                    or ObjectDisposedException
+                    or TimeoutException)
+                {
+                    SelfLog.WriteLine("RabbitMQ channel dispose after abort failed. " + ex);
+                }
+            }
+        }
+
+        /// <inheritdoc />
         public async ValueTask DisposeAsync()
         {
             await EnterLifecycleAsync(CancellationToken.None).ConfigureAwait(false);

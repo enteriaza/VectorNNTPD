@@ -12,7 +12,8 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
     /// Maps validated RabbitMQ options onto RabbitMQ.Client and opens one broker connection.
     /// </summary>
     /// <remarks>
-    /// This type does not own the connection after <see cref="ConnectAsync"/> returns.
+    /// This type does not own the connection after
+    /// <see cref="ConnectAsync(RabbitMqRuntimeOptions, string, CancellationToken)"/> returns.
     /// Client automatic recovery and topology recovery stay disabled so
     /// <see cref="RabbitMqService"/> remains the only lifecycle owner.
     /// When TLS is enabled, each configured host is dialed as an <see cref="AmqpTcpEndpoint"/> with its own
@@ -37,15 +38,24 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
         }
 
         /// <inheritdoc />
-        public async Task<IRabbitMqConnection> ConnectAsync(
+        public Task<IRabbitMqConnection> ConnectAsync(
             RabbitMqOptions options,
             string connectionName,
             CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(options);
+            return ConnectAsync(options.ToRuntimeOptions(), connectionName, cancellationToken);
+        }
+
+        /// <inheritdoc />
+        public async Task<IRabbitMqConnection> ConnectAsync(
+            RabbitMqRuntimeOptions runtime,
+            string connectionName,
+            CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(runtime);
             ArgumentException.ThrowIfNullOrWhiteSpace(connectionName);
 
-            var runtime = options.ToRuntimeOptions();
             var factory = CreateClientFactory(runtime, connectionName);
             // Per-endpoint SslOption.ServerName: string-host CreateConnectionAsync shares one factory Ssl
             // across endpoints, so failover would reuse Hosts[0] as SNI for every dial.

@@ -66,6 +66,27 @@ internal sealed class FakeRabbitMqConnectionFactory : IRabbitMqConnectionFactory
     }
 
     /// <inheritdoc />
+    public Task<IRabbitMqConnection> ConnectAsync(
+        RabbitMqRuntimeOptions runtime,
+        string connectionName,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(runtime);
+        return ConnectAsync(
+            new RabbitMqOptions
+            {
+                Hosts = [.. runtime.Hosts],
+                Port = runtime.Port,
+                Username = runtime.Username,
+                Password = runtime.Password,
+                VirtualHost = runtime.VirtualHost,
+                EnableSsl = runtime.EnableSsl,
+            },
+            connectionName,
+            cancellationToken);
+    }
+
+    /// <inheritdoc />
     public async Task<IRabbitMqConnection> ConnectAsync(
         RabbitMqOptions options,
         string connectionName,
@@ -1137,6 +1158,13 @@ internal sealed class FakeRabbitMqManualAckChannel : IRabbitMqManualAckChannel
         cancellationToken.ThrowIfCancellationRequested();
         Nacks.Add((deliveryTag, requeue));
         return Task.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public void Abort(string reason)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        IsOpen = false;
     }
 
     /// <summary>Delivers one message to the registered manual-ack consumer.</summary>

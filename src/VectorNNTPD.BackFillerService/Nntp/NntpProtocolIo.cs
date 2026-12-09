@@ -49,15 +49,16 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// Parses the numeric status code and the unallocated text bytes that follow it.
         /// </summary>
         /// <param name="line">Status line with the LF or CRLF already removed.</param>
-        /// <param name="code">Parsed code when the line begins with three ASCII digits; otherwise 0.</param>
+        /// <param name="code">Parsed code when the line matches <c>3DIGIT [SP text]</c>; otherwise 0.</param>
         /// <param name="text">
-        /// Bytes after the code. One leading space is skipped and is not included.
-        /// Empty when the line is only the code, or when that space is the last byte.
+        /// Bytes after the required space separator when present.
+        /// Empty when the line is only the three-digit code, or when that space is the last byte.
         /// The span aliases <paramref name="line"/>.
         /// </param>
         /// <returns>
-        /// <see langword="true"/> when <paramref name="line"/> begins with three ASCII digits.
-        /// A separator other than space is left at the start of <paramref name="text"/>.
+        /// <see langword="true"/> when <paramref name="line"/> is exactly three ASCII digits,
+        /// or three ASCII digits followed by a single ASCII space (<c>0x20</c>) and optional text.
+        /// TAB, hyphen, a fourth digit, letters, and other non-SP bytes immediately after the code are rejected.
         /// Otherwise <see langword="false"/>, <paramref name="code"/> is 0, and <paramref name="text"/> is empty.
         /// </returns>
         /// <remarks>
@@ -77,19 +78,18 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 return false;
             }
 
+            if (line.Length > 3 && line[3] != (byte)' ')
+            {
+                return false;
+            }
+
             code = ((line[0] - (byte)'0') * 100) + ((line[1] - (byte)'0') * 10) + (line[2] - (byte)'0');
-            if (line.Length == 3)
+            if (line.Length <= 4)
             {
                 return true;
             }
 
-            var start = 3;
-            if (line[3] == (byte)' ')
-            {
-                start = 4;
-            }
-
-            text = start < line.Length ? line[start..] : default;
+            text = line[4..];
             return true;
         }
 
@@ -472,13 +472,18 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// so a <c>.</c> after either is stored as data and cannot end the payload. Otherwise a lone-CR article such as
         /// <c>a CR . CR LF</c>, which a conforming server sends unstuffed, would end the payload early and leave the rest of the
         /// response for the next command on this session.
-        /// A line whose first byte is <c>.</c> and whose next bytes are CR LF, or LF, ends the payload and is not stored.
+        /// The only accepted terminator is a line whose first byte is <c>.</c> followed by CR LF (<c>.\r\n</c>).
+        /// A bare-LF terminator (<c>.\n</c>) throws <see cref="NntpMultilineFramingException"/> and must retire the session.
         /// Every other line that begins with <c>.</c> drops exactly that one dot. <c>..</c> stores <c>.</c>, and a single leading <c>.</c> stores the following bytes.
-        /// When the buffer ends before a leading dot can be classified, the unread tail is kept and another read is issued.
+        /// When the buffer ends before a leading dot can be classified, the unread tail is kept and another read is issued
+        /// (including when CR and LF of a valid terminator arrive in separate reads).
         /// Ordinary runs are copied in bulk into a reader-owned scratch. This overload copies the written prefix into an
         /// exact array before the scratch length is cleared, so unused scratch capacity is not visible to the caller.
         /// Caller cancellation and the timeout both surface as <see cref="OperationCanceledException"/>.
         /// </remarks>
+        /// <exception cref="NntpMultilineFramingException">
+        /// A line-start <c>.</c> is followed by LF without CR (bare-LF terminator).
+        /// </exception>
         internal Task<byte[]> ReadArticlePayloadAsync(
             int maxBytes,
             TimeSpan timeout,
@@ -499,6 +504,9 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <returns>The value returned by <paramref name="consume"/>.</returns>
         /// <exception cref="EndOfStreamException">The stream ends before a terminator line is recognized.</exception>
         /// <exception cref="InvalidOperationException">The destuffed payload reaches <paramref name="maxBytes"/>.</exception>
+        /// <exception cref="NntpMultilineFramingException">
+        /// A line-start <c>.</c> is followed by LF without CR (bare-LF terminator).
+        /// </exception>
         /// <exception cref="ArgumentNullException"><paramref name="consume"/> is null.</exception>
         /// <remarks>
         /// Destuffing matches <see cref="ReadArticlePayloadAsync(int, TimeSpan, CancellationToken)"/>.
@@ -553,8 +561,9 @@ namespace VectorNNTPD.BackFillerService.Nntp
                             var next = span[index + 1];
                             if (next == (byte)'\n')
                             {
-                                Consume(index + 2);
-                                return consume(_payloadScratch.AsMemory(0, _payloadCount));
+                                // RFC 3977 §3.1.1 terminator is ".\r\n" only. Bare LF desynchronises the session.
+                                throw new NntpMultilineFramingException(
+                                    "NNTP article multiline terminator must be CRLF (bare LF is not accepted).");
                             }
 
                             if (next == (byte)'\r' && span[index + 2] == (byte)'\n')

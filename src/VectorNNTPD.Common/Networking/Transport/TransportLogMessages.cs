@@ -28,5 +28,11 @@ namespace VectorNNTPD.Common.Networking.Transport
             Level = LogLevel.Debug,
             Message = "NNTP connection {Pump} pump ended with an error")]
         public static partial void PumpEndedWithError(ILogger logger, Exception exception, string Pump);
+
+        [LoggerMessage(
+            EventId = 1504,
+            Level = LogLevel.Debug,
+            Message = "NNTP connection transport close failed for {Remote}")]
+        public static partial void TransportCloseFailed(ILogger logger, Exception exception, EndPoint? Remote);
     }
 }

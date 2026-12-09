@@ -15,7 +15,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
         internal const string CanonicalUtcDate = "Fri, 23 Aug 2024 07:30:10 +0000";
 
         /// <summary>
-        /// ASCII article with Date, Message-ID, Newsgroups, and From. Optional headers are inserted before the blank line.
+        /// ASCII article with Date, Message-ID, Newsgroups, From, and Subject. Optional headers are inserted before the blank line.
         /// </summary>
 
         internal static byte[] Valid(
@@ -28,6 +28,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
             _ = builder.Append("Message-ID: ").Append(messageId).Append("\r\n");
             _ = builder.Append("Newsgroups: alt.test\r\n");
             _ = builder.Append("From: user@example.test\r\n");
+            _ = builder.Append("Subject: article-work\r\n");
             if (extraHeaders is not null)
             {
                 _ = builder.Append(extraHeaders);
@@ -63,7 +64,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
 
         internal static byte[] InvalidMessageId()
             => Encoding.ASCII.GetBytes(
-                $"Date: {ValidDate}\r\nMessage-ID: malformed-id\r\nNewsgroups: alt.test\r\nFrom: user@example.test\r\n\r\nbody\r\n");
+                $"Date: {ValidDate}\r\nMessage-ID: malformed-id\r\nNewsgroups: alt.test\r\nFrom: user@example.test\r\nSubject: article-work\r\n\r\nbody\r\n");
 
         /// <summary>
         /// Article with an empty Newsgroups header.
@@ -71,7 +72,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
 
         internal static byte[] InvalidNewsgroups(string messageId = ArticleWorkTestDeliveries.CanonicalMessageId)
             => Encoding.ASCII.GetBytes(
-                $"Date: {ValidDate}\r\nMessage-ID: {messageId}\r\nNewsgroups: \r\nFrom: user@example.test\r\n\r\nbody\r\n");
+                $"Date: {ValidDate}\r\nMessage-ID: {messageId}\r\nNewsgroups: \r\nFrom: user@example.test\r\nSubject: article-work\r\n\r\nbody\r\n");
 
         /// <summary>
         /// Article with an empty From header.
@@ -79,7 +80,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
 
         internal static byte[] InvalidHeaders(string messageId = ArticleWorkTestDeliveries.CanonicalMessageId)
             => Encoding.ASCII.GetBytes(
-                $"Date: {ValidDate}\r\nMessage-ID: {messageId}\r\nNewsgroups: alt.test\r\nFrom: \r\n\r\nbody\r\n");
+                $"Date: {ValidDate}\r\nMessage-ID: {messageId}\r\nNewsgroups: alt.test\r\nFrom: \r\nSubject: article-work\r\n\r\nbody\r\n");
 
         /// <summary>
         /// Canonical article whose Path value contains a space.

@@ -12,6 +12,26 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         public int ConnectCount { get; private set; }
 
         public Task<IRabbitMqConnection> ConnectAsync(
+            RabbitMqRuntimeOptions runtime,
+            string connectionName,
+            CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(runtime);
+            return ConnectAsync(
+                new RabbitMqOptions
+                {
+                    Hosts = [.. runtime.Hosts],
+                    Port = runtime.Port,
+                    Username = runtime.Username,
+                    Password = runtime.Password,
+                    VirtualHost = runtime.VirtualHost,
+                    EnableSsl = runtime.EnableSsl,
+                },
+                connectionName,
+                cancellationToken);
+        }
+
+        public Task<IRabbitMqConnection> ConnectAsync(
             RabbitMqOptions options,
             string connectionName,
             CancellationToken cancellationToken)
@@ -333,6 +353,12 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
 
         public Task BasicRejectAsync(ulong deliveryTag, bool requeue, CancellationToken cancellationToken) =>
             Task.CompletedTask;
+
+        public void Abort(string reason)
+        {
+            _ = reason;
+            IsOpen = false;
+        }
 
         public Task DeliverAsync(
             ulong deliveryTag,

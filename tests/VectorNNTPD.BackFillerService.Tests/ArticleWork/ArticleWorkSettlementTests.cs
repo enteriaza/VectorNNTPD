@@ -225,13 +225,14 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
 
             var first = await pipeline.ProcessAsync(delivery, "Giganews", channel, static () => true, CancellationToken.None);
             var lease = handler.LastItem!.Settlement;
-            var second = await lease.TrySettleAsync(
+            var second = await SettleAsync(
+                lease,
                 ArticleWorkDispositionPlanner.Create(handlerOutcome, true, false, deliveryCount: null, redelivered: false, deliveryLimit: 10),
                 channelStillCurrent: true,
                 CancellationToken.None);
 
             Assert.Equal(handlerOutcome, first);
-            Assert.False(second);
+            Assert.False(second.IsConfirmedSettled);
             Assert.Single(publisher.Published);
             var settlement = Assert.Single(channel.Settlements);
             Assert.Equal(acknowledge, settlement.Acknowledge);
@@ -351,11 +352,12 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             var settlement = Assert.Single(channel.Settlements);
             Assert.False(settlement.Acknowledge);
             Assert.True(settlement.Requeue);
-            Assert.True(handler.LastItem!.Settlement.IsSettled);
-            Assert.False(await handler.LastItem.Settlement.TrySettleAsync(
+            Assert.True(handler.LastItem!.Settlement.IsAttemptClaimed);
+            Assert.False((await SettleAsync(
+                handler.LastItem.Settlement,
                 new ArticleWorkDisposition(Acknowledge: true, Requeue: false, PublishResponse: false),
                 channelStillCurrent: true,
-                CancellationToken.None));
+                CancellationToken.None)).IsConfirmedSettled);
         }
 
         /// <summary>
@@ -385,11 +387,12 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
 
             Assert.Equal(ArticleWorkOutcome.UnexpectedFailure, outcome);
             Assert.Empty(channel.Settlements);
-            Assert.True(handler.LastItem!.Settlement.IsSettled);
-            Assert.False(await handler.LastItem.Settlement.TrySettleAsync(
+            Assert.True(handler.LastItem!.Settlement.IsAttemptClaimed);
+            Assert.False((await SettleAsync(
+                handler.LastItem.Settlement,
                 new ArticleWorkDisposition(Acknowledge: false, Requeue: true, PublishResponse: false),
                 channelStillCurrent: true,
-                CancellationToken.None));
+                CancellationToken.None)).IsConfirmedSettled);
             Assert.Empty(channel.Settlements);
         }
 
@@ -406,7 +409,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
 
             Assert.True(lease.IsOriginalChannel(original));
             Assert.False(lease.IsOriginalChannel(replacement));
-            Assert.True(await lease.TrySettleAsync(disposition, channelStillCurrent: true, CancellationToken.None));
+            Assert.Equal(ArticleWorkSettlementStatus.Settled, (await SettleAsync(lease, disposition, channelStillCurrent: true, CancellationToken.None)).Status);
             Assert.Single(original.Settlements);
             Assert.Empty(replacement.Settlements);
         }
@@ -422,13 +425,14 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             var lease = new ArticleWorkSettlementLease(original, 4, 1);
             original.IsOpen = false;
 
-            var settled = await lease.TrySettleAsync(
+            var settled = await SettleAsync(
+                lease,
                 new ArticleWorkDisposition(false, true, false),
                 channelStillCurrent: lease.IsOriginalChannel(replacement),
                 CancellationToken.None);
 
-            Assert.False(settled);
-            Assert.False(lease.IsSettled);
+            Assert.Equal(ArticleWorkSettlementStatus.NotAttempted, settled.Status);
+            Assert.False(lease.IsAttemptClaimed);
             Assert.Empty(original.Settlements);
             Assert.Empty(replacement.Settlements);
         }
@@ -442,13 +446,14 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             var original = new FakeBackFillerRabbitMqChannel(1);
             var lease = new ArticleWorkSettlementLease(original, 5, 1);
 
-            var settled = await lease.TrySettleAsync(
+            var settled = await SettleAsync(
+                lease,
                 new ArticleWorkDisposition(false, false, false),
                 channelStillCurrent: false,
                 CancellationToken.None);
 
-            Assert.False(settled);
-            Assert.False(lease.IsSettled);
+            Assert.Equal(ArticleWorkSettlementStatus.NotAttempted, settled.Status);
+            Assert.False(lease.IsAttemptClaimed);
             Assert.Empty(original.Settlements);
         }
 
@@ -462,9 +467,9 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             var lease = new ArticleWorkSettlementLease(channel, 3, 1);
             var nack = new ArticleWorkDisposition(false, false, false);
 
-            Assert.True(await lease.TrySettleAsync(nack, true, CancellationToken.None));
-            Assert.False(await lease.TrySettleAsync(new ArticleWorkDisposition(true, false, false), true, CancellationToken.None));
-            Assert.True(lease.IsSettled);
+            Assert.Equal(ArticleWorkSettlementStatus.Settled, (await SettleAsync(lease, nack, true, CancellationToken.None)).Status);
+            Assert.False((await SettleAsync(lease, new ArticleWorkDisposition(true, false, false), true, CancellationToken.None)).IsConfirmedSettled);
+            Assert.True(lease.IsAttemptClaimed);
             var settlement = Assert.Single(channel.Settlements);
             Assert.False(settlement.Acknowledge);
         }
@@ -538,9 +543,9 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             var second = new ArticleWorkSettlementLease(channel, 8, channel.Generation);
             var nack = new ArticleWorkDisposition(Acknowledge: false, Requeue: true, PublishResponse: false);
 
-            var firstSettle = first.TrySettleAsync(nack, channelStillCurrent: true, CancellationToken.None);
+            var firstSettle = SettleAsync(first, nack, channelStillCurrent: true, CancellationToken.None);
             await channel.NackEntered!.Task.WaitAsync(TimeSpan.FromSeconds(2));
-            var secondSettle = second.TrySettleAsync(nack, channelStillCurrent: true, CancellationToken.None);
+            var secondSettle = SettleAsync(second, nack, channelStillCurrent: true, CancellationToken.None);
             await ArticleWorkTestDeliveries.WaitUntilAsync(
                 () => ArticleWorkSettlementLease.SettlementWaiters(channel) >= 1 || channel.MaxBrokerOpsInFlight >= 2,
                 TimeSpan.FromSeconds(2));
@@ -550,12 +555,12 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             Assert.False(secondSettle.IsCompleted);
             channel.NackGate!.TrySetResult();
 
-            Assert.True(await firstSettle);
-            Assert.True(await secondSettle);
+            Assert.Equal(ArticleWorkSettlementStatus.Settled, (await firstSettle).Status);
+            Assert.Equal(ArticleWorkSettlementStatus.Settled, (await secondSettle).Status);
             Assert.Equal(2, channel.Settlements.Count);
             Assert.Equal(1, channel.MaxBrokerOpsInFlight);
-            Assert.True(first.IsSettled);
-            Assert.True(second.IsSettled);
+            Assert.True(first.IsAttemptClaimed);
+            Assert.True(second.IsAttemptClaimed);
         }
 
         /// <summary>
@@ -567,7 +572,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             var channel = GatedChannel();
             var holder = new ArticleWorkSettlementLease(channel, 7, channel.Generation);
             var nack = new ArticleWorkDisposition(Acknowledge: false, Requeue: true, PublishResponse: false);
-            var holding = holder.TrySettleAsync(nack, channelStillCurrent: true, CancellationToken.None);
+            var holding = SettleAsync(holder, nack, channelStillCurrent: true, CancellationToken.None);
             await channel.NackEntered!.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
             var cancel = ArticleWorkSettlementLease.RunExclusiveAsync(
@@ -580,7 +585,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             Assert.Equal(0, channel.CancelCount);
             Assert.Equal(1, ArticleWorkSettlementLease.SettlementWaiters(channel));
             channel.NackGate!.TrySetResult();
-            Assert.True(await holding);
+            Assert.Equal(ArticleWorkSettlementStatus.Settled, (await holding).Status);
             await cancel.WaitAsync(TimeSpan.FromSeconds(2));
             Assert.Equal(1, channel.CancelCount);
         }
@@ -599,9 +604,9 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             var ack = new ArticleWorkDisposition(Acknowledge: true, Requeue: false, PublishResponse: false);
             var nack = new ArticleWorkDisposition(Acknowledge: false, Requeue: true, PublishResponse: false);
 
-            var ackSettle = ackLease.TrySettleAsync(ack, channelStillCurrent: true, CancellationToken.None);
+            var ackSettle = SettleAsync(ackLease, ack, channelStillCurrent: true, CancellationToken.None);
             await channel.AckStarted!.Task.WaitAsync(TimeSpan.FromSeconds(2));
-            var nackSettle = nackLease.TrySettleAsync(nack, channelStillCurrent: true, CancellationToken.None);
+            var nackSettle = SettleAsync(nackLease, nack, channelStillCurrent: true, CancellationToken.None);
             try
             {
                 await ArticleWorkTestDeliveries.WaitUntilAsync(
@@ -618,8 +623,8 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
                 channel.NackGate!.TrySetResult();
             }
 
-            Assert.True(await ackSettle);
-            Assert.True(await nackSettle);
+            Assert.Equal(ArticleWorkSettlementStatus.Settled, (await ackSettle).Status);
+            Assert.Equal(ArticleWorkSettlementStatus.Settled, (await nackSettle).Status);
             Assert.Equal(2, channel.Settlements.Count);
             Assert.Equal(1, channel.MaxBrokerOpsInFlight);
         }
@@ -637,48 +642,57 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             using var cancelled = new CancellationTokenSource();
             await cancelled.CancelAsync();
 
-            var holding = holder.TrySettleAsync(nack, channelStillCurrent: true, CancellationToken.None);
+            var holding = SettleAsync(holder, nack, channelStillCurrent: true, CancellationToken.None);
             await channel.NackEntered!.Task.WaitAsync(TimeSpan.FromSeconds(2));
-            var blocked = waiting.TrySettleAsync(nack, channelStillCurrent: true, cancelled.Token);
+            var blocked = SettleAsync(waiting, nack, channelStillCurrent: true, cancelled.Token);
             await ArticleWorkTestDeliveries.WaitUntilAsync(
                 () => ArticleWorkSettlementLease.SettlementWaiters(channel) >= 1,
                 TimeSpan.FromSeconds(2));
-            Assert.False(waiting.IsSettled);
+            Assert.False(waiting.IsAttemptClaimed);
             channel.NackGate!.TrySetResult();
 
-            Assert.True(await holding);
-            Assert.False(await blocked);
-            Assert.False(waiting.IsSettled);
-            Assert.True(await waiting.TrySettleAsync(nack, channelStillCurrent: true, CancellationToken.None));
+            Assert.Equal(ArticleWorkSettlementStatus.Settled, (await holding).Status);
+            Assert.False((await blocked).IsConfirmedSettled);
+            Assert.False(waiting.IsAttemptClaimed);
+            Assert.Equal(ArticleWorkSettlementStatus.Settled, (await SettleAsync(waiting, nack, channelStillCurrent: true, CancellationToken.None)).Status);
             Assert.Equal(2, channel.Settlements.Count);
             Assert.Equal(new ulong[] { 7, 8 }, channel.Settlements.Select(static settlement => settlement.DeliveryTag));
         }
 
         /// <summary>
-        /// Failed broker nack marks lease settled once; waiter still completes settlement for the other tag.
+        /// Failed broker REJECT claims the lease once, aborts the channel, and leaves a waiting lease NotAttempted.
         /// </summary>
         [Fact]
-        public async Task Broker_failure_claims_the_lease_once_and_the_waiter_still_settles()
+        public async Task Broker_failure_claims_the_lease_once_and_aborts_the_channel()
         {
             var channel = GatedChannel();
             var failed = new ArticleWorkSettlementLease(channel, 7, channel.Generation);
             var waiting = new ArticleWorkSettlementLease(channel, 8, channel.Generation);
             var nack = new ArticleWorkDisposition(Acknowledge: false, Requeue: true, PublishResponse: false);
 
-            var failing = failed.TrySettleAsync(nack, channelStillCurrent: true, CancellationToken.None);
+            var failing = SettleAsync(failed, nack, channelStillCurrent: true, CancellationToken.None);
             await channel.NackEntered!.Task.WaitAsync(TimeSpan.FromSeconds(2));
-            var blocked = waiting.TrySettleAsync(nack, channelStillCurrent: true, CancellationToken.None);
+            var blocked = SettleAsync(waiting, nack, channelStillCurrent: true, CancellationToken.None);
             await ArticleWorkTestDeliveries.WaitUntilAsync(
                 () => ArticleWorkSettlementLease.SettlementWaiters(channel) >= 1,
                 TimeSpan.FromSeconds(2));
             channel.NackException = new InvalidOperationException("broker nack failed");
             channel.NackGate!.TrySetResult();
 
-            Assert.False(await failing);
-            Assert.True(failed.IsSettled);
-            Assert.False(await failed.TrySettleAsync(nack, channelStillCurrent: true, CancellationToken.None));
-            Assert.True(await blocked);
-            Assert.Equal(8UL, Assert.Single(channel.Settlements).DeliveryTag);
+            var failedResult = await failing;
+            Assert.Equal(ArticleWorkSettlementStatus.Ambiguous, failedResult.Status);
+            Assert.True(failedResult.ChannelRetirementInitiated);
+            Assert.True(failed.IsAttemptClaimed);
+            Assert.True(channel.AbortCount >= 1);
+            Assert.False(channel.IsOpen);
+
+            var retry = await SettleAsync(failed, nack, channelStillCurrent: true, CancellationToken.None);
+            Assert.Equal(ArticleWorkSettlementStatus.AlreadySettled, retry.Status);
+
+            var waitingResult = await blocked;
+            Assert.Equal(ArticleWorkSettlementStatus.NotAttempted, waitingResult.Status);
+            Assert.False(waiting.IsAttemptClaimed);
+            Assert.Empty(channel.Settlements);
         }
 
         /// <summary>
@@ -692,19 +706,19 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             var waiting = new ArticleWorkSettlementLease(channel, 8, channel.Generation);
             var nack = new ArticleWorkDisposition(Acknowledge: false, Requeue: true, PublishResponse: false);
 
-            var holding = holder.TrySettleAsync(nack, channelStillCurrent: true, CancellationToken.None);
+            var holding = SettleAsync(holder, nack, channelStillCurrent: true, CancellationToken.None);
             await channel.NackEntered!.Task.WaitAsync(TimeSpan.FromSeconds(2));
-            var blocked = waiting.TrySettleAsync(nack, channelStillCurrent: true, CancellationToken.None);
+            var blocked = SettleAsync(waiting, nack, channelStillCurrent: true, CancellationToken.None);
             await ArticleWorkTestDeliveries.WaitUntilAsync(
                 () => ArticleWorkSettlementLease.SettlementWaiters(channel) >= 1,
                 TimeSpan.FromSeconds(2));
             channel.IsOpen = false;
             channel.NackGate!.TrySetResult();
 
-            Assert.True(await holding);
-            Assert.False(await blocked);
-            Assert.False(waiting.IsSettled);
-            Assert.False(await waiting.TrySettleAsync(nack, channelStillCurrent: true, CancellationToken.None));
+            Assert.Equal(ArticleWorkSettlementStatus.Settled, (await holding).Status);
+            Assert.False((await blocked).IsConfirmedSettled);
+            Assert.False(waiting.IsAttemptClaimed);
+            Assert.False((await SettleAsync(waiting, nack, channelStillCurrent: true, CancellationToken.None)).IsConfirmedSettled);
             Assert.Equal(7UL, Assert.Single(channel.Settlements).DeliveryTag);
         }
 
@@ -724,8 +738,8 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             var newLease = new ArticleWorkSettlementLease(replacement, 8, replacement.Generation);
             var nack = new ArticleWorkDisposition(Acknowledge: false, Requeue: true, PublishResponse: false);
 
-            var oldSettle = oldLease.TrySettleAsync(nack, channelStillCurrent: true, CancellationToken.None);
-            var newSettle = newLease.TrySettleAsync(nack, channelStillCurrent: true, CancellationToken.None);
+            var oldSettle = SettleAsync(oldLease, nack, channelStillCurrent: true, CancellationToken.None);
+            var newSettle = SettleAsync(newLease, nack, channelStillCurrent: true, CancellationToken.None);
             await original.NackEntered!.Task.WaitAsync(TimeSpan.FromSeconds(2));
             await replacement.NackEntered!.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
@@ -733,8 +747,8 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             Assert.Equal(1, replacement.MaxBrokerOpsInFlight);
             original.NackGate!.TrySetResult();
             replacement.NackGate!.TrySetResult();
-            Assert.True(await oldSettle);
-            Assert.True(await newSettle);
+            Assert.Equal(ArticleWorkSettlementStatus.Settled, (await oldSettle).Status);
+            Assert.Equal(ArticleWorkSettlementStatus.Settled, (await newSettle).Status);
         }
 
         /// <summary>
@@ -746,7 +760,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             var channel = GatedChannel();
             var holder = new ArticleWorkSettlementLease(channel, 7, channel.Generation);
             var nack = new ArticleWorkDisposition(Acknowledge: false, Requeue: true, PublishResponse: false);
-            var holding = holder.TrySettleAsync(nack, channelStillCurrent: true, CancellationToken.None);
+            var holding = SettleAsync(holder, nack, channelStillCurrent: true, CancellationToken.None);
             await channel.NackEntered!.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
             var firstDispose = channel.DisposeAsync();
@@ -767,7 +781,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
                 channel.NackGate!.TrySetResult();
             }
 
-            Assert.True(await holding);
+            Assert.Equal(ArticleWorkSettlementStatus.Settled, (await holding).Status);
             await firstDispose;
             await secondDispose;
             Assert.Equal(2, channel.DisposeCount);
@@ -786,8 +800,8 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             var lease = new ArticleWorkSettlementLease(channel, 7, generation: 1);
             var nack = new ArticleWorkDisposition(Acknowledge: false, Requeue: true, PublishResponse: false);
 
-            Assert.False(await lease.TrySettleAsync(nack, channelStillCurrent: true, CancellationToken.None));
-            Assert.False(lease.IsSettled);
+            Assert.False((await SettleAsync(lease, nack, channelStillCurrent: true, CancellationToken.None)).IsConfirmedSettled);
+            Assert.False(lease.IsAttemptClaimed);
             Assert.Empty(channel.Settlements);
         }
 
@@ -795,6 +809,28 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
         /// Fake consume channel with nack enter/complete gates for exclusive settlement tests.
         /// </summary>
         /// <returns>Channel with <see cref="FakeBackFillerRabbitMqChannel.NackEntered"/> and <see cref="FakeBackFillerRabbitMqChannel.NackGate"/> wired.</returns>
+
+        private static ArticleWorkSettlementLogContext EmptyLogContext { get; } = new(null, null, null);
+
+        private static Task<ArticleWorkSettlementResult> SettleAsync(
+            ArticleWorkSettlementLease lease,
+            ArticleWorkDisposition disposition,
+            bool channelStillCurrent,
+            CancellationToken cancellationToken = default) =>
+            SettleAsync(lease, disposition, () => channelStillCurrent, cancellationToken);
+
+        private static Task<ArticleWorkSettlementResult> SettleAsync(
+            ArticleWorkSettlementLease lease,
+            ArticleWorkDisposition disposition,
+            Func<bool> channelStillCurrent,
+            CancellationToken cancellationToken = default) =>
+            lease.TrySettleAsync(
+                disposition,
+                channelStillCurrent,
+                EmptyLogContext,
+                NullLogger.Instance,
+                cancellationToken);
+
         private static FakeBackFillerRabbitMqChannel GatedChannel() =>
             new(1)
             {

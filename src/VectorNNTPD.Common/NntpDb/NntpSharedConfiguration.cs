@@ -64,10 +64,15 @@ namespace VectorNNTPD.Common.NntpDb
         /// <summary>
         /// Copies all shared RabbitMQ settings from MySQL onto <paramref name="options"/>.
         /// </summary>
-        /// <param name="options">Live RabbitMQ options mutated in place.</param>
+        /// <param name="options">
+        /// Options instance mutated in place. Prefer <see cref="CreateRabbitMqOptions"/> /
+        /// <see cref="CreateCredentialUpdatedRabbitMqOptions"/> for publication so shared live
+        /// options are never field-mutated under concurrent readers.
+        /// </param>
         /// <remarks>
         /// MySQL is the exclusive authority. When connectivity columns are omitted (unit-test candidates),
         /// only username/password are written so fixtures can supply the rest explicitly.
+        /// Safe when <paramref name="options"/> is a private candidate not yet published.
         /// </remarks>
         internal void CopyRabbitMqCredentialsTo(RabbitMqOptions options)
         {
@@ -85,6 +90,46 @@ namespace VectorNNTPD.Common.NntpDb
                 ? NntpSharedRabbitMqWorkload.Placeholder
                 : RabbitMqWorkload;
             workload.CopyTo(options);
+        }
+
+        /// <summary>
+        /// Builds a new complete <see cref="RabbitMqOptions"/> from this MySQL snapshot (connectivity required).
+        /// </summary>
+        /// <returns>A new options graph ready to validate and publish atomically.</returns>
+        /// <exception cref="InvalidOperationException"><see cref="RabbitMqConnectivity"/> has no <c>HostsCsv</c>.</exception>
+        /// <remarks>
+        /// Does not mutate any previously published options. Callers must validate then
+        /// <see cref="RabbitMqSharedOptionsStore.Publish"/>.
+        /// </remarks>
+        internal RabbitMqOptions CreateRabbitMqOptions()
+        {
+            if (RabbitMqConnectivity.HostsCsv is null)
+            {
+                throw new InvalidOperationException(
+                    "CreateRabbitMqOptions requires nntpsharedconfig RabbitMQ connectivity columns.");
+            }
+
+            var options = new RabbitMqOptions();
+            CopyRabbitMqCredentialsTo(options);
+            return options;
+        }
+
+        /// <summary>
+        /// Builds a new options graph from <paramref name="previous"/> with only username/password replaced.
+        /// </summary>
+        /// <param name="previous">Previously published options (not mutated).</param>
+        /// <returns>Deep clone of <paramref name="previous"/> with credentials from this snapshot.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="previous"/> is null.</exception>
+        /// <remarks>
+        /// Used when unit-test shared snapshots omit connectivity columns. Production MySQL rows include hosts.
+        /// </remarks>
+        internal RabbitMqOptions CreateCredentialUpdatedRabbitMqOptions(RabbitMqOptions previous)
+        {
+            ArgumentNullException.ThrowIfNull(previous);
+            var next = previous.DeepClone();
+            next.Username = RabbitMqUsername;
+            next.Password = RabbitMqPassword;
+            return next;
         }
 
         /// <summary>

@@ -1020,6 +1020,39 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
             Assert.Equal(0, authority.RetainedCount);
         }
 
+        /// <summary>
+        /// A mid-article write failure ends the session without answering a pipelined second ARTICLE.
+        /// Locally accepted prefix bytes remain; the claim rolls back for a later connection.
+        /// </summary>
+        /// <remarks>
+        /// Proves session exit after a truncated response so the NNTP stream is not reused for an
+        /// unrelated later reply. Simulated transport accept is not remote TLS peer receipt.
+        /// </remarks>
+        [Fact]
+        public async Task Failed_article_write_does_not_answer_a_pipelined_command()
+        {
+            var time = new ManualTimeProvider(DateTimeOffset.Parse("2026-01-01T00:00:00Z"));
+            await using var authority = ArticleRetentionAuthorityTests.Create(time, 1_000_000);
+            var prepared = RetentionTestArticles.RetainPrepared(authority, "<a@b>", "abcdefghijklmnopqrstuvwxyz\r\n");
+            var follows = Status("<a@b>");
+            var transport = new ScriptedTransport("ARTICLE <a@b>\r\nARTICLE <a@b>\r\n"u8.ToArray())
+            {
+                FailAfterAcceptedBytes = Greeting.Length + follows.Length + 4,
+            };
+
+            await Assert.ThrowsAsync<IOException>(
+                () => new NntpCacheListenerSession(transport, authority, time).RunAsync(CancellationToken.None));
+
+            Assert.Equal(1, authority.RetainedCount);
+            Assert.Equal(Greeting.Length + follows.Length + 4, transport.Written.Length);
+            Assert.False(transport.Written.AsSpan(transport.Written.Length - Terminator.Length).SequenceEqual(Terminator));
+            Assert.Equal(1, Count(transport.Written, follows));
+
+            var recovered = await RunAsync(authority, "ARTICLE <a@b>\r\n", time: time);
+            AssertArticleWire(recovered, "<a@b>", prepared.ArtData);
+            Assert.Equal(0, authority.RetainedCount);
+        }
+
         /// <summary>Checks greeting, one 220 line, the retained image, and one terminator.</summary>
         /// <param name="written">Bytes accepted by the transport.</param>
         /// <param name="messageId">Message-ID expected in the status line.</param>

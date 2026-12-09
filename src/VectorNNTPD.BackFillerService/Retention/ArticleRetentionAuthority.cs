@@ -29,7 +29,9 @@ namespace VectorNNTPD.BackFillerService.Retention
     /// TTL expiry and <see cref="DisposeAsync"/> drop the authority's ArtData reference and move its bytes
     /// out of <see cref="RetainedPayloadBytes"/> immediately. When a delivery claim still holds that array,
     /// the bytes move to <see cref="ClaimHeldPayloadBytes"/> and admission keeps counting them until the claim
-    /// settles. A claim does not extend <see cref="RetainedEntry.ExpiresUtc"/>. FIFO physical release of an
+    /// settles. A claim does not extend <see cref="RetainedEntry.ExpiresUtc"/>. Admission stamps the
+    /// publication-pending deadline; <see cref="TryActivateClientAvailability"/> replaces it once with
+    /// now + RetentionTtl after confirmed reply publication. FIFO physical release of an
     /// unexpired entry still waits until its reader count is zero. Cancel unpins the entry only when
     /// no openable RequestId remains and no delivery claim is active.
     /// TTL removal and <see cref="DisposeAsync"/> drop every RequestId on the entry.
@@ -81,8 +83,17 @@ namespace VectorNNTPD.BackFillerService.Retention
         /// </summary>
         private readonly long _maximumBytes;
 
-        /// <summary>Added to the admission timestamp to produce <see cref="RetainedEntry.ExpiresUtc"/>. Greater than zero.</summary>
+        /// <summary>
+        /// Client availability window applied by <see cref="TryActivateClientAvailability"/>.
+        /// Greater than zero.
+        /// </summary>
         private readonly TimeSpan _ttl;
+
+        /// <summary>
+        /// Hard deadline from insertion until confirmation or orphan expiry
+        /// (<c>RetentionTtl + PublishConfirmTimeout</c> in production). Greater than or equal to <see cref="_ttl"/>.
+        /// </summary>
+        private readonly TimeSpan _publicationPendingBudget;
 
         /// <summary>Per-entry cap on openable RequestIds, from 1 through 256 inclusive.</summary>
         private readonly int _maxOpenableRequestIdsPerArticle;
@@ -235,6 +246,13 @@ namespace VectorNNTPD.BackFillerService.Retention
                 throw new ArgumentOutOfRangeException(nameof(retention), "RetentionTtl must be greater than zero.");
             }
 
+            if (retention.PublicationPendingBudget < retention.RetentionTtl)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(retention),
+                    "PublicationPendingBudget must be greater than or equal to RetentionTtl.");
+            }
+
             if (retention.SweepInterval <= TimeSpan.Zero)
             {
                 throw new ArgumentOutOfRangeException(nameof(retention), "SweepInterval must be greater than zero.");
@@ -252,6 +270,7 @@ namespace VectorNNTPD.BackFillerService.Retention
 
             _maximumBytes = retention.MaximumRetainedPayloadBytes;
             _ttl = retention.RetentionTtl;
+            _publicationPendingBudget = retention.PublicationPendingBudget;
             SweepInterval = retention.SweepInterval;
             _maxOpenableRequestIdsPerArticle = retention.MaxOpenableRequestIdsPerArticle;
             _fqdn = fqdn;
@@ -505,7 +524,7 @@ namespace VectorNNTPD.BackFillerService.Retention
                         record,
                         bufferBytes,
                         selectedDateHeaderName,
-                        now + _ttl);
+                        now + _publicationPendingBudget);
                     entry.Node = _insertionOrder.AddLast(entry);
                     ThrowPublicationFault(PublicationFaultAfterLink);
                     _byMessageId.Add(messageId, entry);
@@ -604,6 +623,50 @@ namespace VectorNNTPD.BackFillerService.Retention
                 }
 
                 return DetachRequestIdLocked(entry, requestId);
+            }
+        }
+
+        /// <inheritdoc />
+        public bool TryActivateClientAvailability(Guid requestId)
+        {
+#pragma warning disable CA1512 // Use ArgumentOutOfRangeException throw helper
+            if (requestId == Guid.Empty)
+            {
+                throw new ArgumentOutOfRangeException(nameof(requestId));
+            }
+#pragma warning restore CA1512 // Use ArgumentOutOfRangeException throw helper
+
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (!_byRequestId.TryGetValue(requestId, out var entry))
+                {
+                    return false;
+                }
+
+                var now = _time.GetUtcNow();
+                if (IsExpiredLocked(entry, now))
+                {
+                    RemoveExpiredLocked(entry);
+                    return false;
+                }
+
+                if (entry.IsLogicallyRemoved)
+                {
+                    return false;
+                }
+
+                if (entry.ClientAvailabilityActivated)
+                {
+                    return true;
+                }
+
+                entry.ActivateClientAvailability(now + _ttl);
+                ArticleRetentionLogMessages.ClientAvailabilityActivated(
+                    _logger,
+                    entry.Identity.ArticleIdHex,
+                    _ttl.TotalSeconds);
+                return true;
             }
         }
 
@@ -1612,8 +1675,25 @@ namespace VectorNNTPD.BackFillerService.Retention
 
             /// <summary>
             /// First instant at which the entry is expired. <see cref="IsExpiredLocked"/> treats equality as expired.
+            /// Starts as the publication-pending deadline; replaced once by <see cref="ActivateClientAvailability"/>.
             /// </summary>
-            internal DateTimeOffset ExpiresUtc { get; }
+            internal DateTimeOffset ExpiresUtc { get; private set; }
+
+            /// <summary>
+            /// <see langword="true"/> after the first successful <see cref="ActivateClientAvailability"/>;
+            /// duplicate confirmations must not reset <see cref="ExpiresUtc"/>.
+            /// </summary>
+            internal bool ClientAvailabilityActivated { get; private set; }
+
+            /// <summary>
+            /// Sets the authoritative client availability deadline once after reply confirmation.
+            /// </summary>
+            /// <param name="expiresUtc">now + RetentionTtl at confirmation.</param>
+            internal void ActivateClientAvailability(DateTimeOffset expiresUtc)
+            {
+                ExpiresUtc = expiresUtc;
+                ClientAvailabilityActivated = true;
+            }
 
             /// <summary>
             /// Link in <see cref="_insertionOrder"/>. <see langword="null"/> after <see cref="UnindexLocked"/> unlinks it.

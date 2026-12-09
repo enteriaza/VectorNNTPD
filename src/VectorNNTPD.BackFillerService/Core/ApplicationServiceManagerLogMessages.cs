@@ -136,5 +136,17 @@ namespace VectorNNTPD.BackFillerService.Core
             Level = LogLevel.Error,
             Message = "Application service manager logging failed during shutdown")]
         internal static partial void LifecycleLoggingFailed(ILogger logger, Exception exception);
+
+        /// <summary>
+        /// Written when a service <see cref="VectorNNTPD.Common.Core.IApplicationService.StopAsync"/> is abandoned
+        /// after the shared shutdown budget or caller token canceled the wait, so reverse-order stop can continue.
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="serviceName">Name of the service whose stop task is no longer awaited.</param>
+        [LoggerMessage(
+            EventId = 15,
+            Level = LogLevel.Warning,
+            Message = "Application service {ServiceName} stop abandoned after shutdown deadline; observing completion without blocking")]
+        internal static partial void ServiceStopAbandonedAfterDeadline(ILogger logger, string serviceName);
     }
 }

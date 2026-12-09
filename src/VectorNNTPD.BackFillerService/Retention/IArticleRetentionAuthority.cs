@@ -8,8 +8,11 @@ namespace VectorNNTPD.BackFillerService.Retention
     /// <remarks>
     /// An openable RequestId is a hard ArticleWork Success capability: FIFO capacity reclaim must not
     /// unindex an entry while <c>OpenableRequestIdCount &gt; 0</c>. An active NNTP delivery claim is also
-    /// a FIFO pin, including after its RequestIds are cancelled. TTL expiry is a hard deadline:
-    /// at <c>ExpiresUtc</c> the entry is removed from every index, stops counting as retained payload,
+    /// a FIFO pin, including after its RequestIds are cancelled. Admission uses a publication-pending
+    /// deadline (<c>RetentionTtl + PublishConfirmTimeout</c>). Successful reply confirmation activates the
+    /// client availability window (<see cref="TryActivateClientAvailability"/>), which sets the authoritative
+    /// <c>ExpiresUtc</c> to now + <c>RetentionTtl</c> once. TTL expiry is a hard deadline: at
+    /// <c>ExpiresUtc</c> the entry is removed from every index, stops counting as retained payload,
     /// and cannot start another delivery. An in-flight delivery claim does not extend that deadline.
     /// Explicit cancel, committed NNTP delivery, and process dispose also end a capability.
     /// </remarks>
@@ -100,6 +103,20 @@ namespace VectorNNTPD.BackFillerService.Retention
         /// <see langword="false"/> when it was not an openable capability.
         /// </returns>
         bool TryCancelPendingRequest(Guid requestId);
+
+        /// <summary>
+        /// Starts the client availability window after a successful Article Work reply confirmation.
+        /// </summary>
+        /// <param name="requestId">Openable Success RequestId whose reply was confirmed.</param>
+        /// <returns>
+        /// <see langword="true"/> when the entry was activated or was already activated (idempotent).
+        /// <see langword="false"/> when the RequestId is unknown, the entry expired, or the authority is disposed.
+        /// </returns>
+        /// <remarks>
+        /// First successful activation sets <c>ExpiresUtc</c> to now + <c>RetentionTtl</c>.
+        /// Duplicate confirmations do not reset the deadline. Does not extend TTL on client fetch.
+        /// </remarks>
+        bool TryActivateClientAvailability(Guid requestId);
 
         /// <summary>Reclaims TTL-expired entries.</summary>
         /// <returns>Bytes that left <see cref="RetainedPayloadBytes"/> on this pass. Zero when nothing expired.</returns>

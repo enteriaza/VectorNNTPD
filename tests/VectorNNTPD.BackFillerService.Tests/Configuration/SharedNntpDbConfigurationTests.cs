@@ -94,6 +94,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
             builder.Services.AddSingleton<VectorNNTPD.BackFillerService.Accounts.IProviderAccountSource>(
                 new FakeProviderAccountSource());
             builder.AddBackFillerHosting();
+            ProviderConfigurationRefreshTestRegistration.UseCompositeRefreshSource(builder.Services);
 
             using var host = builder.Build();
             var nntpDb = host.Services.GetRequiredService<IOptions<NntpDbOptions>>().Value;

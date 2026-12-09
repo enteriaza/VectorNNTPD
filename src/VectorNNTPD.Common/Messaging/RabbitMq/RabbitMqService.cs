@@ -26,6 +26,11 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
     /// <para>
     /// This service does not declare topology, create channels, publish, consume, or process messages.
     /// </para>
+    /// <para>
+    /// <see cref="StopAsync"/> observes the host cancellation token as the shutdown deadline for the recovery
+    /// watch and connection disposal waits. It does not mint a fresh grace period.
+    /// <see cref="DisposeAsync"/> has no deadline and waits cooperatively.
+    /// </para>
     /// </remarks>
     internal sealed class RabbitMqService : IRabbitMqService, IApplicationService, IAsyncDisposable
     {
@@ -286,14 +291,44 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
             }
         }
 
-        /// <inheritdoc />
-        public async Task StopAsync(CancellationToken cancellationToken)
-        {
-            await DisposeAsync().ConfigureAwait(false);
-        }
+        /// <summary>
+        /// Stops the service under the supplied host shutdown deadline.
+        /// </summary>
+        /// <param name="cancellationToken">
+        /// Host/stopping token. When cancelled, recovery-watch and connection-disposal waits are abandoned so
+        /// Generic Host shutdown can continue; abandoned work is still observed.
+        /// </param>
+        /// <returns>A task that completes when shutdown cleanup finishes or the deadline forces abandonment.</returns>
+        /// <exception cref="OperationCanceledException">
+        /// Thrown when <paramref name="cancellationToken"/> cancelled a wait and cleanup was abandoned, after the
+        /// service has marked itself disposed/stopping.
+        /// </exception>
+        /// <remarks>
+        /// Does not mint a fresh grace period. A second stop is a no-op because disposal is idempotent.
+        /// Prefer this over <see cref="DisposeAsync"/> when a host token is available.
+        /// </remarks>
+        public Task StopAsync(CancellationToken cancellationToken) => ShutdownAsync(cancellationToken);
 
-        /// <inheritdoc />
-        public async ValueTask DisposeAsync()
+        /// <summary>
+        /// Cancels recovery and retires the current connection without an external deadline.
+        /// </summary>
+        /// <returns>A task that completes when cooperative cleanup finishes. A second call completes immediately.</returns>
+        /// <remarks>
+        /// Prefer <see cref="StopAsync"/> when a host shutdown token is available. This path preserves cooperative
+        /// unbounded waits for <c>await using</c> and callers without a budget token.
+        /// </remarks>
+        public ValueTask DisposeAsync() => new(ShutdownAsync(CancellationToken.None));
+
+        /// <summary>
+        /// Marks the service stopping, cancels the recovery watch, retires the current connection, and optionally
+        /// bounds waits by <paramref name="cancellationToken"/>.
+        /// </summary>
+        /// <param name="cancellationToken">
+        /// When cancellable, bounds recovery-watch and connection-disposal waits. When
+        /// <see cref="CancellationToken.None"/>, those waits remain cooperative and unbounded.
+        /// </param>
+        /// <returns>A task that completes when cleanup finishes or the deadline forces abandonment.</returns>
+        private async Task ShutdownAsync(CancellationToken cancellationToken)
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 1)
             {
@@ -308,23 +343,134 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
 
             await _runCts.CancelAsync().ConfigureAwait(false);
 
+            var deadlineExpired = false;
             var execution = _execution;
             if (execution is not null)
             {
-                try
-                {
-                    await execution.ConfigureAwait(false);
-                }
-                catch (OperationCanceledException ex)
-                {
-                    // Expected when StopAsync cancels the run loop; keep the exception observed.
-                    _ = ex;
-                }
+                deadlineExpired = await AwaitShutdownWorkAsync(
+                        execution,
+                        cancellationToken,
+                        observeCanceled: static (logger) => RabbitMqLogMessages.RecoveryWatchAbandonedAfterDeadline(logger),
+                        expectedOperationCanceled: true)
+                    .ConfigureAwait(false);
             }
 
-            await RetireCurrentAsync().ConfigureAwait(false);
+            deadlineExpired |= await RetireCurrentAsync(cancellationToken).ConfigureAwait(false);
+
             RabbitMqLogMessages.Stopped(_logger);
             _runCts.Dispose();
+
+            if (deadlineExpired)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+        }
+
+        /// <summary>
+        /// Awaits <paramref name="work"/>, optionally bounding the wait by <paramref name="cancellationToken"/>.
+        /// </summary>
+        /// <param name="work">In-flight cleanup task.</param>
+        /// <param name="cancellationToken">Cancellable host deadline, or <see cref="CancellationToken.None"/>.</param>
+        /// <param name="observeCanceled">Invoked when the wait is abandoned because the deadline cancelled.</param>
+        /// <param name="expectedOperationCanceled">
+        /// When <see langword="true"/>, <see cref="OperationCanceledException"/> from <paramref name="work"/> itself
+        /// is treated as a normal shutdown outcome (recovery watch).
+        /// </param>
+        /// <returns>
+        /// <see langword="true"/> when the host deadline cancelled the wait and work was abandoned;
+        /// otherwise <see langword="false"/>.
+        /// </returns>
+        private async Task<bool> AwaitShutdownWorkAsync(
+            Task work,
+            CancellationToken cancellationToken,
+            Action<ILogger<RabbitMqService>> observeCanceled,
+            bool expectedOperationCanceled)
+        {
+            if (!cancellationToken.CanBeCanceled)
+            {
+                try
+                {
+                    await work.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException ex) when (expectedOperationCanceled)
+                {
+                    _ = ex;
+                }
+
+                return false;
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                observeCanceled(_logger);
+                ObserveAbandonedShutdownTask(work);
+                return true;
+            }
+
+            try
+            {
+                await work.WaitAsync(cancellationToken).ConfigureAwait(false);
+                return false;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                observeCanceled(_logger);
+                ObserveAbandonedShutdownTask(work);
+                return true;
+            }
+            catch (OperationCanceledException ex) when (expectedOperationCanceled)
+            {
+                _ = ex;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Observes a shutdown task that is no longer awaited so a late fault is not unobserved.
+        /// </summary>
+        /// <param name="work">Abandoned cleanup task.</param>
+        private void ObserveAbandonedShutdownTask(Task work)
+        {
+            if (work.IsCompleted)
+            {
+                if (work.IsFaulted)
+                {
+                    _ = work.Exception;
+                }
+
+                return;
+            }
+
+            _ = work.ContinueWith(
+                static (task, state) =>
+                {
+                    var logger = (ILogger<RabbitMqService>)state!;
+                    if (!task.IsFaulted)
+                    {
+                        return;
+                    }
+
+                    try
+                    {
+                        RabbitMqLogMessages.ConnectionDisposeFailed(logger, task.Exception!.GetBaseException());
+                    }
+                    // codeql[cs/catch-of-all-exceptions] Abandoned-task logging is best-effort after deadline shutdown.
+                    catch (Exception logFailure) when (!ExceptionHelpers.IsFatal(logFailure))
+                    {
+                        try
+                        {
+                            SelfLog.WriteLine("RabbitMQ abandoned shutdown task log failed: {0}", logFailure);
+                        }
+                        catch (Exception selfLogFailure) when (!ExceptionHelpers.IsFatal(selfLogFailure))
+                        {
+                            _ = selfLogFailure;
+                        }
+                    }
+                },
+                _logger,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
         }
 
         /// <summary>
@@ -454,8 +600,9 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
             var installed = false;
             try
             {
+                // Use the frozen runtime captured for this generation — never re-read live options here.
                 connection = await _connectionFactory
-                    .ConnectAsync(_options.Value, _connectionName, cancellationToken)
+                    .ConnectAsync(runtime, _connectionName, cancellationToken)
                     .ConfigureAwait(false);
 
                 if (!connection.IsOpen)
@@ -897,7 +1044,22 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
         /// Unpublishes the current connection, cancels any blocked-duration timeout, detaches handlers, and disposes it.
         /// No-op when none is current.
         /// </summary>
-        private async Task RetireCurrentAsync()
+        /// <remarks>
+        /// Startup-failure and recovery paths call this without a host deadline (cooperative dispose).
+        /// </remarks>
+        private Task RetireCurrentAsync() => RetireCurrentAsync(CancellationToken.None);
+
+        /// <summary>
+        /// Unpublishes the current connection and disposes it, optionally bounding the dispose wait.
+        /// </summary>
+        /// <param name="cancellationToken">
+        /// When cancellable, bounds connection disposal; abandonment still observes the dispose task.
+        /// </param>
+        /// <returns>
+        /// <see langword="true"/> when the host deadline cancelled the dispose wait;
+        /// otherwise <see langword="false"/>.
+        /// </returns>
+        private async Task<bool> RetireCurrentAsync(CancellationToken cancellationToken)
         {
             LiveConnection? current;
             lock (_gate)
@@ -909,18 +1071,47 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
 
             if (current is null)
             {
-                return;
+                return false;
             }
 
             DetachConnectionHandlers(current.Connection);
-            await DisposeConnectionQuietlyAsync(current.Connection).ConfigureAwait(false);
+            return await DisposeConnectionQuietlyAsync(current.Connection, cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>
         /// Disposes <paramref name="connection"/>. A dispose failure is logged and not rethrown.
         /// </summary>
         /// <param name="connection">Connection to dispose. May already be closed.</param>
-        private async Task DisposeConnectionQuietlyAsync(IRabbitMqConnection connection)
+        private async Task DisposeConnectionQuietlyAsync(IRabbitMqConnection connection) =>
+            await DisposeConnectionQuietlyAsync(connection, CancellationToken.None).ConfigureAwait(false);
+
+        /// <summary>
+        /// Disposes <paramref name="connection"/>, optionally abandoning the wait when <paramref name="cancellationToken"/> cancels.
+        /// </summary>
+        /// <param name="connection">Connection to dispose. May already be closed.</param>
+        /// <param name="cancellationToken">Host deadline for the dispose wait, or <see cref="CancellationToken.None"/>.</param>
+        /// <returns>
+        /// <see langword="true"/> when the wait was abandoned because the deadline cancelled;
+        /// otherwise <see langword="false"/>.
+        /// </returns>
+        private async Task<bool> DisposeConnectionQuietlyAsync(
+            IRabbitMqConnection connection,
+            CancellationToken cancellationToken)
+        {
+            var disposeTask = DisposeConnectionCoreAsync(connection);
+            return await AwaitShutdownWorkAsync(
+                    disposeTask,
+                    cancellationToken,
+                    observeCanceled: static (logger) => RabbitMqLogMessages.ConnectionDisposeAbandonedAfterDeadline(logger),
+                    expectedOperationCanceled: false)
+                .ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Runs connection disposal and logs non-fatal failures without rethrowing.
+        /// </summary>
+        /// <param name="connection">Connection to dispose.</param>
+        private async Task DisposeConnectionCoreAsync(IRabbitMqConnection connection)
         {
             try
             {

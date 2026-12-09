@@ -659,30 +659,30 @@ namespace VectorNNTPD.Common.Tests.Messaging.RabbitMq
         private sealed class CountingConnectionFactory : IRabbitMqConnectionFactory
         {
             /// <summary>
-            /// Connect-call count incremented by <see cref="ConnectAsync"/> and read by <see cref="ConnectCount"/>.
+            /// Connect-call count incremented by connect overloads and read by <see cref="ConnectCount"/>.
             /// </summary>
             private int _connectCount;
 
             /// <summary>
-            /// Number of <see cref="ConnectAsync"/> calls.
+            /// Number of connect calls.
             /// </summary>
             /// <value>The connect count read with a volatile read of the backing field.</value>
             public int ConnectCount => Volatile.Read(ref _connectCount);
 
             /// <summary>
-            /// Connection created by the most recent <see cref="ConnectAsync"/> call.
+            /// Connection created by the most recent connect call.
             /// </summary>
             /// <value>The latest connection, or <see langword="null"/> before the first connect.</value>
             public LoggingConnection? LastConnection { get; private set; }
 
             /// <summary>
-            /// Connections created by <see cref="ConnectAsync"/>, in call order.
+            /// Connections created by connect calls, in call order.
             /// </summary>
             /// <value>The list of created connections. It starts empty.</value>
             public List<LoggingConnection> Connections { get; } = [];
 
             /// <summary>
-            /// Optional signal that <see cref="ConnectAsync"/> tries to complete with the new connect count.
+            /// Optional signal that a connect call tries to complete with the new connect count.
             /// </summary>
             /// <value>The completion source assigned by a test, or <see langword="null"/> when no waiter is registered.</value>
             public TaskCompletionSource<int>? Connected { get; set; }
@@ -701,7 +701,17 @@ namespace VectorNNTPD.Common.Tests.Messaging.RabbitMq
             public Task<IRabbitMqConnection> ConnectAsync(
                 RabbitMqOptions options,
                 string connectionName,
-                CancellationToken cancellationToken)
+                CancellationToken cancellationToken) =>
+                ConnectCoreAsync();
+
+            /// <inheritdoc />
+            public Task<IRabbitMqConnection> ConnectAsync(
+                RabbitMqRuntimeOptions runtime,
+                string connectionName,
+                CancellationToken cancellationToken) =>
+                ConnectCoreAsync();
+
+            private Task<IRabbitMqConnection> ConnectCoreAsync()
             {
                 var count = Interlocked.Increment(ref _connectCount);
                 var connection = new LoggingConnection();

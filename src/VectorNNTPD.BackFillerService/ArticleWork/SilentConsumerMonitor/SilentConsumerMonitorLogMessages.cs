@@ -162,5 +162,25 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
             Level = LogLevel.Warning,
             Message = "Silent-consumer Management unavailable instanceId={InstanceId} reason={Reason}; instance-local monitoring continues; Management is not being polled, so shared alerts are neither refreshed nor auto-resolved (unavailable is not recovery)")]
         public static partial void ManagementUnavailable(ILogger logger, string instanceId, string reason);
+
+        /// <summary>
+        /// Event 9124: Management fan-out hit the per-cycle budget; unfinished polls were cancelled without
+        /// ingesting <see cref="ManagementPollKind.Cancelled"/> as Unknown samples. Local cadence continues.
+        /// </summary>
+        /// <param name="logger">Target logger.</param>
+        /// <param name="instanceId">Instance identity.</param>
+        /// <param name="completedPolls">Polls finished before the deadline and eligible for shared observation.</param>
+        /// <param name="targetCount">Catalog queue targets attempted this cycle.</param>
+        /// <param name="budgetSeconds">Cycle Management budget in seconds.</param>
+        [LoggerMessage(
+            EventId = 9124,
+            Level = LogLevel.Warning,
+            Message = "Silent-consumer Management cycle deadline instanceId={InstanceId} completedPolls={CompletedPolls} targetCount={TargetCount} budgetSeconds={BudgetSeconds}; unfinished polls skipped (not Unknown); local cadence continues")]
+        public static partial void ManagementCycleDeadlineExceeded(
+            ILogger logger,
+            string instanceId,
+            int completedPolls,
+            int targetCount,
+            int budgetSeconds);
     }
 }

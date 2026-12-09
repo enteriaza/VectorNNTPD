@@ -235,6 +235,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting
             // Avoid live MySQL for shared-config reads when account StartAsync is exercised.
             builder.Services.RemoveAll<IBackFillerSharedConfigurationSource>();
             builder.Services.AddSingleton<IBackFillerSharedConfigurationSource, FixedSharedConfigurationSource>();
+            ProviderConfigurationRefreshTestRegistration.UseCompositeRefreshSource(builder.Services);
             return builder;
         }
     }

@@ -549,8 +549,10 @@ namespace VectorNNTPD.BackFillerService.Configuration
         public int MaximumRetainedPayloadGigabytes { get; set; } = 4;
 
         /// <summary>
-        /// Maximum retention lifetime in seconds from insertion.
-        /// TTL expiry removes the entry and clears remaining openable RequestIds.
+        /// Client availability window in seconds after successful Article Work reply confirmation.
+        /// Insertion uses a longer publication-pending budget (<c>RetentionTtl + PublishConfirmTimeout</c>)
+        /// so confirm wait cannot consume this window. TTL expiry removes the entry and clears remaining
+        /// openable RequestIds.
         /// </summary>
         /// <remarks>Default 10. Validation accepts 1–60. The snapshot stores a <see cref="TimeSpan"/>.</remarks>
         public int RetentionTtlSeconds { get; set; } = 10;

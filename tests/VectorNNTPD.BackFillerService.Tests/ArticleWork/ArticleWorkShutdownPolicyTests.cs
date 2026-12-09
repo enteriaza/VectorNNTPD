@@ -405,10 +405,10 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
         }
 
         /// <summary>
-        /// Grace cancellation while ACK is blocked does not dispose the channel until the ACK returns, then the delivery is still acknowledged.
+        /// Grace cancellation while ACK is blocked aborts the channel, unblocks retirement, and leaves settlement ambiguous (no ACK recorded).
         /// </summary>
         [Fact]
-        public async Task Grace_expiry_during_blocked_ack_cancels_work_before_the_gate_is_released()
+        public async Task Grace_expiry_during_blocked_ack_aborts_channel_and_completes_retirement()
         {
             var handler = SuccessHandler();
             await using var context = await ShutdownContext.StartAsync(handler, drainQueued: true, finishActive: true);
@@ -424,23 +424,23 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
                 TimeSpan.FromSeconds(2));
             Assert.Equal(0, context.Channel.CancelCount);
             Assert.Equal(0, context.Channel.DisposeCount);
+            Assert.Equal(0, context.Channel.AbortCount);
             Assert.False(context.Session.WorkCancellationToken.IsCancellationRequested);
 
             await grace.CancelAsync();
             await ArticleWorkTestDeliveries.WaitUntilAsync(
                 () => context.Session.WorkCancellationToken.IsCancellationRequested,
                 TimeSpan.FromSeconds(2));
-            Assert.Equal(0, context.Channel.CancelCount);
-            Assert.Equal(0, context.Channel.DisposeCount);
-            Assert.False(retire.IsCompleted);
+            await ArticleWorkTestDeliveries.WaitUntilAsync(
+                () => context.Channel.AbortCount >= 1,
+                TimeSpan.FromSeconds(2));
 
-            context.Channel.AckGate.TrySetResult();
+            // Do not release AckGate — abort must fail the stuck ACK and complete retirement.
             await processing.WaitAsync(TimeSpan.FromSeconds(2));
             await retire.WaitAsync(TimeSpan.FromSeconds(2));
 
-            var settlement = Assert.Single(context.Channel.Settlements);
-            Assert.True(settlement.Acknowledge);
-            Assert.Equal(1, context.Channel.CancelCount);
+            Assert.Empty(context.Channel.Settlements);
+            Assert.True(context.Channel.AbortCount >= 1);
             Assert.True(context.Channel.DisposeCount >= 1);
             Assert.Equal(ArticleWorkConsumerState.Stopped, context.Session.State);
         }

@@ -38,6 +38,12 @@ Common does not declare exchanges, queues, or bindings. It does not own Manageme
 
 Common owns the multiplexed binary article data plane under `VectorNNTPD.Common.Transport.ArticleTransfer`. The contract is [vatp.md](vatp.md). The shared initial per-stream window is 1 MiB (`ArticleTransferLimits.Default`). HELLO does not negotiate it.
 
+Length-prefixed VATP frames let a receiver detect incomplete frames and discard them before treating a later frame as complete. That framing clarity does not by itself provide exactly-once article delivery: a sender that fails mid-frame still cannot observe whether the peer accepted the logical transfer. The BackFiller cache listener currently speaks NNTP after TLS (see [architecture.md](../architecture.md#cache-article-delivery-guarantee)); VATP is a separate Common data-plane contract consumed by other hosts.
+
+## Stream write completion vs peer receipt
+
+`NntpConnectionStream.WriteAsync` advances each chunk into the outbound `PipeWriter` before flush. A successful return means those bytes entered the local outbound pipe. An exception or cancellation after advance does not prove zero peer delivery. Neither outcome observes remote TCP acknowledgement, remote TLS decrypt, or remote application consumption. Callers that commit application state only after a successful write, and roll back after a failed write, must treat possible prefix-then-replay as an inherent limitation of byte-stream protocols without an application-level acknowledgement.
+
 ## Article records
 
 The in-memory article envelope is [ArticleRecord.md](ArticleRecord.md). `ArticleRecord` is not itself a serialization protocol.

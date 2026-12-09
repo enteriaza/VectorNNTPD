@@ -156,6 +156,50 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         internal static partial void ConsumerShutdownGraceExpired(ILogger logger, string backbone, long generation);
 
         /// <summary>
+        /// Writes a Warning event when grace expiry aborts the consume channel to unblock stuck ACK/Basic.Cancel.
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="backbone">Provider backbone whose consume channel was aborted.</param>
+        /// <param name="generation">Connection generation captured when the session started.</param>
+        [LoggerMessage(
+            EventId = 5334,
+            Level = LogLevel.Warning,
+            Message = "Article Work consumer aborted channel after shutdown grace backbone={Backbone} generation={Generation}; in-flight settlement is ambiguous and left for redelivery")]
+        internal static partial void ConsumerShutdownGraceAbortedChannel(
+            ILogger logger,
+            string backbone,
+            long generation);
+
+        /// <summary>
+        /// Writes a Warning when broker ACK/REJECT fails or is ambiguous after the lease claimed its one attempt.
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="exception">Broker or client exception attached to the event.</param>
+        /// <param name="Status">Structured settlement status (<c>Failed</c> or <c>Ambiguous</c>).</param>
+        /// <param name="Operation"><c>ACK</c> or <c>REJECT</c>.</param>
+        /// <param name="RequestId">Article Work request id when known; empty otherwise.</param>
+        /// <param name="MessageId">Article Message-ID when known; empty otherwise.</param>
+        /// <param name="Backbone">Provider backbone when known; empty otherwise.</param>
+        /// <param name="DeliveryTag">Channel-scoped delivery tag.</param>
+        /// <param name="Generation">Connection generation bound to the lease.</param>
+        /// <param name="ChannelRetirementInitiated">Whether the consume channel was aborted by this settlement.</param>
+        [LoggerMessage(
+            EventId = 5335,
+            Level = LogLevel.Warning,
+            Message = "Article Work broker settlement {Status} operation={Operation} requestId={RequestId} messageId={MessageId} backbone={Backbone} deliveryTag={DeliveryTag} generation={Generation} channelRetirementInitiated={ChannelRetirementInitiated}")]
+        internal static partial void SettlementUnconfirmed(
+            ILogger logger,
+            Exception? exception,
+            string Status,
+            string Operation,
+            string RequestId,
+            string MessageId,
+            string Backbone,
+            ulong DeliveryTag,
+            long Generation,
+            bool ChannelRetirementInitiated);
+
+        /// <summary>
         /// Writes an Information event when a publish-channel rebuild has a current connection and before the channel is created.
         /// </summary>
         /// <param name="logger">Logger that receives the event.</param>
@@ -398,19 +442,27 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             string reason);
 
         /// <summary>
-        /// Writes the single Information event for one processed ARTICLE after validation or a terminal outcome.
+        /// Writes the single Information terminal event for one handled Article Work item after the
+        /// authoritative processing outcome is known (including retention admission when that path runs).
         /// </summary>
         /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="requestId">
+        /// Work item <see cref="ArticleWorkRequest.RequestId"/> as a "D" GUID string. Never a Message-ID,
+        /// delivery tag, or AMQP correlation id.
+        /// </param>
         /// <param name="messageId">Request Message-ID, or <c>(none)</c> when it was not resolved.</param>
         /// <param name="backbone">Request backbone, or <c>(none)</c> when it was not resolved.</param>
         /// <param name="connectionId">
         /// <see cref="VectorNNTPD.BackFillerService.Nntp.NntpProviderSession.ConnectionId"/> as a "D" GUID string,
         /// or empty when no physical session was leased for this outcome.
         /// </param>
-        /// <param name="outcome"><c>Found</c>, <c>NotFound</c>, <c>ValidationFailed</c>, or <c>Failed</c>.</param>
+        /// <param name="outcome">
+        /// <c>Found</c> only after retention made the article available; otherwise <c>NotFound</c>,
+        /// <c>ValidationFailed</c>, or <c>Failed</c> for the terminal handler outcome.
+        /// </param>
         /// <param name="reason">
-        /// Validation failure reason, or provider/retrieval diagnostic for <c>Failed</c>. Empty for <c>Found</c>
-        /// and typically empty for <c>NotFound</c>.
+        /// Validation failure reason, retention rejection kind, or provider/retrieval diagnostic for
+        /// <c>Failed</c>. Empty for successful <c>Found</c> and typically empty for <c>NotFound</c>.
         /// </param>
         /// <param name="statusCode">
         /// NNTP status as decimal text when the server produced one; empty otherwise.
@@ -422,9 +474,10 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         [LoggerMessage(
             EventId = 5321,
             Level = LogLevel.Information,
-            Message = "Article processed messageId={MessageId} backbone={Backbone} connectionId={ConnectionId} outcome={Outcome} reason={Reason} statusCode={StatusCode} elapsed={Elapsed:0.000} s")]
+            Message = "Article processed requestId={RequestId} messageId={MessageId} backbone={Backbone} connectionId={ConnectionId} outcome={Outcome} reason={Reason} statusCode={StatusCode} elapsed={Elapsed:0.000} s")]
         internal static partial void ArticleProcessed(
             ILogger logger,
+            string requestId,
             string messageId,
             string backbone,
             string connectionId,
@@ -635,5 +688,50 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             string backbone,
             long generation,
             string reason);
+
+        /// <summary>Writes a Debug event when the coalescing reconcile worker starts.</summary>
+        [LoggerMessage(
+            EventId = 5336,
+            Level = LogLevel.Debug,
+            Message = "Article Work coalescing reconcile worker started")]
+        internal static partial void ConsumerCoalescingReconcileWorkerStarted(ILogger logger);
+
+        /// <summary>Writes a Debug event when the coalescing reconcile worker stops.</summary>
+        [LoggerMessage(
+            EventId = 5337,
+            Level = LogLevel.Debug,
+            Message = "Article Work coalescing reconcile worker stopped")]
+        internal static partial void ConsumerCoalescingReconcileWorkerStopped(ILogger logger);
+
+        /// <summary>Writes a Debug event when a coalescing reconcile pass begins.</summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="TargetVersion">Request version this pass intends to cover.</param>
+        [LoggerMessage(
+            EventId = 5338,
+            Level = LogLevel.Debug,
+            Message = "Article Work coalescing reconcile pass started targetVersion={TargetVersion}")]
+        internal static partial void ConsumerCoalescingReconcilePassStarted(ILogger logger, long TargetVersion);
+
+        /// <summary>Writes a Debug event when a coalescing reconcile pass finishes.</summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="ObservedVersion">Version published as observed.</param>
+        /// <param name="RequestVersion">Latest request version after the pass (may be higher when coalesced).</param>
+        [LoggerMessage(
+            EventId = 5339,
+            Level = LogLevel.Debug,
+            Message = "Article Work coalescing reconcile pass completed observedVersion={ObservedVersion} requestVersion={RequestVersion}")]
+        internal static partial void ConsumerCoalescingReconcilePassCompleted(
+            ILogger logger,
+            long ObservedVersion,
+            long RequestVersion);
+
+        /// <summary>Writes a Warning event when the coalescing reconcile worker faults unexpectedly.</summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="Reason">Non-secret failure text.</param>
+        [LoggerMessage(
+            EventId = 5340,
+            Level = LogLevel.Warning,
+            Message = "Article Work coalescing reconcile worker faulted: {Reason}")]
+        internal static partial void ConsumerCoalescingReconcileWorkerFaulted(ILogger logger, string Reason);
     }
 }

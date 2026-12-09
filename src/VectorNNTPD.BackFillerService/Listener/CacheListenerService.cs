@@ -38,7 +38,9 @@ namespace VectorNNTPD.BackFillerService.Listener
     /// disabled and receives the configured send and receive buffer limits before TLS. Those options are
     /// not taken from the listening socket. The handshake timeout and
     /// no-progress deadline for each read or non-empty write comes from <see cref="BackFillerRuntimeOptions.Listener"/>.
-    /// <see cref="StopAsync"/> does not observe its cancellation token.
+    /// <see cref="StopAsync"/> observes its cancellation token as the connection-drain deadline: when it cancels,
+    /// active transports are force-closed and drain does not wait indefinitely. <see cref="DisposeAsync"/> has no
+    /// deadline and waits for cooperative connection completion.
     /// <see cref="StartAsync"/> forwards its token only to listener-bound DNS publication.
     /// </para>
     /// </remarks>
@@ -90,6 +92,11 @@ namespace VectorNNTPD.BackFillerService.Listener
         /// In-flight connection tasks. The value is unused. Entries are removed when the task completes.
         /// </summary>
         private readonly ConcurrentDictionary<Task, byte> _connections = new();
+
+        /// <summary>
+        /// Force-close registrations for admitted connections. Entries are removed when <see cref="ProcessAsync"/> exits.
+        /// </summary>
+        private readonly ConcurrentDictionary<Guid, CacheListenerConnectionLifetime> _connectionLifetimes = new();
 
         /// <summary>Cancels accept loops and admitted connection work. Disposed by <see cref="DisposeAsync"/>.</summary>
         private readonly CancellationTokenSource _runCts = new();
@@ -153,6 +160,17 @@ namespace VectorNNTPD.BackFillerService.Listener
         /// <see cref="Task.Delay(TimeSpan, TimeProvider, CancellationToken)"/> on <see cref="AcceptFailureRetryDelay"/>.
         /// </summary>
         internal Func<TimeSpan, CancellationToken, Task>? AcceptFailureDelayAsync { get; set; }
+
+        /// <summary>
+        /// When non-null, replaces the TLS and session body of <see cref="ProcessAsync"/> after admission and socket options.
+        /// Null in production. Tests inject cooperative or cancellation-ignoring connection processors and register
+        /// force-close callbacks on <see cref="CacheListenerConnectionLifetime"/>.
+        /// </summary>
+        internal Func<Socket, string, CancellationToken, CacheListenerConnectionLifetime, Task>? ProcessConnectionAsyncOverride
+        {
+            get;
+            set;
+        }
 
         /// <summary>Initializes the Listener service for isolated tests with a pre-ready certificate gate.</summary>
         /// <param name="runtime">Runtime snapshot. Must not be null.</param>
@@ -368,19 +386,40 @@ namespace VectorNNTPD.BackFillerService.Listener
             }
         }
 
-        /// <summary>Stops the listener by disposing it.</summary>
-        /// <param name="cancellationToken">Not observed. Drain is not bounded by this token.</param>
-        /// <returns>A task that completes when <see cref="DisposeAsync"/> completes.</returns>
+        /// <summary>Stops the listener under the supplied shutdown deadline.</summary>
+        /// <param name="cancellationToken">
+        /// Drain deadline linked by <see cref="VectorNNTPD.BackFillerService.Core.ApplicationServiceManager"/> to the
+        /// host grace period. When canceled, active connection transports are force-closed and this method surfaces
+        /// <see cref="OperationCanceledException"/> after cleanup so the manager records a non-graceful stop.
+        /// </param>
+        /// <returns>A task that completes when shutdown cleanup finishes or the deadline forces abandonment.</returns>
         /// <remarks>A second stop is a no-op because disposal is idempotent.</remarks>
-        public async Task StopAsync(CancellationToken cancellationToken)
-        {
-            await DisposeAsync().ConfigureAwait(false);
-        }
+        public Task StopAsync(CancellationToken cancellationToken) => ShutdownAsync(cancellationToken);
 
         /// <summary>
-        /// Cancels accept and connection work, closes listen sockets, and waits for admitted connection tasks.
+        /// Cancels accept and connection work, closes listen sockets, and waits for admitted connection tasks
+        /// without an external deadline.
         /// </summary>
         /// <returns>A task that completes when drain and socket release finish. A second call completes immediately.</returns>
+        /// <remarks>
+        /// Prefer <see cref="StopAsync"/> when a host shutdown token is available. This path preserves cooperative
+        /// unbounded drain for <c>await using</c> and tests that dispose without a budget token.
+        /// </remarks>
+        public ValueTask DisposeAsync() => new(ShutdownAsync(CancellationToken.None));
+
+        /// <summary>
+        /// Cancels accept and connection work, closes listen sockets, drains or force-closes admitted connections,
+        /// and publishes the stopped state.
+        /// </summary>
+        /// <param name="cancellationToken">
+        /// When cancellable, bounds connection drain and triggers force-close on cancel. When
+        /// <see cref="CancellationToken.None"/>, drain waits cooperatively without force-close.
+        /// </param>
+        /// <returns>A task that completes when cleanup finishes.</returns>
+        /// <exception cref="OperationCanceledException">
+        /// Thrown when <paramref name="cancellationToken"/> canceled drain and force-close was required, after the
+        /// listener reaches <see cref="CacheListenerState.Stopped"/>.
+        /// </exception>
         /// <remarks>
         /// State moves to <see cref="CacheListenerState.Retiring"/> before cancel, then to
         /// <see cref="CacheListenerState.Stopped"/> after drain. <see cref="OperationCanceledException"/> from the
@@ -395,7 +434,7 @@ namespace VectorNNTPD.BackFillerService.Listener
         /// Connection-task exceptions are logged and ignored by <see cref="DrainConnectionsAsync"/>.
         /// The run token source is disposed before the stopped state.
         /// </remarks>
-        public async ValueTask DisposeAsync()
+        private async Task ShutdownAsync(CancellationToken cancellationToken)
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 1)
             {
@@ -418,7 +457,7 @@ namespace VectorNNTPD.BackFillerService.Listener
                 unexpectedAcceptFault = await ObserveAcceptTaskDuringDisposeAsync(accept).ConfigureAwait(false);
             }
 
-            await DrainConnectionsAsync().ConfigureAwait(false);
+            var deadlineExpired = await DrainConnectionsAsync(cancellationToken).ConfigureAwait(false);
             await DisposeBoundResourcesAsync().ConfigureAwait(false);
             _warnings.Dispose();
             _runCts.Dispose();
@@ -428,6 +467,11 @@ namespace VectorNNTPD.BackFillerService.Listener
             }
 
             CacheListenerLogMessages.Stopped(_logger);
+
+            if (deadlineExpired)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
 
             if (unexpectedAcceptFault is not null)
             {
@@ -695,12 +739,48 @@ namespace VectorNNTPD.BackFillerService.Listener
         {
             var handshakeCompleted = false;
             var socketOwnedByConnection = false;
+            var lifetimeId = Guid.NewGuid();
+            var lifetime = new CacheListenerConnectionLifetime();
+            _connectionLifetimes[lifetimeId] = lifetime;
             try
             {
+                if (ProcessConnectionAsyncOverride is { } overrideProcess)
+                {
+                    lifetime.RegisterForceClose(() =>
+                    {
+                        try
+                        {
+                            accepted.Dispose();
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            // Already closed by the override or a racing shutdown.
+                        }
+
+                        return ValueTask.CompletedTask;
+                    });
+                    await overrideProcess(accepted, remote, cancellationToken, lifetime).ConfigureAwait(false);
+                    return;
+                }
+
                 if (accepted.RemoteEndPoint is not IPEndPoint tcpPeer)
                 {
                     return;
                 }
+
+                lifetime.RegisterForceClose(() =>
+                {
+                    try
+                    {
+                        accepted.Dispose();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // Handshake failure or racing shutdown already disposed the socket.
+                    }
+
+                    return ValueTask.CompletedTask;
+                });
 
                 var identity = ConnectionClientIdentity.Direct(tcpPeer);
                 using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -722,6 +802,7 @@ namespace VectorNNTPD.BackFillerService.Listener
                     throw new TimeoutException("tls-handshake");
                 }
 
+                lifetime.RegisterForceClose(() => connection.DisposeAsync());
                 handshakeCompleted = true;
                 // The NNTP session starts only after TLS succeeds. Shared pipeline transport owns the socket and certificate lease.
                 await using (connection)
@@ -770,6 +851,7 @@ namespace VectorNNTPD.BackFillerService.Listener
             }
             finally
             {
+                _connectionLifetimes.TryRemove(lifetimeId, out _);
                 if (!socketOwnedByConnection)
                 {
                     try
@@ -883,16 +965,93 @@ namespace VectorNNTPD.BackFillerService.Listener
             }
         }
 
-        /// <summary>Waits for connection tasks currently in <see cref="_connections"/>. Every fault from those tasks is logged and ignored.</summary>
-        /// <returns>A task that completes when the sampled tasks finish, or immediately when none are tracked.</returns>
-        private async Task DrainConnectionsAsync()
+        /// <summary>
+        /// Drains connection tasks currently in <see cref="_connections"/>, force-closing when
+        /// <paramref name="cancellationToken"/> cancels or is already canceled.
+        /// </summary>
+        /// <param name="cancellationToken">
+        /// Cancellable host/manager deadline. <see cref="CancellationToken.None"/> waits cooperatively without force-close.
+        /// </param>
+        /// <returns>
+        /// <see langword="true"/> when the deadline expired and force-close was required;
+        /// <see langword="false"/> when drain completed cooperatively or no connections were tracked.
+        /// </returns>
+        private async Task<bool> DrainConnectionsAsync(CancellationToken cancellationToken)
         {
             var tasks = _connections.Keys.ToArray();
             if (tasks.Length == 0)
             {
+                return false;
+            }
+
+            if (!cancellationToken.CanBeCanceled)
+            {
+                await ObserveConnectionTasksAsync(tasks).ConfigureAwait(false);
+                return false;
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                await ForceCloseActiveConnectionsAsync().ConfigureAwait(false);
+                ObserveAbandonedConnectionTasks(tasks);
+                return true;
+            }
+
+            try
+            {
+                await Task.WhenAll(tasks).WaitAsync(cancellationToken).ConfigureAwait(false);
+                return false;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                ShutdownObservations.Canceled(_logger, "cache listener connection drain");
+                await ForceCloseActiveConnectionsAsync().ConfigureAwait(false);
+                ObserveAbandonedConnectionTasks(tasks);
+                return true;
+            }
+            // codeql[cs/catch-of-all-exceptions] A connection-task fault during drain must not skip the remaining listener cleanup.
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                LogConnectionDrainFailure(ex);
+                return false;
+            }
+        }
+
+        /// <summary>Invokes force-close on every registered connection lifetime.</summary>
+        private async Task ForceCloseActiveConnectionsAsync()
+        {
+            var lifetimes = _connectionLifetimes.Values.ToArray();
+            if (lifetimes.Length == 0)
+            {
                 return;
             }
 
+            CacheListenerLogMessages.ConnectionForceClose(_logger, lifetimes.Length);
+            foreach (var lifetime in lifetimes)
+            {
+                try
+                {
+                    await lifetime.ForceCloseAsync().ConfigureAwait(false);
+                }
+                // codeql[cs/catch-of-all-exceptions] One force-close failure must not skip the remaining connections.
+                catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                {
+                    try
+                    {
+                        CacheListenerLogMessages.ConnectionForceCloseFailed(_logger, ex.GetBaseException().GetType().Name);
+                    }
+                    // codeql[cs/catch-of-all-exceptions] Force-close logging is best-effort during deadline shutdown.
+                    catch (Exception logFailure) when (!ExceptionHelpers.IsFatal(logFailure))
+                    {
+                        _ = logFailure;
+                    }
+                }
+            }
+        }
+
+        /// <summary>Awaits sampled connection tasks and logs non-fatal aggregate faults.</summary>
+        private async Task ObserveConnectionTasksAsync(Task[] tasks)
+        {
             try
             {
                 await Task.WhenAll(tasks).ConfigureAwait(false);
@@ -900,24 +1059,75 @@ namespace VectorNNTPD.BackFillerService.Listener
             // codeql[cs/catch-of-all-exceptions] A connection-task fault during drain must not skip the remaining listener cleanup.
             catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
             {
+                LogConnectionDrainFailure(ex);
+            }
+        }
+
+        /// <summary>
+        /// Observes connection tasks that are no longer awaited after force-close so later faults are not unobserved.
+        /// </summary>
+        private void ObserveAbandonedConnectionTasks(Task[] tasks)
+        {
+            foreach (var task in tasks)
+            {
+                if (task.IsCompleted)
+                {
+                    if (task.IsFaulted)
+                    {
+                        _ = task.Exception;
+                    }
+
+                    continue;
+                }
+
+                _ = task.ContinueWith(
+                    static (completed, state) =>
+                    {
+                        var logger = (ILogger<CacheListenerService>)state!;
+                        if (!completed.IsFaulted)
+                        {
+                            return;
+                        }
+
+                        try
+                        {
+                            CacheListenerLogMessages.ConnectionDrainFailed(
+                                logger,
+                                completed.Exception!.GetBaseException().GetType().Name);
+                        }
+                        // codeql[cs/catch-of-all-exceptions] Abandoned-task logging is best-effort after deadline shutdown.
+                        catch (Exception logFailure) when (!ExceptionHelpers.IsFatal(logFailure))
+                        {
+                            _ = logFailure;
+                        }
+                    },
+                    _logger,
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
+        }
+
+        /// <summary>Best-effort drain fault log with SelfLog fallback matching the historical dispose path.</summary>
+        private void LogConnectionDrainFailure(Exception ex)
+        {
+            try
+            {
+                CacheListenerLogMessages.ConnectionDrainFailed(_logger, ex.GetBaseException().GetType().Name);
+            }
+            // codeql[cs/catch-of-all-exceptions] A connection-task fault during drain must not skip the remaining listener cleanup.
+            catch (Exception logFailure) when (!ExceptionHelpers.IsFatal(logFailure))
+            {
                 try
                 {
-                    CacheListenerLogMessages.ConnectionDrainFailed(_logger, ex.GetBaseException().GetType().Name);
+                    Serilog.Debugging.SelfLog.WriteLine(
+                        "Cache listener connection drain failure log failed: {0}",
+                        logFailure);
                 }
                 // codeql[cs/catch-of-all-exceptions] A connection-task fault during drain must not skip the remaining listener cleanup.
-                catch (Exception logFailure) when (!ExceptionHelpers.IsFatal(logFailure))
+                catch (Exception selfLogFailure) when (!ExceptionHelpers.IsFatal(selfLogFailure))
                 {
-                    try
-                    {
-                        Serilog.Debugging.SelfLog.WriteLine(
-                            "Cache listener connection drain failure log failed: {0}",
-                            logFailure);
-                    }
-                    // codeql[cs/catch-of-all-exceptions] A connection-task fault during drain must not skip the remaining listener cleanup.
-                    catch (Exception selfLogFailure) when (!ExceptionHelpers.IsFatal(selfLogFailure))
-                    {
-                        // Drain logging is best-effort. Remaining dispose work still runs.
-                    }
+                    // Drain logging is best-effort. Remaining dispose work still runs.
                 }
             }
         }
@@ -929,5 +1139,49 @@ namespace VectorNNTPD.BackFillerService.Listener
         /// keep retired generations alive until each connection completes.
         /// </remarks>
         private Task DisposeBoundResourcesAsync() => CloseListenSocketsAsync();
+    }
+
+    /// <summary>
+    /// Publishes a force-close callback for one admitted cache connection so shutdown can abort a stuck transport.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="RegisterForceClose"/> replaces any previous callback. <see cref="ForceCloseAsync"/> runs the
+    /// registered callback at most once. Production registers socket dispose before TLS and
+    /// <see cref="NntpConnection.DisposeAsync"/> after ownership transfer. Tests register deterministic signals.
+    /// </remarks>
+    internal sealed class CacheListenerConnectionLifetime
+    {
+        /// <summary>Latest force-close callback, or <see langword="null"/> when none is registered.</summary>
+        private Func<ValueTask>? _forceClose;
+
+        /// <summary>One after the first <see cref="ForceCloseAsync"/>; later calls are no-ops.</summary>
+        private int _forceClosed;
+
+        /// <summary>Publishes the callback invoked when shutdown must abort this connection. Last registration wins.</summary>
+        /// <param name="forceCloseAsync">Callback that closes the owned transport or socket.</param>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="forceCloseAsync"/> is <see langword="null"/>.</exception>
+        public void RegisterForceClose(Func<ValueTask> forceCloseAsync)
+        {
+            ArgumentNullException.ThrowIfNull(forceCloseAsync);
+            Volatile.Write(ref _forceClose, forceCloseAsync);
+        }
+
+        /// <summary>Invokes the registered force-close callback at most once.</summary>
+        /// <returns>A task that completes when the callback returns, or immediately when none is registered.</returns>
+        internal async ValueTask ForceCloseAsync()
+        {
+            if (Interlocked.Exchange(ref _forceClosed, 1) == 1)
+            {
+                return;
+            }
+
+            var forceClose = Volatile.Read(ref _forceClose);
+            if (forceClose is null)
+            {
+                return;
+            }
+
+            await forceClose().ConfigureAwait(false);
+        }
     }
 }

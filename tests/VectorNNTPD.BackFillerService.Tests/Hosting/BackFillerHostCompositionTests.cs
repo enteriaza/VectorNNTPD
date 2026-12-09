@@ -308,6 +308,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting
             Assert.IsType<ProviderConfigurationCatalog>(host.Services.GetRequiredService<IBackFillerProviderCatalog>());
             Assert.IsType<NntpDbSharedConfigurationSource>(
                 host.Services.GetRequiredService<IBackFillerSharedConfigurationSource>());
+            Assert.IsType<MySqlProviderConfigurationRefreshSource>(
+                host.Services.GetRequiredService<IProviderConfigurationRefreshSource>());
         }
 
         /// <summary>
@@ -334,6 +336,10 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting
                 static descriptor => descriptor.ServiceType == typeof(IBackFillerSharedConfigurationSource));
             Assert.Equal(typeof(NntpDbSharedConfigurationSource), shared.ImplementationType);
             Assert.Single(builder.Services, static descriptor => descriptor.ServiceType == typeof(IProviderAccountSource));
+            var refresh = Assert.Single(
+                builder.Services,
+                static descriptor => descriptor.ServiceType == typeof(IProviderConfigurationRefreshSource));
+            Assert.NotNull(refresh.ImplementationFactory);
             Assert.Single(
                 builder.Services,
                 static descriptor => descriptor.ServiceType == typeof(INntpSharedConfigurationCatalogue));
@@ -443,6 +449,11 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting
             builder.ConfigureBackFillerPlatformHosting();
             builder.AddBackFillerHosting();
             SuccessfulNntpDbConnectionFactory.Replace(builder.Services);
+            if (injectAccountSource)
+            {
+                ProviderConfigurationRefreshTestRegistration.UseCompositeRefreshSource(builder.Services);
+            }
+
             if (replaceAcme)
             {
                 ReplaceAcmeApplicationServiceWithImmediateReady(builder.Services);

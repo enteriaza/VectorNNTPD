@@ -226,6 +226,19 @@ namespace VectorNNTPD.Common.Articles.Parsing
                         localIdentity);
                 }
 
+                if (!TryValidateSubject(articleSpan, parsedHeaders, out var subjectFailure))
+                {
+                    return NntpArticleParseResult.Rejected(
+                        subjectFailure,
+                        NntpArticleType.Malformed,
+                        articleBytes,
+                        headerOutcome.HeaderBytes,
+                        headerOutcome.BodyBytes,
+                        parsedHeaders,
+                        parsedHeaders.Length,
+                        localIdentity);
+                }
+
                 if (HasDuplicateDateHeader(parsedHeaders))
                 {
                     return NntpArticleParseResult.Rejected(
@@ -459,9 +472,9 @@ namespace VectorNNTPD.Common.Articles.Parsing
                 }
 
                 var line = articleSpan.Slice(index, lineLength);
-                if (ContainsIllegalHeaderControl(line))
+                if (ContainsIllegalHeaderControl(line, out var headerByteFailure))
                 {
-                    return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.ContainsIllegalControlByte, articleBytes, headerStart, lineContentEnd, headers[..headerCount]);
+                    return HeaderParseOutcome.Fail(headerByteFailure, articleBytes, headerStart, lineContentEnd, headers[..headerCount]);
                 }
 
                 if (!firstLineChecked)
@@ -899,22 +912,33 @@ namespace VectorNNTPD.Common.Articles.Parsing
         }
 
         /// <summary>
-        /// Checks every From header. Absence is success. Duplicates are each checked and are not themselves a failure.
+        /// Requires exactly one From header whose unfolded value matches the CanonicalV1 mailbox subset.
         /// </summary>
         /// <param name="articleSpan">Article bytes.</param>
         /// <param name="headers">Parsed headers in wire order.</param>
-        /// <param name="failureCode"><see cref="NntpArticleParseFailureCode.InvalidFrom"/> or <see cref="NntpArticleParseFailureCode.None"/>.</param>
+        /// <param name="failureCode">
+        /// <see cref="NntpArticleParseFailureCode.MissingFrom"/>,
+        /// <see cref="NntpArticleParseFailureCode.DuplicateFrom"/>,
+        /// <see cref="NntpArticleParseFailureCode.InvalidFrom"/>, or <see cref="NntpArticleParseFailureCode.None"/>.
+        /// </param>
         /// <returns>
-        /// <see langword="false"/> when a From value is empty, does not unfold into <see cref="MaxFromLength"/>,
-        /// has no <c>@</c> with bytes on both sides, contains a byte outside <c>0x20..0x7E</c>, or is only SP and HTAB.
+        /// <see langword="false"/> when From is missing or duplicated, the value is empty, does not unfold into
+        /// <see cref="MaxFromLength"/>, has no <c>@</c> with bytes on both sides, contains a byte outside
+        /// printable ASCII plus HTAB (<c>0x09</c>, <c>0x20..0x7E</c>), or is only SP and HTAB.
         /// </returns>
+        /// <remarks>
+        /// Supported syntax is the existing CanonicalV1 pragmatic mailbox check (printable ASCII with a medial
+        /// <c>@</c>), including display-name forms such as <c>poster &lt;user@example.test&gt;</c>. HTAB is
+        /// permitted as WSP (RFC 5322). It is not a full RFC 5322 <c>mailbox-list</c> parser.
+        /// </remarks>
         private static bool TryValidateFrom(
             ReadOnlySpan<byte> articleSpan,
             ReadOnlySpan<NntpArticleHeaderEntry> headers,
             out NntpArticleParseFailureCode failureCode)
         {
             failureCode = NntpArticleParseFailureCode.None;
-            Span<byte> unfoldedFromBuffer = stackalloc byte[MaxFromLength];
+            var fromHeader = default(NntpArticleHeaderEntry);
+            var found = false;
             for (var i = 0; i < headers.Length; i++)
             {
                 var entry = headers[i];
@@ -923,48 +947,170 @@ namespace VectorNNTPD.Common.Articles.Parsing
                     continue;
                 }
 
-                if (entry.ValueLength == 0)
+                if (found)
+                {
+                    failureCode = NntpArticleParseFailureCode.DuplicateFrom;
+                    return false;
+                }
+
+                found = true;
+                fromHeader = entry;
+            }
+
+            if (!found)
+            {
+                failureCode = NntpArticleParseFailureCode.MissingFrom;
+                return false;
+            }
+
+            if (fromHeader.ValueLength == 0)
+            {
+                failureCode = NntpArticleParseFailureCode.InvalidFrom;
+                return false;
+            }
+
+            Span<byte> unfoldedFromBuffer = stackalloc byte[MaxFromLength];
+            var rawValue = articleSpan.Slice(fromHeader.ValueOffset, fromHeader.ValueLength);
+            if (!NntpArticleHeaderValueUnfolder.TryUnfold(rawValue, unfoldedFromBuffer, out var unfoldedLength))
+            {
+                failureCode = NntpArticleParseFailureCode.InvalidFrom;
+                return false;
+            }
+
+            var value = unfoldedFromBuffer[..unfoldedLength];
+            var at = value.IndexOf((byte)'@');
+            if (at <= 0 || at >= value.Length - 1)
+            {
+                failureCode = NntpArticleParseFailureCode.InvalidFrom;
+                return false;
+            }
+
+            var hasPrintable = false;
+            for (var c = 0; c < value.Length; c++)
+            {
+                var b = value[c];
+                // Allow HTAB as WSP; reject other controls and non-ASCII (high-bit already rejected on the physical line).
+                if (b is (< 0x20 and not ((byte)'\t')) or > 0x7E)
                 {
                     failureCode = NntpArticleParseFailureCode.InvalidFrom;
                     return false;
                 }
 
-                var rawValue = articleSpan.Slice(entry.ValueOffset, entry.ValueLength);
-                if (!NntpArticleHeaderValueUnfolder.TryUnfold(rawValue, unfoldedFromBuffer, out var unfoldedLength))
+                if (b is not ((byte)' ' or (byte)'\t'))
                 {
-                    failureCode = NntpArticleParseFailureCode.InvalidFrom;
+                    hasPrintable = true;
+                }
+            }
+
+            if (!hasPrintable)
+            {
+                failureCode = NntpArticleParseFailureCode.InvalidFrom;
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Requires exactly one Subject header whose field body matches CanonicalV1 unstructured rules.
+        /// </summary>
+        /// <param name="articleSpan">Article bytes.</param>
+        /// <param name="headers">Parsed headers in wire order.</param>
+        /// <param name="failureCode">
+        /// <see cref="NntpArticleParseFailureCode.MissingSubject"/>,
+        /// <see cref="NntpArticleParseFailureCode.DuplicateSubject"/>,
+        /// <see cref="NntpArticleParseFailureCode.InvalidSubject"/>, or <see cref="NntpArticleParseFailureCode.None"/>.
+        /// </param>
+        /// <returns>
+        /// <see langword="false"/> when Subject is missing or duplicated, empty after trim, whitespace-only,
+        /// contains a control byte other than HTAB/CR/LF fold, lacks a VCHAR, or has an invalid fold.
+        /// </returns>
+        /// <remarks>
+        /// Aligns with RFC 5536 §2.2 / §3.1.6 <c>unstructured</c>: at least one VCHAR (<c>0x21..0x7E</c>),
+        /// WSP (SP/HTAB) allowed, validated on raw header-value bytes before any string decode. No undocumented
+        /// subject-length ceiling beyond <see cref="NntpArticleParserOptions.MaxHeaderValueBytes"/>.
+        /// </remarks>
+        private static bool TryValidateSubject(
+            ReadOnlySpan<byte> articleSpan,
+            ReadOnlySpan<NntpArticleHeaderEntry> headers,
+            out NntpArticleParseFailureCode failureCode)
+        {
+            failureCode = NntpArticleParseFailureCode.None;
+            var subjectHeader = default(NntpArticleHeaderEntry);
+            var found = false;
+            for (var i = 0; i < headers.Length; i++)
+            {
+                var entry = headers[i];
+                if (entry.KnownName != NntpArticleHeaderName.Subject)
+                {
+                    continue;
+                }
+
+                if (found)
+                {
+                    failureCode = NntpArticleParseFailureCode.DuplicateSubject;
                     return false;
                 }
 
-                var value = unfoldedFromBuffer[..unfoldedLength];
-                var at = value.IndexOf((byte)'@');
-                if (at <= 0 || at >= value.Length - 1)
-                {
-                    failureCode = NntpArticleParseFailureCode.InvalidFrom;
-                    return false;
-                }
+                found = true;
+                subjectHeader = entry;
+            }
 
-                var hasPrintable = false;
-                for (var c = 0; c < value.Length; c++)
+            if (!found)
+            {
+                failureCode = NntpArticleParseFailureCode.MissingSubject;
+                return false;
+            }
+
+            if (subjectHeader.ValueLength == 0)
+            {
+                failureCode = NntpArticleParseFailureCode.InvalidSubject;
+                return false;
+            }
+
+            var rawValue = articleSpan.Slice(subjectHeader.ValueOffset, subjectHeader.ValueLength);
+            var hasVchar = false;
+            for (var i = 0; i < rawValue.Length; i++)
+            {
+                var b = rawValue[i];
+                if (b is (byte)'\r' or (byte)'\n')
                 {
-                    var b = value[c];
-                    if (b is < 0x20 or > 0x7E)
+                    var continuationStart = i + 1;
+                    if (b == (byte)'\r'
+                        && continuationStart < rawValue.Length
+                        && rawValue[continuationStart] == (byte)'\n')
                     {
-                        failureCode = NntpArticleParseFailureCode.InvalidFrom;
+                        continuationStart++;
+                    }
+
+                    if (continuationStart >= rawValue.Length
+                        || rawValue[continuationStart] is not ((byte)' ' or (byte)'\t'))
+                    {
+                        failureCode = NntpArticleParseFailureCode.InvalidSubject;
                         return false;
                     }
 
-                    if (b is not ((byte)' ' or (byte)'\t'))
-                    {
-                        hasPrintable = true;
-                    }
+                    i = continuationStart;
+                    continue;
                 }
 
-                if (!hasPrintable)
+                // WSP = SP / HTAB; VCHAR = 0x21..0x7E. Reject other controls and non-ASCII.
+                if (b is (< 0x20 and not ((byte)'\t')) or > 0x7E)
                 {
-                    failureCode = NntpArticleParseFailureCode.InvalidFrom;
+                    failureCode = NntpArticleParseFailureCode.InvalidSubject;
                     return false;
                 }
+
+                if (b is >= 0x21 and <= 0x7E)
+                {
+                    hasVchar = true;
+                }
+            }
+
+            if (!hasVchar)
+            {
+                failureCode = NntpArticleParseFailureCode.InvalidSubject;
+                return false;
             }
 
             return true;
@@ -1247,22 +1393,37 @@ namespace VectorNNTPD.Common.Articles.Parsing
                     : lineTerminatorIndex + 1;
 
         /// <summary>
-        /// Returns whether a header line contains NUL or a control byte other than HTAB.
+        /// Returns whether a header line contains NUL, a control byte other than HTAB, or a non-ASCII byte.
         /// </summary>
         /// <param name="line">One physical header line without its terminator. CR and LF are not included.</param>
-        /// <returns><see langword="true"/> for <c>0x00</c> or any byte below <c>0x20</c> except <c>0x09</c>. Bytes above <c>0x7F</c> are allowed here.</returns>
-        private static bool ContainsIllegalHeaderControl(ReadOnlySpan<byte> line)
+        /// <param name="failureCode">
+        /// <see cref="NntpArticleParseFailureCode.ContainsIllegalControlByte"/> for NUL/controls, or
+        /// <see cref="NntpArticleParseFailureCode.NonAsciiHeaderBody"/> for bytes above <c>0x7F</c>.
+        /// </param>
+        /// <returns>
+        /// <see langword="true"/> for <c>0x00</c>, any byte below <c>0x20</c> except HTAB, or any byte above <c>0x7F</c>.
+        /// </returns>
+        /// <remarks>
+        /// CanonicalV1 requires US-ASCII header fields (RFC 5536 §2.2). High-bit bytes are rejected on the
+        /// raw physical line before any lossy decode. Article body octets are not scanned here.
+        /// </remarks>
+        private static bool ContainsIllegalHeaderControl(
+            ReadOnlySpan<byte> line,
+            out NntpArticleParseFailureCode failureCode)
         {
+            failureCode = NntpArticleParseFailureCode.None;
             for (var i = 0; i < line.Length; i++)
             {
                 var b = line[i];
-                if (b == 0)
+                if (b == 0 || (b is < 0x20 and not ((byte)'\t')))
                 {
+                    failureCode = NntpArticleParseFailureCode.ContainsIllegalControlByte;
                     return true;
                 }
 
-                if (b is < 0x20 and not ((byte)'\t'))
+                if (b > 0x7F)
                 {
+                    failureCode = NntpArticleParseFailureCode.NonAsciiHeaderBody;
                     return true;
                 }
             }

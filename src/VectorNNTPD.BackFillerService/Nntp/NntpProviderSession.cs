@@ -604,6 +604,12 @@ namespace VectorNNTPD.BackFillerService.Nntp
                             ArticleWorkStageProfiler.Installed?.RecordTimeout(ArticleWorkStageId.ArticlePayloadReceive);
                             return MarkUnhealthy(ArticleRetrievalKind.ProviderFailure, code, "ARTICLE receive timed out.");
                         }
+                        catch (NntpMultilineFramingException ex)
+                        {
+                            // Bare-LF or other malformed multiline terminator: stream may be desynchronised.
+                            ArticleWorkStageProfiler.Installed?.RecordFailure(ArticleWorkStageId.ArticlePayloadReceive);
+                            return MarkUnhealthy(ArticleRetrievalKind.ProviderFailure, code, ex.Message);
+                        }
                         catch (InvalidOperationException ex) when (ex.Message.Contains("MaxArticleBytes", StringComparison.Ordinal))
                         {
                             // Destuffed size exceeded the hard ceiling: permanently unusable for Article Work.
@@ -679,6 +685,11 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     {
                         ArticleWorkStageProfiler.Installed?.RecordTimeout(ArticleWorkStageId.ArticlePayloadReceive);
                         return MarkUnhealthy(ArticleRetrievalKind.ProviderFailure, code, "ARTICLE receive timed out.");
+                    }
+                    catch (NntpMultilineFramingException ex)
+                    {
+                        ArticleWorkStageProfiler.Installed?.RecordFailure(ArticleWorkStageId.ArticlePayloadReceive);
+                        return MarkUnhealthy(ArticleRetrievalKind.ProviderFailure, code, ex.Message);
                     }
                     catch (InvalidOperationException ex) when (ex.Message.Contains("MaxArticleBytes", StringComparison.Ordinal))
                     {
@@ -1900,7 +1911,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <remarks>Text is <see cref="string.Empty"/> when the line is malformed or the code does not need a diagnostic string.</remarks>
         private readonly struct ConsumedStatus
         {
-            /// <summary>Gets whether the line did not begin with three ASCII digits.</summary>
+            /// <summary>Gets whether the line did not match <c>3DIGIT [SP text]</c>.</summary>
             public bool IsMalformed { get; private init; }
 
             /// <summary>Gets the parsed code. Zero when <see cref="IsMalformed"/> is true.</summary>

@@ -587,7 +587,12 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
         /// <summary>
         /// Validates nested Management settings when <see cref="RabbitMqManagementOptions.BaseUrl"/> is present.
         /// </summary>
-        private static void ValidateOptionalManagement(RabbitMqOptions rabbitMq, List<string> failures)
+        /// <summary>
+        /// Validates nested Management when BaseUrl is present; otherwise leaves Management optional.
+        /// </summary>
+        /// <param name="rabbitMq">Options under validation.</param>
+        /// <param name="failures">Failure list to append to.</param>
+        internal static void ValidateOptionalManagement(RabbitMqOptions rabbitMq, List<string> failures)
         {
             ArgumentNullException.ThrowIfNull(rabbitMq);
             ArgumentNullException.ThrowIfNull(failures);

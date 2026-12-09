@@ -2,44 +2,35 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using VectorNNTPD.Common.Messaging.RabbitMq;
-using VectorNNTPD.Common.NntpDb;
 
 namespace VectorNNTPD.Common.Hosting
 {
     /// <summary>
-    /// Registers <see cref="RabbitMqOptions"/> as a MySQL-only mutable singleton (no JSON/env/CLI bind).
+    /// Registers MySQL-exclusive RabbitMQ options with atomic snapshot publication (no JSON/env/CLI bind).
     /// </summary>
     internal static class RabbitMqOptionsServiceCollectionExtensions
     {
         /// <summary>
-        /// Adds a process-wide <see cref="RabbitMqOptions"/> instance that shared-config Publish mutates.
+        /// Adds the process-wide <see cref="RabbitMqSharedOptionsStore"/> as <see cref="IOptions{RabbitMqOptions}"/>.
         /// </summary>
         /// <param name="services">DI collection.</param>
         /// <returns>The same <paramref name="services"/>.</returns>
         /// <remarks>
-        /// Does not call <c>BindConfiguration</c> or <c>ValidateOnStart</c>. Seeds non-secret
-        /// <see cref="NntpSharedRabbitMqConnectivity.Placeholder"/> /
-        /// <see cref="NntpSharedRabbitMqWorkload.Placeholder"/> so DI composition and Article Work
-        /// topology derivation succeed before the first MySQL Publish. Production hosts must still
-        /// publish a validated <c>nntpsharedconfig</c> snapshot before starting
+        /// Does not call <c>BindConfiguration</c> or <c>ValidateOnStart</c>. Seeds Placeholder connectivity/workload
+        /// so DI composition and Article Work topology derivation succeed before the first MySQL Publish.
+        /// Production hosts must publish a validated <c>nntpsharedconfig</c> snapshot before starting
         /// <see cref="RabbitMqService"/>; missing or invalid MySQL configuration fails startup.
+        /// Writers replace the entire options reference via <see cref="RabbitMqSharedOptionsStore.Publish"/>;
+        /// they must not mutate a published instance field-by-field.
         /// </remarks>
         internal static IServiceCollection AddMysqlExclusiveRabbitMqOptions(this IServiceCollection services)
         {
             ArgumentNullException.ThrowIfNull(services);
 
             services.TryAddSingleton(static _ =>
-            {
-                var options = new RabbitMqOptions();
-                NntpSharedRabbitMqConnectivity.Placeholder.CopyTo(
-                    options,
-                    NntpSharedConfigurationColumns.PlaceholderRabbitMqUsername,
-                    NntpSharedConfigurationColumns.PlaceholderRabbitMqPassword);
-                NntpSharedRabbitMqWorkload.Placeholder.CopyTo(options);
-                return options;
-            });
+                new RabbitMqSharedOptionsStore(RabbitMqOptions.CreateExclusivePlaceholder()));
             services.TryAddSingleton<IOptions<RabbitMqOptions>>(static sp =>
-                new OptionsWrapper<RabbitMqOptions>(sp.GetRequiredService<RabbitMqOptions>()));
+                sp.GetRequiredService<RabbitMqSharedOptionsStore>());
 
             return services;
         }

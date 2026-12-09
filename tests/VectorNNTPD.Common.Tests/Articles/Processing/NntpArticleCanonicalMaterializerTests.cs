@@ -105,6 +105,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                     "Message-ID: <materialize-path-replace@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Path: news.example.org!feed2",
                     "X-Custom: preserve",
                 ],
@@ -135,6 +136,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                     "Message-ID: <materialize-path-existing-fqdn@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Path: backfiller01.usenet.ninja!news.example.org",
                 ],
                 "body-3\r\n");
@@ -161,6 +163,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                     "Message-ID: <materialize-path-tracker-absent@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Path: foo!bar!",
                 ],
                 "body\r\n");
@@ -189,6 +192,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                     "Message-ID: <materialize-path-tracker-first@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Path: news.usenet.ninja!foo!",
                 ],
                 "body\r\n");
@@ -215,6 +219,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                     "Message-ID: <materialize-path-tracker-later@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Path: foo!news.usenet.ninja!bar!",
                 ],
                 "body\r\n");
@@ -241,6 +246,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                     "Message-ID: <materialize-injection-date@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 "body-4\r\n");
 
@@ -295,6 +301,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                     "Message-ID: <materialize-cr-only-path-present@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Path: news.example.org!feed2",
                 ],
                 "body-cr-only-path\r",
@@ -364,6 +371,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                     ("Message-ID: <materialize-mixed-path-missing@example.test>", "\r\n"),
                     ("Newsgroups: alt.test", "\r\n"),
                     ("From: user@example.test", "\r\n"),
+                    ("Subject: test", "\r\n"),
                     ("X-Keep: separator-contract", lastHeaderTerminator),
                 ],
                 boundaryTerminator,
@@ -403,6 +411,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                     ("Message-ID: <materialize-mixed-path-last@example.test>", "\r\n"),
                     ("Newsgroups: alt.test", "\r\n"),
                     ("From: user@example.test", "\r\n"),
+                    ("Subject: test", "\r\n"),
                     ("Path: upstream.example.test!feed2", lastHeaderTerminator),
                 ],
                 boundaryTerminator,
@@ -440,6 +449,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                     ("Message-ID: <materialize-mixed-date-last@example.test>", "\r\n"),
                     ("Newsgroups: alt.test", "\r\n"),
                     ("From: user@example.test", "\r\n"),
+                    ("Subject: test", "\r\n"),
                     ("Date: Tue, 10 May 2011 13:48:50 -0500", lastHeaderTerminator),
                 ],
                 boundaryTerminator,
@@ -471,6 +481,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                     "Message-ID: <materialize-invalid-date@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 "body-5\r\n");
 
@@ -497,6 +508,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                     "Message-ID: <materialize-yenc-preserve@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 yEncBody);
 
@@ -524,6 +536,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                 "Message-ID: <materialize-size-boundary@example.test>",
                 "Newsgroups: alt.test",
                 "From: user@example.test",
+                "Subject: test",
                 "Path: b",
             ];
 
@@ -572,6 +585,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                     "Message-ID: <materialize-path-line-limit@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Path: b",
                 ],
                 "body\r\n");
@@ -600,6 +614,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                     "Message-ID: <materialize-path-insert-boundary@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 "body\r\n");
 
@@ -628,6 +643,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                     "Message-ID: <materialize-source-owner-preserved@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Path: b",
                 ],
                 "body\r\n");
@@ -667,6 +683,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                     "Message-ID: <materialize-path-insert-exact-line-content-boundary@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 "body\r\n",
                 separator);
@@ -710,6 +727,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                     "Message-ID: <materialize-path-rewrite-line-content-1024@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     $"Path: {upstreamAt1024}",
                 ],
                 "body\r\n");
@@ -726,6 +744,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                     "Message-ID: <materialize-path-rewrite-line-content-1025@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     $"Path: {upstreamAt1025}",
                 ],
                 "body\r\n");
@@ -760,6 +779,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                     "Message-ID: <materialize-date-rewrite-line-content-1024@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Path: x",
                 ],
                 "body\r\n");
@@ -777,6 +797,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Processing
                     "Message-ID: <materialize-date-rewrite-line-content-1025@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Path: x",
                 ],
                 "body\r\n");

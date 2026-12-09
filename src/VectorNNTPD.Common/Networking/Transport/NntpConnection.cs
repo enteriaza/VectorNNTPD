@@ -70,6 +70,15 @@ namespace VectorNNTPD.Common.Networking.Transport
         private int _disconnectReason;
         private int _disconnectedLogged;
         private int _disposed;
+
+        /// <summary>
+        /// Shared completion task. Concurrent <see cref="CompleteAsync"/> / dispose / pump observers await this one lifecycle.
+        /// Mutations under <see cref="_completeGate"/>.
+        /// </summary>
+        private Task? _completeTask;
+
+        /// <summary>First-wins non-fatal exception from transport/socket close during completion.</summary>
+        private Exception? _transportCloseException;
         private int _sendPumpAwaitingOutput;
         private long _outboundIdleVersion;
         private TaskCompletionSource? _outboundIdleWaiter;
@@ -175,6 +184,23 @@ namespace VectorNNTPD.Common.Networking.Transport
 
         /// <summary>Test-only: 1 when the send pump is awaiting more <see cref="Output"/>.</summary>
         internal int SendPumpAwaitingOutputForTests => Volatile.Read(ref _sendPumpAwaitingOutput);
+
+        /// <summary>Test-only: shared completion task once <see cref="CompleteAsync"/> has been entered.</summary>
+        internal Task? CompletionTaskForTests
+        {
+            get
+            {
+                lock (_completeGate)
+                {
+                    return _completeTask;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Test-only: awaited at the start of <see cref="CloseTransportSocketAsync"/> so tests can hold transport close.
+        /// </summary>
+        internal Func<ValueTask>? BeforeCloseTransportProbeForTests { get; set; }
 
         /// <inheritdoc />
         public Task PauseReadsAsync(CancellationToken cancellationToken = default)
@@ -595,13 +621,33 @@ namespace VectorNNTPD.Common.Networking.Transport
         /// completes the reader after the RX loop has stopped.
         /// </para>
         /// </remarks>
-        public async Task CompleteAsync(Exception? exception = null)
+        public Task CompleteAsync(Exception? exception = null)
         {
-            if (Interlocked.Exchange(ref _completed, 1) == 1)
+            lock (_completeGate)
             {
-                return;
-            }
+                if (_completeTask is not null)
+                {
+                    return _completeTask;
+                }
 
+                Interlocked.Exchange(ref _completed, 1);
+                _completeTask = CompleteCoreAsync(exception);
+                return _completeTask;
+            }
+        }
+
+        /// <summary>
+        /// Single completion sequence: cancel, complete pipes, drain pumps, then close the owned transport/socket.
+        /// </summary>
+        /// <param name="exception">Optional abortive completion cause from the first caller.</param>
+        /// <returns>A task that completes only after transport cleanup has finished.</returns>
+        /// <remarks>
+        /// Invoked once via <see cref="CompleteAsync"/>. Concurrent callers await the same task.
+        /// <see cref="IsCompleted"/> becomes true when this sequence starts; logical completion for observers
+        /// is the completion of this task after <see cref="CloseTransportSocketAsync"/>.
+        /// </remarks>
+        private async Task CompleteCoreAsync(Exception? exception)
+        {
             NoteDisconnectReason(ClassifyCompleteReason(exception));
             LogTcpDisconnectedOnce();
 
@@ -723,12 +769,13 @@ namespace VectorNNTPD.Common.Networking.Transport
         /// <inheritdoc />
         public async ValueTask DisposeAsync()
         {
+            // Always join the shared completion/cleanup lifecycle before one-time CTS/lease disposal.
+            await CompleteAsync().ConfigureAwait(false);
             if (Interlocked.Exchange(ref _disposed, 1) == 1)
             {
                 return;
             }
 
-            await CompleteAsync().ConfigureAwait(false);
             if (Volatile.Read(ref _inputReaderConsumer) == 0)
             {
                 await CompleteInputReaderAsync().ConfigureAwait(false);
@@ -902,10 +949,10 @@ namespace VectorNNTPD.Common.Networking.Transport
             }
             finally
             {
-                if (Volatile.Read(ref _completed) == 0)
-                {
-                    _ = CompleteAsync(error);
-                }
+                // Yield so this pump's Task is fully completed before CompleteCore awaits sibling pumps.
+                // Then await shared completion so cleanup is never abandoned after IsCompleted flips.
+                await Task.Yield();
+                await CompleteAsync(error).ConfigureAwait(false);
             }
         }
 
@@ -1436,6 +1483,19 @@ namespace VectorNNTPD.Common.Networking.Transport
 
         private async Task CloseTransportSocketAsync()
         {
+            if (BeforeCloseTransportProbeForTests is { } probe)
+            {
+                try
+                {
+                    await probe().ConfigureAwait(false);
+                }
+                // codeql[cs/catch-of-all-exceptions] Test probes may inject close failures; observe without aborting completion.
+                catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                {
+                    ObserveTransportCloseFailure(ex);
+                }
+            }
+
             ConnectionByteTransport? transport;
             Socket? socket;
             lock (_completeGate)
@@ -1453,10 +1513,9 @@ namespace VectorNNTPD.Common.Networking.Transport
                     await transport.DisposeAsync().ConfigureAwait(false);
                 }
                 // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                catch (Exception ignored) when (!ExceptionHelpers.IsFatal(ignored))
+                catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
                 {
-                    _ = ignored; // observed; intentionally ignored at this best-effort boundary
-                    // Best-effort.
+                    ObserveTransportCloseFailure(ex);
                 }
             }
 
@@ -1467,13 +1526,25 @@ namespace VectorNNTPD.Common.Networking.Transport
                     socket.Dispose();
                 }
                 // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                catch (Exception ignored) when (!ExceptionHelpers.IsFatal(ignored))
+                catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
                 {
-                    _ = ignored; // observed; intentionally ignored at this best-effort boundary
-                    // Best-effort.
+                    ObserveTransportCloseFailure(ex);
                 }
             }
         }
+
+        /// <summary>
+        /// Records and logs a non-fatal transport/socket close failure without replacing a prior pump failure already logged.
+        /// </summary>
+        /// <param name="exception">Close failure.</param>
+        private void ObserveTransportCloseFailure(Exception exception)
+        {
+            _ = Interlocked.CompareExchange(ref _transportCloseException, exception, null);
+            TransportLogMessages.TransportCloseFailed(_logger, exception, RemoteEndPoint);
+        }
+
+        /// <summary>Test-only: first non-fatal close failure recorded by <see cref="ObserveTransportCloseFailure"/>.</summary>
+        internal Exception? TransportCloseExceptionForTests => Volatile.Read(ref _transportCloseException);
 
         private static void ConfigureAcceptedSocket(Socket socket)
         {

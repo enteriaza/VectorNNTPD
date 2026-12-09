@@ -103,6 +103,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m-ref2@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "References: <first@example.test>",
                     "References: <second@example.test>",
                 ],
@@ -137,6 +138,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <lines-empty@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: string.Empty));
             NntpArticleParseResult twoLines = parser.Parse(BuildArticle(
@@ -145,6 +147,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <lines-two@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: "one\r\ntwo\r\n"));
             NntpArticleParseResult unterminated = parser.Parse(BuildArticle(
@@ -153,6 +156,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <lines-tail@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: "one\r\ntwo"));
 
@@ -178,6 +182,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m2@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Content-Type: multipart/mixed; boundary=abc",
                 ],
                 body: "--abc\r\npart\r\n--abc--\r\n");
@@ -202,6 +207,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m3@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Content-Transfer-Encoding: base64",
                 ],
                 body: "QUJDREVGRw==\r\n");
@@ -226,6 +232,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m4@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: "body\r\n");
 
@@ -251,6 +258,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m6@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: "body\r\n");
 
@@ -286,6 +294,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <dup-date-invalid-first@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: "body\r\n");
 
@@ -348,7 +357,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                 "Date: Sat, 24 Aug 2024 08:00:00 +0000\r\n" +
                 "Message-ID: <dup-date-folded@example.test>\r\n" +
                 "Newsgroups: alt.test\r\n" +
-                "From: user@example.test\r\n" +
+                "From: user@example.test\r\nSubject: test\r\n" +
                 "\r\n" +
                 "body\r\n");
 
@@ -413,6 +422,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m7@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Path: news.example.org!feed2",
                 ],
                 body: "body\r\n");
@@ -438,6 +448,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <folded-path@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Path: news.example.org\r\n !feed2",
                 ],
                 body: "body\r\n");
@@ -467,6 +478,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <folded-path-after@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Path: news.example.org!\r\n feed2",
                 ],
                 body: "body\r\n");
@@ -493,6 +505,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m8@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Path: bf01.usenet.ninja!news.example.org",
                 ],
                 body: "body\r\n");
@@ -518,6 +531,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m8b@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Path: news.usenet.ninja!foo",
                 ],
                 body: "body\r\n");
@@ -543,6 +557,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m8c@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Path: foo!news.usenet.ninja!bar",
                 ],
                 body: "body\r\n");
@@ -568,6 +583,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m9@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 rawPath: "feed1\u001f!feed2",
                 body: "body\r\n");
@@ -589,7 +605,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                 "Date: Fri, 23 Aug 2024 07:30:10 +0000\r\n" +
                 "Message-ID: <m10@example.test>\r\n" +
                 "Newsgroups: alt.test\r\n" +
-                "From: user@example.test\r\n" +
+                "From: user@example.test\r\nSubject: test\r\n" +
                 "NoTerminator");
 
             NntpArticleParseResult result = parser.Parse(article);
@@ -609,8 +625,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                 "Date: Fri, 23 Aug 2024 07:30:10 +0000\r\n" +
                 "Message-ID: <m11@example.test>\r\n" +
                 "Newsgroups: alt.test\r\n" +
-                "From: user@example.test\r\n" +
-                "Subject: first\r\n" +
+                "From: user@example.test\r\nSubject: first\r\n" +
                 "\tcontinued\r\n" +
                 "\r\n" +
                 "body\r\n");
@@ -634,6 +649,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m11a@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: "body\r\n");
 
@@ -642,7 +658,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                 "\t07:30:10 +0200\r\n" +
                 "Message-ID: <m11b@example.test>\r\n" +
                 "Newsgroups: alt.test\r\n" +
-                "From: user@example.test\r\n" +
+                "From: user@example.test\r\nSubject: test\r\n" +
                 "\r\n" +
                 "body\r\n");
 
@@ -677,6 +693,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m11crlfu@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: "body\r\n");
 
@@ -686,6 +703,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                 "Message-ID: <m11k@example.test>" + lineTerminator +
                 "Newsgroups: alt.test" + lineTerminator +
                 "From: user@example.test" + lineTerminator +
+                "Subject: test" + lineTerminator +
                 lineTerminator +
                 "body" + lineTerminator);
 
@@ -716,7 +734,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                 " +0200\r\n" +
                 "Message-ID: <m11c@example.test>\r\n" +
                 "Newsgroups: alt.test\r\n" +
-                "From: user@example.test\r\n" +
+                "From: user@example.test\r\nSubject: test\r\n" +
                 "\r\n" +
                 "body\r\n");
 
@@ -739,7 +757,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                 " DATE\r\n" +
                 "Message-ID: <m11d@example.test>\r\n" +
                 "Newsgroups: alt.test\r\n" +
-                "From: user@example.test\r\n" +
+                "From: user@example.test\r\nSubject: test\r\n" +
                 "\r\n" +
                 "body\r\n");
 
@@ -762,7 +780,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                 "Injection-Date: Fri, 23 Aug 2024 07:30:10 +0200\r\n" +
                 "Message-ID: <m11e@example.test>\r\n" +
                 "Newsgroups: alt.test\r\n" +
-                "From: user@example.test\r\n" +
+                "From: user@example.test\r\nSubject: test\r\n" +
                 "\r\n" +
                 "body\r\n");
 
@@ -787,6 +805,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m11f@example.test>",
                     "Newsgroups: alt.test",
                     "From: poster <user@example.test>",
+                "Subject: test",
                 ],
                 body: "body\r\n");
 
@@ -796,6 +815,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                 "Newsgroups: alt.test\r\n" +
                 "From: poster\r\n" +
                 " <user@example.test>\r\n" +
+                "Subject: test\r\n" +
                 "\r\n" +
                 "body\r\n");
 
@@ -824,6 +844,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m11l-unfolded@example.test>",
                     "Newsgroups: alt.test",
                     "From: poster <user@example.test>",
+                "Subject: test",
                 ],
                 body: "body\r\n");
 
@@ -833,6 +854,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                 "Newsgroups: alt.test" + lineTerminator +
                 "From: poster" + lineTerminator +
                 " <user@example.test>" + lineTerminator +
+                "Subject: test" + lineTerminator +
                 lineTerminator +
                 "body" + lineTerminator);
 
@@ -916,6 +938,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                 "Message-ID: <m11i@example.test>\r\n" +
                 "Newsgroups: alt.test\r\n" +
                 "From: " + foldedAtLimit + "\r\n" +
+                "Subject: test\r\n" +
                 "\r\n" +
                 "body\r\n");
 
@@ -927,6 +950,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                 "Message-ID: <m11j@example.test>\r\n" +
                 "Newsgroups: alt.test\r\n" +
                 "From: " + foldedTooLong + "\r\n" +
+                "Subject: test\r\n" +
                 "\r\n" +
                 "body\r\n");
 
@@ -967,6 +991,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m12@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: "normal text body\r\n");
 
@@ -992,6 +1017,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m13@example.test>",
                     "Newsgroups: alt.binaries.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 bodyBytes: body);
 
@@ -1019,6 +1045,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m14@example.test>",
                     "Newsgroups: alt.binaries.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 bodyBytes: body);
 
@@ -1041,7 +1068,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                 "Date: Fri, 23 Aug 2024 07:30:10 +0000\r\n" +
                 "Message-ID: <m15@example.test>\0\r\n" +
                 "Newsgroups: alt.test\r\n" +
-                "From: user@example.test\r\n\r\nbody\r\n");
+                "From: user@example.test\r\nSubject: test\r\n\r\nbody\r\n");
 
             NntpArticleParseResult result = parser.Parse(article);
 
@@ -1060,7 +1087,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                 "Date: Fri, 23 Aug 2024 07:30:10 +0000\r" +
                 "Message-ID: <m16@example.test>\r" +
                 "Newsgroups: alt.test\r" +
-                "From: user@example.test\r" +
+                "From: user@example.test\rSubject: test\r" +
                 "\r" +
                 "body-cr-only\r");
 
@@ -1092,7 +1119,8 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                 "Date: Fri, 23 Aug 2024 07:30:10 +0000\r\n" +
                 "Message-ID: <m16-mixed-boundary@example.test>\r\n" +
                 "Newsgroups: alt.test\r\n" +
-                "From: user@example.test" + lastHeaderTerminator +
+                "From: user@example.test\r\n" +
+                "Subject: test" + lastHeaderTerminator +
                 boundaryTerminator +
                 body;
 
@@ -1138,6 +1166,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m17@example.test>",
                     "Newsgroups: alt.binaries.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 bodyBytes: paddedBody);
 
@@ -1163,6 +1192,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m18@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Path: !!feed1!!!feed2!!",
                 ],
                 body: "body\r\n");
@@ -1187,6 +1217,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m19@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Path: feed1",
                     "Path: feed2",
                 ],
@@ -1213,6 +1244,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m20@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: body);
 
@@ -1236,6 +1268,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m21@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: string.Empty);
 
@@ -1260,6 +1293,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m22@example.test>",
                     "Newsgroups: alt.test,,alt.misc",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: "body\r\n");
 
@@ -1452,6 +1486,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m23@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: "body\r\n");
 
@@ -1476,6 +1511,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m24@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: "body\r\n");
 
@@ -1501,6 +1537,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m25@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: "body\r\n");
 
@@ -1525,6 +1562,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m26@example.test>",
                     "Newsgroups: alt.binaries.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Content-Transfer-Encoding: binary",
                 ],
                 bodyBytes: body);
@@ -1562,6 +1600,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m27@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     $"X-Long: {oversizedHeaderValueBuilder}",
                 ],
                 body: "body\r\n");
@@ -1585,6 +1624,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Date: Fri, 23 Aug 2024 07:30:10 +0000",
                     "Message-ID: <m28@example.test>",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: "body\r\n");
 
@@ -1607,6 +1647,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Date: Fri, 23 Aug 2024 07:30:10 +0000",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: "body\r\n");
 
@@ -1630,6 +1671,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: malformed-id",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: "body\r\n");
 
@@ -1655,6 +1697,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Newsgroups: alt.test",
                     "Newsgroups: alt.misc",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: "body\r\n");
 
@@ -1692,7 +1735,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                 "Date: Fri, 23 Aug 2024 07:30:10 +0000\n" +
                 "Message-ID: <m30@example.test>\n" +
                 "Newsgroups: alt.test\n" +
-                "From: user@example.test\n" +
+                "From: user@example.test\nSubject: test\n" +
                 "\n" +
                 "body-lf-only\n");
 
@@ -1716,6 +1759,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m31@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Content-Type: multipart/alternative; boundary=b",
                 ],
                 body: "--b\r\ntext\r\n--b--\r\n");
@@ -1742,6 +1786,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m32@example.test>",
                     "Newsgroups: alt.binaries.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Content-Transfer-Encoding: binary",
                 ],
                 body: "\u0001\u0002\u0003\r\n");
@@ -1769,6 +1814,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m16-parse-minus-one@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: size-limit",
                 ],
                 bodyBytes: CreateLineBoundedBodyBytes(payloadBytes, (byte)'A'));
 
@@ -1793,6 +1839,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m16-parse-exact@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: size-limit",
                 ],
                 bodyBytes: CreateLineBoundedBodyBytes(payloadBytes, (byte)'B'));
 
@@ -1817,6 +1864,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m16-parse-plus-one@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: size-limit",
                 ],
                 bodyBytes: CreateFilledBytes(payloadBytes, (byte)'C'));
 
@@ -1847,6 +1895,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m16-caller-article-below@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: size-limit",
                 ],
                 bodyBytes: CreateFilledBytes(callerArticleLimit + 1 - BuildArticleHeaderBytes("<m16-caller-article-below@example.test>").Length, (byte)'D'));
 
@@ -1877,6 +1926,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m16-caller-article-eq@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: size-limit",
                 ],
                 bodyBytes: CreateLineBoundedBodyBytes(payloadBytes, (byte)'E'));
 
@@ -1908,6 +1958,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m16-caller-article-above@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: size-limit",
                 ],
                 bodyBytes: CreateLineBoundedBodyBytes(payloadBytes, (byte)'F'));
 
@@ -2025,6 +2076,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m16-body-line-caller-below@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: size-limit",
                 ],
                 body: new string('b', callerLineLimit + 1) + "\r\n");
 
@@ -2054,6 +2106,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m16-body-line-caller-above@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: size-limit",
                 ],
                 body: new string('c', 1025) + "\r\n");
 
@@ -2074,8 +2127,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                 "Date: Fri, 23 Aug 2024 07:30:10 +0000\r\n" +
                 "Message-ID: <m16-newline-free@example.test>\r\n" +
                 "Newsgroups: alt.test\r\n" +
-                "From: user@example.test\r\n" +
-                "Subject: " + new string('x', 1025) +
+                "From: user@example.test\r\nSubject: " + new string('x', 1025) +
                 "\r\n\r\n" +
                 "body\r\n");
 
@@ -2104,6 +2156,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m16-body-line-1023@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: size-limit",
                 ],
                 body: new string('a', 1023) + "\r\n");
 
@@ -2114,6 +2167,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m16-body-line-1024@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: size-limit",
                 ],
                 body: new string('b', 1024) + "\r\n");
 
@@ -2124,6 +2178,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m16-body-line-1025@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: size-limit",
                 ],
                 body: new string('c', 1025) + "\r\n");
 
@@ -2151,6 +2206,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m16-body-newline-free@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: size-limit",
                 ],
                 body: new string('z', 1025) + "\r\n");
 
@@ -2176,6 +2232,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m16-body-bounded-scan@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: size-limit",
                 ],
                 body: oversizedLine + trailingPayload);
 
@@ -2229,6 +2286,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m33@example.test>",
                     "Newsgroups: alt.binaries.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 bodyBytes: body);
 
@@ -2254,6 +2312,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m34@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "Path:   ! !   !!  ",
                 ],
                 body: "body\r\n");
@@ -2278,6 +2337,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <m35@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                    "Subject: test",
                     "X-Custom-One: alpha",
                     "X-Custom-Two: beta",
                 ],
@@ -2515,6 +2575,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <ng-fold@example.test>",
                     newsgroupsHeader,
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: "body\r\n");
 
@@ -2549,6 +2610,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <ng-fold-bad@example.test>",
                     newsgroupsHeader,
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: "body\r\n");
 
@@ -2578,6 +2640,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                     "Message-ID: <dup-date@example.test>",
                     "Newsgroups: alt.test",
                     "From: user@example.test",
+                "Subject: test",
                 ],
                 body: "body\r\n");
 
@@ -2627,7 +2690,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
         }
 
         /// <summary>
-        /// Builds the fixed Date, Message-ID, Newsgroups, and From prefix used by size-limit articles.
+        /// Builds the fixed Date, Message-ID, Newsgroups, From, and Subject prefix used by size-limit articles.
         /// </summary>
         /// <param name="messageId">Message-ID value, including angle brackets, placed after <c>Message-ID: </c>.</param>
         /// <returns>ASCII header bytes including the header/body separator.</returns>
@@ -2639,6 +2702,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                 $"Message-ID: {messageId}",
                 "Newsgroups: alt.test",
                 "From: user@example.test",
+                "Subject: size-limit",
             ]);
         }
 

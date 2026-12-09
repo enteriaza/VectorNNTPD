@@ -134,6 +134,12 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
 
             /// <inheritdoc />
             public Task BasicRejectAsync(ulong deliveryTag, bool requeue, CancellationToken cancellationToken) => Task.CompletedTask;
+
+            /// <inheritdoc />
+            public void Abort(string reason)
+            {
+                _ = reason;
+            }
         }
     }
 }

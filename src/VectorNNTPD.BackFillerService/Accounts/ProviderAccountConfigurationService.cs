@@ -22,11 +22,10 @@ namespace VectorNNTPD.BackFillerService.Accounts
     /// </remarks>
     internal sealed class ProviderAccountConfigurationService : IHostedService, INntpSharedConfigurationCatalogue, IAsyncDisposable
     {
-        /// <summary>Account query. Not disposed by this service.</summary>
-        private readonly IProviderAccountSource _source;
-
-        /// <summary>Shared-configuration query. Not disposed by this service. Has no timer of its own.</summary>
-        private readonly IBackFillerSharedConfigurationSource _sharedConfiguration;
+        /// <summary>
+        /// Atomic (production) or composed (test) refresh read. Not disposed by this service.
+        /// </summary>
+        private readonly IProviderConfigurationRefreshSource _refreshSource;
 
         /// <summary>Receives each changed snapshot through <see cref="NntpProviderRegistry.ApplySnapshotAsync"/>.</summary>
         private readonly NntpProviderRegistry _registry;
@@ -95,9 +94,11 @@ namespace VectorNNTPD.BackFillerService.Accounts
         /// <summary>Set when a refresh failure is retained. Cleared on the next successful map. Written only by the refresh that holds <see cref="_refreshing"/>.</summary>
         private bool _lastRefreshFailed;
 
-        /// <summary>Retains the account source, registry, runtime snapshot, and logger.</summary>
-        /// <param name="source">Query used by each refresh.</param>
-        /// <param name="sharedConfiguration">Shared-configuration read for the same refresh cycle.</param>
+        /// <summary>Retains the refresh source, registry, runtime snapshot, and logger.</summary>
+        /// <param name="refreshSource">
+        /// Loads accounts and shared configuration for one refresh. Production uses a single MySQL
+        /// connection and Repeatable Read transaction.
+        /// </param>
         /// <param name="registry">Registry that applies a changed snapshot.</param>
         /// <param name="runtime">Server id and poll interval.</param>
         /// <param name="backFillerOptions">Live BackFiller options updated from each shared snapshot.</param>
@@ -116,8 +117,7 @@ namespace VectorNNTPD.BackFillerService.Accounts
         /// <see cref="NntpProviderRegistry.ApplySnapshotAsync"/> publishes it. This service does not hold that instance.
         /// </remarks>
         internal ProviderAccountConfigurationService(
-            IProviderAccountSource source,
-            IBackFillerSharedConfigurationSource sharedConfiguration,
+            IProviderConfigurationRefreshSource refreshSource,
             NntpProviderRegistry registry,
             BackFillerRuntimeOptions runtime,
             IOptions<BackFillerOptions> backFillerOptions,
@@ -127,15 +127,13 @@ namespace VectorNNTPD.BackFillerService.Accounts
             IOptions<LabUpstreamIsolationOptions>? labUpstreamIsolation = null,
             IRabbitMqService? rabbitMqService = null)
         {
-            ArgumentNullException.ThrowIfNull(source);
-            ArgumentNullException.ThrowIfNull(sharedConfiguration);
+            ArgumentNullException.ThrowIfNull(refreshSource);
             ArgumentNullException.ThrowIfNull(registry);
             ArgumentNullException.ThrowIfNull(runtime);
             ArgumentNullException.ThrowIfNull(backFillerOptions);
             ArgumentNullException.ThrowIfNull(acmeOptions);
             ArgumentNullException.ThrowIfNull(logger);
-            _source = source;
-            _sharedConfiguration = sharedConfiguration;
+            _refreshSource = refreshSource;
             _registry = registry;
             _runtime = runtime;
             _backFillerOptions = backFillerOptions;
@@ -288,8 +286,11 @@ namespace VectorNNTPD.BackFillerService.Accounts
 
             try
             {
-                var rows = await _source.QueryAsync(cancellationToken).ConfigureAwait(false);
-                var shared = await _sharedConfiguration.ReadAsync(cancellationToken).ConfigureAwait(false);
+                // Materialize both datasets before mutating published runtime state. Production reads
+                // commit the DB transaction inside the refresh source before this await returns.
+                var loaded = await _refreshSource.ReadAsync(cancellationToken).ConfigureAwait(false);
+                var rows = loaded.Accounts;
+                var shared = loaded.Shared;
                 cancellationToken.ThrowIfCancellationRequested();
                 var fqdn = shared.RequireApplicationFqdn(BackFillerOptions.ApplicationPrefix, _runtime.ServerId);
                 DnsZoneCoverage.RequireIdentitiesInDnsZone(
@@ -386,6 +387,9 @@ namespace VectorNNTPD.BackFillerService.Accounts
         /// mirror directory, renewal, zone, and suffix are assigned separately.
         /// <see cref="BackFillerRuntimeOptions.ApplySharedDnsIdentity"/> updates the
         /// provisional config-file FQDN on the singleton runtime snapshot in place.
+        /// <see cref="BackFillerRuntimeOptions.ApplySharedArticleWorkRabbitMq"/> replaces Placeholder
+        /// Article Work topology/workload knobs from the same published live options before consumers
+        /// declare queues (hosted-service order: this service starts before Article Work consumers).
         /// When <see cref="IRabbitMqService"/> is present and has started, AMQP-affecting connectivity
         /// changes request a generation recovery without blocking this refresh.
         /// </remarks>
@@ -406,9 +410,13 @@ namespace VectorNNTPD.BackFillerService.Accounts
                 fqdn,
                 acme.IncludeNewsHostnameInCertificate);
 
-            var rabbit = _rabbitMq.Value;
-            shared.CopyRabbitMqCredentialsTo(rabbit);
             // Logging:RabbitMQ (Enabled/Exchange/RoutingKey) stays on BackFiller JSON; do not overwrite from MySQL.
+            var rabbit = RabbitMqSharedOptionsPublication.PublishFromShared(_rabbitMq, shared);
+            if (shared.RabbitMqConnectivity.HostsCsv is not null)
+            {
+                _runtime.ApplySharedArticleWorkRabbitMq(rabbit);
+            }
+
             _ = _rabbitMqService?.ReloadSharedConnectivityIfChanged(shared.RabbitMqConnectivityFingerprint());
         }
 

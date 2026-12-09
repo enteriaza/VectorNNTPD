@@ -111,7 +111,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
         /// <returns><see cref="ArticleRetentionAuthority"/> disposed by callers.</returns>
         private static ArticleRetentionAuthority CreateRetention() =>
             new(
-                new BackFillerArticleRetentionRuntimeOptions(1024 * 1024, TimeSpan.FromHours(1), TimeSpan.FromMinutes(1), 256),
+                new BackFillerArticleRetentionRuntimeOptions(1024 * 1024, TimeSpan.FromHours(1), TimeSpan.FromMinutes(1), 256, TimeSpan.FromHours(1)),
                 "backfiller.test",
                 563,
                 TimeProvider.System,

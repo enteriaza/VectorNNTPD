@@ -352,6 +352,78 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
                 WorkRequestMaxPayloadBytes: WorkRequestMaxPayloadBytes ?? 1024);
         }
 
+        /// <summary>
+        /// Deep-clones this instance into a new options graph (including a new <see cref="Management"/> object).
+        /// </summary>
+        /// <returns>A new options instance suitable for mutation before atomic publication.</returns>
+        /// <remarks>
+        /// Hosts are copied into a new array. Nested <see cref="Management"/> is a new object so publishers
+        /// never share mutable nested state with a previously published snapshot.
+        /// </remarks>
+        internal RabbitMqOptions DeepClone()
+        {
+            string[]? hosts = null;
+            if (Hosts is { Length: > 0 })
+            {
+                hosts = new string[Hosts.Length];
+                Array.Copy(Hosts, hosts, Hosts.Length);
+            }
+
+            return new RabbitMqOptions
+            {
+                WorkRequestMaxPayloadBytes = WorkRequestMaxPayloadBytes,
+                ChannelLeaseTimeoutSeconds = ChannelLeaseTimeoutSeconds,
+                RpcTimeoutSeconds = RpcTimeoutSeconds,
+                ConnectionBlockedTimeoutSeconds = ConnectionBlockedTimeoutSeconds,
+                Hosts = hosts ?? [],
+                Username = Username,
+                Password = Password,
+                VirtualHost = VirtualHost,
+                EnableSsl = EnableSsl,
+                Port = Port,
+                ChannelPoolSize = ChannelPoolSize,
+                MinConnections = MinConnections,
+                MaxConnections = MaxConnections,
+                MaxPendingLeaseWaiters = MaxPendingLeaseWaiters,
+                ConnectionScaleDownIdleSeconds = ConnectionScaleDownIdleSeconds,
+                ScaleDownCooldownSeconds = ScaleDownCooldownSeconds,
+                NetworkRecoveryIntervalSeconds = NetworkRecoveryIntervalSeconds,
+                PoolReconnectBaseDelayMs = PoolReconnectBaseDelayMs,
+                PoolReconnectMaxDelayMs = PoolReconnectMaxDelayMs,
+                MinimumConnectionLifetimeSeconds = MinimumConnectionLifetimeSeconds,
+                PublishConfirmTimeoutSeconds = PublishConfirmTimeoutSeconds,
+                MaximumShutdownDrainTimeoutSeconds = MaximumShutdownDrainTimeoutSeconds,
+                DegradedThreshold = DegradedThreshold,
+                UnhealthyThreshold = UnhealthyThreshold,
+                RequestedHeartbeatSeconds = RequestedHeartbeatSeconds,
+                SocketTimeoutSeconds = SocketTimeoutSeconds,
+                RequestedChannelMax = RequestedChannelMax,
+                ConsumerPrefetchCount = ConsumerPrefetchCount,
+                ArticleWorkDeliveryLimit = ArticleWorkDeliveryLimit,
+                ArticleWorkQueueMaxLength = ArticleWorkQueueMaxLength,
+                ArticleWorkQueueMessageTtlMilliseconds = ArticleWorkQueueMessageTtlMilliseconds,
+                DiagnosticPayloadCorrelationId = DiagnosticPayloadCorrelationId,
+                Management = new RabbitMqManagementOptions
+                {
+                    BaseUrl = Management?.BaseUrl,
+                    RequestTimeoutSeconds = Management?.RequestTimeoutSeconds,
+                },
+            };
+        }
+
+        /// <summary>Creates the exclusive-DI Placeholder options graph (not MySQL-published).</summary>
+        /// <returns>A new options instance seeded from Placeholder connectivity and workload.</returns>
+        internal static RabbitMqOptions CreateExclusivePlaceholder()
+        {
+            var options = new RabbitMqOptions();
+            NntpDb.NntpSharedRabbitMqConnectivity.Placeholder.CopyTo(
+                options,
+                NntpDb.NntpSharedConfigurationColumns.PlaceholderRabbitMqUsername,
+                NntpDb.NntpSharedConfigurationColumns.PlaceholderRabbitMqPassword);
+            NntpDb.NntpSharedRabbitMqWorkload.Placeholder.CopyTo(options);
+            return options;
+        }
+
         /// <summary>Creates the exception thrown when a required option is still null during runtime projection.</summary>
         /// <param name="name">Option property name included in the message. Not a secret value.</param>
         /// <returns>An <see cref="InvalidOperationException"/> stating that the named RabbitMQ option is required.</returns>

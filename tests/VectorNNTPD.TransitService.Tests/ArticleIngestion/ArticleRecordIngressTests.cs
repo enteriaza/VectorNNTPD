@@ -48,7 +48,7 @@ public sealed class ArticleRecordIngressTests
     [Fact]
     public void TryCreateFromDestuffed_MissingDate_DoesNotProduceRecord()
     {
-        var destuffed = "Message-ID: <bad@example.test>\r\nNewsgroups: alt.test\r\nFrom: user@example.test\r\n\r\nbody\r\n"u8.ToArray();
+        var destuffed = "Message-ID: <bad@example.test>\r\nNewsgroups: alt.test\r\nFrom: user@example.test\r\nSubject: missing-date\r\n\r\nbody\r\n"u8.ToArray();
         var created = ArticleRecordIngress.TryCreateFromDestuffed(Parser, destuffed);
         Assert.False(created.IsAccepted);
         Assert.Equal(NntpArticleParseFailureCode.MissingOrInvalidDate, created.ParseFailure);

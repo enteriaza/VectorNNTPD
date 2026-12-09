@@ -81,7 +81,7 @@ namespace VectorNNTPD.BackFillerService.Configuration
             Create(options, nntpDb, acme, CreateDefaultRabbitMqForProjection(), contentRootPath);
 
         /// <summary>
-        /// Projects validated options, ACME settings, and RabbitMQ Article Work knobs into the immutable runtime snapshot.
+        /// Projects validated options, ACME settings, and RabbitMQ Article Work knobs into the runtime snapshot.
         /// </summary>
         /// <param name="options">Validated bindable options. Server id, FQDN, DNS suffix, logging, retention, listener, shutdown, and account-refresh interval are read.</param>
         /// <param name="nntpDb">Validated shared NntpDB options.</param>
@@ -185,19 +185,10 @@ namespace VectorNNTPD.BackFillerService.Configuration
                     listener.SendBufferBytes,
                     listener.ReceiveBufferBytes,
                     TimeSpan.FromSeconds(listener.IdleTimeoutSeconds)),
-                ArticleRetention: new BackFillerArticleRetentionRuntimeOptions(
-                    checked(retention.MaximumRetainedPayloadGigabytes * BackFillerArticleRetentionOptions.BytesPerGibibyte),
-                    TimeSpan.FromSeconds(retention.RetentionTtlSeconds),
-                    TimeSpan.FromSeconds(retention.SweepIntervalSeconds),
-                    retention.MaxOpenableRequestIdsPerArticle),
-                RabbitMq: new BackFillerRabbitMqRuntimeOptions(
-                    WorkRequestMaxPayloadBytes: rabbitMq.WorkRequestMaxPayloadBytes ?? 1024,
-                    PublishConfirmTimeoutSeconds: rabbitMq.PublishConfirmTimeoutSeconds ?? 10,
-                    ConsumerPrefetchCount: rabbitMq.ConsumerPrefetchCount,
-                    QueueTopology: ArticleWorkQueueTopology.FromConfiguredHosts(rabbitMq.Hosts),
-                    DeliveryLimit: rabbitMq.ArticleWorkDeliveryLimit ?? 5,
-                    QueueMaxLength: rabbitMq.ArticleWorkQueueMaxLength ?? 10000,
-                    QueueMessageTtlMilliseconds: rabbitMq.ArticleWorkQueueMessageTtlMilliseconds ?? 60000),
+                ArticleRetention: CreateArticleRetention(
+                    retention,
+                    rabbitMq.PublishConfirmTimeoutSeconds ?? 10),
+                ArticleWorkRabbitMq: new BackFillerRuntimeArticleWorkRabbitMq(CreateArticleWorkRabbitMq(rabbitMq)),
                 NntpDb: new NntpDbRuntimeOptions(
                     nntpDb.ConnectionString.Trim(),
                     nntpDbBuilder.Server ?? string.Empty,
@@ -216,9 +207,59 @@ namespace VectorNNTPD.BackFillerService.Configuration
         }
 
         /// <summary>
+        /// Builds retention runtime policy with a publication-pending budget of
+        /// <c>RetentionTtl + PublishConfirmTimeout</c> (M5).
+        /// </summary>
+        /// <param name="retention">Bindable retention options (already range-validated).</param>
+        /// <param name="publishConfirmTimeoutSeconds">
+        /// Article Work publisher-confirm timeout (1–3600). Clamped to at least 1 second.
+        /// </param>
+        /// <returns>Retention snapshot whose pending budget covers confirm wait plus the client window.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="retention"/> is null.</exception>
+        internal static BackFillerArticleRetentionRuntimeOptions CreateArticleRetention(
+            BackFillerArticleRetentionOptions retention,
+            int publishConfirmTimeoutSeconds)
+        {
+            ArgumentNullException.ThrowIfNull(retention);
+            var ttl = TimeSpan.FromSeconds(retention.RetentionTtlSeconds);
+            var confirm = TimeSpan.FromSeconds(Math.Max(1, publishConfirmTimeoutSeconds));
+            return new BackFillerArticleRetentionRuntimeOptions(
+                checked(retention.MaximumRetainedPayloadGigabytes * BackFillerArticleRetentionOptions.BytesPerGibibyte),
+                ttl,
+                TimeSpan.FromSeconds(retention.SweepIntervalSeconds),
+                retention.MaxOpenableRequestIdsPerArticle,
+                PublicationPendingBudget: ttl + confirm);
+        }
+
+        /// <summary>
+        /// Projects Article Work topology and workload knobs from live <see cref="RabbitMqOptions"/>.
+        /// </summary>
+        /// <param name="rabbitMq">Options after MySQL publish or the exclusive DI seed.</param>
+        /// <returns>Immutable Article Work knob snapshot for the runtime box.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="rabbitMq"/> is null.</exception>
+        /// <remarks>
+        /// Null payload limit becomes 1024 bytes, null confirm timeout becomes 10 seconds, null delivery
+        /// limit becomes 5, null queue max-length becomes 10000, and null queue message TTL becomes 60000.
+        /// Prefetch is copied as supplied, including null. Queue topology follows
+        /// <see cref="ArticleWorkQueueTopology.FromConfiguredHosts"/>.
+        /// </remarks>
+        internal static BackFillerRabbitMqRuntimeOptions CreateArticleWorkRabbitMq(RabbitMqOptions rabbitMq)
+        {
+            ArgumentNullException.ThrowIfNull(rabbitMq);
+            return new BackFillerRabbitMqRuntimeOptions(
+                WorkRequestMaxPayloadBytes: rabbitMq.WorkRequestMaxPayloadBytes ?? 1024,
+                PublishConfirmTimeoutSeconds: rabbitMq.PublishConfirmTimeoutSeconds ?? 10,
+                ConsumerPrefetchCount: rabbitMq.ConsumerPrefetchCount,
+                QueueTopology: ArticleWorkQueueTopology.FromConfiguredHosts(rabbitMq.Hosts),
+                DeliveryLimit: rabbitMq.ArticleWorkDeliveryLimit ?? 5,
+                QueueMaxLength: rabbitMq.ArticleWorkQueueMaxLength ?? 10000,
+                QueueMessageTtlMilliseconds: rabbitMq.ArticleWorkQueueMessageTtlMilliseconds ?? 60000);
+        }
+
+        /// <summary>
         /// RabbitMQ projection defaults when callers omit <see cref="RabbitMqOptions"/>.
         /// Supplies a single host so Article Work topology derives classic queues for tests and partial Create overloads.
-        /// Production hosting always passes validated options after <see cref="RabbitMqOptionsValidator"/>.
+        /// Production hosting always passes the MySQL-exclusive singleton (Placeholder until first publish).
         /// </summary>
         private static RabbitMqOptions CreateDefaultRabbitMqForProjection() =>
             new()

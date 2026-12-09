@@ -1212,6 +1212,11 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
             public bool TryCancelPendingRequest(Guid requestId) =>
                 throw new NotSupportedException("retention boom");
 
+            /// <summary>Always throws to simulate availability activation failure.</summary>
+            /// <param name="requestId">Unused; throws before processing.</param>
+            public bool TryActivateClientAvailability(Guid requestId) =>
+                throw new NotSupportedException("retention boom");
+
             /// <summary>Always throws to simulate sweep failure.</summary>
             public long SweepExpired() => throw new NotSupportedException("retention boom");
 

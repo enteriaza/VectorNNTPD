@@ -261,7 +261,7 @@ namespace VectorNNTPD.TransitService.NntpDb
             }
 
             snapshot.CopyAcmeDnsTo(options);
-            snapshot.CopyRabbitMqCredentialsTo(_rabbitMq.Value);
+            _ = RabbitMqSharedOptionsPublication.PublishFromShared(_rabbitMq, snapshot);
             _ = _rabbitMqService?.ReloadSharedConnectivityIfChanged(snapshot.RabbitMqConnectivityFingerprint());
             Volatile.Write(ref _current, new PublishedSnapshot(snapshot));
             NntpSharedConfigurationLogMessages.SnapshotPublished(_logger, snapshot.MaxArticleBytes, snapshot.SiteName);

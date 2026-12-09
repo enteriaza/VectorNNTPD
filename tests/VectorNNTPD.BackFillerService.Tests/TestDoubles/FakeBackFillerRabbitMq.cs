@@ -65,6 +65,27 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         /// <param name="connectionName">Stored as the client-provided connection name.</param>
         /// <param name="cancellationToken">Honored while blocked and before throwing or returning.</param>
         /// <returns>A fake connection registered in <see cref="Connections"/>.</returns>
+        /// <inheritdoc />
+        public Task<IRabbitMqConnection> ConnectAsync(
+            RabbitMqRuntimeOptions runtime,
+            string connectionName,
+            CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(runtime);
+            return ConnectAsync(
+                new RabbitMqOptions
+                {
+                    Hosts = [.. runtime.Hosts],
+                    Port = runtime.Port,
+                    Username = runtime.Username,
+                    Password = runtime.Password,
+                    VirtualHost = runtime.VirtualHost,
+                    EnableSsl = runtime.EnableSsl,
+                },
+                connectionName,
+                cancellationToken);
+        }
+
         public async Task<IRabbitMqConnection> ConnectAsync(
             RabbitMqOptions options,
             string connectionName,
@@ -378,6 +399,9 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         /// <summary>basic.cancel calls observed on this channel.</summary>
         public int CancelCount { get; private set; }
 
+        /// <summary><see cref="Abort"/> calls observed on this channel.</summary>
+        public int AbortCount { get; private set; }
+
         /// <summary>Prefetch from the most recent consume call.</summary>
         public ushort? LastPrefetch { get; private set; }
 
@@ -592,27 +616,56 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
             return Task.CompletedTask;
         }
 
+        /// <inheritdoc />
+        public void Abort(string reason)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+            AbortCount++;
+            IsOpen = false;
+            // Fail gated broker ops so the settlement lease releases the exclusive gate.
+            AckGate?.TrySetException(new InvalidOperationException("channel aborted: " + reason));
+            NackGate?.TrySetException(new InvalidOperationException("channel aborted: " + reason));
+        }
+
         /// <summary>
-        /// Marks the channel closed and raises <see cref="ChannelFaulted"/> as an unexpected channel shutdown.
+        /// Raises <see cref="ChannelFaulted"/> as an unexpected channel shutdown.
         /// Leaves the process connection open.
         /// </summary>
         /// <param name="reason">Fault reason text.</param>
-        internal void SimulateChannelShutdown(string reason = "channel closed by broker")
+        /// <param name="closeChannel">
+        /// When <see langword="true"/> (default), sets <see cref="IsOpen"/> to <see langword="false"/> before raising.
+        /// When <see langword="false"/>, leaves the channel open so tests can assert session retirement ordering
+        /// without masking eligibility via channel-closed checks (M2).
+        /// </param>
+        internal void SimulateChannelShutdown(string reason = "channel closed by broker", bool closeChannel = true)
         {
-            IsOpen = false;
+            if (closeChannel)
+            {
+                IsOpen = false;
+            }
+
             ChannelFaulted?.Invoke(
                 this,
                 new RabbitMqChannelFaultedEventArgs(RabbitMqChannelFaultKind.ChannelShutdown, reason));
         }
 
         /// <summary>
-        /// Marks the channel closed and raises <see cref="ChannelFaulted"/> as a broker-originated consumer cancellation.
+        /// Raises <see cref="ChannelFaulted"/> as a broker-originated consumer cancellation.
         /// Leaves the process connection open.
         /// </summary>
         /// <param name="reason">Fault reason text.</param>
-        internal void SimulateConsumerCancelled(string reason = "consumer cancelled by broker")
+        /// <param name="closeChannel">
+        /// When <see langword="true"/> (default), sets <see cref="IsOpen"/> to <see langword="false"/> before raising.
+        /// When <see langword="false"/>, leaves the channel open so tests can assert session retirement ordering
+        /// without masking eligibility via channel-closed checks (M2).
+        /// </param>
+        internal void SimulateConsumerCancelled(string reason = "consumer cancelled by broker", bool closeChannel = true)
         {
-            IsOpen = false;
+            if (closeChannel)
+            {
+                IsOpen = false;
+            }
+
             ChannelFaulted?.Invoke(
                 this,
                 new RabbitMqChannelFaultedEventArgs(RabbitMqChannelFaultKind.ConsumerCancelled, reason));
@@ -849,6 +902,12 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         /// <summary>When confirm behavior is wait, blocks until this task completes or cancellation fires.</summary>
         public TaskCompletionSource? ConfirmGate { get; set; }
 
+        /// <summary>
+        /// When <see langword="true"/>, <see cref="ConfirmGate"/> is awaited without the publish cancellation token
+        /// so dispose-drain tests can hold the protected section past <c>_runCts</c> cancellation.
+        /// </summary>
+        public bool ConfirmGateIgnoresCancellation { get; set; }
+
         /// <summary>Optional hook invoked immediately after enqueue and before confirm simulation.</summary>
         public Action? AfterEnqueue { get; set; }
 
@@ -934,7 +993,14 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
                 {
                     if (ConfirmGate is not null)
                     {
-                        await ConfirmGate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                        if (ConfirmGateIgnoresCancellation)
+                        {
+                            await ConfirmGate.Task.ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            await ConfirmGate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                        }
                     }
                     else
                     {

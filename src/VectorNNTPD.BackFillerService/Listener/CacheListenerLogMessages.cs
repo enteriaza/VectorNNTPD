@@ -264,5 +264,27 @@ namespace VectorNNTPD.BackFillerService.Listener
             Level = LogLevel.Warning,
             Message = "Cache Listener suppressed connection warnings event={Event} count={Count} intervalSeconds={IntervalSeconds}")]
         internal static partial void ConnectionWarningsSuppressed(ILogger logger, string Event, long Count, double IntervalSeconds);
+
+        /// <summary>
+        /// Written when shutdown force-closes active connection transports because the grace budget expired.
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="Count">Number of connection force-close targets invoked.</param>
+        [LoggerMessage(
+            EventId = 5420,
+            Level = LogLevel.Warning,
+            Message = "Cache Listener forcing close of {Count} active connection(s) after shutdown deadline")]
+        internal static partial void ConnectionForceClose(ILogger logger, int Count);
+
+        /// <summary>
+        /// Written when a force-close callback throws a non-fatal exception during deadline shutdown.
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="ErrorType">Runtime exception type name from the force-close failure.</param>
+        [LoggerMessage(
+            EventId = 5421,
+            Level = LogLevel.Warning,
+            Message = "Cache Listener connection force-close failed error={ErrorType}")]
+        internal static partial void ConnectionForceCloseFailed(ILogger logger, string ErrorType);
     }
 }

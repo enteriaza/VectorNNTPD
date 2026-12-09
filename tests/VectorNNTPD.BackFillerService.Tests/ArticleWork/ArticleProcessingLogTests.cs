@@ -30,12 +30,13 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
         private const int ArticleProcessedEventId = 5321;
 
         /// <summary>
-        /// Successful retention emits exactly one information event with message id, backbone, outcome <c>Found</c>, and elapsed time from NNTP command start.
+        /// Successful retention emits exactly one information event with RequestId, message id, backbone, outcome <c>Found</c>, and elapsed time from NNTP command start.
         /// </summary>
         [Fact]
         public async Task Found_logs_one_information_event_with_identity_outcome_and_elapsed()
         {
             var started = Stopwatch.GetTimestamp() - (long)Math.Round(1.25 * Stopwatch.Frequency);
+            var requestId = Guid.Parse("11111111-2222-3333-4444-555555555555");
             var logger = new CollectingLogger<ProviderArticleWorkHandler>();
             await using var retention = CreateRetention();
             var handler = CreateHandler(
@@ -43,14 +44,160 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
                 retention,
                 new ScriptedRetriever(ArticleWorkTestArticles.Valid(), ArticleRetrievalResult.Retrieved(220, "follows"), started));
 
-            var result = await handler.HandleAsync(Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews"), CancellationToken.None);
+            var result = await handler.HandleAsync(
+                Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", requestId),
+                CancellationToken.None);
 
             Assert.Equal(ArticleWorkOutcome.Success, result.Outcome);
             var entry = AssertSingleCompletion(logger);
-            AssertCompletion(entry, ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", "Found");
+            AssertCompletion(entry, requestId, ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", "Found");
             var seconds = ElapsedSeconds(entry.Message);
             Assert.InRange(seconds, 1.25, 5.0);
             Assert.DoesNotContain("body", entry.Message, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// Terminal <c>ArticleProcessed</c> is withheld while retention admission is held, then emits Found with the original RequestId.
+        /// </summary>
+        [Fact]
+        public async Task Retention_admission_success_emits_terminal_Found_only_after_admission()
+        {
+            var requestId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var logger = new CollectingLogger<ProviderArticleWorkHandler>();
+            await using var inner = CreateRetention();
+            var gated = new GatedRetentionAuthority(inner, entered, release);
+            var handler = CreateHandler(
+                logger,
+                gated,
+                new ScriptedRetriever(ArticleWorkTestArticles.Valid(), ArticleRetrievalResult.Retrieved(220, "follows"), Stopwatch.GetTimestamp()));
+
+            // RetainCanonical is synchronous; run the handler off the test thread so the gate cannot deadlock.
+            var handling = Task.Run(
+                () => handler.HandleAsync(
+                    Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", requestId),
+                    CancellationToken.None).AsTask());
+
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.DoesNotContain(
+                logger.Entries,
+                static e => e.Level == LogLevel.Information && e.EventId.Id == ArticleProcessedEventId);
+
+            release.SetResult();
+            var result = await handling.WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.Equal(ArticleWorkOutcome.Success, result.Outcome);
+            var entry = AssertSingleCompletion(logger);
+            AssertCompletion(entry, requestId, ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", "Found");
+            Assert.Equal(string.Empty, StructuredString(entry, "Reason"));
+        }
+
+        /// <summary>
+        /// Retention rejection emits terminal Failed with the retention kind, not Found, and preserves RequestId.
+        /// </summary>
+        [Fact]
+        public async Task Retention_admission_reject_emits_Failed_not_Found()
+        {
+            var requestId = Guid.Parse("bbbbbbbb-cccc-dddd-eeee-ffffffffffff");
+            var logger = new CollectingLogger<ProviderArticleWorkHandler>();
+            await using var retention = CreateRetention();
+            retention.BeginShutdown();
+            var handler = CreateHandler(
+                logger,
+                retention,
+                new ScriptedRetriever(ArticleWorkTestArticles.Valid(), ArticleRetrievalResult.Retrieved(220, "follows"), Stopwatch.GetTimestamp()));
+
+            var result = await handler.HandleAsync(
+                Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", requestId),
+                CancellationToken.None);
+
+            Assert.Equal(ArticleWorkOutcome.RetentionRejected, result.Outcome);
+            Assert.Equal(nameof(ArticleRetentionKind.ShuttingDown), result.Error);
+            var entry = AssertSingleCompletion(logger);
+            AssertCompletion(entry, requestId, ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", "Failed");
+            Assert.Equal(nameof(ArticleRetentionKind.ShuttingDown), StructuredString(entry, "Reason"));
+            Assert.DoesNotContain("outcome=Found", entry.Message, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// Pre-cancelled token emits one Failed terminal event with RequestId and Cancelled outcome (no Found).
+        /// </summary>
+        [Fact]
+        public async Task Cancellation_before_retrieval_emits_one_Failed_terminal_event()
+        {
+            var requestId = Guid.Parse("cccccccc-dddd-eeee-ffff-000000000001");
+            var logger = new CollectingLogger<ProviderArticleWorkHandler>();
+            await using var retention = CreateRetention();
+            var handler = CreateHandler(
+                logger,
+                retention,
+                new ScriptedRetriever(ArticleWorkTestArticles.Valid(), ArticleRetrievalResult.Retrieved(220, "follows"), Stopwatch.GetTimestamp()));
+
+            using var cts = new CancellationTokenSource();
+            await cts.CancelAsync();
+            var result = await handler.HandleAsync(
+                Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", requestId),
+                cts.Token);
+
+            Assert.Equal(ArticleWorkOutcome.Cancelled, result.Outcome);
+            var entry = AssertSingleCompletion(logger);
+            AssertCompletion(entry, requestId, ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", "Failed");
+            Assert.DoesNotContain("outcome=Found", entry.Message, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// Cancellation during retrieval emits one Failed terminal event; no Found and no duplicate 5321.
+        /// </summary>
+        [Fact]
+        public async Task Cancellation_during_retrieval_emits_one_Failed_terminal_event()
+        {
+            var requestId = Guid.Parse("dddddddd-eeee-ffff-0000-111111111111");
+            var logger = new CollectingLogger<ProviderArticleWorkHandler>();
+            await using var retention = CreateRetention();
+            using var cts = new CancellationTokenSource();
+            var handler = CreateHandler(
+                logger,
+                retention,
+                new CancellingRetriever(cts));
+
+            var result = await handler.HandleAsync(
+                Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", requestId),
+                cts.Token);
+
+            Assert.Equal(ArticleWorkOutcome.Cancelled, result.Outcome);
+            var entry = AssertSingleCompletion(logger);
+            AssertCompletion(entry, requestId, ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", "Failed");
+            Assert.Equal(1, logger.Entries.Count(static e => e.EventId.Id == ArticleProcessedEventId));
+        }
+
+        /// <summary>
+        /// Handler does not publish RPC replies; retention success still logs Found independently of publication.
+        /// </summary>
+        [Fact]
+        public async Task Handler_terminal_Found_is_independent_of_response_publication()
+        {
+            // Publication lives in ArticleWorkDeliveryPipeline / ArticleWorkResponsePublisher (separate EventIds).
+            // Equivalent lifecycle boundary: terminal Found after retention with RequestId, exactly once.
+            var requestId = Guid.Parse("eeeeeeee-ffff-0000-1111-222222222222");
+            var logger = new CollectingLogger<ProviderArticleWorkHandler>();
+            await using var retention = CreateRetention();
+            var handler = CreateHandler(
+                logger,
+                retention,
+                new ScriptedRetriever(ArticleWorkTestArticles.Valid(), ArticleRetrievalResult.Retrieved(220, "follows"), Stopwatch.GetTimestamp()));
+
+            var result = await handler.HandleAsync(
+                Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", requestId),
+                CancellationToken.None);
+
+            Assert.Equal(ArticleWorkOutcome.Success, result.Outcome);
+            AssertCompletion(
+                AssertSingleCompletion(logger),
+                requestId,
+                ArticleWorkTestDeliveries.CanonicalMessageId,
+                "Giganews",
+                "Found");
         }
 
         /// <summary>
@@ -69,11 +216,14 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
                     ArticleRetrievalResult.Failed(ArticleRetrievalKind.ArticleNotFound, 430, "no such article", sessionReusable: true),
                     commandStartedTimestamp: Stopwatch.GetTimestamp()));
 
-            var result = await handler.HandleAsync(Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Eweka"), CancellationToken.None);
+            var requestId = Guid.Parse("12121212-3434-5656-7878-909090909090");
+            var result = await handler.HandleAsync(
+                Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Eweka", requestId),
+                CancellationToken.None);
 
             Assert.Equal(ArticleWorkOutcome.ArticleNotFound, result.Outcome);
             var entry = AssertSingleCompletion(logger);
-            AssertCompletion(entry, ArticleWorkTestDeliveries.CanonicalMessageId, "Eweka", "NotFound");
+            AssertCompletion(entry, requestId, ArticleWorkTestDeliveries.CanonicalMessageId, "Eweka", "NotFound");
         }
 
         /// <summary>
@@ -92,14 +242,18 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
                     ArticleRetrievalResult.Retrieved(220, "follows"),
                     Stopwatch.GetTimestamp()));
 
-            var result = await handler.HandleAsync(Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews"), CancellationToken.None);
+            var requestId = Guid.Parse("21212121-4343-6565-8787-090909090909");
+            var result = await handler.HandleAsync(
+                Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", requestId),
+                CancellationToken.None);
 
             Assert.Equal(ArticleWorkOutcome.InvalidArticle, result.Outcome);
             Assert.Equal("InvalidMessageId", result.Error);
             var entry = AssertSingleCompletion(logger);
-            AssertCompletion(entry, ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", "ValidationFailed");
-            Assert.Contains("reason=InvalidMessageId", entry.Message, StringComparison.Ordinal);
+            AssertCompletion(entry, requestId, ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", "ValidationFailed");
+            Assert.Equal("InvalidMessageId", StructuredString(entry, "Reason"));
             Assert.DoesNotContain("malformed-id", entry.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("outcome=Found", entry.Message, StringComparison.Ordinal);
         }
 
         /// <summary>
@@ -120,14 +274,17 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
                     Stopwatch.GetTimestamp(),
                     connectionId));
 
-            var result = await handler.HandleAsync(Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews"), CancellationToken.None);
+            var requestId = Guid.Parse("31313131-5353-7575-9797-191919191919");
+            var result = await handler.HandleAsync(
+                Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", requestId),
+                CancellationToken.None);
 
             Assert.Equal(ArticleWorkOutcome.ProviderFailure, result.Outcome);
             var entry = AssertSingleCompletion(logger);
-            AssertCompletion(entry, ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", "Failed");
-            Assert.Contains("reason=connection reset", entry.Message, StringComparison.Ordinal);
-            Assert.Contains("statusCode=400", entry.Message, StringComparison.Ordinal);
-            Assert.Contains($"connectionId={connectionId:D}", entry.Message, StringComparison.Ordinal);
+            AssertCompletion(entry, requestId, ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", "Failed");
+            Assert.Equal("connection reset", StructuredString(entry, "Reason"));
+            Assert.Equal("400", StructuredString(entry, "StatusCode"));
+            Assert.Equal(connectionId.ToString("D"), StructuredString(entry, "ConnectionId"));
             Assert.DoesNotContain("ValidationFailed", entry.Message, StringComparison.Ordinal);
         }
 
@@ -147,11 +304,12 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
                     ArticleRetrievalResult.Failed(ArticleRetrievalKind.ProviderFailure, null, "down", sessionReusable: false),
                     commandStartedTimestamp: 0));
 
-            var result = await handler.HandleAsync(Item(" ", ""), CancellationToken.None);
+            var requestId = Guid.Parse("41414141-6161-8181-a1a1-b1b1b1b1b1b1");
+            var result = await handler.HandleAsync(Item(" ", "", requestId), CancellationToken.None);
 
             Assert.Equal(ArticleWorkOutcome.ProviderFailure, result.Outcome);
             var entry = AssertSingleCompletion(logger);
-            AssertCompletion(entry, "(none)", "(none)", "Failed");
+            AssertCompletion(entry, requestId, "(none)", "(none)", "Failed");
             // The logger message may render a short "s" or the full word "seconds" for the elapsed suffix.
             Assert.Matches(@"elapsed=0\.000 (?:s|seconds)", entry.Message);
         }
@@ -191,11 +349,14 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
                 serverId: 0,
                 completion);
 
-            var result = await handler.HandleAsync(Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews"), CancellationToken.None);
+            var requestId = Guid.Parse("51515151-7171-9191-b1b1-c1c1c1c1c1c1");
+            var result = await handler.HandleAsync(
+                Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", requestId),
+                CancellationToken.None);
 
             Assert.Equal(ArticleWorkOutcome.Success, result.Outcome);
             var entry = AssertSingleCompletion(completion);
-            AssertCompletion(entry, ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", "Found");
+            AssertCompletion(entry, requestId, ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", "Found");
             Assert.Contains(
                 wire.Entries,
                 static candidate => candidate.Level == LogLevel.Debug
@@ -232,10 +393,13 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
                     foundLogger,
                     retention,
                     new ScriptedRetriever(ArticleWorkTestArticles.Valid(), ArticleRetrievalResult.Retrieved(220, "follows"), started));
-                var foundResult = await found.HandleAsync(Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews"), CancellationToken.None);
+                var foundId = Guid.Parse("61616161-8181-a1a1-c1c1-d1d1d1d1d1d1");
+                var foundResult = await found.HandleAsync(
+                    Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", foundId),
+                    CancellationToken.None);
                 Assert.Equal(ArticleWorkOutcome.Success, foundResult.Outcome);
                 var foundEntry = AssertSingleCompletion(foundLogger);
-                AssertCompletion(foundEntry, ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", "Found");
+                AssertCompletion(foundEntry, foundId, ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", "Found");
 
                 var failedLogger = new CollectingLogger<ProviderArticleWorkHandler>();
                 var failed = CreateHandler(
@@ -245,10 +409,13 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
                         payload: null,
                         ArticleRetrievalResult.Failed(ArticleRetrievalKind.ProviderFailure, null, "down", sessionReusable: false),
                         commandStartedTimestamp: 0));
-                var failedResult = await failed.HandleAsync(Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews"), CancellationToken.None);
+                var failedId = Guid.Parse("71717171-9191-b1b1-d1d1-e1e1e1e1e1e1");
+                var failedResult = await failed.HandleAsync(
+                    Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", failedId),
+                    CancellationToken.None);
                 Assert.Equal(ArticleWorkOutcome.ProviderFailure, failedResult.Outcome);
                 var failedEntry = AssertSingleCompletion(failedLogger);
-                AssertCompletion(failedEntry, ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", "Failed");
+                AssertCompletion(failedEntry, failedId, ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", "Failed");
                 Assert.Equal(0d, ElapsedValue(failedEntry));
                 Assert.Contains("elapsed=0.000 ", failedEntry.Message, StringComparison.Ordinal);
             }
@@ -282,7 +449,10 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
                 serverId: 0,
                 logger);
 
-            var result = await handler.HandleAsync(Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Eweka"), CancellationToken.None);
+            var notFoundId = Guid.Parse("81818181-a1a1-c1c1-e1e1-f1f1f1f1f1f1");
+            var result = await handler.HandleAsync(
+                Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Eweka", notFoundId),
+                CancellationToken.None);
 
             Assert.Equal(ArticleWorkOutcome.ArticleNotFound, result.Outcome);
             var entry = Assert.Single(sink.Events);
@@ -290,12 +460,16 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             var rendered = entry.RenderMessage(CultureInfo.InvariantCulture);
             Assert.Contains("Article processed", rendered, StringComparison.Ordinal);
             Assert.Contains("NotFound", rendered, StringComparison.Ordinal);
+            Assert.Contains($"requestId=\"{notFoundId:D}\"", rendered, StringComparison.Ordinal);
             Assert.Matches(ElapsedPattern(), rendered);
+            Assert.True(entry.Properties.TryGetValue("RequestId", out var requestIdProperty));
+            Assert.Equal(notFoundId.ToString("D"), Assert.IsType<string>(Assert.IsType<ScalarValue>(requestIdProperty).Value));
             Assert.True(entry.Properties.TryGetValue("Elapsed", out var elapsedProperty));
             var scalar = Assert.IsType<ScalarValue>(elapsedProperty);
             Assert.InRange(Assert.IsType<double>(scalar.Value), 1.5d, 5d);
 
             sink.Events.Clear();
+            var foundId = Guid.Parse("91919191-b1b1-d1d1-f1f1-020202020202");
             var found = new ProviderArticleWorkHandler(
                 new ScriptedRetriever(ArticleWorkTestArticles.Valid(), ArticleRetrievalResult.Retrieved(220, "follows"), started),
                 retention,
@@ -303,12 +477,15 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
                 sharedConfiguration: null,
                 serverId: 0,
                 logger);
-            var foundResult = await found.HandleAsync(Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews"), CancellationToken.None);
+            var foundResult = await found.HandleAsync(
+                Item(ArticleWorkTestDeliveries.CanonicalMessageId, "Giganews", foundId),
+                CancellationToken.None);
             Assert.Equal(ArticleWorkOutcome.Success, foundResult.Outcome);
             var foundEntry = Assert.Single(sink.Events);
             Assert.Equal(LogEventLevel.Information, foundEntry.Level);
             var foundRendered = foundEntry.RenderMessage(CultureInfo.InvariantCulture);
             Assert.Contains("outcome=\"Found\"", foundRendered, StringComparison.Ordinal);
+            Assert.Contains($"requestId=\"{foundId:D}\"", foundRendered, StringComparison.Ordinal);
             Assert.Matches(ElapsedPattern(), foundRendered);
             Assert.True(foundEntry.Properties.TryGetValue("Elapsed", out var foundElapsed));
             Assert.InRange(Assert.IsType<double>(Assert.IsType<ScalarValue>(foundElapsed).Value), 1.5d, 5d);
@@ -323,7 +500,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
         /// <returns>A configured <see cref="ProviderArticleWorkHandler"/>.</returns>
         private static ProviderArticleWorkHandler CreateHandler(
             CollectingLogger<ProviderArticleWorkHandler> logger,
-            ArticleRetentionAuthority retention,
+            IArticleRetentionAuthority retention,
             INntpArticleRetriever retriever)
         {
             return new ProviderArticleWorkHandler(
@@ -341,7 +518,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
         /// <returns>An <see cref="ArticleRetentionAuthority"/> disposed by callers.</returns>
         private static ArticleRetentionAuthority CreateRetention() =>
             new(
-                new BackFillerArticleRetentionRuntimeOptions(1024 * 1024, TimeSpan.FromHours(1), TimeSpan.FromMinutes(1), 256),
+                new BackFillerArticleRetentionRuntimeOptions(1024 * 1024, TimeSpan.FromHours(1), TimeSpan.FromMinutes(1), 256, TimeSpan.FromHours(1)),
                 "backfiller.test",
                 563,
                 TimeProvider.System,
@@ -352,12 +529,13 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
         /// </summary>
         /// <param name="messageId">Requested NNTP message-id.</param>
         /// <param name="backbone">Provider backbone name carried on the request.</param>
+        /// <param name="requestId">Logical Article Work RequestId. Defaults to a new Guid when omitted.</param>
         /// <returns>An <see cref="ArticleWorkItem"/> for handler invocation.</returns>
-        private static ArticleWorkItem Item(string messageId, string backbone)
+        private static ArticleWorkItem Item(string messageId, string backbone, Guid? requestId = null)
         {
             var channel = new FakeBackFillerRabbitMqChannel(1);
             return new ArticleWorkItem(
-                new ArticleWorkRequest(1, Guid.NewGuid(), messageId, backbone),
+                new ArticleWorkRequest(1, requestId ?? Guid.NewGuid(), messageId, backbone),
                 "corr",
                 "reply",
                 new ArticleWorkSettlementLease(channel, 1, 1));
@@ -380,14 +558,25 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
         }
 
         /// <summary>
-        /// Asserts structured completion message fields for identity, outcome label, and elapsed suffix pattern.
+        /// Asserts structured completion properties for RequestId, identity, outcome label, and elapsed suffix pattern.
         /// </summary>
         /// <param name="entry">Collected completion log line.</param>
+        /// <param name="requestId">Expected work-item RequestId.</param>
         /// <param name="messageId">Expected message-id token in the message.</param>
         /// <param name="backbone">Expected backbone token in the message.</param>
         /// <param name="outcome">Expected outcome label (for example <c>Found</c> or <c>NotFound</c>).</param>
-        private static void AssertCompletion(CollectedLog entry, string messageId, string backbone, string outcome)
+        private static void AssertCompletion(
+            CollectedLog entry,
+            Guid requestId,
+            string messageId,
+            string backbone,
+            string outcome)
         {
+            Assert.Equal(requestId.ToString("D"), StructuredString(entry, "RequestId"));
+            Assert.Equal(messageId, StructuredString(entry, "MessageId"));
+            Assert.Equal(backbone, StructuredString(entry, "Backbone"));
+            Assert.Equal(outcome, StructuredString(entry, "Outcome"));
+            Assert.Contains($"requestId={requestId:D}", entry.Message, StringComparison.Ordinal);
             Assert.Contains($"messageId={messageId}", entry.Message, StringComparison.Ordinal);
             Assert.Contains($"backbone={backbone}", entry.Message, StringComparison.Ordinal);
             Assert.Contains($"outcome={outcome}", entry.Message, StringComparison.Ordinal);
@@ -399,6 +588,28 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
                 $"elapsed={elapsed.ToString("0.000", CultureInfo.InvariantCulture)} ",
                 entry.Message,
                 StringComparison.Ordinal);
+        }
+
+        /// <summary>Reads a string structured property from the source-generated logger state.</summary>
+        /// <param name="entry">Completion entry captured from <see cref="CollectingLogger{T}"/>.</param>
+        /// <param name="name">Property name (for example <c>RequestId</c>).</param>
+        /// <returns>The string property value.</returns>
+        private static string StructuredString(CollectedLog entry, string name)
+        {
+            foreach (var item in Assert.IsAssignableFrom<System.Collections.IEnumerable>(entry.State))
+            {
+                if (item is KeyValuePair<string, object?> nullable && nullable.Key == name)
+                {
+                    return Assert.IsType<string>(nullable.Value);
+                }
+
+                if (item is KeyValuePair<string, object> pair && pair.Key == name)
+                {
+                    return Assert.IsType<string>(pair.Value);
+                }
+            }
+
+            throw new Xunit.Sdk.XunitException($"ArticleProcessed logger state has no string {name} property.");
         }
 
         /// <summary>Reads the numeric <c>Elapsed</c> property from the source-generated logger state.</summary>
@@ -452,6 +663,90 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             {
                 ArgumentNullException.ThrowIfNull(logEvent);
                 Events.Add(logEvent);
+            }
+        }
+
+        /// <summary>
+        /// Holds <see cref="RetainCanonical"/> behind explicit TCS gates so tests prove terminal logging waits for admission.
+        /// </summary>
+        private sealed class GatedRetentionAuthority : IArticleRetentionAuthority
+        {
+            private readonly ArticleRetentionAuthority _inner;
+            private readonly TaskCompletionSource _entered;
+            private readonly TaskCompletionSource _release;
+
+            /// <summary>Wraps a real authority with enter/release gates around admission.</summary>
+            internal GatedRetentionAuthority(
+                ArticleRetentionAuthority inner,
+                TaskCompletionSource entered,
+                TaskCompletionSource release)
+            {
+                _inner = inner;
+                _entered = entered;
+                _release = release;
+            }
+
+            /// <inheritdoc />
+            public TimeSpan SweepInterval => _inner.SweepInterval;
+
+            /// <inheritdoc />
+            public long RetainedPayloadBytes => _inner.RetainedPayloadBytes;
+
+            /// <inheritdoc />
+            public long ClaimHeldPayloadBytes => _inner.ClaimHeldPayloadBytes;
+
+            /// <inheritdoc />
+            public int RetainedCount => _inner.RetainedCount;
+
+            /// <inheritdoc />
+            public ArticleRetentionResult RetainCanonical(
+                string messageId,
+                Guid requestId,
+                ArticleRecord record,
+                NntpArticleHeaderName selectedDateHeaderName,
+                string? endpointFqdn = null)
+            {
+                _entered.TrySetResult();
+                _release.Task.GetAwaiter().GetResult();
+                return _inner.RetainCanonical(messageId, requestId, record, selectedDateHeaderName, endpointFqdn);
+            }
+
+            /// <inheritdoc />
+            public ArticleDeliveryClaimResult TryClaimForDelivery(ReadOnlySpan<byte> messageIdOctets) =>
+                _inner.TryClaimForDelivery(messageIdOctets);
+
+            /// <inheritdoc />
+            public bool TryCancelPendingRequest(Guid requestId) => _inner.TryCancelPendingRequest(requestId);
+
+            /// <inheritdoc />
+            public bool TryActivateClientAvailability(Guid requestId) => _inner.TryActivateClientAvailability(requestId);
+
+            /// <inheritdoc />
+            public long SweepExpired() => _inner.SweepExpired();
+
+            /// <inheritdoc />
+            public void BeginShutdown() => _inner.BeginShutdown();
+        }
+
+        /// <summary>Cancels the caller's token then throws <see cref="OperationCanceledException"/> from retrieval.</summary>
+        private sealed class CancellingRetriever : INntpArticleRetriever
+        {
+            private readonly CancellationTokenSource _cts;
+
+            /// <summary>Creates a retriever that cancels <paramref name="cts"/> before throwing OCE.</summary>
+            internal CancellingRetriever(CancellationTokenSource cts) => _cts = cts;
+
+            /// <inheritdoc />
+            public Task<ArticleRetrievalResult> RetrieveAsync(
+                ArticleWorkItem item,
+                int maxArticleBytes,
+                Func<ReadOnlyMemory<byte>, ArticleRecordCreateResult> consumePayload,
+                CancellationToken cancellationToken)
+            {
+                ArgumentNullException.ThrowIfNull(item);
+                ArgumentNullException.ThrowIfNull(consumePayload);
+                _cts.Cancel();
+                throw new OperationCanceledException(cancellationToken);
             }
         }
 

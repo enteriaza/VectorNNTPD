@@ -104,6 +104,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
             public bool TryCancelPendingRequest(Guid requestId) => false;
 
             /// <inheritdoc />
+            public bool TryActivateClientAvailability(Guid requestId) => false;
+
+            /// <inheritdoc />
             public long SweepExpired()
             {
                 SweepCount++;
@@ -161,6 +164,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
             public bool TryCancelPendingRequest(Guid requestId) => false;
 
             /// <inheritdoc />
+            public bool TryActivateClientAvailability(Guid requestId) => false;
+
+            /// <inheritdoc />
             public long SweepExpired()
             {
                 SweepCount++;
@@ -210,6 +216,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
 
             /// <inheritdoc />
             public bool TryCancelPendingRequest(Guid requestId) => false;
+
+            /// <inheritdoc />
+            public bool TryActivateClientAvailability(Guid requestId) => false;
 
             /// <inheritdoc />
             public long SweepExpired()

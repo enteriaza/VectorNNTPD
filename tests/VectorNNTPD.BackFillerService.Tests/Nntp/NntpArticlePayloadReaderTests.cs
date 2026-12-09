@@ -254,14 +254,14 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
         }
 
         /// <summary>
-        /// A dot-LF terminator is still recognized at a CRLF line start.
+        /// A bare-LF terminator after a CRLF line start is malformed framing (M6); CRLF-only terminator is required.
         /// </summary>
-
         [Fact]
-        public async Task LfTerminatorAfterCrLf_OmitsTerminator()
+        public async Task BareLf_Terminator_After_CrLf_Throws_Framing()
         {
-            var payload = await ReadAsync("abc\r\n.\n"u8.ToArray());
-            Assert.Equal("abc\r\n"u8.ToArray(), payload);
+            var ex = await Assert.ThrowsAsync<NntpMultilineFramingException>(
+                () => ReadAsync("abc\r\n.\n"u8.ToArray()));
+            Assert.Contains("CRLF", ex.Message, StringComparison.Ordinal);
         }
 
         /// <summary>

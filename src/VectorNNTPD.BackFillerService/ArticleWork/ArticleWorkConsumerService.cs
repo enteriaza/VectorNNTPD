@@ -3,6 +3,7 @@ using VectorNNTPD.BackFillerService.Configuration;
 using VectorNNTPD.BackFillerService.Logging;
 using VectorNNTPD.BackFillerService.Nntp;
 using VectorNNTPD.BackFillerService.RabbitMq;
+using VectorNNTPD.BackFillerService.Retention;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 using VectorNNTPD.Common.Core;
 
@@ -15,13 +16,15 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
     /// backbones that currently have usable capacity, immediately before consumers start.
     /// </summary>
     /// <remarks>
-    /// Membership is reconciled on start, on a supervised interval, after a usable-capacity snapshot,
-    /// and after a RabbitMQ connection replacement. Those paths share <see cref="_replaceGate"/> except
+    /// Membership is reconciled on start, on a supervised interval, via a versioned coalescing worker after
+    /// usable-capacity snapshots and channel faults, and after a RabbitMQ connection replacement.
+    /// Capacity and fault notifications advance one request version and wake a single worker; they do not mint
+    /// unbounded fire-and-forget reconcile tasks (M3). Membership passes share <see cref="_replaceGate"/> except
     /// <see cref="RetireCapacityAsync"/>. Tracked sessions are guarded by <see cref="_gate"/>.
     /// An unexpected reconcile-loop fault, or a pass that cannot declare topology for a desired consumer, is logged
     /// and the same loop waits with bounded backoff before trying again. A pass that starts every desired consumer,
-    /// including a pass with nothing to start, resets that delay. Shutdown cancellation ends the loop and does not
-    /// schedule another one.
+    /// including a pass with nothing to start, resets that delay. Shutdown cancellation ends the loop and the
+    /// coalescing worker and does not schedule another one.
     /// This type does not delete topology when capacity later drops to zero.
     /// </remarks>
     internal sealed class ArticleWorkConsumerService : IHostedService, IAsyncDisposable, IArticleWorkConsumerReconciliation
@@ -56,6 +59,12 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
 
         /// <summary>Response publisher shared by those pipelines. This service does not publish itself.</summary>
         private readonly IArticleWorkResponsePublisher _publisher;
+
+        /// <summary>
+        /// Retention authority passed into each reconcile pipeline so confirmed Success replies activate
+        /// the client availability window (M5). Null in unit tests that omit it.
+        /// </summary>
+        private readonly IArticleRetentionAuthority? _retention;
 
         /// <summary>Consumer logger. This type does not write payloads or credentials.</summary>
         private readonly ILogger<ArticleWorkConsumerService> _logger;
@@ -110,14 +119,41 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <summary>Serializes start, reconcile, connection replacement, and shutdown session replacement.</summary>
         private readonly SemaphoreSlim _replaceGate = new(1, 1);
 
-        /// <summary>Cancelled to stop the background reconcile loop. Disposed by shutdown.</summary>
+        /// <summary>Cancelled to stop the background reconcile loop and coalescing worker. Disposed by shutdown.</summary>
         private readonly CancellationTokenSource _reconcileCts = new();
+
+        /// <summary>
+        /// Wakes the coalescing worker. Capacity is at most one; extra Releases are ignored so notifications coalesce.
+        /// </summary>
+        private readonly SemaphoreSlim _coalesceSignal = new(0, 1);
+
+        /// <summary>Monotonically increasing reconcile request version. Advanced by capacity and fault notifications.</summary>
+        private long _reconcileRequestVersion;
+
+        /// <summary>Highest request version fully processed by the coalescing worker.</summary>
+        private long _reconcileObservedVersion;
+
+        /// <summary>Completed whenever <see cref="_reconcileObservedVersion"/> advances; waiters swap in a fresh source.</summary>
+        private TaskCompletionSource _reconcileVersionAdvanced =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Coalescing worker pass count (test observability).</summary>
+        private int _coalescingPassCount;
+
+        /// <summary>Current in-flight coalescing passes (0 or 1 under correct operation).</summary>
+        private int _coalescingConcurrent;
+
+        /// <summary>Peak concurrent coalescing passes observed.</summary>
+        private int _coalescingMaxConcurrent;
 
         /// <summary>Latest connection-replacement rebuild. A later replacement can overwrite it before the previous task is observed.</summary>
         private Task _replaceTask = Task.CompletedTask;
 
         /// <summary>Background reconcile loop. Null until start assigns it. Shutdown awaits it.</summary>
         private Task? _reconcileLoop;
+
+        /// <summary>Versioned coalescing reconcile worker. Null until start assigns it. Shutdown awaits it.</summary>
+        private Task? _coalescingWorker;
 
         /// <summary>One after <see cref="StartAsync"/> has entered startup. Cleared when that attempt fails.</summary>
         private int _started;
@@ -152,6 +188,10 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// Quorum membership probe. When omitted, tests use <see cref="AlwaysHealthyArticleWorkQuorumHealthProbe"/>.
         /// Production DI registers <see cref="ArticleWorkQuorumManagementHealthProbe"/>.
         /// </param>
+        /// <param name="retention">
+        /// Retention authority for M5 availability activation on confirmed Success replies.
+        /// Production DI passes the process singleton; tests may omit it.
+        /// </param>
         /// <exception cref="ArgumentNullException">
         /// Thrown when <paramref name="connections"/>, <paramref name="runtime"/>, <paramref name="handler"/>,
         /// <paramref name="publisher"/>, or <paramref name="logger"/> is null.
@@ -167,7 +207,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             IBackboneUsableCapacityProvider? capacity = null,
             TimeProvider? time = null,
             Func<CancellationToken, Task>? reconcileLoopBody = null,
-            IArticleWorkQuorumHealthProbe? quorumHealth = null)
+            IArticleWorkQuorumHealthProbe? quorumHealth = null,
+            IArticleRetentionAuthority? retention = null)
         {
             ArgumentNullException.ThrowIfNull(connections);
             ArgumentNullException.ThrowIfNull(runtime);
@@ -184,6 +225,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             _time = time ?? TimeProvider.System;
             _reconcileLoopBody = reconcileLoopBody;
             _quorumHealth = quorumHealth ?? AlwaysHealthyArticleWorkQuorumHealthProbe.Instance;
+            _retention = retention;
         }
 
         /// <summary>
@@ -206,6 +248,31 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
 
         /// <summary>Background reconcile loop started by <see cref="StartAsync"/>. The same task continues after a fault.</summary>
         internal Task? ReconcileLoop => _reconcileLoop;
+
+        /// <summary>Versioned coalescing reconcile worker started by <see cref="StartAsync"/>.</summary>
+        internal Task? CoalescingReconcileWorker => Volatile.Read(ref _coalescingWorker);
+
+        /// <summary>Latest requested coalescing reconcile version.</summary>
+        internal long ReconcileRequestVersion => Volatile.Read(ref _reconcileRequestVersion);
+
+        /// <summary>Highest coalescing request version the worker has finished processing.</summary>
+        internal long ReconcileObservedVersion => Volatile.Read(ref _reconcileObservedVersion);
+
+        /// <summary>Number of coalescing worker passes completed or in flight that have entered the pass body.</summary>
+        internal int CoalescingReconcilePassCount => Volatile.Read(ref _coalescingPassCount);
+
+        /// <summary>Peak concurrent coalescing reconcile passes (must remain 1).</summary>
+        internal int CoalescingReconcileMaxConcurrent => Volatile.Read(ref _coalescingMaxConcurrent);
+
+        /// <summary>
+        /// Optional test seam: set before a coalescing pass enters. Signalled when the worker begins a pass.
+        /// </summary>
+        internal TaskCompletionSource? CoalescingPassEntered { get; set; }
+
+        /// <summary>
+        /// Optional test seam: when set, the coalescing worker awaits this before calling <see cref="ReconcileCoreAsync"/>.
+        /// </summary>
+        internal TaskCompletionSource? CoalescingPassHold { get; set; }
 
         /// <summary>Unexpected faults handled inside <see cref="RunReconcileLoopAsync"/>. Shutdown cancellation is excluded.</summary>
         internal int UnexpectedReconcileFaults => Volatile.Read(ref _unexpectedReconcileFaults);
@@ -261,23 +328,87 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             await _replaceGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
+                // Start the coalescing worker before capacity subscription so an early snapshot cannot be lost.
+                // Do not run the first membership pass while holding _replaceGate: the worker also needs that gate.
+                var coalescingWorker = RunCoalescingReconcileWorkerAsync(_reconcileCts.Token);
+                Volatile.Write(ref _coalescingWorker, coalescingWorker);
+                ArticleWorkLogMessages.ConsumerCoalescingReconcileWorkerStarted(_logger);
                 _connections.ConnectionReplaced += OnConnectionReplaced;
                 _capacity.SnapshotPublished += OnCapacitySnapshotPublished;
-                await ReconcileSessionsAsync(cancellationToken).ConfigureAwait(false);
-                _reconcileLoop = RunReconcileLoopAsync(_reconcileCts.Token);
             }
             catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
             {
-                _connections.ConnectionReplaced -= OnConnectionReplaced;
-                _capacity.SnapshotPublished -= OnCapacitySnapshotPublished;
-                await StopSessionsAsync(CancellationToken.None).ConfigureAwait(false);
-                Interlocked.Exchange(ref _started, 0);
+                await FailStartAsync().ConfigureAwait(false);
                 throw;
             }
             finally
             {
                 _replaceGate.Release();
             }
+
+            try
+            {
+                // Initial pass uses the caller's cancellation token (not only _reconcileCts) so StartAsync
+                // cancellation still stops topology declaration. Later capacity/fault churn uses the worker.
+                await ReconcileCoreAsync(cancellationToken).ConfigureAwait(false);
+                _reconcileLoop = RunReconcileLoopAsync(_reconcileCts.Token);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                await FailStartAsync().ConfigureAwait(false);
+                throw;
+            }
+        }
+
+        /// <summary>Unsubscribes, stops the coalescing worker, stops sessions, and clears the start flag after a failed start.</summary>
+        /// <remarks>
+        /// Does not cancel <see cref="_reconcileCts"/> so a later <see cref="StartAsync"/> retry can reuse it.
+        /// Clearing <see cref="_started"/> makes the coalescing worker exit after its current wait/pass.
+        /// </remarks>
+        private async Task FailStartAsync()
+        {
+            _connections.ConnectionReplaced -= OnConnectionReplaced;
+            _capacity.SnapshotPublished -= OnCapacitySnapshotPublished;
+            Interlocked.Exchange(ref _started, 0);
+            try
+            {
+                _coalesceSignal.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (SemaphoreFullException)
+            {
+            }
+
+            var worker = Volatile.Read(ref _coalescingWorker);
+            if (worker is not null)
+            {
+                try
+                {
+                    await worker.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+
+                Volatile.Write(ref _coalescingWorker, null);
+            }
+
+            var loop = _reconcileLoop;
+            if (loop is not null)
+            {
+                try
+                {
+                    await loop.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }
+
+            PublishCoalescingObservedVersion(Volatile.Read(ref _reconcileRequestVersion));
+            await StopSessionsAsync(CancellationToken.None).ConfigureAwait(false);
         }
 
         /// <summary>Shuts the consumer host down and retires tracked sessions with <paramref name="cancellationToken"/>.</summary>
@@ -319,12 +450,21 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// reads it from <see cref="ReconcileCoreAsync"/>.
         /// </returns>
         /// <remarks>
-        /// Serialized with start, connection replacement, and shutdown through <see cref="_replaceGate"/>.
-        /// Does not catch exceptions from the membership pass. Callers other than the periodic loop do not change
-        /// its backoff. A failed replacement or capacity pass is retried by that loop.
+        /// When the coalescing worker is running, advances the request version and waits until that version is observed.
+        /// Otherwise runs <see cref="ReconcileCoreAsync"/> directly (pre-start / test paths).
+        /// Serialized membership work still uses <see cref="_replaceGate"/> inside <see cref="ReconcileCoreAsync"/>.
+        /// Callers other than the periodic loop do not change its backoff.
         /// </remarks>
-        public Task ReconcileAsync(CancellationToken cancellationToken) =>
-            ReconcileCoreAsync(cancellationToken);
+        public Task ReconcileAsync(CancellationToken cancellationToken)
+        {
+            if (Volatile.Read(ref _coalescingWorker) is null)
+            {
+                return ReconcileCoreAsync(cancellationToken);
+            }
+
+            var version = RequestCoalescingReconcile();
+            return WaitForCoalescingReconcileVersionAsync(version, cancellationToken);
+        }
 
         /// <summary>
         /// Runs one membership pass and reports whether every desired consumer was started.
@@ -433,6 +573,18 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 cts.Cancel();
             }, _replacementRetirementCts);
             await _reconcileCts.CancelAsync().ConfigureAwait(false);
+            // Unblock a worker parked on the coalesce signal so cancellation can complete.
+            try
+            {
+                _coalesceSignal.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (SemaphoreFullException)
+            {
+            }
+
             var loop = _reconcileLoop;
             if (loop is not null)
             {
@@ -445,6 +597,25 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                     ShutdownObservations.Canceled(_logger, "article-work reconcile loop");
                 }
             }
+
+            var coalescingWorker = Volatile.Read(ref _coalescingWorker);
+            if (coalescingWorker is not null)
+            {
+                try
+                {
+                    await coalescingWorker.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    ShutdownObservations.Canceled(_logger, "article-work coalescing reconcile worker");
+                }
+
+                ArticleWorkLogMessages.ConsumerCoalescingReconcileWorkerStopped(_logger);
+                Volatile.Write(ref _coalescingWorker, null);
+            }
+
+            // Wake ReconcileAsync waiters that requested a version the cancelled worker will never observe.
+            PublishCoalescingObservedVersion(Volatile.Read(ref _reconcileRequestVersion));
 
             Task replace;
             lock (_gate)
@@ -478,6 +649,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         private void DisposeShutdownHandles()
         {
             _replaceGate.Dispose();
+            _coalesceSignal.Dispose();
             _reconcileCts.Dispose();
             _replacementRetirementCts.Dispose();
         }
@@ -553,45 +725,37 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             Volatile.Write(ref _reconcileDelayTicks, doubled);
         }
 
-        /// <summary>Starts an untracked reconciling when the host is running.</summary>
+        /// <summary>Requests a coalesced membership pass when a usable-capacity snapshot is published.</summary>
         /// <param name="sender">Event sender. Not used.</param>
         /// <param name="eventArgs">Empty snapshot notice. Not used.</param>
         /// <remarks>
-        /// The reconcile uses <see cref="CancellationToken.None"/>. Failures are logged by <see cref="ReconcileObservedAsync"/>
-        /// and retried by <see cref="RunReconcileLoopAsync"/>. They do not replace that loop.
+        /// Advances the coalescing request version only. Does not mint a fire-and-forget reconcile task (M3).
+        /// The worker reads the latest published capacity state when it runs.
         /// </remarks>
-        private void OnCapacitySnapshotPublished(object? sender, EventArgs eventArgs)
-        {
-            if (!IsRunning)
-            {
-                return;
-            }
-
-            _ = ReconcileObservedAsync();
-        }
+        private void OnCapacitySnapshotPublished(object? sender, EventArgs eventArgs) =>
+            RequestCoalescingReconcile();
 
         /// <summary>
-        /// Schedules an observed reconcile after a running session reports an unexpected channel fault.
+        /// Requests a coalesced membership pass after a running session reports an unexpected channel fault.
         /// Does not open a new AMQP connection.
         /// </summary>
-        private void OnSessionChannelFaulted()
-        {
-            if (!IsRunning)
-            {
-                return;
-            }
-
-            _ = ReconcileObservedAsync();
-        }
+        private void OnSessionChannelFaulted() =>
+            RequestCoalescingReconcile();
 
         /// <summary>
         /// Returns whether a tracked session still owns an open broker consumer.
-        /// <see cref="ArticleWorkConsumerState.Running"/> alone is not sufficient after channel failure.
         /// </summary>
         /// <param name="session">Tracked session candidate.</param>
         /// <returns>
-        /// <see langword="true"/> when the session is running and its consume channel reports itself open.
+        /// <see langword="true"/> when the session is <see cref="ArticleWorkConsumerState.Running"/>
+        /// and its consume channel reports itself open.
         /// </returns>
+        /// <remarks>
+        /// Session lifecycle and channel openness are distinct: a faulted session must reach
+        /// <see cref="ArticleWorkConsumerState.Retiring"/> (or later) before reconcile notification so that
+        /// this check rejects it even when the channel still reports open (M2). A closed channel alone also
+        /// makes a still-<see cref="ArticleWorkConsumerState.Running"/> session unhealthy.
+        /// </remarks>
         private static bool IsHealthyRunningSession(ArticleWorkConsumerSession session) =>
             session.State == ArticleWorkConsumerState.Running
             && session.Channel is { IsOpen: true };
@@ -632,21 +796,185 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             ArticleWorkLogMessages.ConsumerInfrastructureRecovered(_logger, desiredSlotCount, prior);
         }
 
-        /// <summary>Reconciles after a capacity snapshot.</summary>
-        /// <returns>
-        /// A task that completes when <see cref="ReconcileAsync"/> finishes or its exception has been logged.
-        /// The exception is not rethrown. Cancellation is not observed.
-        /// </returns>
-        private async Task ReconcileObservedAsync()
+        /// <summary>
+        /// Advances the coalescing reconcile request version and wakes the single worker when requests are accepted.
+        /// </summary>
+        /// <returns>The published request version, or the current version when requests are not accepted.</returns>
+        private long RequestCoalescingReconcile()
+        {
+            if (!AcceptsCoalescingReconcileRequests())
+            {
+                return Volatile.Read(ref _reconcileRequestVersion);
+            }
+
+            var version = Interlocked.Increment(ref _reconcileRequestVersion);
+            try
+            {
+                _coalesceSignal.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (SemaphoreFullException)
+            {
+                // Already signalled; the version bump is enough for the next drain loop.
+            }
+
+            return version;
+        }
+
+        /// <summary>Whether capacity/fault notifications may advance the coalescing request version.</summary>
+        private bool AcceptsCoalescingReconcileRequests()
+        {
+            lock (_gate)
+            {
+                return Volatile.Read(ref _started) == 1
+                    && !_stopping
+                    && Volatile.Read(ref _disposed) == 0
+                    && Volatile.Read(ref _coalescingWorker) is not null;
+            }
+        }
+
+        /// <summary>
+        /// Single versioned coalescing worker for capacity and channel-fault membership requests.
+        /// </summary>
+        /// <param name="cancellationToken">Shutdown cancellation from <see cref="_reconcileCts"/>.</param>
+        private async Task RunCoalescingReconcileWorkerAsync(CancellationToken cancellationToken)
         {
             try
             {
-                await ReconcileAsync(CancellationToken.None).ConfigureAwait(false);
+                while (!cancellationToken.IsCancellationRequested && Volatile.Read(ref _started) == 1)
+                {
+                    while (Volatile.Read(ref _started) == 1 && !cancellationToken.IsCancellationRequested)
+                    {
+                        var target = Volatile.Read(ref _reconcileRequestVersion);
+                        if (target <= Volatile.Read(ref _reconcileObservedVersion))
+                        {
+                            break;
+                        }
+
+                        await RunCoalescingReconcilePassAsync(target, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    if (cancellationToken.IsCancellationRequested || Volatile.Read(ref _started) != 1)
+                    {
+                        break;
+                    }
+
+                    try
+                    {
+                        await _coalesceSignal.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        break;
+                    }
+                }
             }
-            // codeql[cs/catch-of-all-exceptions] A background reconcile or replacement failure must be logged without faulting an unobserved task.
-            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            // codeql[cs/catch-of-all-exceptions] The coalescing worker must log unexpected faults without faulting an unobserved task.
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex) && ex is not OperationCanceledException)
             {
-                ArticleWorkLogMessages.ConsumerReplaceFailed(_logger, ex.Message);
+                ArticleWorkLogMessages.ConsumerCoalescingReconcileWorkerFaulted(_logger, ex.Message);
+                throw;
+            }
+        }
+
+        /// <summary>Runs one coalesced membership pass targeting at least <paramref name="targetVersion"/>.</summary>
+        private async Task RunCoalescingReconcilePassAsync(long targetVersion, CancellationToken cancellationToken)
+        {
+            var concurrent = Interlocked.Increment(ref _coalescingConcurrent);
+            UpdateMaxConcurrent(concurrent);
+            Interlocked.Increment(ref _coalescingPassCount);
+            CoalescingPassEntered?.TrySetResult();
+            try
+            {
+                var hold = CoalescingPassHold;
+                if (hold is not null)
+                {
+                    await hold.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                ArticleWorkLogMessages.ConsumerCoalescingReconcilePassStarted(_logger, targetVersion);
+                try
+                {
+                    await ReconcileCoreAsync(cancellationToken).ConfigureAwait(false);
+                }
+                // codeql[cs/catch-of-all-exceptions] A coalesced pass failure is logged; a later version can still schedule work.
+                catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex) && ex is not OperationCanceledException)
+                {
+                    ArticleWorkLogMessages.ConsumerReplaceFailed(_logger, ex.Message);
+                }
+
+                PublishCoalescingObservedVersion(targetVersion);
+                ArticleWorkLogMessages.ConsumerCoalescingReconcilePassCompleted(
+                    _logger,
+                    targetVersion,
+                    Volatile.Read(ref _reconcileRequestVersion));
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _coalescingConcurrent);
+            }
+        }
+
+        /// <summary>Publishes <paramref name="version"/> as observed when it advances the watermark, then wakes waiters.</summary>
+        private void PublishCoalescingObservedVersion(long version)
+        {
+            while (true)
+            {
+                var observed = Volatile.Read(ref _reconcileObservedVersion);
+                if (observed >= version)
+                {
+                    break;
+                }
+
+                if (Interlocked.CompareExchange(ref _reconcileObservedVersion, version, observed) == observed)
+                {
+                    break;
+                }
+            }
+
+            var previous = Interlocked.Exchange(
+                ref _reconcileVersionAdvanced,
+                new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+            previous.TrySetResult();
+        }
+
+        /// <summary>Waits until the coalescing worker has observed at least <paramref name="version"/>.</summary>
+        private async Task WaitForCoalescingReconcileVersionAsync(long version, CancellationToken cancellationToken)
+        {
+            while (Volatile.Read(ref _reconcileObservedVersion) < version)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (Volatile.Read(ref _started) != 1 || Volatile.Read(ref _disposed) == 1)
+                {
+                    return;
+                }
+
+                var wait = Volatile.Read(ref _reconcileVersionAdvanced).Task;
+                if (Volatile.Read(ref _reconcileObservedVersion) >= version)
+                {
+                    return;
+                }
+
+                await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        private void UpdateMaxConcurrent(int concurrent)
+        {
+            while (true)
+            {
+                var max = Volatile.Read(ref _coalescingMaxConcurrent);
+                if (concurrent <= max)
+                {
+                    return;
+                }
+
+                if (Interlocked.CompareExchange(ref _coalescingMaxConcurrent, concurrent, max) == max)
+                {
+                    return;
+                }
             }
         }
 
@@ -676,7 +1004,9 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 _publisher,
                 _runtime.RabbitMq.WorkRequestMaxPayloadBytes,
                 _runtime.RabbitMq.DeliveryLimit,
-                treatMissingRedeliveryCountAsExhausted: _runtime.RabbitMq.QueueTopology.RequiresQuorumHealth);
+                treatMissingRedeliveryCountAsExhausted: _runtime.RabbitMq.QueueTopology.RequiresQuorumHealth,
+                logger: _logger,
+                retention: _retention);
             var prefetch = _runtime.RabbitMq.ConsumerPrefetchCount is { } configured and > 0
                 ? configured
                 : (ushort)1;

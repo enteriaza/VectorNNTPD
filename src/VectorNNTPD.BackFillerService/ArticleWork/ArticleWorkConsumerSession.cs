@@ -133,6 +133,12 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         private int _forceCancelWorkOnRetire;
 
         /// <summary>
+        /// Consume channel captured for grace abort while <see cref="RetireCoreAsync"/> runs.
+        /// Cleared when retirement finishes. Read without <see cref="_gate"/> from the grace callback.
+        /// </summary>
+        private IRabbitMqManualAckChannel? _graceAbortChannel;
+
+        /// <summary>
         /// Optional callback invoked when an unexpected channel fault retires this session while it was running.
         /// The consumer service uses it to schedule an observed reconcile without reconnecting.
         /// </summary>
@@ -510,7 +516,23 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// Channel-fault retirement uses <see cref="CancellationToken.None"/> but still creates the budget CTS so a
         /// later shutdown or <see cref="RetireForRecoveryAsync"/> token can cancel an in-flight <c>FinishActiveArticles</c> wait.
         /// </remarks>
-        internal Task RetireAsync(CancellationToken shutdownToken)
+        internal Task RetireAsync(CancellationToken shutdownToken) =>
+            RetireAsync(shutdownToken, afterRetiringVisible: null);
+
+        /// <summary>
+        /// Publishes retirement, optionally runs <paramref name="afterRetiringVisible"/> while
+        /// <see cref="ArticleWorkConsumerState.Retiring"/> is visible and before <see cref="RetireCoreAsync"/> proceeds,
+        /// then releases the retirement start gate.
+        /// </summary>
+        /// <param name="shutdownToken">Host shutdown or recovery budget linked onto the session retirement budget.</param>
+        /// <param name="afterRetiringVisible">
+        /// Optional callback invoked after <see cref="ArticleWorkConsumerState.Retiring"/> is published and outside
+        /// <see cref="_gate"/>, but before <see cref="RetireCoreAsync"/> is released past its start await.
+        /// Used by channel-fault handling so reconcile cannot observe a still-<see cref="ArticleWorkConsumerState.Running"/>
+        /// session (M2). Exceptions are observed by the caller; the start gate is always released in <c>finally</c>.
+        /// </param>
+        /// <returns>The single retirement task for this session.</returns>
+        private Task RetireAsync(CancellationToken shutdownToken, Action? afterRetiringVisible)
         {
             TaskCompletionSource started;
             Task retireTask;
@@ -544,7 +566,17 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 _queueCts.Cancel();
             }
 
-            started.TrySetResult();
+            try
+            {
+                afterRetiringVisible?.Invoke();
+            }
+            finally
+            {
+                // Release RetireCore only after retiring is visible and the optional fault-reconcile notify has run.
+                // Otherwise RetireCore can complete synchronously on this thread before OnChannelFaulted notifies.
+                started.TrySetResult();
+            }
+
             return retireTask;
         }
 
@@ -585,8 +617,9 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// The caller has already published <see cref="ArticleWorkConsumerState.Retiring"/> and this task.
         /// This method does not take <see cref="_gate"/> until it clears the channel or releases the retirement budget.
         /// The shutdown callback is registered before Basic.Cancel waits for the settlement gate.
-        /// A blocked ACK or NACK therefore cannot postpone grace cancellation.
-        /// Basic.Cancel still waits for that operation to release the gate, and the channel is disposed only after this task holds the gate.
+        /// Grace expiry cancels queued/active work and aborts the consume channel so a stuck ACK or NACK
+        /// cannot hold the settlement gate indefinitely; in-flight settlement is then ambiguous and left for redelivery.
+        /// Basic.Cancel still serializes with settlement when the gate is free, and the channel is disposed only after this task holds the gate.
         /// Basic.Cancel failures are swallowed.
         /// When queued work is not drained, <see cref="RetireAsync(CancellationToken)"/> has already cancelled
         /// <see cref="_queueCts"/>; the cancel here is idempotent and still runs after Basic.Cancel returns.
@@ -602,6 +635,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         {
             await started.ConfigureAwait(false);
 
+            Volatile.Write(ref _graceAbortChannel, channel);
             try
             {
                 ArticleWorkLogMessages.ConsumerRetiring(_logger, _backbone, Generation);
@@ -613,8 +647,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                     _shutdown.FinishActiveArticles,
                     (int)_shutdown.GracePeriod.TotalSeconds);
 
-                // Arm the budget before Basic.Cancel waits on the settlement gate. The wait itself stays
-                // uncancellable so the in-flight ACK or NACK still finishes on this channel.
+                // Arm the budget before Basic.Cancel waits on the settlement gate. Grace abort force-closes
+                // the channel so a stuck ACK/NACK releases the gate; cooperative settlement still finishes first.
                 await using var grace = shutdownToken.Register(OnShutdownGraceExpired);
 
                 if (channel is not null && consumerTag is not null && channel.IsOpen)
@@ -672,6 +706,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             }
             finally
             {
+                Volatile.Write(ref _graceAbortChannel, null);
                 ReleaseRetirementBudget();
             }
         }
@@ -798,6 +833,11 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <remarks>
         /// Late callbacks from a retired channel are ignored via identity check.
         /// Expected application cancel and disposal do not raise <see cref="IRabbitMqManualAckChannel.ChannelFaulted"/>.
+        /// <see cref="RetireAsync(CancellationToken)"/> publishes <see cref="ArticleWorkConsumerState.Retiring"/>
+        /// under <see cref="_gate"/> before releasing <see cref="RetireCoreAsync"/> past its start gate.
+        /// Channel-fault handling notifies reconcile in that window so concurrent membership cannot observe
+        /// <see cref="ArticleWorkConsumerState.Running"/> even when the channel still reports open (M2).
+        /// The reconcile callback runs outside <see cref="_gate"/>.
         /// </remarks>
         private void OnChannelFaulted(object? sender, RabbitMqChannelFaultedEventArgs eventArgs)
         {
@@ -815,8 +855,11 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 Generation,
                 eventArgs.Kind,
                 eventArgs.Reason);
-            UnexpectedChannelFault?.Invoke();
-            _ = RetireAsync();
+
+            // M2: publish Retiring, notify reconcile while RetireCore is still gated, then release RetireCore.
+            _ = RetireAsync(
+                CancellationToken.None,
+                afterRetiringVisible: () => UnexpectedChannelFault?.Invoke());
         }
 
         /// <summary>
@@ -844,13 +887,36 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             }
         }
 
-        /// <summary>Logs grace expiry and cancels queued and active work.</summary>
+        /// <summary>
+        /// Logs grace expiry, cancels queued and active work, and aborts the consume channel so stuck settlement cannot block retirement.
+        /// </summary>
         /// <remarks>Runs on the shutdown-token registration callback and does not take <see cref="_gate"/>.</remarks>
         private void OnShutdownGraceExpired()
         {
             ArticleWorkLogMessages.ConsumerShutdownGraceExpired(_logger, _backbone, Generation);
             _queueCts.Cancel();
             _workCts.Cancel();
+
+            var channel = Volatile.Read(ref _graceAbortChannel);
+            if (channel is null)
+            {
+                return;
+            }
+
+            try
+            {
+                channel.Abort("Article Work shutdown grace expired");
+                ArticleWorkLogMessages.ConsumerShutdownGraceAbortedChannel(_logger, _backbone, Generation);
+            }
+            // codeql[cs/catch-of-all-exceptions] Grace abort must not throw on the cancellation callback thread.
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ArticleWorkLogMessages.ConsumerSessionRetireFailed(
+                    _logger,
+                    _backbone,
+                    Generation,
+                    ex.Message);
+            }
         }
 
         /// <summary>

@@ -200,8 +200,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
                 VirtualHost = "/articles",
             });
             var service = new ProviderAccountConfigurationService(
-                new FakeProviderAccountSource(),
-                shared,
+                ProviderConfigurationRefreshTestRegistration.Compose(
+                    new FakeProviderAccountSource(),
+                    shared),
                 registry,
                 runtime,
                 Options.Create(options),

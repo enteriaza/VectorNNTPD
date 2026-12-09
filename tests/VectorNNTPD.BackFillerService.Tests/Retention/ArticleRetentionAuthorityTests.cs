@@ -362,17 +362,22 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
             int maxBytes,
             TimeSpan? ttl = null,
             TimeSpan? sweep = null,
-            int maxOpenableRequestIdsPerArticle = 16) =>
-            new(
+            int maxOpenableRequestIdsPerArticle = 16,
+            TimeSpan? publicationPendingBudget = null)
+        {
+            var retentionTtl = ttl ?? TimeSpan.FromSeconds(10);
+            return new(
                 new BackFillerArticleRetentionRuntimeOptions(
                     maxBytes,
-                    ttl ?? TimeSpan.FromSeconds(10),
+                    retentionTtl,
                     sweep ?? TimeSpan.FromSeconds(1),
-                    maxOpenableRequestIdsPerArticle),
+                    maxOpenableRequestIdsPerArticle,
+                    publicationPendingBudget ?? retentionTtl),
                 "backfiller.test",
                 1190,
                 time,
                 NullLogger.Instance);
+        }
 
         /// <summary>Locates src/VectorNNTPD.BackFillerService/Retention for static source scans.</summary>
         private static string FindSourceDirectory()

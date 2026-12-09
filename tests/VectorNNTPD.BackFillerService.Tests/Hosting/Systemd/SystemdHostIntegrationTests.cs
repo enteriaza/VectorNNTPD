@@ -99,6 +99,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting.Systemd
             builder.ConfigureBackFillerPlatformHosting();
             builder.AddBackFillerHosting();
             SuccessfulNntpDbConnectionFactory.Replace(builder.Services);
+            ProviderConfigurationRefreshTestRegistration.UseCompositeRefreshSource(builder.Services);
 
             builder.Services.RemoveAll<ISystemdNotifyBridge>();
             builder.Services.AddSingleton<ISystemdNotifyBridge>(notify);

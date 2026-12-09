@@ -111,6 +111,24 @@ namespace VectorNNTPD.Common.Articles.Parsing
 
         /// <summary>A second <c>Date</c> header was found. Header-name matching is ASCII case-insensitive.</summary>
         DuplicateDate = 25,
+
+        /// <summary>From header is missing. CanonicalV1 requires exactly one.</summary>
+        MissingFrom = 26,
+
+        /// <summary>Subject header is missing. CanonicalV1 requires exactly one.</summary>
+        MissingSubject = 27,
+
+        /// <summary>Subject header is empty, whitespace-only, or otherwise malformed.</summary>
+        InvalidSubject = 28,
+
+        /// <summary>Duplicate From headers were found.</summary>
+        DuplicateFrom = 29,
+
+        /// <summary>Duplicate Subject headers were found.</summary>
+        DuplicateSubject = 30,
+
+        /// <summary>A header physical line contained a non-ASCII (high-bit) byte.</summary>
+        NonAsciiHeaderBody = 31,
     }
 
     /// <summary>

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -18,10 +19,14 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
     /// Event 5328 recovery remains owned by Article Work reconcile.
     /// </para>
     /// <para>
-    /// Each cycle projects live sessions, runs <see cref="SilentConsumerMonitorEngine.ObserveInstance"/>,
-    /// prunes shared targets removed from the catalog, then (when Management is ready) polls queues.
-    /// Instance evaluation always runs before the Management gate so missing BaseUrl/credentials or
-    /// HTTP failures do not disable local monitoring.
+    /// Each cycle stamps a local start time, projects live sessions, runs
+    /// <see cref="SilentConsumerMonitorEngine.ObserveInstance"/>, prunes shared targets removed from the
+    /// catalog, then (when Management is ready) fans out bounded parallel queue polls under a cycle
+    /// deadline of <see cref="SilentConsumerMonitorDefaults.ManagementCycleBudgetSeconds"/>. Shared
+    /// observation is applied on the loop thread after the fan-out settles so the engine stays
+    /// single-threaded. The delay until the next cycle is <see cref="SilentConsumerMonitorDefaults.PollIntervalSeconds"/>
+    /// minus elapsed time from the local start, so Management HTTP (per-request clamp up to 60s) cannot
+    /// stretch instance cadence beyond one poll interval plus the bounded Management budget.
     /// </para>
     /// <para>
     /// Virtual host, Management base URL, and credentials come from live <see cref="RabbitMqOptions"/>
@@ -35,7 +40,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
         private readonly SilentConsumerMonitorEngine _engine;
 
         /// <summary>HTTP Management client used for shared-queue polls.</summary>
-        private readonly ManagementQueueClient _management;
+        private readonly IManagementQueueClient _management;
 
         /// <summary>Live Article Work consumer sessions projected each cycle.</summary>
         private readonly ArticleWorkConsumerService _consumers;
@@ -58,7 +63,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
         /// <summary>Hosted-service logger for Events 9100+.</summary>
         private readonly ILogger<SilentConsumerMonitorHostedService> _logger;
 
-        /// <summary>Clock used for poll-interval <see cref="Task.Delay(TimeSpan, TimeProvider, CancellationToken)"/>.</summary>
+        /// <summary>Clock used for poll-interval and Management cycle-budget delays.</summary>
         private readonly TimeProvider _time;
 
         /// <summary>True after Event 9123 until Management becomes ready again (emit once per outage).</summary>
@@ -76,11 +81,11 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
         /// <param name="rabbitMq">Live RabbitMQ options for vhost/Management readiness and credentials.</param>
         /// <param name="runtime">Runtime options providing the FQDN stamped on diagnostics.</param>
         /// <param name="logger">Structured logger.</param>
-        /// <param name="time">Time provider for cycle delay.</param>
+        /// <param name="time">Time provider for cycle delay and Management budget.</param>
         /// <exception cref="ArgumentNullException">Thrown when any constructor argument is null.</exception>
         public SilentConsumerMonitorHostedService(
             SilentConsumerMonitorEngine engine,
-            ManagementQueueClient management,
+            IManagementQueueClient management,
             ArticleWorkConsumerService consumers,
             IBackboneUsableCapacityProvider capacity,
             IBackFillerProviderCatalog catalog,
@@ -113,8 +118,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
         }
 
         /// <summary>
-        /// Runs the monitor loop until cancelled or disabled: project sessions, observe instance,
-        /// prune catalog targets, optionally poll Management, then delay one poll interval.
+        /// Runs the monitor loop until cancelled or disabled: local observe on a fixed cadence, then
+        /// bounded Management fan-out under a cycle deadline, then delay the remainder of the poll interval.
         /// </summary>
         /// <param name="stoppingToken">Host shutdown token; cancels delay and in-flight polls.</param>
         /// <returns>A task that completes when the loop exits (disabled, cancelled, or host stop).</returns>
@@ -135,6 +140,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
             {
                 while (!stoppingToken.IsCancellationRequested)
                 {
+                    var cycleStarted = _time.GetTimestamp();
                     try
                     {
                         var targets = SilentConsumerMonitorTargets.Resolve(_catalog, _capacity);
@@ -172,33 +178,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
                                 SilentConsumerMonitorLogMessages.ManagementRecovered(_logger, _runtime.Fqdn);
                             }
 
-                            foreach (var target in targets)
-                            {
-                                stoppingToken.ThrowIfCancellationRequested();
-                                try
-                                {
-                                    var poll = await _management
-                                        .GetQueueAsync(virtualHost, target.QueueName, stoppingToken)
-                                        .ConfigureAwait(false);
-                                    _ = _engine.ObserveSharedQueue(
-                                        target.QueueName,
-                                        poll,
-                                        target.ExpectedActive);
-                                }
-                                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                                {
-                                    break;
-                                }
-                                catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
-                                {
-                                    SilentConsumerMonitorLogMessages.ManagementPollFailed(
-                                        _logger,
-                                        _runtime.Fqdn,
-                                        target.QueueName,
-                                        "Exception",
-                                        ex.GetType().Name);
-                                }
-                            }
+                            await PollManagementQueuesAsync(virtualHost, targets, stoppingToken)
+                                .ConfigureAwait(false);
                         }
                     }
                     catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -216,12 +197,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
 
                     try
                     {
-                        await Task
-                            .Delay(
-                                TimeSpan.FromSeconds(SilentConsumerMonitorDefaults.PollIntervalSeconds),
-                                _time,
-                                stoppingToken)
-                            .ConfigureAwait(false);
+                        await DelayUntilNextLocalCycleAsync(cycleStarted, stoppingToken).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                     {
@@ -233,6 +209,133 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
             {
                 SilentConsumerMonitorLogMessages.Stopped(_logger, _runtime.Fqdn);
             }
+        }
+
+        /// <summary>
+        /// Fans out Management polls with a degree limit and a TimeProvider-backed cycle budget, then
+        /// ingests completed (non-cancelled) results on this thread.
+        /// </summary>
+        /// <param name="virtualHost">Virtual host for Management URIs.</param>
+        /// <param name="targets">Catalog queue targets for this cycle.</param>
+        /// <param name="stoppingToken">Host shutdown token linked into the cycle CTS.</param>
+        private async Task PollManagementQueuesAsync(
+            string virtualHost,
+            IReadOnlyList<SilentConsumerMonitorQueueTarget> targets,
+            CancellationToken stoppingToken)
+        {
+            if (targets.Count == 0)
+            {
+                return;
+            }
+
+            var budget = TimeSpan.FromSeconds(SilentConsumerMonitorDefaults.ManagementCycleBudgetSeconds);
+            using var cycleCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            var cycleToken = cycleCts.Token;
+            var completed = new ConcurrentBag<(string QueueName, ManagementPollResult Poll, bool ExpectedActive)>();
+
+            var pollTask = Parallel.ForEachAsync(
+                targets,
+                new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = SilentConsumerMonitorDefaults.ManagementPollDegreeOfParallelism,
+                    CancellationToken = cycleToken,
+                },
+                async (target, ct) =>
+                {
+                    try
+                    {
+                        var poll = await _management
+                            .GetQueueAsync(virtualHost, target.QueueName, ct)
+                            .ConfigureAwait(false);
+                        if (poll.Kind == ManagementPollKind.Cancelled)
+                        {
+                            // Cycle deadline / shutdown: do not append Unknown samples for unfinished polls.
+                            return;
+                        }
+
+                        completed.Add((target.QueueName, poll, target.ExpectedActive));
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        // Parallel.ForEachAsync / caller cancel — skip ingest.
+                    }
+                    catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                    {
+                        SilentConsumerMonitorLogMessages.ManagementPollFailed(
+                            _logger,
+                            _runtime.Fqdn,
+                            target.QueueName,
+                            "Exception",
+                            ex.GetType().Name);
+                    }
+                });
+
+            var budgetTask = Task.Delay(budget, _time, cycleToken);
+            var winner = await Task.WhenAny(pollTask, budgetTask).ConfigureAwait(false);
+            var deadlineExceeded = false;
+            if (winner == budgetTask && !pollTask.IsCompleted)
+            {
+                deadlineExceeded = true;
+                await cycleCts.CancelAsync().ConfigureAwait(false);
+                try
+                {
+                    await pollTask.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Expected when the parallel fan-out observes the cancelled cycle token.
+                }
+            }
+            else
+            {
+                try
+                {
+                    await pollTask.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (OperationCanceledException)
+                {
+                    // Cycle token cancelled without host stop (should be rare after WhenAny).
+                }
+            }
+
+            if (deadlineExceeded)
+            {
+                SilentConsumerMonitorLogMessages.ManagementCycleDeadlineExceeded(
+                    _logger,
+                    _runtime.Fqdn,
+                    completed.Count,
+                    targets.Count,
+                    SilentConsumerMonitorDefaults.ManagementCycleBudgetSeconds);
+            }
+
+            foreach (var item in completed)
+            {
+                _ = _engine.ObserveSharedQueue(item.QueueName, item.Poll, item.ExpectedActive);
+            }
+        }
+
+        /// <summary>
+        /// Delays until <see cref="SilentConsumerMonitorDefaults.PollIntervalSeconds"/> have elapsed
+        /// since <paramref name="cycleStarted"/> on <see cref="_time"/>, or returns immediately when
+        /// the cycle already consumed the interval (for example after a full Management budget).
+        /// </summary>
+        /// <param name="cycleStarted">Timestamp from <see cref="TimeProvider.GetTimestamp"/> at cycle start.</param>
+        /// <param name="stoppingToken">Host shutdown token.</param>
+        private async Task DelayUntilNextLocalCycleAsync(long cycleStarted, CancellationToken stoppingToken)
+        {
+            var interval = TimeSpan.FromSeconds(SilentConsumerMonitorDefaults.PollIntervalSeconds);
+            var elapsed = _time.GetElapsedTime(cycleStarted);
+            var remaining = interval - elapsed;
+            if (remaining <= TimeSpan.Zero)
+            {
+                return;
+            }
+
+            await Task.Delay(remaining, _time, stoppingToken).ConfigureAwait(false);
         }
 
         /// <summary>

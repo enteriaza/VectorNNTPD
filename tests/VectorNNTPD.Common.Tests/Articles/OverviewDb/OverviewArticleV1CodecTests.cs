@@ -117,8 +117,7 @@ namespace VectorNNTPD.Common.Tests.Articles.OverviewDb
                 "Date: Fri, 23 Aug 2024 07:30:10 +0200\r\n" +
                 "Message-ID: <date-semantics@example.test>\r\n" +
                 "Newsgroups: alt.test\r\n" +
-                "From: user@example.test\r\n" +
-                "Subject: date-semantics\r\n" +
+                "From: user@example.test\r\nSubject: date-semantics\r\n" +
                 "\r\n" +
                 "body\r\n";
             var record = CreateRecord(destuffed);
@@ -217,8 +216,7 @@ namespace VectorNNTPD.Common.Tests.Articles.OverviewDb
                 "Message-ID: <folded-ng@example.test>\r\n" +
                 "Newsgroups: group.one, group.two,\r\n" +
                 " group.three\r\n" +
-                "From: user@example.test\r\n" +
-                "Subject: folded-newsgroups\r\n" +
+                "From: user@example.test\r\nSubject: folded-newsgroups\r\n" +
                 "\r\n" +
                 "body\r\n";
             var created = ArticleRecordFactory.TryCreate(
@@ -245,69 +243,87 @@ namespace VectorNNTPD.Common.Tests.Articles.OverviewDb
         }
 
         /// <summary>
-        /// A valid UTF-8 Subject (multi-byte <c>é</c>) keeps the same octets and the same Unicode meaning under UTF-8 decode.
+        /// CanonicalV1 admission rejects a UTF-8 multi-byte Subject on the article wire (US-ASCII headers only).
         /// </summary>
         [Fact]
-        public void EncodeDecode_WhenSubjectIsValidUtf8_PreservesOctetsAndUtf8Meaning()
+        public void Parse_WhenSubjectIsUtf8MultiByte_RejectsNonAsciiHeaderBody()
         {
             var subject = new byte[] { (byte)'c', (byte)'a', (byte)'f', 0xC3, 0xA9 };
-            var record = CreateRecordFromBytes(BuildArticleWithSubjectBytes("<utf8-subject@example.test>", subject));
-            var decoded = OverviewArticleV1Codec.Decode(OverviewArticleV1Codec.Encode(record));
+            var parse = new NntpArticleParser(LocalFqdn).Parse(BuildArticleWithSubjectBytes("<utf8-subject@example.test>", subject));
+            Assert.False(parse.IsAccepted);
+            Assert.Equal(NntpArticleParseFailureCode.NonAsciiHeaderBody, parse.FailureCode);
+        }
 
-            Assert.True(record.Subject.SequenceEqual(decoded.Subject));
+        /// <summary>
+        /// Overview codec preserves non-ASCII Subject octets already on the protobuf wire (not CanonicalV1 admission).
+        /// </summary>
+        [Fact]
+        public void Decode_WhenOverviewSubjectHasUtf8MultiByte_PreservesOctetsAndUtf8Meaning()
+        {
+            var placeholder = "cafeX"u8; // same length as UTF-8 "café"
+            var subject = new byte[] { (byte)'c', (byte)'a', (byte)'f', 0xC3, 0xA9 };
+            var payload = EncodeOverviewWithReplacedSubject("<utf8-overview@example.test>", placeholder, subject);
+            var decoded = OverviewArticleV1Codec.Decode(payload);
+
             Assert.Equal(subject, decoded.Subject);
             Assert.Equal("café", Encoding.UTF8.GetString(decoded.Subject));
         }
 
         /// <summary>
-        /// A lone Latin-1 <c>0xE9</c> Subject byte (not valid UTF-8 alone) round-trips as that octet, not as UTF-8 U+FFFD bytes.
+        /// A lone Latin-1 <c>0xE9</c> Subject byte on the overview wire round-trips as that octet, not as UTF-8 U+FFFD.
         /// </summary>
         [Fact]
-        public void EncodeDecode_WhenSubjectHasLatin1Byte_PreservesExactOctet()
+        public void Decode_WhenOverviewSubjectHasLatin1Byte_PreservesExactOctet()
         {
+            var placeholder = "cafe"u8;
             var subject = new byte[] { (byte)'c', (byte)'a', (byte)'f', 0xE9 };
-            var record = CreateRecordFromBytes(BuildArticleWithSubjectBytes("<latin1-subject@example.test>", subject));
-            var payload = OverviewArticleV1Codec.Encode(record);
+            var payload = EncodeOverviewWithReplacedSubject("<latin1-overview@example.test>", placeholder, subject);
             var decoded = OverviewArticleV1Codec.Decode(payload);
 
-            Assert.True(record.Subject.SequenceEqual(decoded.Subject));
             Assert.Equal(subject, decoded.Subject);
             Assert.Contains((byte)0xE9, decoded.Subject);
-            // U+FFFD as UTF-8 is EF BF BD; the codec must not have substituted that into the field.
             Assert.True(decoded.Subject.AsSpan().IndexOf("\uFFFD"u8) < 0);
             Assert.Contains((byte)0xE9, payload);
         }
 
         /// <summary>
-        /// Multiple high bytes and a malformed UTF-8 sequence round-trip byte-for-byte through the codec.
+        /// Multiple high bytes and a malformed UTF-8 sequence round-trip byte-for-byte through the overview codec.
         /// </summary>
         [Fact]
-        public void EncodeDecode_WhenSubjectHasHighAndMalformedUtf8Bytes_PreservesExactOctets()
+        public void Decode_WhenOverviewSubjectHasHighAndMalformedUtf8Bytes_PreservesExactOctets()
         {
-            // 0x80, 0xFF, and truncated UTF-8 lead 0xC3 without a continuation.
+            var placeholder = "xxxxx"u8;
             var subject = new byte[] { (byte)'x', 0x80, 0xFF, 0xC3, (byte)'y' };
-            var record = CreateRecordFromBytes(BuildArticleWithSubjectBytes("<binary-subject@example.test>", subject));
-            var decoded = OverviewArticleV1Codec.Decode(OverviewArticleV1Codec.Encode(record));
+            var payload = EncodeOverviewWithReplacedSubject("<binary-overview@example.test>", placeholder, subject);
+            var decoded = OverviewArticleV1Codec.Decode(payload);
 
-            Assert.True(record.Subject.SequenceEqual(decoded.Subject));
             Assert.Equal(subject, decoded.Subject);
         }
 
         /// <summary>
-        /// A payload that still carries non-UTF-8 Subject octets (as historically written into length-delimited fields)
-        /// decodes those octets without UTF-8 replacement when read with the bytes contract.
+        /// A legacy overview payload that still carries non-UTF-8 Subject octets decodes those octets without replacement.
         /// </summary>
         [Fact]
         public void Decode_WhenLegacyLengthDelimitedSubjectHasHighByte_PreservesOctet()
         {
+            var placeholder = "Lx"u8;
             var subject = new byte[] { (byte)'L', 0xE9 };
-            var record = CreateRecordFromBytes(BuildArticleWithSubjectBytes("<legacy-high@example.test>", subject));
-            var payload = OverviewArticleV1Codec.Encode(record);
-
-            // Re-decode the same wire bytes: string-vs-bytes labeling does not change length-delimited framing.
+            var payload = EncodeOverviewWithReplacedSubject("<legacy-high@example.test>", placeholder, subject);
             var decoded = OverviewArticleV1Codec.Decode(payload);
             Assert.Equal(subject, decoded.Subject);
             Assert.Equal(OverviewArticleV1.CurrentSchemaVersion, decoded.SchemaVersion);
+        }
+
+        /// <summary>
+        /// CanonicalV1 article parse rejects high-bit Subject bytes before any overview encoding.
+        /// </summary>
+        [Fact]
+        public void Parse_WhenSubjectHasHighByte_RejectsNonAsciiHeaderBody()
+        {
+            var subject = new byte[] { (byte)'L', 0xE9 };
+            var parse = new NntpArticleParser(LocalFqdn).Parse(BuildArticleWithSubjectBytes("<reject-high@example.test>", subject));
+            Assert.False(parse.IsAccepted);
+            Assert.Equal(NntpArticleParseFailureCode.NonAsciiHeaderBody, parse.FailureCode);
         }
 
         /// <summary>Multi-line body containing a token that must not appear in the overview payload.</summary>
@@ -361,14 +377,35 @@ namespace VectorNNTPD.Common.Tests.Articles.OverviewDb
                 "Date: Fri, 23 Aug 2024 07:30:10 +0000\r\n" +
                 "Message-ID: " + messageId + "\r\n" +
                 "Newsgroups: alt.test\r\n" +
-                "From: user@example.test\r\n" +
-                "Subject: ");
+                "From: user@example.test\r\nSubject: ");
             var suffix = "\r\n\r\nbody\r\n"u8;
             var article = new byte[prefix.Length + subject.Length + suffix.Length];
             prefix.CopyTo(article);
             subject.CopyTo(article.AsSpan(prefix.Length));
             suffix.CopyTo(article.AsSpan(prefix.Length + subject.Length));
             return article;
+        }
+
+        /// <summary>
+        /// Encodes a valid CanonicalV1 article then overwrites the overview Subject field octets in place.
+        /// </summary>
+        /// <remarks>
+        /// Used to exercise overview codec octet preservation for legacy/non-ASCII Subject payloads without
+        /// admitting those bytes through CanonicalV1 article parse.
+        /// </remarks>
+        private static byte[] EncodeOverviewWithReplacedSubject(
+            string messageId,
+            ReadOnlySpan<byte> asciiPlaceholderSubject,
+            ReadOnlySpan<byte> replacementSubject)
+        {
+            Assert.Equal(asciiPlaceholderSubject.Length, replacementSubject.Length);
+            var record = CreateRecord(
+                Destuffed(messageId, subject: Encoding.ASCII.GetString(asciiPlaceholderSubject)));
+            var payload = OverviewArticleV1Codec.Encode(record);
+            var index = payload.AsSpan().IndexOf(asciiPlaceholderSubject);
+            Assert.True(index >= 0, "ASCII placeholder Subject was not found in the overview payload.");
+            replacementSubject.CopyTo(payload.AsSpan(index));
+            return payload;
         }
 
         /// <summary>

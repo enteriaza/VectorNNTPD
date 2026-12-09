@@ -414,7 +414,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Audit
         /// <summary>Builds a one-hour retention authority with a one-minute sweep interval and the given payload cap. It is not started as a hosted service.</summary>
         private static ArticleRetentionAuthority CreateRetention(long maximumBytes) =>
             new(
-                new BackFillerArticleRetentionRuntimeOptions(maximumBytes, TimeSpan.FromHours(1), TimeSpan.FromMinutes(1), 256),
+                new BackFillerArticleRetentionRuntimeOptions(maximumBytes, TimeSpan.FromHours(1), TimeSpan.FromMinutes(1), 256, TimeSpan.FromHours(1)),
                 "backfiller.test",
                 563,
                 TimeProvider.System,
