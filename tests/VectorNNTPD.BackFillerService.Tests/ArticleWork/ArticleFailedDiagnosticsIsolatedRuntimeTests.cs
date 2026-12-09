@@ -170,7 +170,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
         /// <summary>Creates a small in-memory retention authority for Article Work handler tests.</summary>
         private static ArticleRetentionAuthority CreateRetention() =>
             new(
-                new BackFillerArticleRetentionRuntimeOptions(1024 * 1024, TimeSpan.FromHours(1), TimeSpan.FromMinutes(1), 256),
+                new BackFillerArticleRetentionRuntimeOptions(1024 * 1024, TimeSpan.FromHours(1), TimeSpan.FromMinutes(1), 256, TimeSpan.FromHours(1)),
                 "backfiller.test",
                 563,
                 TimeProvider.System,

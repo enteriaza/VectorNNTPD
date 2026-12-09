@@ -25,6 +25,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
                 BackFillerTestOptions.CreateValid(),
                 BackFillerTestOptions.CreateValidNntpDb());
             Assert.Equal(DefaultTtl, runtime.ArticleRetention.RetentionTtl);
+            // M5: pending budget = RetentionTtl + default PublishConfirmTimeout (10s).
+            Assert.Equal(TimeSpan.FromSeconds(20), runtime.ArticleRetention.PublicationPendingBudget);
         }
 
         /// <summary>An explicit operator TTL is projected and validated inside the existing 1–60 range.</summary>
@@ -44,6 +46,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
                 options,
                 BackFillerTestOptions.CreateValidNntpDb());
             Assert.Equal(TimeSpan.FromSeconds(seconds), runtime.ArticleRetention.RetentionTtl);
+            Assert.Equal(
+                TimeSpan.FromSeconds(seconds) + TimeSpan.FromSeconds(10),
+                runtime.ArticleRetention.PublicationPendingBudget);
         }
 
         /// <summary>Values outside 1–60 fail ValidateOnStart.</summary>

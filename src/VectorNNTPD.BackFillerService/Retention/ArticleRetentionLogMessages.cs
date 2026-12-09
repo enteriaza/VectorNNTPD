@@ -48,5 +48,20 @@ namespace VectorNNTPD.BackFillerService.Retention
             Message = "Article retention sweep releasedBytes={ReleasedBytes} retainedBytes={RetainedPayloadBytes}")]
         internal static partial void Swept(ILogger logger, long ReleasedBytes, long RetainedPayloadBytes);
 
+        /// <summary>
+        /// Writes event 5503 when reply confirmation activates the client availability window (M5).
+        /// </summary>
+        /// <param name="logger">Logger that receives the debug event.</param>
+        /// <param name="ArticleIdHex">Lowercase hexadecimal ArticleId of the activated entry.</param>
+        /// <param name="AvailabilitySeconds">RetentionTtl seconds applied from confirmation.</param>
+        [LoggerMessage(
+            EventId = 5503,
+            Level = LogLevel.Debug,
+            Message = "Article retention client availability activated articleId={ArticleIdHex} availabilitySeconds={AvailabilitySeconds}")]
+        internal static partial void ClientAvailabilityActivated(
+            ILogger logger,
+            string ArticleIdHex,
+            double AvailabilitySeconds);
+
     }
 }

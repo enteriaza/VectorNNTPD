@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using VectorNNTPD.BackFillerService.Diagnostics;
 using VectorNNTPD.BackFillerService.Nntp;
+using VectorNNTPD.BackFillerService.Retention;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 using VectorNNTPD.Common.Core;
 
@@ -16,6 +17,12 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
 
         /// <summary>Response-publish seam. Confirm serialization belongs to the publisher.</summary>
         private readonly IArticleWorkResponsePublisher _publisher;
+
+        /// <summary>
+        /// Retention authority for activating the client availability window after confirmed Success replies
+        /// and cancelling the RequestId capability when Success publication fails (M5). Optional in tests.
+        /// </summary>
+        private readonly IArticleRetentionAuthority? _retention;
 
         /// <summary>Maximum JSON body size passed to <see cref="ArticleWorkRequestParser.Parse"/>.</summary>
         private readonly int _maxPayloadBytes;
@@ -69,6 +76,10 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <param name="logger">
         /// Optional settlement diagnostics logger. Null uses <see cref="Microsoft.Extensions.Logging.Abstractions.NullLogger"/>.
         /// </param>
+        /// <param name="retention">
+        /// Optional retention authority. Production passes the process singleton so confirmed Success replies
+        /// activate the client availability window and failed Success publications cancel the RequestId.
+        /// </param>
         /// <exception cref="ArgumentNullException">Thrown when <paramref name="handler"/> or <paramref name="publisher"/> is null.</exception>
         /// <exception cref="ArgumentOutOfRangeException">
         /// Thrown when <paramref name="maxPayloadBytes"/> or <paramref name="deliveryLimit"/> is less than 1.
@@ -79,7 +90,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             int maxPayloadBytes,
             int deliveryLimit = 10,
             bool treatMissingRedeliveryCountAsExhausted = true,
-            ILogger? logger = null)
+            ILogger? logger = null,
+            IArticleRetentionAuthority? retention = null)
         {
             ArgumentNullException.ThrowIfNull(handler);
             ArgumentNullException.ThrowIfNull(publisher);
@@ -91,6 +103,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             _deliveryLimit = deliveryLimit;
             _treatMissingRedeliveryCountAsExhausted = treatMissingRedeliveryCountAsExhausted;
             _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+            _retention = retention;
         }
 
         /// <summary>
@@ -224,7 +237,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                             delivery.DeliveryCount,
                             delivery.Redelivered,
                             CancelRequeueAllowed,
-                            FormatRequestId(failure.Identities.RequestId),
+                            failure.Identities.RequestId,
                             failure.Identities.MessageId,
                             failure.Identities.Backbone)
                         .ConfigureAwait(false);
@@ -337,7 +350,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                         delivery.DeliveryCount,
                         delivery.Redelivered,
                         CancelRequeueAllowed,
-                        FormatRequestId(item.Request.RequestId),
+                        item.Request.RequestId,
                         item.Request.MessageId,
                         item.Request.Backbone)
                     .ConfigureAwait(false);
@@ -515,7 +528,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// Evaluated at cancel settlement when publication was cancelled. Classic non-shutdown callers return
         /// <see langword="false"/> so cancel cannot hot-loop.
         /// </param>
-        /// <param name="requestId">Request id for settlement diagnostics.</param>
+        /// <param name="requestId">Request id for retention activation/cancel and settlement diagnostics.</param>
         /// <param name="messageId">Message-ID for settlement diagnostics.</param>
         /// <param name="backbone">Backbone for settlement diagnostics.</param>
         /// <returns>
@@ -528,6 +541,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// requeue can publish another reply with the same correlation id. That is not exactly-once delivery.
         /// A confirmed mandatory unroutable return and a reply-validation failure are terminal (NACK without requeue):
         /// refetching cannot repair RPC delivery. Article retrieval may already have succeeded; that is not RPC delivery.
+        /// Confirmed <see cref="ArticleWorkOutcome.Success"/> activates the client availability window; failed Success
+        /// publication cancels that RequestId capability (M5).
         /// </remarks>
         private async Task<ArticleWorkOutcome> CompleteAfterPublishAttemptAsync(
             ArticleWorkPublishAttempt published,
@@ -539,18 +554,20 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             int? deliveryCount,
             bool redelivered,
             Func<bool> allowCancelRequeue,
-            string? requestId,
+            Guid? requestId,
             string? messageId,
             string? backbone)
         {
+            var requestIdText = FormatRequestId(requestId);
             if (published is ArticleWorkPublishAttempt.Unroutable or ArticleWorkPublishAttempt.ValidationFailed)
             {
+                CancelSuccessRetentionCapability(outcome, requestId);
                 var terminal = new ArticleWorkDisposition(Acknowledge: false, Requeue: false, PublishResponse: false);
                 await SettleOnceAsync(
                         lease,
                         terminal,
                         () => channelStillCurrent() && lease.IsOriginalChannel(channel),
-                        requestId,
+                        requestIdText,
                         messageId,
                         backbone)
                     .ConfigureAwait(false);
@@ -559,6 +576,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
 
             if (published == ArticleWorkPublishAttempt.Cancelled)
             {
+                CancelSuccessRetentionCapability(outcome, requestId);
                 await SettleCancelledPublishAsync(
                         lease,
                         channel,
@@ -566,7 +584,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                         deliveryCount,
                         redelivered,
                         allowCancelRequeue,
-                        requestId,
+                        requestIdText,
                         messageId,
                         backbone)
                     .ConfigureAwait(false);
@@ -575,28 +593,58 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
 
             if (published == ArticleWorkPublishAttempt.Failed)
             {
+                CancelSuccessRetentionCapability(outcome, requestId);
                 await SettleRetryableAsync(
                         lease,
                         channel,
                         channelStillCurrent,
                         deliveryCount,
                         redelivered,
-                        requestId,
+                        requestIdText,
                         messageId,
                         backbone)
                     .ConfigureAwait(false);
                 return ArticleWorkOutcome.UnexpectedFailure;
             }
 
+            ActivateSuccessRetentionAvailability(outcome, requestId);
+
             await SettleOnceAsync(
                     lease,
                     disposition,
                     () => channelStillCurrent() && lease.IsOriginalChannel(channel),
-                    requestId,
+                    requestIdText,
                     messageId,
                     backbone)
                 .ConfigureAwait(false);
             return outcome;
+        }
+
+        /// <summary>
+        /// After a confirmed Success reply, starts the client availability window on the retained entry (M5).
+        /// </summary>
+        private void ActivateSuccessRetentionAvailability(ArticleWorkOutcome outcome, Guid? requestId)
+        {
+            if (_retention is null || outcome != ArticleWorkOutcome.Success || requestId is not { } id || id == Guid.Empty)
+            {
+                return;
+            }
+
+            _ = _retention.TryActivateClientAvailability(id);
+        }
+
+        /// <summary>
+        /// When Success publication does not confirm, cancels that RequestId so it does not pin FIFO forever (M5).
+        /// The entry still expires at its publication-pending deadline.
+        /// </summary>
+        private void CancelSuccessRetentionCapability(ArticleWorkOutcome outcome, Guid? requestId)
+        {
+            if (_retention is null || outcome != ArticleWorkOutcome.Success || requestId is not { } id || id == Guid.Empty)
+            {
+                return;
+            }
+
+            _ = _retention.TryCancelPendingRequest(id);
         }
 
         /// <summary>

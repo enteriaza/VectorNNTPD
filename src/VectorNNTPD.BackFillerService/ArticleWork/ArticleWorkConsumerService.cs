@@ -3,6 +3,7 @@ using VectorNNTPD.BackFillerService.Configuration;
 using VectorNNTPD.BackFillerService.Logging;
 using VectorNNTPD.BackFillerService.Nntp;
 using VectorNNTPD.BackFillerService.RabbitMq;
+using VectorNNTPD.BackFillerService.Retention;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 using VectorNNTPD.Common.Core;
 
@@ -58,6 +59,12 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
 
         /// <summary>Response publisher shared by those pipelines. This service does not publish itself.</summary>
         private readonly IArticleWorkResponsePublisher _publisher;
+
+        /// <summary>
+        /// Retention authority passed into each reconcile pipeline so confirmed Success replies activate
+        /// the client availability window (M5). Null in unit tests that omit it.
+        /// </summary>
+        private readonly IArticleRetentionAuthority? _retention;
 
         /// <summary>Consumer logger. This type does not write payloads or credentials.</summary>
         private readonly ILogger<ArticleWorkConsumerService> _logger;
@@ -181,6 +188,10 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// Quorum membership probe. When omitted, tests use <see cref="AlwaysHealthyArticleWorkQuorumHealthProbe"/>.
         /// Production DI registers <see cref="ArticleWorkQuorumManagementHealthProbe"/>.
         /// </param>
+        /// <param name="retention">
+        /// Retention authority for M5 availability activation on confirmed Success replies.
+        /// Production DI passes the process singleton; tests may omit it.
+        /// </param>
         /// <exception cref="ArgumentNullException">
         /// Thrown when <paramref name="connections"/>, <paramref name="runtime"/>, <paramref name="handler"/>,
         /// <paramref name="publisher"/>, or <paramref name="logger"/> is null.
@@ -196,7 +207,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             IBackboneUsableCapacityProvider? capacity = null,
             TimeProvider? time = null,
             Func<CancellationToken, Task>? reconcileLoopBody = null,
-            IArticleWorkQuorumHealthProbe? quorumHealth = null)
+            IArticleWorkQuorumHealthProbe? quorumHealth = null,
+            IArticleRetentionAuthority? retention = null)
         {
             ArgumentNullException.ThrowIfNull(connections);
             ArgumentNullException.ThrowIfNull(runtime);
@@ -213,6 +225,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             _time = time ?? TimeProvider.System;
             _reconcileLoopBody = reconcileLoopBody;
             _quorumHealth = quorumHealth ?? AlwaysHealthyArticleWorkQuorumHealthProbe.Instance;
+            _retention = retention;
         }
 
         /// <summary>
@@ -992,7 +1005,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 _runtime.RabbitMq.WorkRequestMaxPayloadBytes,
                 _runtime.RabbitMq.DeliveryLimit,
                 treatMissingRedeliveryCountAsExhausted: _runtime.RabbitMq.QueueTopology.RequiresQuorumHealth,
-                logger: _logger);
+                logger: _logger,
+                retention: _retention);
             var prefetch = _runtime.RabbitMq.ConsumerPrefetchCount is { } configured and > 0
                 ? configured
                 : (ushort)1;

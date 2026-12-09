@@ -185,11 +185,9 @@ namespace VectorNNTPD.BackFillerService.Configuration
                     listener.SendBufferBytes,
                     listener.ReceiveBufferBytes,
                     TimeSpan.FromSeconds(listener.IdleTimeoutSeconds)),
-                ArticleRetention: new BackFillerArticleRetentionRuntimeOptions(
-                    checked(retention.MaximumRetainedPayloadGigabytes * BackFillerArticleRetentionOptions.BytesPerGibibyte),
-                    TimeSpan.FromSeconds(retention.RetentionTtlSeconds),
-                    TimeSpan.FromSeconds(retention.SweepIntervalSeconds),
-                    retention.MaxOpenableRequestIdsPerArticle),
+                ArticleRetention: CreateArticleRetention(
+                    retention,
+                    rabbitMq.PublishConfirmTimeoutSeconds ?? 10),
                 ArticleWorkRabbitMq: new BackFillerRuntimeArticleWorkRabbitMq(CreateArticleWorkRabbitMq(rabbitMq)),
                 NntpDb: new NntpDbRuntimeOptions(
                     nntpDb.ConnectionString.Trim(),
@@ -206,6 +204,31 @@ namespace VectorNNTPD.BackFillerService.Configuration
                     tcpKeepAlive.TimeSeconds,
                     tcpKeepAlive.IntervalSeconds,
                     tcpKeepAlive.RetryCount));
+        }
+
+        /// <summary>
+        /// Builds retention runtime policy with a publication-pending budget of
+        /// <c>RetentionTtl + PublishConfirmTimeout</c> (M5).
+        /// </summary>
+        /// <param name="retention">Bindable retention options (already range-validated).</param>
+        /// <param name="publishConfirmTimeoutSeconds">
+        /// Article Work publisher-confirm timeout (1–3600). Clamped to at least 1 second.
+        /// </param>
+        /// <returns>Retention snapshot whose pending budget covers confirm wait plus the client window.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="retention"/> is null.</exception>
+        internal static BackFillerArticleRetentionRuntimeOptions CreateArticleRetention(
+            BackFillerArticleRetentionOptions retention,
+            int publishConfirmTimeoutSeconds)
+        {
+            ArgumentNullException.ThrowIfNull(retention);
+            var ttl = TimeSpan.FromSeconds(retention.RetentionTtlSeconds);
+            var confirm = TimeSpan.FromSeconds(Math.Max(1, publishConfirmTimeoutSeconds));
+            return new BackFillerArticleRetentionRuntimeOptions(
+                checked(retention.MaximumRetainedPayloadGigabytes * BackFillerArticleRetentionOptions.BytesPerGibibyte),
+                ttl,
+                TimeSpan.FromSeconds(retention.SweepIntervalSeconds),
+                retention.MaxOpenableRequestIdsPerArticle,
+                PublicationPendingBudget: ttl + confirm);
         }
 
         /// <summary>

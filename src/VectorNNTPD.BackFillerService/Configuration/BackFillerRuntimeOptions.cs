@@ -252,14 +252,22 @@ namespace VectorNNTPD.BackFillerService.Configuration
 
     /// <summary>Validated retention policy.</summary>
     /// <param name="MaximumRetainedPayloadBytes">Maximum retained payload capacity in bytes.</param>
-    /// <param name="RetentionTtl">Maximum retention lifetime from insertion.</param>
+    /// <param name="RetentionTtl">
+    /// Client availability window after successful Article Work reply confirmation (not from insertion).
+    /// </param>
     /// <param name="SweepInterval">Retention sweep cadence.</param>
     /// <param name="MaxOpenableRequestIdsPerArticle">Maximum concurrently openable Article Work RequestIds for one retained Message-ID.</param>
+    /// <param name="PublicationPendingBudget">
+    /// Hard deadline from insertion until confirmation or orphan expiry.
+    /// Must be at least <see cref="RetentionTtl"/>; production sets
+    /// <c>RetentionTtl + PublishConfirmTimeout</c> so confirm wait cannot consume the client window.
+    /// </param>
     internal sealed record BackFillerArticleRetentionRuntimeOptions(
         long MaximumRetainedPayloadBytes,
         TimeSpan RetentionTtl,
         TimeSpan SweepInterval,
-        int MaxOpenableRequestIdsPerArticle);
+        int MaxOpenableRequestIdsPerArticle,
+        TimeSpan PublicationPendingBudget);
 
     /// <summary>Validated NntpDB projection without exposing the raw password in property names used for logs.</summary>
     /// <param name="ConnectionString">Full connection string. Secret.</param>

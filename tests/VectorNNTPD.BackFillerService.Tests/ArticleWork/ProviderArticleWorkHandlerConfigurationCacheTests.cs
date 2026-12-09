@@ -371,7 +371,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
         /// <summary>Creates a retention authority whose own FQDN is distinct from a built application FQDN.</summary>
         private static ArticleRetentionAuthority CreateRetention() =>
             new(
-                new BackFillerArticleRetentionRuntimeOptions(4 * 1024 * 1024, TimeSpan.FromHours(1), TimeSpan.FromMinutes(1), 8),
+                new BackFillerArticleRetentionRuntimeOptions(4 * 1024 * 1024, TimeSpan.FromHours(1), TimeSpan.FromMinutes(1), 8, TimeSpan.FromHours(1)),
                 "retention.example",
                 563,
                 TimeProvider.System,

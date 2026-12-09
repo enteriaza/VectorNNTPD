@@ -330,7 +330,8 @@ namespace VectorNNTPD.BackFillerService.Hosting
                 provider.GetRequiredService<ILogger<ArticleWorkConsumerService>>(),
                 provider.GetRequiredService<IBackFillerProviderCatalog>(),
                 provider.GetRequiredService<IBackboneUsableCapacityProvider>(),
-                quorumHealth: provider.GetRequiredService<IArticleWorkQuorumHealthProbe>()));
+                quorumHealth: provider.GetRequiredService<IArticleWorkQuorumHealthProbe>(),
+                retention: provider.GetRequiredService<IArticleRetentionAuthority>()));
             builder.Services.AddSingleton<IArticleWorkConsumerReconciliation>(static provider =>
                 provider.GetRequiredService<ArticleWorkConsumerService>());
             builder.Services.AddSingleton<IHostedService>(static provider =>
