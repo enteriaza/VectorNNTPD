@@ -6,8 +6,23 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
     /// </summary>
     internal static class SilentConsumerMonitorDefaults
     {
-        /// <summary>Seconds between monitor cycles.</summary>
+        /// <summary>
+        /// Seconds between local observation cycles (instance projection + ObserveInstance).
+        /// Local cadence is independent of Management HTTP duration.
+        /// </summary>
         internal const int PollIntervalSeconds = 10;
+
+        /// <summary>
+        /// Wall-clock budget for one cycle's Management polls (parallel, degree-limited).
+        /// Equal to <see cref="PollIntervalSeconds"/> so shared polling cannot stretch the local timer.
+        /// </summary>
+        internal const int ManagementCycleBudgetSeconds = PollIntervalSeconds;
+
+        /// <summary>
+        /// Max concurrent Management HTTP polls per cycle. Engine ingestion remains single-threaded
+        /// after the parallel fan-out completes or the cycle budget cancels.
+        /// </summary>
+        internal const int ManagementPollDegreeOfParallelism = 4;
 
         /// <summary>Consecutive Management failures before monitor-health is degraded.</summary>
         internal const int DegradedAfterConsecutiveFailures = 3;

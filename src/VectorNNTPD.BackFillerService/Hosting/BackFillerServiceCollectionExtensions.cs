@@ -64,7 +64,7 @@ namespace VectorNNTPD.BackFillerService.Hosting
         /// <see cref="ArticleRetentionSweepService"/>, <see cref="ArticleWorkResponsePublisher"/>,
         /// <see cref="ArticleWorkConsumerService"/>, then <see cref="SilentConsumerMonitorHostedService"/>.
         /// Silent-consumer registration also binds <see cref="SilentConsumerMonitorOptions"/>,
-        /// registers <see cref="ManagementQueueClient"/> with named HTTP client
+        /// registers <see cref="ManagementQueueClient"/> (also as <see cref="IManagementQueueClient"/>) with named HTTP client
         /// <see cref="ManagementQueueClient.HttpClientName"/>, and a singleton
         /// <see cref="SilentConsumerMonitorEngine"/> keyed by runtime FQDN.
         /// The notifier is first so it is constructed before later hosted services and can observe
@@ -348,6 +348,8 @@ namespace VectorNNTPD.BackFillerService.Hosting
                 client.DefaultRequestHeaders.ExpectContinue = false;
             });
             builder.Services.AddSingleton<ManagementQueueClient>();
+            builder.Services.AddSingleton<IManagementQueueClient>(static provider =>
+                provider.GetRequiredService<ManagementQueueClient>());
             builder.Services.AddSingleton(static provider =>
             {
                 var runtime = provider.GetRequiredService<BackFillerRuntimeOptions>();

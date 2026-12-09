@@ -13,7 +13,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
     /// <see cref="ManagementPollResult"/> without throwing for transport/auth/parse outcomes.
     /// Never logs username or password.
     /// </summary>
-    internal sealed class ManagementQueueClient
+    internal sealed class ManagementQueueClient : IManagementQueueClient
     {
         /// <summary>
         /// Named <see cref="IHttpClientFactory"/> client registered for this monitor
