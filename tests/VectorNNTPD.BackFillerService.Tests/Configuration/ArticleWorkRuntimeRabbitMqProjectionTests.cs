@@ -261,8 +261,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
             // Production DI path: atomic RabbitMqSharedOptionsStore (not Options.Create mutation).
             var rabbit = new RabbitMqSharedOptionsStore(seedRabbit);
             var service = new ProviderAccountConfigurationService(
-                new FakeProviderAccountSource(),
-                sharedSource,
+                ProviderConfigurationRefreshTestRegistration.Compose(
+                    new FakeProviderAccountSource(),
+                    sharedSource),
                 registry,
                 runtime,
                 Options.Create(new BackFillerOptions()),

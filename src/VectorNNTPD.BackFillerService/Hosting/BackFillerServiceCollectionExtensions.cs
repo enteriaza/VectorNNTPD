@@ -186,12 +186,16 @@ namespace VectorNNTPD.BackFillerService.Hosting
                     provider.GetRequiredService<NntpDbService>(),
                     provider.GetRequiredService<BackFillerRuntimeOptions>().ServerId));
             builder.Services.TryAddSingleton<IBackFillerSharedConfigurationSource, NntpDbSharedConfigurationSource>();
+            // Atomic MySQL refresh: one connection + Repeatable Read for accounts and nntpsharedconfig.
+            builder.Services.TryAddSingleton<IProviderConfigurationRefreshSource>(static provider =>
+                new MySqlProviderConfigurationRefreshSource(
+                    provider.GetRequiredService<NntpDbService>(),
+                    provider.GetRequiredService<BackFillerRuntimeOptions>().ServerId));
             builder.Services.AddSingleton<ProviderConfigurationCatalog>();
             builder.Services.TryAddSingleton<IBackFillerProviderCatalog>(static provider =>
                 provider.GetRequiredService<ProviderConfigurationCatalog>());
             builder.Services.AddSingleton(static provider => new ProviderAccountConfigurationService(
-                provider.GetRequiredService<IProviderAccountSource>(),
-                provider.GetRequiredService<IBackFillerSharedConfigurationSource>(),
+                provider.GetRequiredService<IProviderConfigurationRefreshSource>(),
                 provider.GetRequiredService<NntpProviderRegistry>(),
                 provider.GetRequiredService<BackFillerRuntimeOptions>(),
                 provider.GetRequiredService<IOptions<BackFillerOptions>>(),

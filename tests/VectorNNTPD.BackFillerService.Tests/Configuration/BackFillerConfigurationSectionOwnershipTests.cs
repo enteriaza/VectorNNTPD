@@ -418,6 +418,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
             builder.Services.AddSingleton<VectorNNTPD.BackFillerService.Accounts.IProviderAccountSource>(
                 new FakeProviderAccountSource());
             builder.AddBackFillerHosting();
+            ProviderConfigurationRefreshTestRegistration.UseCompositeRefreshSource(builder.Services);
             return builder.Build();
         }
 

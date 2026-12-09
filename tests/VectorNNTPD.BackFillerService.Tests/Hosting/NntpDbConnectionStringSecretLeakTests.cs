@@ -186,6 +186,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting
             builder.Services.AddSingleton<VectorNNTPD.BackFillerService.Accounts.IProviderAccountSource>(new FakeProviderAccountSource());
             builder.AddBackFillerHosting();
             SuccessfulNntpDbConnectionFactory.Replace(builder.Services);
+            ProviderConfigurationRefreshTestRegistration.UseCompositeRefreshSource(builder.Services);
             for (var i = 0; i < builder.Services.Count; i++)
             {
                 if (builder.Services[i].ServiceType == typeof(IApplicationService)

@@ -529,7 +529,7 @@ namespace VectorNNTPD.Common.Tests.NntpDb
 
         /// <summary>
         /// Session that supplies one candidate through <see cref="INntpSharedConfigurationRowSource"/>, the seam
-        /// <see cref="NntpSharedConfigurationReader.ReadAsync"/> uses before validation. It opens no MySQL connection.
+        /// <see cref="NntpSharedConfigurationReader.ReadAsync(INntpDbSession, CancellationToken)"/> uses before validation. It opens no MySQL connection.
         /// </summary>
         private sealed class RowSourceSession(NntpSharedConfigurationCandidate row)
             : INntpDbSession, INntpSharedConfigurationRowSource

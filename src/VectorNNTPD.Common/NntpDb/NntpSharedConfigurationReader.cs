@@ -1,4 +1,5 @@
 using System.Globalization;
+using MySqlConnector;
 using VectorNNTPD.Common.Articles.Parsing;
 using VectorNNTPD.Common.Configuration;
 
@@ -34,8 +35,25 @@ namespace VectorNNTPD.Common.NntpDb
         /// <param name="cancellationToken">Token used to cancel the query.</param>
         /// <returns>The validated snapshot.</returns>
         /// <exception cref="InvalidOperationException">The row is missing, duplicated, or fails the audited contract.</exception>
+        internal static ValueTask<NntpSharedConfiguration> ReadAsync(
+            INntpDbSession session,
+            CancellationToken cancellationToken) =>
+            ReadAsync(session, transaction: null, cancellationToken);
+
+        /// <summary>
+        /// Reads <c>nntpsharedconfig</c> on <paramref name="session"/>, optionally enlisted in
+        /// <paramref name="transaction"/> so a multi-query refresh shares one InnoDB snapshot.
+        /// </summary>
+        /// <param name="session">Open logical session.</param>
+        /// <param name="transaction">
+        /// Active transaction on <paramref name="session"/>, or <see langword="null"/> for an auto-commit read.
+        /// </param>
+        /// <param name="cancellationToken">Token used to cancel the query.</param>
+        /// <returns>The validated snapshot.</returns>
+        /// <exception cref="InvalidOperationException">The row is missing, duplicated, or fails the audited contract.</exception>
         internal static async ValueTask<NntpSharedConfiguration> ReadAsync(
             INntpDbSession session,
+            MySqlTransaction? transaction,
             CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(session);
@@ -45,6 +63,11 @@ namespace VectorNNTPD.Common.NntpDb
             }
 
             await using var command = session.CreateCommand();
+            if (transaction is not null)
+            {
+                command.Transaction = transaction;
+            }
+
             command.CommandText = SelectSql;
             await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             var rows = new List<NntpSharedConfigurationCandidate>(2);

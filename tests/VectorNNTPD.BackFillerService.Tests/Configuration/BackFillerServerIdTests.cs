@@ -294,6 +294,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
             builder.Configuration.AddInMemoryCollection(pairs);
             RegisterHostFakes(builder);
             builder.AddBackFillerHosting();
+            ProviderConfigurationRefreshTestRegistration.UseCompositeRefreshSource(builder.Services);
             return builder.Build();
         }
 

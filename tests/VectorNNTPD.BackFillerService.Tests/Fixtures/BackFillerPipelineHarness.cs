@@ -168,8 +168,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
                 TimeSpan.FromSeconds(2),
                 NullLogger<NntpProviderRegistry>.Instance);
             var accountService = new ProviderAccountConfigurationService(
-                accounts,
-                new FixedSharedConfigurationSource(),
+                ProviderConfigurationRefreshTestRegistration.Compose(
+                    accounts,
+                    new FixedSharedConfigurationSource()),
                 registry,
                 runtime,
                 Options.Create(new BackFillerOptions()),
