@@ -43,7 +43,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         private readonly string _wireIdentity;
 
         /// <summary>
-        /// Serializes <see cref="DownloadArticleAsync"/> and <see cref="SendDateKeepAliveAsync"/>.
+        /// Serializes <see cref="DownloadArticleAsync(ReadOnlyMemory{byte}, CancellationToken, Func{ReadOnlyMemory{byte}, ArticleRecordCreateResult}?, int)"/> and <see cref="SendDateKeepAliveAsync"/>.
         /// Held from the start of the command until its response has been consumed or the attempt has failed.
         /// Not held during connect. <see cref="WaitForCurrentCommandAsync"/> waits for the current holder and does not keep the gate.
         /// </summary>
@@ -196,7 +196,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         internal byte KeepAliveSeconds => _provider.KeepAliveSeconds;
 
         /// <summary>
-        /// Pauses ARTICLE after the pre-lock readiness check and before <see cref="DownloadArticleAsync"/> waits for <see cref="_busy"/>.
+        /// Pauses ARTICLE after the pre-lock readiness check and before <see cref="DownloadArticleAsync(ReadOnlyMemory{byte}, CancellationToken, Func{ReadOnlyMemory{byte}, ArticleRecordCreateResult}?, int)"/> waits for <see cref="_busy"/>.
         /// Null in production.
         /// </summary>
         /// <remarks>
@@ -373,8 +373,47 @@ namespace VectorNNTPD.BackFillerService.Nntp
             }
         }
 
-        /// <summary>Issues ARTICLE with the exact Message-ID bytes.</summary>
+        /// <summary>Issues ARTICLE with the exact Message-ID text after ASCII encoding.</summary>
         /// <param name="messageId">Argument appended to <c>ARTICLE </c>. Sent as ASCII with no angle-bracket check. CR and LF are not rejected.</param>
+        /// <param name="cancellationToken">Cancellation for the download.</param>
+        /// <param name="consumePayload">Optional synchronous payload consumer. See the octet overload.</param>
+        /// <param name="maxArticleBytes">Article-size boundary for this download. Zero uses <see cref="NntpSessionOptions.MaxArticleBytes"/>.</param>
+        /// <returns>The ARTICLE classification. See the octet overload.</returns>
+        /// <exception cref="ArgumentException"><paramref name="messageId"/> is null or whitespace.</exception>
+        /// <remarks>
+        /// Encodes <paramref name="messageId"/> once, then forwards to
+        /// <see cref="DownloadArticleAsync(ReadOnlyMemory{byte}, CancellationToken, Func{ReadOnlyMemory{byte}, ArticleRecordCreateResult}?, int)"/>.
+        /// Article Work uses the octet overload directly so validated request bytes are not re-encoded.
+        /// </remarks>
+        internal Task<ArticleRetrievalResult> DownloadArticleAsync(
+            string messageId,
+            CancellationToken cancellationToken,
+            Func<ReadOnlyMemory<byte>, ArticleRecordCreateResult>? consumePayload = null,
+            int maxArticleBytes = 0)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+            if (!NntpProtocolIo.TryEncodeAscii(messageId, out var messageIdBytes))
+            {
+                ArticleCommandStartedTimestamp = 0;
+                return Task.FromResult(WithCommandTimestamp(ArticleRetrievalResult.Failed(
+                    ArticleRetrievalKind.ProviderFailure,
+                    null,
+                    "Message-ID is not ASCII and cannot be sent on the NNTP wire.",
+                    sessionReusable: true)));
+            }
+
+            return DownloadArticleAsync(
+                messageIdBytes,
+                cancellationToken,
+                consumePayload,
+                maxArticleBytes);
+        }
+
+        /// <summary>Issues ARTICLE with the exact Message-ID octets.</summary>
+        /// <param name="messageIdOctets">
+        /// Argument appended to <c>ARTICLE </c>. Copied into the command buffer before the write.
+        /// No angle-bracket check. CR and LF are not rejected. The span is not retained after this call returns.
+        /// </param>
         /// <param name="cancellationToken">
         /// Cancellation while waiting for <see cref="_busy"/> throws <see cref="OperationCanceledException"/> and leaves the session unchanged.
         /// After the lock is held, cancellation returns <see cref="ArticleRetrievalKind.Cancelled"/> and marks the session unhealthy.
@@ -405,7 +444,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <see cref="NntpStatusCode.ServiceTemporarilyUnavailable"/>, statuses 412, 420, and 423, empty or malformed
         /// status lines, multiline desynchronization, and transport failures mark the session unhealthy.
         /// </returns>
-        /// <exception cref="ArgumentException"><paramref name="messageId"/> is null or whitespace.</exception>
+        /// <exception cref="ArgumentException"><paramref name="messageIdOctets"/> is empty.</exception>
         /// <remarks>
         /// A non-ASCII message-id fails before the lock is taken and leaves the session reusable.
         /// A closed or retiring session, or one whose reader or stream is missing, returns a non-reusable provider failure without taking the lock and without setting <see cref="_unhealthy"/>.
@@ -416,7 +455,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// Disposal during the command clears the session fields and aborts the transport. It does not dispose <see cref="_busy"/>. The in-flight call keeps the reader it already captured and releases the gate after the attempt ends.
         /// </remarks>
         internal async Task<ArticleRetrievalResult> DownloadArticleAsync(
-            string messageId,
+            ReadOnlyMemory<byte> messageIdOctets,
             CancellationToken cancellationToken,
             Func<ReadOnlyMemory<byte>, ArticleRecordCreateResult>? consumePayload = null,
             int maxArticleBytes = 0)
@@ -427,7 +466,11 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 maxArticleBytes = _options.MaxArticleBytes;
             }
 
-            ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+            if (messageIdOctets.IsEmpty)
+            {
+                throw new ArgumentException("Message-ID octets must not be empty.", nameof(messageIdOctets));
+            }
+
             var reader = _reader;
             if (reader is null || _stream is null || State is NntpSessionState.Closed or NntpSessionState.Retiring)
             {
@@ -438,7 +481,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     sessionReusable: false));
             }
 
-            if (!NntpProtocolIo.TryEncodeAscii(messageId, out var messageIdBytes))
+            if (!IsAscii(messageIdOctets.Span))
             {
                 return WithCommandTimestamp(ArticleRetrievalResult.Failed(
                     ArticleRetrievalKind.ProviderFailure,
@@ -469,16 +512,16 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 }
 
                 AssignState(NntpSessionState.Busy);
-                var commandLength = NntpProtocolIo.ArticlePrefix.Length + messageIdBytes.Length + NntpProtocolIo.Crlf.Length;
+                var commandLength = NntpProtocolIo.ArticlePrefix.Length + messageIdOctets.Length + NntpProtocolIo.Crlf.Length;
                 var command = ArrayPool<byte>.Shared.Rent(commandLength);
                 var commandStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
                 try
                 {
                     NntpProtocolIo.ArticlePrefix.CopyTo(command.AsSpan());
-                    messageIdBytes.CopyTo(command.AsSpan(NntpProtocolIo.ArticlePrefix.Length));
-                    NntpProtocolIo.Crlf.CopyTo(command.AsSpan(NntpProtocolIo.ArticlePrefix.Length + messageIdBytes.Length));
+                    messageIdOctets.Span.CopyTo(command.AsSpan(NntpProtocolIo.ArticlePrefix.Length));
+                    NntpProtocolIo.Crlf.CopyTo(command.AsSpan(NntpProtocolIo.ArticlePrefix.Length + messageIdOctets.Length));
                     ArticleCommandStartedTimestamp = Stopwatch.GetTimestamp();
-                    var wireCommand = FormatArticleDebugCommand(_logger, messageId);
+                    var wireCommand = FormatArticleDebugCommand(_logger, messageIdOctets.Span);
                     await WriteCommandAsync(
                             wireCommand,
                             command.AsMemory(0, commandLength),
@@ -710,7 +753,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <returns>A task that completes when the gate was observed free and released.</returns>
         /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled before the gate is acquired.</exception>
         /// <remarks>
-        /// <see cref="SendDateKeepAliveAsync"/> and <see cref="DownloadArticleAsync"/> hold <see cref="_busy"/> until the response is consumed or the attempt fails, and they update <see cref="State"/> before releasing it.
+        /// <see cref="SendDateKeepAliveAsync"/> and <see cref="DownloadArticleAsync(ReadOnlyMemory{byte}, CancellationToken, Func{ReadOnlyMemory{byte}, ArticleRecordCreateResult}?, int)"/> hold <see cref="_busy"/> until the response is consumed or the attempt fails, and they update <see cref="State"/> before releasing it.
         /// A caller that only observed <see cref="NntpSessionState.Busy"/> uses this wait instead of polling that state.
         /// The wait takes the gate and drops it immediately, so the caller does not own the command and a later ARTICLE can acquire the gate.
         /// Completing some other keepalive task does not release this gate. After the wait, the caller must read <see cref="IsReusable"/> again.
@@ -1612,18 +1655,34 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// Debug text for one ARTICLE command. The message-id concatenation runs only when Debug is enabled.
         /// </summary>
         /// <param name="logger">Session logger. <see cref="ILogger.IsEnabled"/> for <see cref="LogLevel.Debug"/> selects the text.</param>
-        /// <param name="messageId">ARTICLE argument already accepted for the wire. Not revalidated.</param>
+        /// <param name="messageIdOctets">ARTICLE argument already accepted for the wire. Not revalidated.</param>
         /// <returns>
-        /// <c>ARTICLE</c> when Debug is disabled. Otherwise <c>ARTICLE </c> followed by <paramref name="messageId"/>.
-        /// The returned text is not written to the socket.
+        /// <c>ARTICLE</c> when Debug is disabled. Otherwise <c>ARTICLE </c> followed by the ASCII decode of
+        /// <paramref name="messageIdOctets"/>. The returned text is not written to the socket.
         /// </returns>
         /// <exception cref="ArgumentNullException"><paramref name="logger"/> is null.</exception>
-        internal static string FormatArticleDebugCommand(ILogger logger, string messageId)
+        internal static string FormatArticleDebugCommand(ILogger logger, ReadOnlySpan<byte> messageIdOctets)
         {
             ArgumentNullException.ThrowIfNull(logger);
             return logger.IsEnabled(LogLevel.Debug)
-                ? "ARTICLE " + messageId
+                ? "ARTICLE " + Encoding.ASCII.GetString(messageIdOctets)
                 : "ARTICLE";
+        }
+
+        /// <summary>Returns whether every octet in <paramref name="value"/> is in the 0–127 range.</summary>
+        /// <param name="value">Candidate ARTICLE argument bytes.</param>
+        /// <returns><see langword="false"/> when any byte is above 127.</returns>
+        private static bool IsAscii(ReadOnlySpan<byte> value)
+        {
+            for (var i = 0; i < value.Length; i++)
+            {
+                if (value[i] > 127)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         /// <summary>Logs <paramref name="wireCommand"/> at Debug, then writes <paramref name="bytes"/> under <see cref="NntpSessionOptions.CommandTimeout"/>.</summary>
@@ -1697,7 +1756,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// Stores <see cref="ArticleCommandStartedTimestamp"/> and <see cref="ConnectionId"/> on <paramref name="exception"/>
         /// for handler correlation when download throws.
         /// </summary>
-        /// <param name="exception">Exception that leaves <see cref="DownloadArticleAsync"/> after the session is known.</param>
+        /// <param name="exception">Exception that leaves <see cref="DownloadArticleAsync(ReadOnlyMemory{byte}, CancellationToken, Func{ReadOnlyMemory{byte}, ArticleRecordCreateResult}?, int)"/> after the session is known.</param>
         private void RememberCommandTimestamp(Exception exception)
         {
             if (ArticleCommandStartedTimestamp != 0)

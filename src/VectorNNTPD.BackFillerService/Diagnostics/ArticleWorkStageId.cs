@@ -50,7 +50,7 @@ namespace VectorNNTPD.BackFillerService.Diagnostics
         ParseCanonical = 6,
 
         /// <summary>
-        /// <see cref="Nntp.NntpProviderSession.DownloadArticleAsync"/> wall after the lease is held.
+        /// <see cref="Nntp.NntpProviderSession.DownloadArticleAsync(System.ReadOnlyMemory{byte}, System.Threading.CancellationToken, System.Func{System.ReadOnlyMemory{byte}, VectorNNTPD.Common.Articles.ArticleRecordCreateResult}?, int)"/> wall after the lease is held.
         /// Nested inside <see cref="HandlerTotal"/>. Inclusive of busy wait, command, payload, parse.
         /// Exclusive of <see cref="SessionAcquire"/>.
         /// </summary>

@@ -683,6 +683,75 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
         }
 
         /// <summary>
+        /// ARTICLE built from owned Message-ID octets is byte-for-byte identical to the string overload path.
+        /// </summary>
+        [Fact]
+        public async Task Article_from_owned_octets_matches_string_encode_path()
+        {
+            const string messageId = "<AbC@Example.INVALID>";
+            var expectedCommand = Encoding.ASCII.GetBytes("ARTICLE " + messageId + "\r\n");
+
+            async Task<byte[]> CaptureArticleCommandAsync(Func<NntpProviderSession, Task<ArticleRetrievalResult>> download)
+            {
+                var factory = new ScriptedNntpTransportFactory();
+                var server = new ScriptedNntpServer();
+                server.RespondBytes(static command =>
+                    command.StartsWith("ARTICLE ", StringComparison.Ordinal)
+                        ? "220 0 <AbC@Example.INVALID> article follows\r\nFrom: a@b\r\n\r\nbody\r\n.\r\n"u8.ToArray()
+                        : "500 unknown\r\n"u8.ToArray());
+                factory.Enqueue(server);
+                var session = CreateSession();
+                Assert.Null(await session.ConnectAsync(factory, CancellationToken.None));
+                using var result = await download(session);
+                Assert.Equal(ArticleRetrievalKind.ArticleRetrieved, result.Kind);
+                await session.DisposeAsync();
+                return server.CommandLineBytes.Single(static line =>
+                    line.AsSpan().StartsWith("ARTICLE "u8));
+            }
+
+            var fromString = await CaptureArticleCommandAsync(session =>
+                session.DownloadArticleAsync(messageId, CancellationToken.None));
+            var fromOctets = await CaptureArticleCommandAsync(session =>
+                session.DownloadArticleAsync(Encoding.ASCII.GetBytes(messageId), CancellationToken.None));
+
+            Assert.Equal(expectedCommand, fromString);
+            Assert.Equal(expectedCommand, fromOctets);
+            Assert.Equal(fromString, fromOctets);
+        }
+
+        /// <summary>
+        /// Cleared source octets after the ARTICLE write still leave a successful owned-string result path intact for tests.
+        /// </summary>
+        [Fact]
+        public async Task Article_copies_message_id_octets_before_write()
+        {
+            var messageId = Encoding.ASCII.GetBytes("<copy-before-write@example.invalid>");
+            var factory = new ScriptedNntpTransportFactory();
+            var server = new ScriptedNntpServer();
+            server.RespondBytes(command =>
+            {
+                if (!command.StartsWith("ARTICLE ", StringComparison.Ordinal))
+                {
+                    return "500 unknown\r\n"u8.ToArray();
+                }
+
+                return "220 0 <copy-before-write@example.invalid> article follows\r\nFrom: a@b\r\n\r\nbody\r\n.\r\n"u8.ToArray();
+            });
+            factory.Enqueue(server);
+            var session = CreateSession();
+            Assert.Null(await session.ConnectAsync(factory, CancellationToken.None));
+
+            using var result = await session.DownloadArticleAsync(messageId, CancellationToken.None);
+            messageId.AsSpan().Clear();
+
+            Assert.Equal(ArticleRetrievalKind.ArticleRetrieved, result.Kind);
+            Assert.Equal(
+                "ARTICLE <copy-before-write@example.invalid>",
+                server.Commands.Single(static c => c.StartsWith("ARTICLE ", StringComparison.Ordinal)));
+            await session.DisposeAsync();
+        }
+
+        /// <summary>
         /// Disposal drops the session's stream and reader after QUIT, and does not change article bytes already returned.
         /// A second disposal stays on the idempotent path.
         /// </summary>

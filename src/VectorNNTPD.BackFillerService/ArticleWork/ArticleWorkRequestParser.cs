@@ -17,7 +17,9 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
     /// The body is read once with <see cref="Utf8JsonReader"/>. Duplicate top-level
     /// <c>version</c>, <c>requestId</c>, and <c>backbone</c> properties keep the last value.
     /// Duplicate <c>messageId</c> properties keep the first value. A JSON null <c>messageId</c>
-    /// is treated as absent.
+    /// is treated as absent. An accepted Message-ID is copied into owned octets on the request so
+    /// the provider ARTICLE path does not re-encode a string; a string form is kept for identities,
+    /// logging, retention keys, and reply JSON.
     /// </remarks>
     internal static class ArticleWorkRequestParser
     {
@@ -83,7 +85,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             }
 
             var requestId = fields.RequestId;
-            var messageId = fields.MessageId;
+            var messageIdOctets = fields.MessageIdOctets;
+            var messageId = messageIdOctets is null ? null : Encoding.ASCII.GetString(messageIdOctets);
             var rawMessageId = fields.MessageIdPropertySeen ? messageId ?? "\u0001" : null;
             var backbone = fields.Backbone;
             var identities = new ArticleWorkParsedIdentities(requestId, messageId, backbone);
@@ -163,8 +166,9 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 return ArticleWorkParseResult.Valid(new ArticleWorkRequest(
                     CurrentVersion,
                     requestId.Value,
-                    messageId,
-                    backbone));
+                    messageIdOctets!,
+                    backbone,
+                    messageId));
             }
 
             if (!Guid.TryParse(delivery.RequestIdHeader, out var headerId)
@@ -179,8 +183,9 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             return ArticleWorkParseResult.Valid(new ArticleWorkRequest(
                 CurrentVersion,
                 requestId.Value,
-                messageId,
-                backbone));
+                messageIdOctets!,
+                backbone,
+                messageId));
         }
 
         /// <summary>Fields taken from one complete JSON value.</summary>
@@ -191,7 +196,10 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <param name="MessageIdPropertySeen">
         /// <see langword="true"/> when the first top-level <c>messageId</c> was present and was not JSON null.
         /// </param>
-        /// <param name="MessageId">The accepted ASCII Message-ID from that first property; otherwise <see langword="null"/>.</param>
+        /// <param name="MessageIdOctets">
+        /// Owned accepted ASCII Message-ID octets from that first property; otherwise <see langword="null"/>.
+        /// Copied off the JSON reader span so the payload body may be released.
+        /// </param>
         /// <param name="Backbone">The last top-level <c>backbone</c> string when it is not blank.</param>
         private readonly record struct PayloadFields(
             bool IsObject,
@@ -199,7 +207,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             int Version,
             Guid? RequestId,
             bool MessageIdPropertySeen,
-            string? MessageId,
+            byte[]? MessageIdOctets,
             string? Backbone);
 
         /// <summary>Reads one JSON value. Malformed, truncated, or trailing JSON throws <see cref="JsonException"/>.</summary>
@@ -245,7 +253,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                         version.Version,
                         requestId,
                         messageId.PropertySeen,
-                        messageId.MessageId,
+                        messageId.MessageIdOctets,
                         backbone);
                 }
 
@@ -383,8 +391,11 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             /// <summary><see langword="true"/> when the value was not JSON null.</summary>
             public bool PropertySeen;
 
-            /// <summary>The accepted ASCII Message-ID, or <see langword="null"/> when the value is not a valid token.</summary>
-            public string? MessageId;
+            /// <summary>
+            /// Owned accepted ASCII Message-ID octets, or <see langword="null"/> when the value is not a valid token.
+            /// Copied from the reader so JSON body memory is not retained.
+            /// </summary>
+            public byte[]? MessageIdOctets;
         }
 
         /// <summary>
@@ -434,7 +445,9 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             var token = buffer[..written];
             if (NntpMessageIdValidation.IsValidMessageId(token))
             {
-                messageId.MessageId = Encoding.ASCII.GetString(token);
+                var owned = GC.AllocateUninitializedArray<byte>(written);
+                token.CopyTo(owned);
+                messageId.MessageIdOctets = owned;
             }
         }
 

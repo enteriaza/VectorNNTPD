@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -23,7 +23,6 @@
     <InternalsVisibleTo Include="VectorNNTPD.TransitService.Tests" />
     <InternalsVisibleTo Include="VectorNNTPD.BackFillerService" />
     <InternalsVisibleTo Include="VectorNNTPD.BackFillerService.Tests" />
-    <InternalsVisibleTo Include="BfPerf01.CorpusBench" />
     <InternalsVisibleTo Include="VectorNNTPD.StorageService" />
     <InternalsVisibleTo Include="VectorNNTPD.StorageService.Tests" />
     <InternalsVisibleTo Include="VectorNNTP.StorageServer.PersistenceBench" />

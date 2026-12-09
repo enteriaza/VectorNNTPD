@@ -520,6 +520,71 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
         }
 
         /// <summary>
+        /// Accepted Message-IDs keep owned octets that match ASCII encoding of the string form and survive body reuse.
+        /// </summary>
+        [Fact]
+        public void Accepted_message_id_octets_match_string_and_outlive_body()
+        {
+            var ids = new[]
+            {
+                "<a@b>",
+                ArticleWorkTestDeliveries.CanonicalMessageId,
+                "<foo.bar+baz@example.invalid>",
+                "<foo@[IPv6:2001:db8::1]>",
+                "<" + new string('a', 246) + "@b>",
+            };
+
+            foreach (var id in ids)
+            {
+                var body = Encoding.UTF8.GetBytes(
+                    "{\"version\":1,\"requestId\":\"7c1cb8a0-95f9-4c13-8e53-339773e3afaa\",\"messageId\":\""
+                    + id
+                    + "\",\"backbone\":\"Giganews\"}");
+                var delivery = new RabbitMqManualAckDelivery(
+                    7,
+                    body,
+                    ArticleWorkTestDeliveries.CanonicalCorrelationId,
+                    ArticleWorkTestDeliveries.CanonicalReplyTo,
+                    ArticleWorkRequestParser.JsonContentType,
+                    ArticleWorkTestDeliveries.CanonicalRequestId,
+                    Redelivered: false,
+                    RoutingKey: "backfiller.giganews",
+                    Exchange: "backfiller.giganews",
+                    ConsumerTag: "ctag-test",
+                    Generation: 1);
+
+                var parsed = ArticleWorkRequestParser.Parse(delivery, "Giganews", MaxPayload);
+                Assert.True(parsed.IsValid, id);
+                var request = parsed.Request!;
+                Assert.Equal(id, request.MessageId);
+                Assert.Equal(Encoding.ASCII.GetBytes(id), request.MessageIdOctets);
+
+                body.AsSpan().Clear();
+                Assert.Equal(Encoding.ASCII.GetBytes(id), request.MessageIdOctets);
+                Assert.Equal(id, request.MessageId);
+            }
+        }
+
+        /// <summary>
+        /// Rejected Message-ID forms stay invalid at the parser boundary and never yield owned octets.
+        /// </summary>
+        [Theory]
+        [InlineData("")]
+        [InlineData("   ")]
+        [InlineData("12345@example.invalid")]
+        [InlineData("<x>")]
+        [InlineData("<@b>")]
+        [InlineData("<a b@c>")]
+        [InlineData("<double..dot@example.com>")]
+        public void Rejected_message_ids_do_not_produce_request_octets(string messageId)
+        {
+            var parsed = ParseMessageId(messageId);
+            Assert.False(parsed.IsValid);
+            Assert.Null(parsed.Request);
+            Assert.Null(parsed.Failure!.Identities.MessageId);
+        }
+
+        /// <summary>
         /// Parser reads delivery body bytes directly; UTF-8 decode for logging is not required for successful parse and must not mutate body length.
         /// </summary>
         [Fact]

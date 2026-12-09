@@ -155,7 +155,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
         /// </summary>
         private static void MeasureArticleDebugText()
         {
-            var messageId = "<id@example.invalid>";
+            ReadOnlySpan<byte> messageId = "<id@example.invalid>"u8;
             var disabled = NullLogger.Instance;
             for (var i = 0; i < 1000; i++)
             {
