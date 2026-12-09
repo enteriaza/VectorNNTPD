@@ -4,21 +4,23 @@ Applications bind these options. The library validates them and does not read a 
 
 ## Environment names
 
-`VectorEnvironment` loads variables with the prefix `VECTOR__`. After that prefix is removed, `VECTOR__RABBITMQ__USERNAME` binds to `RabbitMQ:Username`.
+`VectorEnvironment` loads variables with the prefix `VECTOR__` for non-RabbitMQ host settings. RabbitMQ settings are never bound from `VECTOR__RABBITMQ__USERNAME`, `VECTOR__RABBITMQ__*`, `RabbitMQ__*`, JSON, or command-line arguments.
 
-NNTPD, BackFiller, and StorageServer publish the ACME account email, ACME certificate password, Cloudflare API key, and RabbitMQ username and password from the single `nntpsharedconfig` row. Those values are not read from `VECTOR__ACMEACCOUNT`, `VECTOR__ACMECERTIFICATEPASSWORD`, `VECTOR__CLOUDFLAREAPIKEY`, or `VECTOR__RABBITMQ__USERNAME`. NNTPD-specific settings stay under the `Nntpd` section and use `NNTPD__SERVERID` and `NNTPD__XTRACEKEY`. The NNTPD Cloudflare zone id is `Nntpd:CloudFlareZoneId`. BackFiller owns `BackFiller:CloudFlareZoneId` and `BackFiller:ServerId` under the `BackFiller` section. There is no `nntpd__` or `backfiller__` alias for those shared secrets.
+NNTPD, BackFiller, and StorageServer publish the ACME account email, ACME certificate password, Cloudflare API key, and every RabbitMQ setting (including username and password) from the single `nntpsharedconfig` row. Those values are not read from `VECTOR__ACMEACCOUNT`, `VECTOR__ACMECERTIFICATEPASSWORD`, `VECTOR__CLOUDFLAREAPIKEY`, or `VECTOR__RABBITMQ__USERNAME`. NNTPD-specific settings stay under the `Nntpd` section and use `NNTPD__SERVERID` and `NNTPD__XTRACEKEY`. The NNTPD Cloudflare zone id is `Nntpd:CloudFlareZoneId`. BackFiller owns `BackFiller:CloudFlareZoneId` and `BackFiller:ServerId` under the `BackFiller` section. There is no `nntpd__` or `backfiller__` alias for those shared secrets.
 
 ## JSON files
 
 `ApplicationJsonConfiguration` removes Generic Host `appsettings.json`, `appsettings.{environment}.json`, and `*.settings.json` sources and registers `{entry assembly}.json` then `{entry assembly}.{environment}.json` at the earliest removed `appsettings` position. When the host registered no JSON sources, those files are inserted at the start, optional, and reload on change. Optional and reload-on-change are otherwise copied from the replaced source. A second call does not duplicate a path. The helper does not set the base path.
 
-`AddSharedRabbitMqJsonFile` inserts the caller-supplied filename after those entry-assembly sources and before later sources. The filename is required. The canonical name is `VectorNNTPD.RabbitMQ.json`. The helper does not default to `RabbitMq.json` and does not load that name when the supplied file is missing. Calling it again with the same name does nothing. There is no environment-specific RabbitMQ file. The section name inside the file remains `RabbitMQ`. A missing optional file does not fail the build. Invalid JSON in a present file fails when that source is read.
+There is no shared RabbitMQ JSON helper and no `*.RabbitMQ.json` file in packages. A present RabbitMQ JSON beside the process is never registered as a configuration source.
 
 ## RabbitMQ
 
-Top-level `RabbitMQ` section. The Common sample is `src/VectorNNTPD.Common/VectorNNTPD.RabbitMQ.json`. `ApplicationJsonConfiguration.AddSharedRabbitMqJsonFile` loads only the filename the caller passes. BackFiller passes `VectorNNTPD.RabbitMQ.json`. The file is inserted after the entry-assembly JSON files and before environment variables and command-line arguments. Options types and connection validation live in `VectorNNTPD.Common.Messaging.RabbitMq`. Applications bind the section and call `AddRabbitMqInfrastructure()`. Nested `Management` is validated only when `BaseUrl` is set.
+**All shared RabbitMQ broker connectivity and workload settings are stored in MySQL (`nntpsharedconfig`). JSON files, environment variables, and command-line configuration are not valid sources for those settings.**
 
-NNTPD is not a project in this repository, so its build output is not part of the contract here. BackFiller and StorageService ship connectivity as `VectorNNTPD.RabbitMQ.json` beside each host project. Primary host files (`VectorNNTPD.BackFillerService.json`, `VectorNNTPD.StorageService.json`) must not repeat a top-level `RabbitMQ` section. `BackFiller:Logging:RabbitMQ` is the log sink, not broker connectivity.
+Exception: BackFiller Serilog sink **target** settings (`BackFiller:Logging:RabbitMQ` Enabled / Exchange / RoutingKey) remain in `VectorNNTPD.BackFillerService.json`. That section is logging-target configuration, not broker connectivity. The sink obtains the AMQP connection through the shared MySQL-backed `IRabbitMqService`.
+
+Hosts register a mutable `RabbitMqOptions` singleton via `AddMysqlExclusiveRabbitMqOptions` (no `BindConfiguration`, no `ValidateOnStart` against JSON). Registration seeds non-secret Placeholder connectivity/workload so DI composition can derive Article Work topology before the first MySQL publish; production Publish overwrites the singleton from `nntpsharedconfig` before `RabbitMqService` starts. Missing or invalid MySQL RabbitMQ columns fail startup. Operator DDL: `docs/schema/nntpsharedconfig-rabbitmq-connectivity.sql` then `docs/schema/nntpsharedconfig-rabbitmq-exclusive.sql` (includes populate UPDATE from historical JSON lab values). Queue/exchange **names** remain code wire contracts.
 
 `RabbitMqService` owns one process-wide connection, verifies that it is open, and replaces it on connectivity loss or when a broker block lasts longer than `ConnectionBlockedTimeoutSeconds`, while incrementing a monotonic generation. Client automatic recovery is disabled. The AMQP client name comes from `IRabbitMqConnectionNameProvider`. Callers obtain the current connection with `TryGetCurrent` and do not dispose it.
 
@@ -26,12 +28,12 @@ There is no application-level RabbitMQ connection pool. `MinConnections` and `Ma
 
 | Key | Type | Default | Required? | Description |
 |-----|------|---------|-----------|-------------|
-| `Hosts` | string array | _(none)_ | **yes** | Broker hostnames or IP addresses (no URI scheme, credentials, path, or query). Entries must be unique (case-insensitive); unique count is `1–7`. When TLS is enabled, each host is dialed with that hostname as the TLS SNI / certificate identity (not `Hosts[0]` for every endpoint). Article Work queue type is derived from unique count: one host → classic queue; two or more → quorum queue with `x-quorum-initial-group-size` equal to that count. All entries must belong to the same RabbitMQ cluster; this list does not establish cluster membership. Changing from one host to multiple (or the reverse) changes the desired queue type and may require an explicit operator migration—queues are never deleted or recreated automatically. |
-| `Port` | int | `5672` | **yes** | AMQP TCP port (`1–65535`) |
-| `Username` | string | _(none)_ | **yes** | Broker username. Maximum 45 characters. Never log |
-| `Password` | string | _(none)_ | **yes** | Broker password. Maximum 45 characters. Never commit or log |
-| `VirtualHost` | string | `/` | **yes** | RabbitMQ virtual host |
-| `EnableSsl` | bool | `true` | **yes** | Whether the connection uses TLS (TLS 1.2 and 1.3) |
+| `Hosts` | string array | _(none)_ | **yes** (bootstrap) | Broker hostnames or IP addresses (no URI scheme, credentials, path, or query). Entries must be unique (case-insensitive); unique count is `1–7`. When TLS is enabled, each host is dialed with that hostname as the TLS SNI / certificate identity (not `Hosts[0]` for every endpoint). Article Work queue type is derived from unique count: one host → classic queue; two or more → quorum queue with `x-quorum-initial-group-size` equal to that count. All entries must belong to the same RabbitMQ cluster; this list does not establish cluster membership. Changing from one host to multiple (or the reverse) changes the desired queue type and may require an explicit operator migration—queues are never deleted or recreated automatically. After `nntpsharedconfig` publish, MySQL `rabbitmqhosts` overwrites this value. |
+| `Port` | int | `5672` | **yes** (bootstrap) | AMQP TCP port (`1–65535`). Overwritten from `nntpsharedconfig.rabbitmqport` on publish. |
+| `Username` | string | _(none)_ | **yes** | Broker username. Maximum 45 characters. Never log. Authoritative from `nntpsharedconfig.rabbitmqusername`. |
+| `Password` | string | _(none)_ | **yes** | Broker password. Maximum 45 characters. Never commit or log. Authoritative from `nntpsharedconfig.rabbitmqpassword`. |
+| `VirtualHost` | string | `/` | **yes** (bootstrap) | RabbitMQ virtual host. Overwritten from `nntpsharedconfig.rabbitmqvirtualhost` on publish. |
+| `EnableSsl` | bool | `true` | **yes** (bootstrap) | Whether the connection uses TLS (TLS 1.2 and 1.3). Overwritten from `nntpsharedconfig.rabbitmqenablessl` on publish. |
 | `RequestedHeartbeatSeconds` | int | `60` | **yes** | AMQP heartbeat (`0–3600`; `0` disables) |
 | `SocketTimeoutSeconds` | int | `30` | **yes** | Socket read/write timeout and AMQP connection establishment (`RequestedConnectionTimeout`) (`5–600`) |
 | `RequestedChannelMax` | int | `2047` | **yes** | Requested channel limit per connection (`1–65535`) |
@@ -58,10 +60,10 @@ There is no application-level RabbitMQ connection pool. `MinConnections` and `Ma
 | `UnhealthyThreshold` | int | `5` | **yes** | Validated; reserved (`1–120`) |
 | `ConsumerPrefetchCount` | ushort | _(none)_ | no | Optional Basic.Qos prefetch (`1–65535`) |
 | `DiagnosticPayloadCorrelationId` | string | _(none)_ | no | Optional diagnostic gate |
-| `Management:BaseUrl` | string | _(none)_ | when Management is set | Absolute Management HTTP API root (`http`/`https` host and port only) |
-| `Management:RequestTimeoutSeconds` | int | `5` | when Management is set | Per-request Management API timeout (`1–60`) |
+| `Management:BaseUrl` | string | _(none)_ | when Management is set | Absolute Management HTTP API root (`http`/`https` host and port only). Overwritten from `nntpsharedconfig.rabbitmqmanagementbaseurl` on publish (`NULL` disables Management clients). |
+| `Management:RequestTimeoutSeconds` | int | `5` | when Management is set | Per-request Management API timeout (`1–60`). Overwritten from `nntpsharedconfig.rabbitmqmanagementrequesttimeoutseconds` on publish. |
 
-Hosts that use `nntpsharedconfig` replace `Username` and `Password` from that row and do not read `VECTOR__RABBITMQ__USERNAME` or `VECTOR__RABBITMQ__PASSWORD`. That replacement is application code. The sample file must not contain committed credentials.
+There is no `VECTOR__RABBITMQ__*` or `RabbitMQ__*` configuration path. Credentials and every other `RabbitMqOptions` field come only from `nntpsharedconfig`. Do not commit broker credentials.
 
 ## NntpDB
 
@@ -73,6 +75,8 @@ Hosts that use `nntpsharedconfig` replace `Username` and `Password` from that ro
 | `NntpDb:StartupTimeout` | `TimeSpan` | `00:00:15` | no | Budget for the startup connect and retry (`> 0`) |
 
 A connection string rejected by `MySqlConnectionStringBuilder`, an authentication failure, and a failed `SELECT 1` fail immediately. Transient connectivity errors may retry until `StartupTimeout` elapses.
+
+A rejected connection string is reported only as `NntpDB connection string is malformed.`: in the options validation failure, in the exception message, and in event 2206, which also names the parser exception type. MySqlConnector's own message is never rendered, because it echoes supplied content such as the text after a `;` inside an unquoted password. The parser exception remains the inner exception for programmatic inspection; the exception's rendering lists inner types and stack traces with their messages withheld.
 
 ## Bind addresses
 

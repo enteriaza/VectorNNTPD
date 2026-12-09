@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -8,6 +8,11 @@
     <Description>Shared ACME, Cloudflare DNS, bind-address, high-performance listen/accept and System.IO.Pipelines duplex transport (SocketAcceptListener, NntpConnection), NntpDB, article-content primitives, Diablo article classification, ArticleRecord, ArticleId, OverviewDB protobuf wire contract, StorageServer cache-fleet advertisement JSON contract and topology name constants, byte-oriented article parsing, yEnc validation, canonical article materialization, Vector Article Transfer Protocol (VATP) framing, and RabbitMQ connectivity (connection lifecycle, channels) for VectorNNTP applications. RabbitMQ topology declaration, ArticleWork, NNTP session/command servers, and Management HTTP remain application-owned.</Description>
     <IsPackable>false</IsPackable>
     <OutputType>Library</OutputType>
+    <!-- Common's own options binding must be source-generated in every build. The SDK enables this
+         generator only in a project that sets PublishAot or PublishTrimmed itself, and Common sets
+         neither. Without it, 'dotnet publish -r linux-x64' of a service compiles Common with the
+         reflection binder, and Native AOT analysis rejects that call (IL2026/IL3050). -->
+    <EnableConfigurationBindingGenerator>true</EnableConfigurationBindingGenerator>
   </PropertyGroup>
 
   <ItemGroup>

@@ -852,13 +852,15 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
                 ConnectException = new IOException("down"),
             };
             using var gate = CreateEstablishmentGate(1);
-            var pool = CreatePool(factory, max: 1, establishment: gate);
+            var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-10-01T00:00:00Z"));
+            var pool = CreatePool(factory, max: 1, establishment: gate, time: clock);
 
             await Assert.ThrowsAsync<NntpProviderConnectException>(() => pool.AcquireAsync(CancellationToken.None));
             AssertNoReservedCapacity(pool);
 
             factory.ConnectException = null;
             EnqueueReadyServers(factory, count: 1);
+            AdvancePastConnectBackoff(pool, clock);
             await using var recovered = await pool.AcquireAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(1, recovered.Session.ConnectionNumber);
             Assert.Equal(NntpSessionState.Ready, recovered.Session.State);
@@ -882,7 +884,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
                 ConnectException = new SocketException((int)SocketError.ConnectionRefused),
             };
             using var gate = CreateEstablishmentGate(1);
-            await using var pool = CreatePool(factory, max: 1, establishment: gate);
+            var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-10-01T00:00:00Z"));
+            await using var pool = CreatePool(factory, max: 1, establishment: gate, time: clock);
 
             var failure = await Assert.ThrowsAsync<NntpProviderConnectException>(
                 () => pool.AcquireAsync(CancellationToken.None));
@@ -894,6 +897,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
 
             factory.ConnectException = null;
             EnqueueReadyServers(factory, count: 1);
+            AdvancePastConnectBackoff(pool, clock);
             await using var recovered = await pool.AcquireAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(1, recovered.Session.ConnectionNumber);
             Assert.Equal(NntpSessionState.Ready, recovered.Session.State);
@@ -916,7 +920,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
             {
                 ConnectException = new SocketException((int)SocketError.ConnectionRefused),
             };
-            await using var pool = CreatePool(factory, max: 2);
+            var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-10-01T00:00:00Z"));
+            await using var pool = CreatePool(factory, max: 2, time: clock);
 
             for (var attempt = 0; attempt < 3; attempt++)
             {
@@ -926,6 +931,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
 
             factory.ConnectException = null;
             EnqueueReadyServers(factory, count: 2);
+            AdvancePastConnectBackoff(pool, clock);
             await pool.EnsureDesiredSessionsAsync(CancellationToken.None);
 
             Assert.Equal(2, pool.LiveSessionCount);
@@ -985,6 +991,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
 
             factory.ConnectException = null;
             EnqueueReadyServers(factory, count: 1);
+            // Prior connect failures armed backoff; the virtual clock advances when this delay is released.
             releaseThird();
             await WaitUntilAsync(() => pool.ActiveSessionCount == 1);
             Assert.Equal(1, pool.LiveSessionCount);
@@ -1155,7 +1162,13 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
                 ConnectException = new SocketException((int)SocketError.ConnectionRefused),
             };
             using var gate = CreateEstablishmentGate(1);
-            await using var pool = CreatePool(factory, max: 1, establishment: gate, logger: new ThrowingEstablishmentLogger());
+            var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-10-01T00:00:00Z"));
+            await using var pool = CreatePool(
+                factory,
+                max: 1,
+                establishment: gate,
+                logger: new ThrowingEstablishmentLogger(),
+                time: clock);
 
             var failure = await Assert.ThrowsAsync<NntpProviderConnectException>(
                 () => pool.AcquireAsync(CancellationToken.None));
@@ -1166,6 +1179,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
 
             factory.ConnectException = null;
             EnqueueReadyServers(factory, count: 1);
+            AdvancePastConnectBackoff(pool, clock);
             await using var recovered = await pool.AcquireAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(1, recovered.Session.ConnectionNumber);
             Assert.Equal(NntpSessionState.Ready, recovered.Session.State);
@@ -1459,12 +1473,15 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
         /// <param name="max">Maximum concurrent sessions for the provider definition.</param>
         /// <param name="min">Minimum warm sessions (provider definition).</param>
         /// <param name="keepAliveSeconds">KEEPALIVE interval passed to the provider definition.</param>
-        /// <param name="time">Optional time provider for pool timers.</param>
+        /// <param name="time">Optional time provider for pool timers and connect backoff.</param>
         /// <param name="commandTimeout">Optional command timeout override.</param>
         /// <param name="establishment">Optional establishment gate wired into new sessions.</param>
         /// <param name="backbone">Provider backbone name on the definition.</param>
         /// <param name="logger">Optional pool logger.</param>
         /// <param name="shutdownGrace">Optional shutdown grace period.</param>
+        /// <param name="username">Optional AUTHINFO USER.</param>
+        /// <param name="password">Optional AUTHINFO PASS.</param>
+        /// <param name="connectBackoffUnitInterval">Optional jitter sample in <c>[0, 1)</c> for connect backoff.</param>
         internal static NntpSessionPool CreatePool(
             ScriptedNntpTransportFactory factory,
             int max,
@@ -1475,7 +1492,10 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
             ProviderSessionEstablishmentGate? establishment = null,
             string backbone = "Giganews",
             ILogger? logger = null,
-            TimeSpan? shutdownGrace = null)
+            TimeSpan? shutdownGrace = null,
+            string? username = null,
+            string? password = null,
+            Func<double>? connectBackoffUnitInterval = null)
         {
             return new NntpSessionPool(
                 new BackFillerProviderDefinition(
@@ -1483,8 +1503,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
                     "127.0.0.1",
                     119,
                     false,
-                    null,
-                    null,
+                    username,
+                    password,
                     min,
                     max,
                     keepAliveSeconds),
@@ -1498,7 +1518,23 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
                 logger ?? NullLogger.Instance,
                 establishment ?? CreateEstablishmentGate(),
                 shutdownGrace: shutdownGrace ?? TimeSpan.FromSeconds(2),
-                timeProvider: time);
+                timeProvider: time,
+                connectBackoffUnitInterval: connectBackoffUnitInterval);
+        }
+
+        /// <summary>
+        /// Advances <paramref name="clock"/> past any active connect backoff so the next dial is allowed.
+        /// </summary>
+        internal static void AdvancePastConnectBackoff(NntpSessionPool pool, ManualTimeProvider clock)
+        {
+            ArgumentNullException.ThrowIfNull(pool);
+            ArgumentNullException.ThrowIfNull(clock);
+            var until = pool.ConnectBackoff.BackoffUntil;
+            var now = clock.GetUtcNow();
+            if (until > now)
+            {
+                clock.Advance(until - now + TimeSpan.FromMilliseconds(1));
+            }
         }
 
         /// <summary>Scripted server answering DATE, AUTHINFO, and ARTICLE with optional synchronization gates.</summary>
@@ -2377,7 +2413,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
             var faulting = ReadyServer();
             faulting.FaultClientDisposeUnexpected = true;
             factory.Enqueue(faulting);
-            await using var pool = CreatePool(factory, max: 1);
+            var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-10-01T00:00:00Z"));
+            await using var pool = CreatePool(factory, max: 1, time: clock);
             await pool.EnsureDesiredSessionsAsync(CancellationToken.None);
 
             var lease = await pool.AcquireAsync(CancellationToken.None);
@@ -2392,6 +2429,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
             Assert.Equal(1, faulting.ClientStreamDisposeCount);
 
             EnqueueReadyServers(factory, count: 1);
+            // Retire replenish may dial before a replacement server is queued and arm connect backoff.
+            AdvancePastConnectBackoff(pool, clock);
             await using var recovered = await pool.AcquireAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(NntpSessionState.Ready, recovered.Session.State);
             Assert.Equal(1, recovered.Session.ConnectionNumber);
@@ -2415,7 +2454,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
             };
             var disposeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var releaseDispose = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            await using var pool = CreatePool(factory, max: 1);
+            var clock = new ManualTimeProvider(DateTimeOffset.Parse("2026-10-01T00:00:00Z"));
+            await using var pool = CreatePool(factory, max: 1, time: clock);
             pool.BeforeDetachedSessionDispose = () =>
             {
                 disposeEntered.TrySetResult();
@@ -2444,6 +2484,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
 
                 factory.ConnectException = null;
                 EnqueueReadyServers(factory, count: 1);
+                AdvancePastConnectBackoff(pool, clock);
                 await using var recovered = await pool.AcquireAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Equal(1, recovered.Session.ConnectionNumber);
                 Assert.Equal(NntpSessionState.Ready, recovered.Session.State);
@@ -3158,8 +3199,22 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
             /// <summary>How many replenish delays have been entered, including one the test has already observed.</summary>
             private int _timersCreated;
 
+            /// <summary>Virtual UTC used for connect backoff and other pool clock reads.</summary>
+            private DateTimeOffset _utcNow = new(2026, 10, 1, 0, 0, 0, TimeSpan.Zero);
+
             /// <summary>How many replenish delays <see cref="CreateTimer"/> has captured.</summary>
             internal int TimersCreated => Volatile.Read(ref _timersCreated);
+
+            /// <inheritdoc />
+            public override DateTimeOffset GetUtcNow() => _utcNow;
+
+            /// <summary>Advances the virtual clock (for example past connect backoff without waiting on wall time).</summary>
+            /// <param name="delta">Non-negative advance.</param>
+            internal void Advance(TimeSpan delta)
+            {
+                ArgumentOutOfRangeException.ThrowIfLessThan(delta, TimeSpan.Zero);
+                _utcNow += delta;
+            }
 
             /// <summary>Waits until the replenish loop enters its next delay.</summary>
             /// <returns>A callback that fires that delay.</returns>
@@ -3188,10 +3243,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
             /// <returns>A timer that fires only when the test releases it. Disposal does not fire it.</returns>
             public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
             {
-                _ = dueTime;
                 _ = period;
                 Interlocked.Increment(ref _timersCreated);
-                var timer = new HeldTimer(callback, state);
+                var timer = new HeldTimer(callback, state, dueTime, this);
                 _pending.Enqueue(timer);
                 return timer;
             }
@@ -3199,7 +3253,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
             /// <summary>One replenish delay whose callback the test invokes.</summary>
             /// <param name="callback">Timer callback supplied by the delay.</param>
             /// <param name="state">State object supplied with <paramref name="callback"/>.</param>
-            private sealed class HeldTimer(TimerCallback callback, object? state) : ITimer
+            /// <param name="dueTime">Nominal delay; applied to the virtual clock when released.</param>
+            /// <param name="owner">Clock advanced when this timer is released.</param>
+            private sealed class HeldTimer(TimerCallback callback, object? state, TimeSpan dueTime, ReplenishDelaySource owner) : ITimer
             {
                 /// <summary>Zero until <see cref="Release"/> has invoked the callback.</summary>
                 private int _fired;
@@ -3209,6 +3265,11 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
                 {
                     if (Interlocked.Exchange(ref _fired, 1) == 0)
                     {
+                        if (dueTime > TimeSpan.Zero)
+                        {
+                            owner.Advance(dueTime);
+                        }
+
                         callback(state);
                     }
                 }

@@ -21,9 +21,17 @@ namespace VectorNNTPD.BackFillerService.Retention
         TimeSpan SweepInterval { get; }
 
         /// <summary>
-        /// Sum of authority-owned ArtData bytes, including logically removed entries that still have a delivery reader.
+        /// Backing-array bytes of entries whose ArtData the authority still owns, including pool rounding beyond the article length.
+        /// Excludes <see cref="ClaimHeldPayloadBytes"/>.
         /// </summary>
         long RetainedPayloadBytes { get; }
+
+        /// <summary>
+        /// Backing-array bytes of entries the authority has released by expiry, commit, or disposal while a delivery claim
+        /// still holds the array. Admission counts these with <see cref="RetainedPayloadBytes"/> against the configured maximum
+        /// until the claim settles.
+        /// </summary>
+        long ClaimHeldPayloadBytes { get; }
 
         /// <summary>
         /// Entries not yet physically disposed. TTL and committed delivery can drop this before the last reader releases.
@@ -94,7 +102,7 @@ namespace VectorNNTPD.BackFillerService.Retention
         bool TryCancelPendingRequest(Guid requestId);
 
         /// <summary>Reclaims TTL-expired entries.</summary>
-        /// <returns>Payload bytes physically released by this pass. Zero when nothing was physically released.</returns>
+        /// <returns>Bytes that left <see cref="RetainedPayloadBytes"/> on this pass. Zero when nothing expired.</returns>
         long SweepExpired();
 
         /// <summary>Stops new admissions.</summary>

@@ -3,8 +3,10 @@ using Serilog.Debugging;
 using VectorNNTPD.BackFillerService.Hosting;
 using VectorNNTPD.BackFillerService.Logging;
 using VectorNNTPD.BackFillerService.Configuration;
+using VectorNNTPD.BackFillerService.Hosting.Systemd;
 using VectorNNTPD.Common.Configuration;
 using VectorNNTPD.Common.Core;
+using UnexpectedServiceTerminationEventArgs = VectorNNTPD.BackFillerService.Core.UnexpectedServiceTerminationEventArgs;
 
 /// <summary>Process entry point. Builds the Generic Host from the entry-assembly directory and runs it.</summary>
 internal class Program
@@ -17,7 +19,8 @@ internal class Program
     /// </param>
     /// <returns>
     /// Zero when the host stops cleanly or startup smoke completes. <see cref="BackFillerProcessBoundary.FailureExitCode"/>
-    /// when the host throws. Logger shutdown failures do not change a clean exit.
+    /// when the host throws or a supervised application service terminated unexpectedly
+    /// (<see cref="BackFillerProcessBoundary.RunHostAsync"/>). Logger shutdown failures do not change a clean exit.
     /// </returns>
     /// <remarks>
     /// Content root is <see cref="AppContext.BaseDirectory"/>. A host exception is logged and does not escape.
@@ -47,10 +50,6 @@ internal class Program
             ApplicationJsonConfiguration.UseEntryAssemblyJsonFiles(
                 builder.Configuration,
                 builder.Environment.EnvironmentName);
-            ApplicationJsonConfiguration.AddSharedRabbitMqJsonFile(
-                builder.Configuration,
-                builder.Environment.EnvironmentName,
-                BackFillerJsonFiles.SharedRabbitMqFileName);
             var startupSmoke = BackFillerStartupSmoke.IsRequested(
                 Environment.GetEnvironmentVariable(BackFillerStartupSmoke.EnvironmentVariable));
             if (startupSmoke)
@@ -73,8 +72,7 @@ internal class Program
             }
             else
             {
-                await host.RunAsync().ConfigureAwait(false);
-                Log.Information("{Application} host stopped cleanly", ApplicationJsonConfiguration.EntryAssemblyName);
+                exitCode = await BackFillerProcessBoundary.RunHostAsync(host).ConfigureAwait(false);
             }
         }
         // codeql[cs/catch-of-all-exceptions] The process boundary must log every host failure and still return the documented exit code.
@@ -92,7 +90,8 @@ internal class Program
 }
 
 /// <summary>
-/// Final process boundary for host failures that escape <see cref="Program"/>.
+/// Final process boundary for host failures that escape <see cref="Program"/> and for unexpected
+/// application-service terminations recorded during the host run.
 /// </summary>
 /// <remarks>
 /// Every exception, including NNTP database authentication and availability failures, ACME and Cloudflare
@@ -104,8 +103,55 @@ internal class Program
 /// </remarks>
 internal static class BackFillerProcessBoundary
 {
-    /// <summary>Exit code returned after a host failure.</summary>
+    /// <summary>Exit code returned after a host failure or an unexpected application-service termination.</summary>
     internal const int FailureExitCode = 1;
+
+    /// <summary>
+    /// Runs <paramref name="host"/> until it stops and returns the process exit code for that run.
+    /// </summary>
+    /// <param name="host">
+    /// Built host that registers <see cref="BackFillerApplicationHealth"/>. <see cref="HostingAbstractionsHostExtensions.RunAsync"/>
+    /// disposes it.
+    /// </param>
+    /// <returns>
+    /// Zero when the run returns and no unexpected termination was recorded. <see cref="FailureExitCode"/> when
+    /// <see cref="BackFillerApplicationHealth.UnexpectedTermination"/> is set, or when the run throws.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// An unexpected termination stops the host through <see cref="IHostApplicationLifetime.StopApplication"/>, so
+    /// the run returns normally. The recorded termination, not the way the run ended, decides the exit code, so
+    /// systemd <c>Restart=on-failure</c> restarts the process. Operator stop records nothing and exits zero.
+    /// </para>
+    /// <para>
+    /// The first recorded termination is logged at Fatal with its fault, if any. When the run also throws, that
+    /// termination is logged first, then the thrown failure through <see cref="ObserveHostFailure(Exception)"/>.
+    /// </para>
+    /// </remarks>
+    internal static async Task<int> RunHostAsync(IHost host)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        var health = host.Services.GetRequiredService<BackFillerApplicationHealth>();
+        try
+        {
+            await host.RunAsync().ConfigureAwait(false);
+        }
+        // codeql[cs/catch-of-all-exceptions] The process boundary must log every host failure and still return the documented exit code.
+        catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+        {
+            ObserveUnexpectedTermination(health.UnexpectedTermination);
+            return ObserveHostFailure(ex);
+        }
+
+        if (health.UnexpectedTermination is { } termination)
+        {
+            ObserveUnexpectedTermination(termination);
+            return FailureExitCode;
+        }
+
+        Log.Information("{Application} host stopped cleanly", ApplicationJsonConfiguration.EntryAssemblyName);
+        return 0;
+    }
 
     /// <summary>
     /// Logs <paramref name="exception"/> as a fatal host failure and returns <see cref="FailureExitCode"/>.
@@ -206,6 +252,39 @@ internal static class BackFillerProcessBoundary
         }
 
         return exitCode;
+    }
+
+    /// <summary>Logs <paramref name="termination"/> at Fatal when it is not <see langword="null"/>.</summary>
+    /// <param name="termination">First recorded unexpected termination, or <see langword="null"/>.</param>
+    /// <remarks>A throw from the log call is reported through <see cref="SelfLog"/> and does not change the exit code.</remarks>
+    private static void ObserveUnexpectedTermination(UnexpectedServiceTerminationEventArgs? termination)
+    {
+        if (termination is null)
+        {
+            return;
+        }
+
+        try
+        {
+            Log.Fatal(
+                termination.Exception,
+                "{Application} host stopped after unexpected termination of application service {ServiceName}",
+                ApplicationJsonConfiguration.EntryAssemblyName,
+                termination.ServiceName);
+        }
+        // codeql[cs/catch-of-all-exceptions] The process boundary must still return the failure exit code.
+        catch (Exception logFailure) when (!ExceptionHelpers.IsFatal(logFailure))
+        {
+            try
+            {
+                SelfLog.WriteLine("BackFiller unexpected termination log failed: {0}", logFailure);
+            }
+            // codeql[cs/catch-of-all-exceptions] The process boundary must still return the failure exit code.
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                // The process boundary must still return the failure exit code.
+            }
+        }
     }
 
     /// <summary>

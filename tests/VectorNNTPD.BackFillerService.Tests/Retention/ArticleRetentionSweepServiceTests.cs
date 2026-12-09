@@ -82,6 +82,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
             /// <inheritdoc />
             public long RetainedPayloadBytes => 0;
 
+            public long ClaimHeldPayloadBytes => 0;
+
             /// <inheritdoc />
             public int RetainedCount => 0;
 
@@ -137,6 +139,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
             /// <inheritdoc />
             public long RetainedPayloadBytes => 0;
 
+            public long ClaimHeldPayloadBytes => 0;
+
             /// <inheritdoc />
             public int RetainedCount => 0;
 
@@ -185,6 +189,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
 
             /// <inheritdoc />
             public long RetainedPayloadBytes => 0;
+
+            public long ClaimHeldPayloadBytes => 0;
 
             /// <inheritdoc />
             public int RetainedCount => 0;

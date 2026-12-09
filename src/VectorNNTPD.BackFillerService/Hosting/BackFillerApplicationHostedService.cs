@@ -13,8 +13,9 @@ namespace VectorNNTPD.BackFillerService.Hosting
     /// </para>
     /// <para>
     /// The constructor subscribes to <see cref="ApplicationServiceManager.UnexpectedServiceTermination"/>
-    /// and does not remove that subscription. The handler marks <see cref="BackFillerApplicationHealth"/>
-    /// unhealthy for the watchdog and calls <see cref="IHostApplicationLifetime.StopApplication"/>.
+    /// and does not remove that subscription. The handler records the termination on
+    /// <see cref="BackFillerApplicationHealth"/>, which stops watchdog keep-alives and makes the process exit
+    /// code non-zero, and calls <see cref="IHostApplicationLifetime.StopApplication"/>.
     /// Faults and non-fault completions are handled the same way.
     /// </para>
     /// </remarks>
@@ -70,13 +71,16 @@ namespace VectorNNTPD.BackFillerService.Hosting
         /// </remarks>
         public Task StopAsync(CancellationToken cancellationToken) => _manager.StopAsync(cancellationToken);
 
-        /// <summary>Marks watchdog health failed and requests host shutdown.</summary>
+        /// <summary>Records the termination on health and requests host shutdown.</summary>
         /// <param name="sender">Event source. Not inspected.</param>
-        /// <param name="args">Termination details. Not inspected; fault and non-fault endings both stop the host.</param>
-        /// <remarks>Runs on the <see cref="ApplicationServiceManager"/> execution-watch task.</remarks>
+        /// <param name="args">Termination details, recorded on health; fault and non-fault endings both stop the host.</param>
+        /// <remarks>
+        /// Runs on the <see cref="ApplicationServiceManager"/> execution-watch task. The termination is recorded before
+        /// <see cref="IHostApplicationLifetime.StopApplication"/> so it is visible when the host run returns.
+        /// </remarks>
         private void OnUnexpectedServiceTermination(object? sender, UnexpectedServiceTerminationEventArgs args)
         {
-            _health.MarkUnexpectedTermination();
+            _health.MarkUnexpectedTermination(args);
             _lifetime.StopApplication();
         }
     }

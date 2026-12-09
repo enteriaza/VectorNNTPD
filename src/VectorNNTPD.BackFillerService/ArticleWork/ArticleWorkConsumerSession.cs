@@ -104,6 +104,25 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <summary>Single retirement task. Null until the first <see cref="RetireAsync(CancellationToken)"/> call.</summary>
         private Task? _retireTask;
 
+        /// <summary>
+        /// Session-owned retirement budget. Created by the first <see cref="RetireAsync(CancellationToken)"/>;
+        /// later callers escalate by cancelling it. Cleared and disposed when <see cref="RetireCoreAsync"/> finishes.
+        /// </summary>
+        /// <remarks>
+        /// Channel-fault retirement starts with <see cref="CancellationToken.None"/> and still creates this source
+        /// so a subsequent shutdown or recovery token can cancel an already-running drain wait.
+        /// </remarks>
+        private CancellationTokenSource? _retireBudgetCts;
+
+        /// <summary>
+        /// Registrations linking caller tokens onto <see cref="_retireBudgetCts"/>. Owned under <see cref="_gate"/>;
+        /// disposed with the budget when retirement completes.
+        /// </summary>
+        private List<CancellationTokenRegistration>? _retireBudgetRegistrations;
+
+        /// <summary>One after the first successful retirement-budget cancel has been logged for this retirement.</summary>
+        private int _retireBudgetEscalationLogged;
+
         /// <summary>One after <see cref="DisposeAsync"/> has entered disposal.</summary>
         private int _disposed;
 
@@ -440,11 +459,12 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// Retires this session with <see cref="CancellationToken.None"/>.
         /// </summary>
         /// <returns>
-        /// The session's single retirement task. This overload supplies no shutdown budget, so it does not
-        /// arm the grace callback unless an earlier <see cref="RetireAsync(CancellationToken)"/> already captured a token.
+        /// The session's single retirement task. This overload supplies no caller budget; the session still creates its
+        /// own retirement budget CTS so a later <see cref="RetireAsync(CancellationToken)"/> can escalate.
         /// </returns>
         /// <remarks>
-        /// Admitted work is waited without a timeout. <see cref="BackFillerShutdownRuntimeOptions.GracePeriod"/> is logged and is not used as a timer here.
+        /// Admitted work is waited without a timeout until a later caller cancels the shared budget or the drain completes.
+        /// <see cref="BackFillerShutdownRuntimeOptions.GracePeriod"/> is logged and is not used as a timer here.
         /// </remarks>
         internal Task RetireAsync() => RetireAsync(CancellationToken.None);
 
@@ -469,12 +489,14 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         }
 
         /// <summary>
-        /// Cancels the consumer, applies the captured shutdown policy, and waits until admitted work drains or <paramref name="shutdownToken"/> is cancelled.
+        /// Cancels the consumer, applies the captured shutdown policy, and waits until admitted work drains or the session retirement budget is cancelled.
         /// </summary>
         /// <param name="shutdownToken">
-        /// Host shutdown budget. When cancelled, remaining owned work is forced toward
-        /// cancellation and the channel is released. This is not a second Article Work timeout.
-        /// The first call captures the token. Later calls return the same task and ignore their token.
+        /// Host shutdown or recovery budget. Linked onto the session-owned retirement budget.
+        /// When cancelled (now or later), remaining owned work is forced toward cancellation and the channel is released.
+        /// This is not a second Article Work timeout.
+        /// The first call creates the shared retirement task and budget. Later calls return that same task and
+        /// escalate by linking <paramref name="shutdownToken"/> onto the budget (they do not start a second retirement).
         /// </param>
         /// <returns>The single retirement task for this session.</returns>
         /// <remarks>
@@ -485,6 +507,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <see cref="_queueCts"/> on the caller before it returns, so a delivery still waiting to become active
         /// observes cancellation before the caller continues. Basic.Cancel, the drain wait, and channel disposal
         /// still run after the lock is released.
+        /// Channel-fault retirement uses <see cref="CancellationToken.None"/> but still creates the budget CTS so a
+        /// later shutdown or <see cref="RetireForRecoveryAsync"/> token can cancel an in-flight <c>FinishActiveArticles</c> wait.
         /// </remarks>
         internal Task RetireAsync(CancellationToken shutdownToken)
         {
@@ -494,6 +518,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             {
                 if (_retireTask is not null)
                 {
+                    LinkRetirementBudget_NoLock(shutdownToken, escalateLog: true);
                     return _retireTask;
                 }
 
@@ -507,7 +532,10 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 var channel = _channel;
                 var tag = _consumerTag;
                 started = new TaskCompletionSource();
-                retireTask = RetireCoreAsync(channel, tag, started.Task, shutdownToken);
+                _retireBudgetCts = new CancellationTokenSource();
+                _retireBudgetRegistrations = [];
+                LinkRetirementBudget_NoLock(shutdownToken, escalateLog: false);
+                retireTask = RetireCoreAsync(channel, tag, started.Task, _retireBudgetCts.Token);
                 _retireTask = retireTask;
             }
 
@@ -548,13 +576,14 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <param name="consumerTag">Consumer tag captured with <paramref name="channel"/>.</param>
         /// <param name="started">Completed after <see cref="RetireAsync(CancellationToken)"/> releases <see cref="_gate"/>.</param>
         /// <param name="shutdownToken">
-        /// Budget captured by the first <see cref="RetireAsync(CancellationToken)"/> call.
-        /// Cancellation forces both work tokens to cancel. <see cref="CancellationToken.None"/> waits until drain without that callback.
+        /// Session-owned retirement budget token from <see cref="_retireBudgetCts"/>.
+        /// Cancellation forces both work tokens to cancel. An uncancellable budget waits until drain without that callback
+        /// until a later caller escalates.
         /// </param>
         /// <returns>A task that completes when the session is <see cref="ArticleWorkConsumerState.Stopped"/>.</returns>
         /// <remarks>
         /// The caller has already published <see cref="ArticleWorkConsumerState.Retiring"/> and this task.
-        /// This method does not take <see cref="_gate"/> until it clears the channel.
+        /// This method does not take <see cref="_gate"/> until it clears the channel or releases the retirement budget.
         /// The shutdown callback is registered before Basic.Cancel waits for the settlement gate.
         /// A blocked ACK or NACK therefore cannot postpone grace cancellation.
         /// Basic.Cancel still waits for that operation to release the gate, and the channel is disposed only after this task holds the gate.
@@ -563,6 +592,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <see cref="_queueCts"/>; the cancel here is idempotent and still runs after Basic.Cancel returns.
         /// When active articles are not finished, <see cref="_workCts"/> is cancelled after Basic.Cancel returns.
         /// The channel is disposed of even when cancel or the wait fails. Generation is left at the value captured at the start.
+        /// Caller-token registrations and <see cref="_retireBudgetCts"/> are disposed in <c>finally</c> so escalation cannot race CTS disposal.
         /// </remarks>
         private async Task RetireCoreAsync(
             IRabbitMqManualAckChannel? channel,
@@ -572,59 +602,192 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         {
             await started.ConfigureAwait(false);
 
-            ArticleWorkLogMessages.ConsumerRetiring(_logger, _backbone, Generation);
-            ArticleWorkLogMessages.ConsumerShutdownPolicy(
-                _logger,
-                _backbone,
-                Generation,
-                _shutdown.DrainQueuedWork,
-                _shutdown.FinishActiveArticles,
-                (int)_shutdown.GracePeriod.TotalSeconds);
-
-            // Arm the budget before Basic.Cancel waits on the settlement gate. The wait itself stays
-            // uncancellable so the in-flight ACK or NACK still finishes on this channel.
-            await using var grace = shutdownToken.Register(OnShutdownGraceExpired);
-
-            if (channel is not null && consumerTag is not null && channel.IsOpen)
-            {
-                _ = await TryBasicCancelAsync(channel, consumerTag).ConfigureAwait(false);
-            }
-
-            var forceCancel = Volatile.Read(ref _forceCancelWorkOnRetire) == 1;
-            if (!_shutdown.DrainQueuedWork || forceCancel)
-            {
-                await _queueCts.CancelAsync().ConfigureAwait(false);
-            }
-
-            if (!_shutdown.FinishActiveArticles || forceCancel)
-            {
-                await _workCts.CancelAsync().ConfigureAwait(false);
-            }
-
             try
             {
-                await WaitForDrainAsync().WaitAsync(shutdownToken).ConfigureAwait(false);
+                ArticleWorkLogMessages.ConsumerRetiring(_logger, _backbone, Generation);
+                ArticleWorkLogMessages.ConsumerShutdownPolicy(
+                    _logger,
+                    _backbone,
+                    Generation,
+                    _shutdown.DrainQueuedWork,
+                    _shutdown.FinishActiveArticles,
+                    (int)_shutdown.GracePeriod.TotalSeconds);
+
+                // Arm the budget before Basic.Cancel waits on the settlement gate. The wait itself stays
+                // uncancellable so the in-flight ACK or NACK still finishes on this channel.
+                await using var grace = shutdownToken.Register(OnShutdownGraceExpired);
+
+                if (channel is not null && consumerTag is not null && channel.IsOpen)
+                {
+                    _ = await TryBasicCancelAsync(channel, consumerTag).ConfigureAwait(false);
+                }
+
+                var forceCancel = Volatile.Read(ref _forceCancelWorkOnRetire) == 1;
+                if (!_shutdown.DrainQueuedWork || forceCancel)
+                {
+                    await _queueCts.CancelAsync().ConfigureAwait(false);
+                }
+
+                if (!_shutdown.FinishActiveArticles || forceCancel)
+                {
+                    await _workCts.CancelAsync().ConfigureAwait(false);
+                }
+
+                try
+                {
+                    await WaitForDrainAsync().WaitAsync(shutdownToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (shutdownToken.IsCancellationRequested)
+                {
+                    await _queueCts.CancelAsync().ConfigureAwait(false);
+                    await _workCts.CancelAsync().ConfigureAwait(false);
+                }
+
+                if (channel is not null)
+                {
+                    channel.ChannelFaulted -= OnChannelFaulted;
+                    try
+                    {
+                        await channel.DisposeAsync().ConfigureAwait(false);
+                    }
+                    // codeql[cs/catch-of-all-exceptions] Channel dispose must not leave the session stuck in Retiring.
+                    catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                    {
+                        ArticleWorkLogMessages.ConsumerSessionRetireFailed(
+                            _logger,
+                            _backbone,
+                            Generation,
+                            ex.Message);
+                    }
+                }
+
+                lock (_gate)
+                {
+                    _channel = null;
+                    _consumerTag = null;
+                    _state = ArticleWorkConsumerState.Stopped;
+                }
+
+                ArticleWorkLogMessages.ConsumerStopped(_logger, _backbone, Generation);
             }
-            catch (OperationCanceledException) when (shutdownToken.IsCancellationRequested)
+            finally
             {
-                await _queueCts.CancelAsync().ConfigureAwait(false);
-                await _workCts.CancelAsync().ConfigureAwait(false);
+                ReleaseRetirementBudget();
+            }
+        }
+
+        /// <summary>
+        /// Links <paramref name="callerToken"/> onto <see cref="_retireBudgetCts"/> so a later shutdown or recovery
+        /// caller can cancel an already-running retirement.
+        /// </summary>
+        /// <param name="callerToken">Caller budget. Ignored when it cannot be cancelled.</param>
+        /// <param name="escalateLog">
+        /// When <see langword="true"/>, a cancel that newly arms the budget logs one escalation event.
+        /// The first <see cref="RetireAsync(CancellationToken)"/> uses <see langword="false"/>.
+        /// </param>
+        /// <remarks>
+        /// Must run under <see cref="_gate"/> while <see cref="_retireBudgetCts"/> is non-null.
+        /// Registrations are disposed by <see cref="ReleaseRetirementBudget"/>; cancel after dispose is ignored.
+        /// </remarks>
+        private void LinkRetirementBudget_NoLock(CancellationToken callerToken, bool escalateLog)
+        {
+            var budget = _retireBudgetCts;
+            if (budget is null || !callerToken.CanBeCanceled)
+            {
+                return;
             }
 
-            if (channel is not null)
+            if (callerToken.IsCancellationRequested)
             {
-                channel.ChannelFaulted -= OnChannelFaulted;
-                await channel.DisposeAsync().ConfigureAwait(false);
+                TryCancelRetirementBudget(budget, escalateLog);
+                return;
             }
 
+            var registration = callerToken.Register(
+                static state =>
+                {
+                    var session = (ArticleWorkConsumerSession)state!;
+                    session.OnLinkedRetirementBudgetCancelled();
+                },
+                this);
+            _retireBudgetRegistrations!.Add(registration);
+        }
+
+        /// <summary>Callback for a linked caller token; cancels the session retirement budget under escalation logging.</summary>
+        private void OnLinkedRetirementBudgetCancelled()
+        {
+            CancellationTokenSource? budget;
             lock (_gate)
             {
-                _channel = null;
-                _consumerTag = null;
-                _state = ArticleWorkConsumerState.Stopped;
+                budget = _retireBudgetCts;
             }
 
-            ArticleWorkLogMessages.ConsumerStopped(_logger, _backbone, Generation);
+            if (budget is null)
+            {
+                return;
+            }
+
+            TryCancelRetirementBudget(budget, escalateLog: true);
+        }
+
+        /// <summary>
+        /// Cancels <paramref name="budget"/> if still active. Optionally logs a single escalation for this retirement.
+        /// </summary>
+        /// <param name="budget">Session retirement budget CTS.</param>
+        /// <param name="escalateLog">Whether a newly observed cancel should emit the escalation log.</param>
+        private void TryCancelRetirementBudget(CancellationTokenSource budget, bool escalateLog)
+        {
+            try
+            {
+                if (budget.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                budget.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+
+            if (!escalateLog)
+            {
+                return;
+            }
+
+            if (Interlocked.Exchange(ref _retireBudgetEscalationLogged, 1) != 0)
+            {
+                return;
+            }
+
+            ArticleWorkLogMessages.ConsumerRetirementBudgetEscalated(_logger, _backbone, Generation);
+        }
+
+        /// <summary>
+        /// Disposes caller-token registrations and the session retirement budget after <see cref="RetireCoreAsync"/> finishes.
+        /// </summary>
+        private void ReleaseRetirementBudget()
+        {
+            List<CancellationTokenRegistration>? registrations;
+            CancellationTokenSource? budget;
+            lock (_gate)
+            {
+                registrations = _retireBudgetRegistrations;
+                _retireBudgetRegistrations = null;
+                budget = _retireBudgetCts;
+                _retireBudgetCts = null;
+            }
+
+            if (registrations is not null)
+            {
+                foreach (var registration in registrations)
+                {
+                    registration.Dispose();
+                }
+            }
+
+            budget?.Dispose();
         }
 
         /// <summary>
@@ -811,8 +974,20 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             // prevent any downstream code from reparsing the body with a different limit.
             var parsed = ArticleWorkRequestParser.Parse(delivery, _backbone, _pipeline.MaxPayloadBytes);
 
+            // Quorum retains delivery-limit cancel retry. Classic requeues cancel only while retiring/shutting down
+            // (or recovery force-cancel). Probe at settlement time so mid-flight stall recovery still requeues.
+            bool AllowCancelRequeue() =>
+                _pipeline.TreatMissingRedeliveryCountAsExhausted || IsCancelRequeueWindowOpen();
+
             var outcome = await _pipeline
-                .ProcessAsync(delivery, _backbone, channel, ChannelStillCurrent, cancellationToken, parsed)
+                .ProcessAsync(
+                    delivery,
+                    _backbone,
+                    channel,
+                    ChannelStillCurrent,
+                    cancellationToken,
+                    parsed,
+                    AllowCancelRequeue)
                 .ConfigureAwait(false);
 
             if (outcome == ArticleWorkOutcome.InvalidRequest)
@@ -880,6 +1055,26 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// </remarks>
         private Task SettleCancelledAsync(RabbitMqManualAckDelivery delivery) =>
             ProcessCurrentAsync(delivery, new CancellationToken(canceled: true));
+
+        /// <summary>
+        /// Whether classic cancel settlement may requeue: session retirement / recovery force-cancel only.
+        /// </summary>
+        /// <returns>
+        /// <see langword="true"/> when the session is <see cref="ArticleWorkConsumerState.Retiring"/> or recovery
+        /// forced cancel-on-retire. Outside that window, classic cancel is NACK without requeue.
+        /// </returns>
+        private bool IsCancelRequeueWindowOpen()
+        {
+            if (Volatile.Read(ref _forceCancelWorkOnRetire) == 1)
+            {
+                return true;
+            }
+
+            lock (_gate)
+            {
+                return _state == ArticleWorkConsumerState.Retiring;
+            }
+        }
 
         /// <summary>Admits a callback only while the session is running.</summary>
         /// <returns>

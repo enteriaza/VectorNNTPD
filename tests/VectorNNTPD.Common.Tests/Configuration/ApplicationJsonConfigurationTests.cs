@@ -98,8 +98,6 @@ namespace VectorNNTPD.Common.Tests.Configuration
 
             ApplicationJsonConfiguration.UseEntryAssemblyJsonFiles(builder, "Production");
             ApplicationJsonConfiguration.UseEntryAssemblyJsonFiles(builder, "Production");
-            ApplicationJsonConfiguration.AddSharedRabbitMqJsonFile(builder, "Production", "VectorNNTPD.RabbitMQ.json");
-            ApplicationJsonConfiguration.AddSharedRabbitMqJsonFile(builder, "Production", "VectorNNTPD.RabbitMQ.json");
 
             var files = builder.Sources.OfType<FileConfigurationSource>().ToArray();
             Assert.Equal(
@@ -107,11 +105,14 @@ namespace VectorNNTPD.Common.Tests.Configuration
                 {
                     ApplicationJsonConfiguration.PrimaryJsonFileName(),
                     ApplicationJsonConfiguration.EnvironmentJsonFileName("Production"),
-                    "VectorNNTPD.RabbitMQ.json",
                 },
                 files.Select(static source => source.Path).ToArray());
             Assert.All(files, static source => Assert.True(source.Optional));
             Assert.All(files, static source => Assert.True(source.ReloadOnChange));
+            Assert.DoesNotContain(
+                files,
+                static source => source.Path is not null
+                    && source.Path.Contains("RabbitMQ", StringComparison.OrdinalIgnoreCase));
             Assert.Equal("EnvironmentVariablesConfigurationSource", builder.Sources[^1].GetType().Name);
         }
 
@@ -147,12 +148,12 @@ namespace VectorNNTPD.Common.Tests.Configuration
         }
 
         /// <summary>
-        /// Asserts that only the supplied RabbitMQ filename is registered, that a present <c>RabbitMq.json</c> is not read, and that a blank filename is rejected.
+        /// Asserts entry-assembly JSON registration never adds a RabbitMQ JSON source even when such files exist beside the process.
         /// </summary>
         [Fact]
-        public void Supplied_rabbitmq_filename_is_exclusive_and_blank_names_are_rejected()
+        public void Entry_assembly_json_does_not_register_rabbitmq_json_files()
         {
-            var root = Directory.CreateTempSubdirectory("vnntp-rabbit-no-fallback-");
+            var root = Directory.CreateTempSubdirectory("vnntp-rabbit-no-json-");
             try
             {
                 Write(root.FullName, "RabbitMq.json", "legacy");
@@ -164,12 +165,6 @@ namespace VectorNNTPD.Common.Tests.Configuration
                     .AddJsonFile("appsettings.json", optional: true, reloadOnChange: true)
                     .AddJsonFile("appsettings.Production.json", optional: true, reloadOnChange: true);
                 ApplicationJsonConfiguration.UseEntryAssemblyJsonFiles(builder, "Production");
-                Assert.Throws<ArgumentException>(() =>
-                    ApplicationJsonConfiguration.AddSharedRabbitMqJsonFile(builder, "Production", " "));
-                ApplicationJsonConfiguration.AddSharedRabbitMqJsonFile(
-                    builder,
-                    "Production",
-                    "VectorNNTPD.RabbitMQ.json");
 
                 var paths = builder.Sources.OfType<FileConfigurationSource>().Select(static source => source.Path).ToArray();
                 Assert.Equal(
@@ -177,12 +172,12 @@ namespace VectorNNTPD.Common.Tests.Configuration
                     {
                         ApplicationJsonConfiguration.PrimaryJsonFileName(),
                         ApplicationJsonConfiguration.EnvironmentJsonFileName("Production"),
-                        "VectorNNTPD.RabbitMQ.json",
                     },
                     paths);
                 Assert.DoesNotContain("RabbitMq.json", paths);
+                Assert.DoesNotContain("VectorNNTPD.RabbitMQ.json", paths);
                 var configuration = builder.Build();
-                Assert.Equal("198.18.0.4", configuration["RabbitMQ:Hosts:0"]);
+                Assert.Null(configuration["RabbitMQ:Hosts:0"]);
                 Assert.Null(configuration["VectorNntpConfigProbe"]);
             }
             finally

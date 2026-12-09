@@ -401,7 +401,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                     }
 
                     var record = created.Record;
-                    if (!NntpArticleIdentity.MatchesRequest(record.MessageId, item.Request.MessageId))
+                    if (!NntpArticleIdentity.MatchesRequest(record.MessageId, item.Request.MessageIdOctets))
                     {
                         LogArticleProcessed(
                             item,

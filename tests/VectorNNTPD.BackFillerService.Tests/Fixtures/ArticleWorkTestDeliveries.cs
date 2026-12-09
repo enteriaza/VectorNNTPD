@@ -24,8 +24,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
         internal const string CanonicalRequestId = "7c1cb8a0-95f9-4c13-8e53-339773e3afaa";
         /// <summary>Default AMQP correlation id on synthetic deliveries.</summary>
         internal const string CanonicalCorrelationId = "61d4b5f6-8b24-4c14-8d40-741a378abfc8";
-        /// <summary>Default reply-to queue for response publication tests.</summary>
-        internal const string CanonicalReplyTo = "nnrpd.rpc.responses";
+        /// <summary>Default reply-to queue in the Reader/Transit <see cref="ArticleWorkReplyQueueName"/> format.</summary>
+        internal const string CanonicalReplyTo = "nntpd.01.0123456789abcdef0123456789abcdef.rpc";
         /// <summary>Message id shared with canonical article fixtures.</summary>
         internal const string CanonicalMessageId = "<12345@example.invalid>";
         /// <summary>Endpoint FQDN on success responses.</summary>

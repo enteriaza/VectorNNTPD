@@ -70,7 +70,7 @@ Content root is `AppContext.BaseDirectory` (executable directory), not the proce
 |--------|------|
 | `VectorNNTPD.StorageService.json` | Primary host JSON (`{entry assembly name}.json`) |
 | Optional `VectorNNTPD.StorageService.{Environment}.json` | Environment overlay when present |
-| `VectorNNTPD.RabbitMQ.json` | Shared RabbitMQ connectivity (inserted after entry-assembly JSON) |
+| _(none)_ | RabbitMQ settings come from MySQL `nntpsharedconfig` only |
 | Environment variables | Generic Host default environment source (for example `StorageServer__ServerId`, `ConnectionStrings__NntpDB`) plus `AddVectorEnvironmentVariables()` for the shared `VECTOR__` prefix (RabbitMQ/ACME/Cloudflare names documented in [common/configuration.md](common/configuration.md)). Later sources override earlier JSON for the same keys. Bound RabbitMQ user/password and shared ACME/Cloudflare secrets from env are still discarded/projected as described above. |
 | Command-line args | Generic Host args after env |
 | `/etc/vectornntp/storageservice.env` | systemd `EnvironmentFile` (typically `ConnectionStrings__NntpDB`) |

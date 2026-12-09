@@ -241,16 +241,8 @@ namespace VectorNNTPD.TransitService.Hosting
                 .ValidateOnStart();
             services.AddSingleton<IValidateOptions<RedisOptions>, RedisOptionsValidator>();
 
-            services
-                .AddOptions<RabbitMqOptions>()
-                .BindConfiguration(RabbitMqOptions.SectionName)
-                .PostConfigure(static options =>
-                {
-                    options.Management ??= new RabbitMqManagementOptions();
-                    options.Username = null;
-                    options.Password = null;
-                })
-                .ValidateOnStart();
+            VectorNNTPD.Common.Hosting.RabbitMqOptionsServiceCollectionExtensions
+                .AddMysqlExclusiveRabbitMqOptions(services);
             services.AddSingleton<IValidateOptions<RabbitMqOptions>, NntpdRabbitMqOptionsValidator>();
 
             services.AddHttpClient(RabbitMqManagementHttpClient.HttpClientName, static (sp, client) =>

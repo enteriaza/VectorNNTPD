@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using VectorNNTPD.BackFillerService.Configuration;
 using VectorNNTPD.BackFillerService.ArticleWork;
@@ -24,10 +25,11 @@ namespace VectorNNTPD.BackFillerService.Retention
     /// <see cref="SweepInterval"/> is fixed at construction.
     /// ArtData is referenced, not copied. A delivery reader does not pin FIFO reclaim.
     /// An openable RequestId or an active <see cref="ArticleDeliveryClaim"/> does.
-    /// TTL expiry and
-    /// <see cref="DisposeAsync"/> drop the authority's ArtData reference and the retained-byte
-    /// count immediately. A delivery claim keeps the captured bytes until it settles and does not
-    /// extend <see cref="RetainedEntry.ExpiresUtc"/> or the accounting. FIFO physical release of an
+    /// Byte accounting uses the length of the array behind ArtData, including pool rounding.
+    /// TTL expiry and <see cref="DisposeAsync"/> drop the authority's ArtData reference and move its bytes
+    /// out of <see cref="RetainedPayloadBytes"/> immediately. When a delivery claim still holds that array,
+    /// the bytes move to <see cref="ClaimHeldPayloadBytes"/> and admission keeps counting them until the claim
+    /// settles. A claim does not extend <see cref="RetainedEntry.ExpiresUtc"/>. FIFO physical release of an
     /// unexpired entry still waits until its reader count is zero. Cancel unpins the entry only when
     /// no openable RequestId remains and no delivery claim is active.
     /// TTL removal and <see cref="DisposeAsync"/> drop every RequestId on the entry.
@@ -74,8 +76,8 @@ namespace VectorNNTPD.BackFillerService.Retention
         private readonly ILogger _logger;
 
         /// <summary>
-        /// Maximum owned ArtData bytes. A single buffer larger than this is
-        /// <see cref="ArticleRetentionKind.PayloadExceedsCapacity"/> and does not trigger reclaim.
+        /// Maximum of <see cref="_retainedBytes"/> plus <see cref="_claimHeldBytes"/>, in backing-array bytes.
+        /// A single array longer than this is <see cref="ArticleRetentionKind.PayloadExceedsCapacity"/> and does not trigger reclaim.
         /// </summary>
         private readonly long _maximumBytes;
 
@@ -96,11 +98,21 @@ namespace VectorNNTPD.BackFillerService.Retention
         private readonly int _bindPort;
 
         /// <summary>
-        /// Sum of <see cref="RetainedEntry.PayloadBytes"/> for entries not yet physically disposed,
-        /// including logically removed entries that still have a reader. Subtracted only under
-        /// <see cref="_gate"/> and never below zero.
+        /// Sum of <see cref="RetainedEntry.BufferBytes"/> for entries whose authority lease is still attached.
+        /// Changed only under <see cref="_gate"/> and never below zero.
         /// </summary>
         private long _retainedBytes;
+
+        /// <summary>
+        /// Sum of <see cref="RetainedEntry.BufferBytes"/> for entries the authority has detached while a delivery
+        /// claim still held the buffer. Released in the same critical section that drops that claim's lease.
+        /// Changed only under <see cref="_gate"/> and never below zero.
+        /// </summary>
+        /// <remarks>
+        /// Admission counts this with <see cref="_retainedBytes"/>, so TTL expiry, commit, or dispose cannot lower
+        /// memory pressure while a claim still keeps the array out of its pool.
+        /// </remarks>
+        private long _claimHeldBytes;
 
         /// <summary>
         /// Entries not yet physically disposed. Logical removal does not decrement this until
@@ -251,8 +263,11 @@ namespace VectorNNTPD.BackFillerService.Retention
         /// <inheritdoc />
         public TimeSpan SweepInterval { get; }
 
-        /// <summary>Gets currently owned retained ArtData bytes, read under <see cref="_gate"/>.</summary>
-        /// <remarks>Includes bytes of logically removed entries that still have a delivery reader.</remarks>
+        /// <summary>Gets the backing-array bytes of entries the authority still holds, read under <see cref="_gate"/>.</summary>
+        /// <remarks>
+        /// Counts each array's full length, including pool rounding beyond <see cref="ArticleRecord.ArtSize"/>.
+        /// Excludes <see cref="ClaimHeldPayloadBytes"/>.
+        /// </remarks>
         public long RetainedPayloadBytes
         {
             get
@@ -260,6 +275,36 @@ namespace VectorNNTPD.BackFillerService.Retention
                 lock (_gate)
                 {
                     return _retainedBytes;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Gets the backing-array bytes of entries the authority has dropped while a delivery claim still holds the array,
+        /// read under <see cref="_gate"/>.
+        /// </summary>
+        public long ClaimHeldPayloadBytes
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _claimHeldBytes;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Gets <see cref="RetainedPayloadBytes"/> plus <see cref="ClaimHeldPayloadBytes"/> from one locked read.
+        /// Admission compares this total with the configured maximum.
+        /// </summary>
+        internal long AccountedPayloadBytes
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return checked(_retainedBytes + _claimHeldBytes);
                 }
             }
         }
@@ -317,9 +362,12 @@ namespace VectorNNTPD.BackFillerService.Retention
         /// <see cref="ArticleRetentionKind.ArticleIdCollision"/>.
         /// An expired ArticleId collision is removed so the new Message-ID can be indexed.
         /// FIFO reclaim then runs only for a new entry. The incoming array is not copied.
-        /// Byte accounting uses <see cref="ArticleRecord.ArtSize"/>, which is the logical article length.
-        /// A rented array may be longer. Storing a new entry adds one buffer consumer. Expiry, FIFO
-        /// reclaim, capacity eviction, and a committed delivery each release that consumer once.
+        /// Byte accounting and both capacity checks use the length of the array behind ArtData, not
+        /// <see cref="ArticleRecord.ArtSize"/>: a rented array may be longer than the article. An article whose
+        /// array is longer than the maximum is <see cref="ArticleRetentionKind.PayloadExceedsCapacity"/> even when its
+        /// <see cref="ArticleRecord.ArtSize"/> would fit. Admission counts claim-held bytes as well as retained bytes.
+        /// Logged byte values remain <see cref="ArticleRecord.ArtSize"/>. Storing a new entry adds one buffer consumer.
+        /// Expiry, FIFO reclaim, capacity eviction, and a committed delivery each release that consumer once.
         /// A delivery claim holds a separate consumer until the claim settles.
         /// </remarks>
         public ArticleRetentionResult RetainCanonical(
@@ -342,7 +390,7 @@ namespace VectorNNTPD.BackFillerService.Retention
 
             if (record.ParseStatus != ArticleParseStatus.CanonicalV1
                 || record.ArtSize <= 0
-                || !TryGetOwnedArtData(in record, out _))
+                || !TryGetOwnedArtData(in record, out var backingArray))
             {
                 ArticleRetentionLogMessages.Rejected(
                     _logger,
@@ -359,7 +407,8 @@ namespace VectorNNTPD.BackFillerService.Retention
                     0);
             }
 
-            if (record.ArtSize > _maximumBytes)
+            var bufferBytes = backingArray.Length;
+            if (bufferBytes > _maximumBytes)
             {
                 ArticleRetentionLogMessages.Rejected(
                     _logger,
@@ -435,8 +484,8 @@ namespace VectorNNTPD.BackFillerService.Retention
                     }
                 }
 
-                var released = ReclaimForAdmissionLocked(record.ArtSize, now);
-                if (_retainedBytes + record.ArtSize > _maximumBytes)
+                var released = ReclaimForAdmissionLocked(bufferBytes, now);
+                if (!FitsLocked(bufferBytes))
                 {
                     return RejectLocked(ArticleRetentionKind.CapacityUnavailable, identity, record.ArtSize, released);
                 }
@@ -454,6 +503,7 @@ namespace VectorNNTPD.BackFillerService.Retention
                         admittedFqdn,
                         _bindPort,
                         record,
+                        bufferBytes,
                         selectedDateHeaderName,
                         now + _ttl);
                     entry.Node = _insertionOrder.AddLast(entry);
@@ -465,7 +515,7 @@ namespace VectorNNTPD.BackFillerService.Retention
                     articleIndexed = true;
                     ThrowPublicationFault(PublicationFaultAfterArticleId);
                     requestAttached = AttachRequestIdLocked(entry, requestId);
-                    AddBytesLocked(record.ArtSize);
+                    AddRetainedBytesLocked(entry.BufferBytes);
                     _physicalCount++;
                     accounted = true;
                     ThrowPublicationFault(PublicationFaultAfterAccounting);
@@ -689,9 +739,12 @@ namespace VectorNNTPD.BackFillerService.Retention
         /// <see cref="ObjectDisposedException"/>: a claim that outlives <see cref="DisposeAsync"/>
         /// releases its reader and does not reindex the entry. An entry that is already expired is
         /// removed by the existing expiry path and is not returned to the index.
+        /// The claim's buffer lease and any <see cref="_claimHeldBytes"/> for the entry are released in the same
+        /// critical section. A pool return that this triggers is deferred until the lock is released.
         /// </remarks>
         private void CompleteDelivery(ArticleDeliveryClaim claim, bool commit)
         {
+            using var pooledReturns = CanonicalArticleBuffer.ReturnScope.Enter();
             lock (_gate)
             {
                 if (!claim.TryMarkSettled() || !_deliveryClaims.Remove(claim, out var entry))
@@ -710,9 +763,13 @@ namespace VectorNNTPD.BackFillerService.Retention
                     _ = RemoveExpiredLocked(entry);
                 }
 
+                claim.ReleaseBuffer();
                 ReleaseDeliveryHoldLocked(entry);
+                if (entry.TryTakeClaimHeldBytes())
+                {
+                    _claimHeldBytes = SubtractLocked(_claimHeldBytes, entry.BufferBytes);
+                }
             }
-
         }
 
         /// <summary>Clears the delivery claim and drops the reader acquired for it.</summary>
@@ -757,8 +814,8 @@ namespace VectorNNTPD.BackFillerService.Retention
 
         /// <summary>Reclaims every TTL-expired entry, walking insertion order without assuming expiry order.</summary>
         /// <returns>
-        /// Payload bytes the authority released on this pass. Zero when the authority is disposed or nothing expired.
-        /// An active transfer does not keep those bytes in the retained total.
+        /// Backing-array bytes that left <see cref="RetainedPayloadBytes"/> on this pass. Zero when the authority is disposed
+        /// or nothing expired. Bytes still held by a delivery claim move to <see cref="ClaimHeldPayloadBytes"/> and are included here.
         /// </returns>
         /// <remarks>
         /// Does not throw <see cref="ObjectDisposedException"/>. Does not close admission.
@@ -805,8 +862,9 @@ namespace VectorNNTPD.BackFillerService.Retention
         /// <returns>A completed task. The cleanup runs synchronously under <see cref="_gate"/>.</returns>
         /// <remarks>
         /// Idempotent. A second call does not throw. Every authority-owned ArtData reference is dropped
-        /// and removed from the retained-byte total before this method returns.
-        /// An in-flight delivery claim keeps its captured bytes and does not reindex the entry.
+        /// and removed from <see cref="RetainedPayloadBytes"/> before this method returns.
+        /// An in-flight delivery claim keeps its captured bytes and does not reindex the entry; those bytes stay in
+        /// <see cref="ClaimHeldPayloadBytes"/> until the claim settles.
         /// After this method, locked <see cref="RetainCanonical"/>, <see cref="TryClaimForDelivery"/>, and
         /// <see cref="TryCancelPendingRequest"/> calls throw <see cref="ObjectDisposedException"/>,
         /// and <see cref="SweepExpired"/> returns zero.
@@ -840,21 +898,21 @@ namespace VectorNNTPD.BackFillerService.Retention
         /// entries that have no openable RequestIds. Entries with openable Success capabilities
         /// are skipped so those RequestIds stay attached until cancel, TTL, committed NNTP delivery, or dispose.
         /// </summary>
-        /// <param name="requiredBytes">ArtData length of the entry about to be admitted.</param>
+        /// <param name="requiredBytes">Backing-array length of the entry about to be admitted.</param>
         /// <param name="now">Admission clock reading used for TTL expiry.</param>
         /// <returns>
         /// Bytes physically disposed by TTL expiry and by FIFO reclaim. An unpinned entry that still
         /// has a reader is unindexed but contributes nothing until that reader releases it.
         /// </returns>
         /// <remarks>
-        /// Called under <see cref="_gate"/>. Stops when <see cref="_retainedBytes"/> can hold
-        /// <paramref name="requiredBytes"/> or no unpinned FIFO candidate remains. An outstanding
+        /// Called under <see cref="_gate"/>. Stops when <see cref="FitsLocked"/> accepts
+        /// <paramref name="requiredBytes"/> or no unpinned FIFO candidate remains. Claim-held bytes cannot be reclaimed here. An outstanding
         /// reader is not a pin. <see cref="BeginShutdown"/> is not a reclaim path.
         /// </remarks>
         private long ReclaimForAdmissionLocked(int requiredBytes, DateTimeOffset now)
         {
             var released = ExpireEligibleLocked(now);
-            while (_retainedBytes + requiredBytes > _maximumBytes)
+            while (!FitsLocked(requiredBytes))
             {
                 var candidate = FindOldestFifoReclaimableLocked();
                 if (candidate is null)
@@ -865,12 +923,21 @@ namespace VectorNNTPD.BackFillerService.Retention
                 UnindexLocked(candidate);
                 if (DisposePhysicallyLocked(candidate))
                 {
-                    released += candidate.PayloadBytes;
+                    released += candidate.BufferBytes;
                 }
             }
 
             return released;
         }
+
+        /// <summary>
+        /// Returns whether <paramref name="bufferBytes"/> fits beside <see cref="_retainedBytes"/> and <see cref="_claimHeldBytes"/>.
+        /// </summary>
+        /// <param name="bufferBytes">Backing-array length of the candidate. Already no greater than <see cref="_maximumBytes"/>.</param>
+        /// <returns><see langword="true"/> when the accounted total plus <paramref name="bufferBytes"/> is at most the maximum.</returns>
+        /// <remarks>Called under <see cref="_gate"/>. The subtraction cannot overflow because the caller bounded <paramref name="bufferBytes"/>.</remarks>
+        private bool FitsLocked(int bufferBytes) =>
+            checked(_retainedBytes + _claimHeldBytes) <= _maximumBytes - bufferBytes;
 
         /// <summary>
         /// Oldest insertion-order entry with zero openable RequestIds and no NNTP delivery claim.
@@ -916,7 +983,7 @@ namespace VectorNNTPD.BackFillerService.Retention
                 var next = node.Next;
                 if (IsExpiredLocked(entry, now) && RemoveExpiredLocked(entry))
                 {
-                    released += entry.WasPhysicallyDisposedThisRemoval ? entry.PayloadBytes : 0;
+                    released += entry.WasPhysicallyDisposedThisRemoval ? entry.BufferBytes : 0;
                 }
 
                 node = next;
@@ -1078,13 +1145,18 @@ namespace VectorNNTPD.BackFillerService.Retention
         }
 
         /// <summary>
-        /// Drops the authority's ArtData reference and subtracts its bytes once, even when a transfer reader remains.
+        /// Drops the authority's ArtData reference once and moves its bytes out of <see cref="_retainedBytes"/>,
+        /// even when a delivery claim remains.
         /// </summary>
         /// <param name="entry">Entry whose authority-owned record should be released.</param>
         /// <returns>
         /// <see langword="false"/> when this entry was already detached.
         /// <see langword="true"/> after <see cref="_retainedBytes"/> and <see cref="_physicalCount"/> are reduced.
         /// </returns>
+        /// <remarks>
+        /// When a delivery claim is active its lease still holds the array, so the bytes move to
+        /// <see cref="_claimHeldBytes"/> instead of leaving the accounted total. <see cref="CompleteDelivery"/> releases them.
+        /// </remarks>
         private bool DetachAuthorityPayloadLocked(RetainedEntry entry)
         {
             if (!entry.TryDetachAuthorityPayload())
@@ -1092,7 +1164,13 @@ namespace VectorNNTPD.BackFillerService.Retention
                 return false;
             }
 
-            SubtractBytesLocked(entry.PayloadBytes);
+            _retainedBytes = SubtractLocked(_retainedBytes, entry.BufferBytes);
+            if (entry.IsDeliveryClaimed)
+            {
+                _claimHeldBytes = checked(_claimHeldBytes + entry.BufferBytes);
+                entry.MarkClaimHeldBytes();
+            }
+
             _physicalCount = Math.Max(0, _physicalCount - 1);
             return true;
         }
@@ -1183,7 +1261,7 @@ namespace VectorNNTPD.BackFillerService.Retention
         {
             if (accounted)
             {
-                SubtractBytesLocked(entry.PayloadBytes);
+                _retainedBytes = SubtractLocked(_retainedBytes, entry.BufferBytes);
                 _physicalCount = Math.Max(0, _physicalCount - 1);
             }
 
@@ -1211,21 +1289,25 @@ namespace VectorNNTPD.BackFillerService.Retention
             }
         }
 
-        /// <summary>Adds <paramref name="bytes"/> to <see cref="_retainedBytes"/>. Called under <see cref="_gate"/>.</summary>
-        /// <param name="bytes">ArtData length of an entry just indexed. Not checked against <see cref="_maximumBytes"/> here.</param>
-        private void AddBytesLocked(int bytes)
+        /// <summary>Adds <paramref name="bytes"/> to <see cref="_retainedBytes"/> with overflow checking. Called under <see cref="_gate"/>.</summary>
+        /// <param name="bytes">Backing-array length of an entry just indexed. Admission already checked it against <see cref="_maximumBytes"/>.</param>
+        private void AddRetainedBytesLocked(int bytes)
         {
-            _retainedBytes += bytes;
+            _retainedBytes = checked(_retainedBytes + bytes);
         }
 
-        /// <summary>
-        /// Subtracts <paramref name="bytes"/> from <see cref="_retainedBytes"/>, floored at zero.
-        /// Called under <see cref="_gate"/>.
-        /// </summary>
-        /// <param name="bytes"><see cref="RetainedEntry.PayloadBytes"/> of an entry just physically disposed.</param>
-        private void SubtractBytesLocked(int bytes)
+        /// <summary>Subtracts <paramref name="bytes"/> from <paramref name="counter"/>, floored at zero. Called under <see cref="_gate"/>.</summary>
+        /// <param name="counter">Current <see cref="_retainedBytes"/> or <see cref="_claimHeldBytes"/>.</param>
+        /// <param name="bytes"><see cref="RetainedEntry.BufferBytes"/> of the entry leaving that counter.</param>
+        /// <returns>The reduced counter.</returns>
+        /// <remarks>
+        /// Each entry enters and leaves each counter at most once, guarded by the entry's detach and claim-held flags,
+        /// so the floor is a backstop rather than part of normal accounting.
+        /// </remarks>
+        private static long SubtractLocked(long counter, int bytes)
         {
-            _retainedBytes = Math.Max(0, _retainedBytes - bytes);
+            Debug.Assert(bytes >= 0 && bytes <= counter, "Retention byte counter would go negative.");
+            return Math.Max(0, counter - bytes);
         }
 
         /// <summary>
@@ -1401,11 +1483,13 @@ namespace VectorNNTPD.BackFillerService.Retention
             internal bool TryMarkSettled() => Interlocked.CompareExchange(ref _settled, 1, 0) == 0;
 
             /// <summary>
-            /// Releases this claim's buffer lease once, after <see cref="CompleteDelivery"/> returns.
+            /// Releases this claim's buffer lease once. <see cref="CompleteDelivery"/> calls it under the authority gate
+            /// so the lease and the claim-held byte count leave together. <see cref="Commit"/> and <see cref="Dispose"/>
+            /// call it again afterwards, which only matters when settlement did not reach that point.
             /// The caller's last read of <see cref="ArticleBytes"/> must already have finished on this thread.
             /// Another thread must not read <see cref="ArticleBytes"/> concurrently with this release.
             /// </summary>
-            private void ReleaseBuffer()
+            internal void ReleaseBuffer()
             {
                 if (Interlocked.Exchange(ref _bufferReleased, 1) == 0)
                 {
@@ -1467,6 +1551,7 @@ namespace VectorNNTPD.BackFillerService.Retention
             /// <param name="fqdn">Listener host copied from the authority at admission.</param>
             /// <param name="listenerPort">TLS listener port copied from the authority at admission.</param>
             /// <param name="record">CanonicalV1 record retained by reference.</param>
+            /// <param name="bufferBytes">Length of the array behind <see cref="ArticleRecord.ArtData"/>, including pool rounding.</param>
             /// <param name="selectedDateHeaderName">Date-family header name captured at admission.</param>
             /// <param name="expiresUtc">First instant at which the entry is expired.</param>
             internal RetainedEntry(
@@ -1474,6 +1559,7 @@ namespace VectorNNTPD.BackFillerService.Retention
                 string fqdn,
                 int listenerPort,
                 ArticleRecord record,
+                int bufferBytes,
                 NntpArticleHeaderName selectedDateHeaderName,
                 DateTimeOffset expiresUtc)
             {
@@ -1482,7 +1568,7 @@ namespace VectorNNTPD.BackFillerService.Retention
                 ListenerPort = listenerPort;
                 _record = record;
                 _selectedDateHeaderName = selectedDateHeaderName;
-                PayloadBytes = record.ArtSize;
+                BufferBytes = bufferBytes;
                 ExpiresUtc = expiresUtc;
             }
 
@@ -1496,10 +1582,33 @@ namespace VectorNNTPD.BackFillerService.Retention
             internal int ListenerPort { get; }
 
             /// <summary>
-            /// <see cref="ArticleRecord.ArtSize"/> captured at admission. Remains after
-            /// <see cref="_record"/> is cleared so byte accounting can subtract the same length.
+            /// Backing-array length captured at admission. This is the accounting unit, not <see cref="ArticleRecord.ArtSize"/>:
+            /// a rented array can be longer than the article. Remains after <see cref="_record"/> is cleared so every
+            /// counter subtracts the same length it added.
             /// </summary>
-            internal int PayloadBytes { get; }
+            internal int BufferBytes { get; }
+
+            /// <summary>
+            /// 1 while <see cref="BufferBytes"/> is counted in <see cref="_claimHeldBytes"/>.
+            /// Set once at detach under an active claim; cleared once when that claim settles.
+            /// </summary>
+            private int _claimHeldAccounted;
+
+            /// <summary>Records that <see cref="BufferBytes"/> moved into <see cref="_claimHeldBytes"/>.</summary>
+            internal void MarkClaimHeldBytes() => _claimHeldAccounted = 1;
+
+            /// <summary>Clears the claim-held mark once.</summary>
+            /// <returns><see langword="true"/> only for the call that must subtract <see cref="BufferBytes"/> from <see cref="_claimHeldBytes"/>.</returns>
+            internal bool TryTakeClaimHeldBytes()
+            {
+                if (_claimHeldAccounted == 0)
+                {
+                    return false;
+                }
+
+                _claimHeldAccounted = 0;
+                return true;
+            }
 
             /// <summary>
             /// First instant at which the entry is expired. <see cref="IsExpiredLocked"/> treats equality as expired.
@@ -1649,7 +1758,7 @@ namespace VectorNNTPD.BackFillerService.Retention
             /// </summary>
             /// <returns>
             /// <see langword="false"/> when this entry was already detached.
-            /// Does not consult <see cref="_readers"/> and does not subtract <see cref="PayloadBytes"/>.
+            /// Does not consult <see cref="_readers"/> and does not subtract <see cref="BufferBytes"/>.
             /// </returns>
             internal bool TryDetachAuthorityPayload()
             {

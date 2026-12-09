@@ -138,6 +138,55 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
         }
 
         /// <summary>
+        /// An article body containing <c>CR . CRLF</c> followed by a forged <c>220</c> response cannot answer the next request on the reused pooled session.
+        /// </summary>
+        /// <remarks>
+        /// A conforming upstream sends that body unstuffed because the dot is not at a CRLF line start.
+        /// The first request is rejected as not frameable. The pool keeps the single session, and the second request must read the upstream's own 430.
+        /// </remarks>
+        [Fact]
+        public async Task LoneCrDotLine_DoesNotDesyncTheReusedPooledSession()
+        {
+            const string SecondMessageId = "<abc@example.invalid>";
+            var forged = Encoding.ASCII.GetString(ArticleWorkTestArticles.Valid(SecondMessageId, body: "forged\r\n"));
+            var firstArticle = ArticleWorkTestArticles.Valid(
+                body: "x\r.\r\n220 0 " + SecondMessageId + " article follows\r\n" + forged);
+            var factory = new ScriptedNntpTransportFactory();
+            var server = new ScriptedNntpServer();
+            server.Respond(command => command.Contains(ArticleWorkTestDeliveries.CanonicalMessageId, StringComparison.Ordinal)
+                ? ArticleWorkTestArticles.ArticleResponse(firstArticle)
+                : "430 No such article\r\n");
+            factory.Enqueue(server);
+            var (handler, _, pipeline, retention) = CreatePipeline(factory);
+
+            var first = await pipeline.ProcessAsync(
+                ArticleWorkTestDeliveries.Canonical(deliveryTag: 1),
+                "Giganews",
+                new FakeBackFillerRabbitMqChannel(1),
+                static () => true,
+                CancellationToken.None);
+            Assert.Equal(ArticleWorkOutcome.InvalidArticle, first);
+
+            var second = await pipeline.ProcessAsync(
+                ArticleWorkTestDeliveries.Create(
+                    """{"version":1,"requestId":"d0648b54-b1b8-4717-95e1-7b31bf7fd1bd","messageId":"<abc@example.invalid>","backbone":"Giganews"}""",
+                    requestIdHeader: "d0648b54-b1b8-4717-95e1-7b31bf7fd1bd",
+                    deliveryTag: 2),
+                "Giganews",
+                new FakeBackFillerRabbitMqChannel(1),
+                static () => true,
+                CancellationToken.None);
+
+            Assert.Equal(ArticleWorkOutcome.ArticleNotFound, second);
+            Assert.Equal(ArticleRetrievalKind.ArticleNotFound, handler.LastKind);
+            Assert.Single(factory.ConnectAttempts);
+            Assert.Equal(2, server.Commands.Count(static c => c.StartsWith("ARTICLE ", StringComparison.Ordinal)));
+            Assert.NotEqual(
+                ArticleDeliveryClaimKind.Claimed,
+                retention.TryClaimForDelivery(Encoding.ASCII.GetBytes(SecondMessageId)).Kind);
+        }
+
+        /// <summary>
         /// ARTICLE 451 follows the same terminal NotFound path as 430: ACK, RPC reply, no requeue.
         /// </summary>
         [Fact]

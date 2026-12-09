@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace VectorNNTPD.Common.Messaging.RabbitMq
 {
     /// <summary>
@@ -83,7 +85,7 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
         /// RabbitMQ username used for credential-based authentication.
         /// </summary>
         /// <remarks>
-        /// NNTPD, BackFiller, and StorageServer publish this from <c>nntpsharedconfig.rabbitmqusername</c>
+        /// BackFiller, Reader, Transit, and Storage publish this from <c>nntpsharedconfig.rabbitmqusername</c>
         /// and discard any bound value. Never commit real values.
         /// </remarks>
         public string? Username { get; set; }
@@ -92,7 +94,7 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
         /// RabbitMQ password used for credential-based authentication.
         /// </summary>
         /// <remarks>
-        /// Secret. NNTPD, BackFiller, and StorageServer publish this from <c>nntpsharedconfig.rabbitmqpassword</c>
+        /// Secret. BackFiller, Reader, Transit, and Storage publish this from <c>nntpsharedconfig.rabbitmqpassword</c>
         /// and discard any bound value. Never commit or log.
         /// </remarks>
         public string? Password { get; set; }
@@ -267,6 +269,31 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
         /// RabbitMQ Management HTTP API settings for BackFiller ArticleWork availability discovery.
         /// </summary>
         public RabbitMqManagementOptions Management { get; set; } = new();
+
+        /// <summary>
+        /// Non-secret fingerprint of AMQP-affecting fields used for shared-config reconnect decisions.
+        /// </summary>
+        /// <remarks>
+        /// Must match <c>NntpSharedConfiguration.RabbitMqConnectivityFingerprint</c> after a successful
+        /// shared-connectivity copy onto this instance. Excludes Management URL/timeout.
+        /// </remarks>
+        internal string AmqpConnectivityFingerprint()
+        {
+            var hosts = Hosts is null || Hosts.Length == 0
+                ? string.Empty
+                : string.Join(
+                    ',',
+                    Hosts
+                        .Where(static x => !string.IsNullOrWhiteSpace(x))
+                        .Select(static x => x.Trim())
+                        .Distinct(StringComparer.OrdinalIgnoreCase));
+
+            var virtualHost = string.IsNullOrWhiteSpace(VirtualHost) ? "/" : VirtualHost.Trim();
+            var credentialHash = HashCode.Combine(Username, Password);
+            return string.Create(
+                CultureInfo.InvariantCulture,
+                $"{hosts}|{Port}|{EnableSsl}|{virtualHost}|{RequestedHeartbeatSeconds}|{SocketTimeoutSeconds}|{RpcTimeoutSeconds}|{ConnectionBlockedTimeoutSeconds}|{NetworkRecoveryIntervalSeconds}|{PoolReconnectBaseDelayMs}|{PoolReconnectMaxDelayMs}|{RequestedChannelMax}|{credentialHash}");
+        }
 
         /// <summary>
         /// Projects a validated options snapshot into immutable runtime settings.

@@ -7,10 +7,11 @@ alwaysApply: true
 
 | Kind | Location |
 |------|----------|
-| Service production code | `src/VectorNNTPD.BackFillerService/` |
+| Service production code | `src/VectorNNTPD.BackFillerService/`, `src/VectorNNTPD.StorageService/`, `src/VectorNNTPD.ReaderService/`, `src/VectorNNTPD.TransitService/` |
 | Shared library production code | `src/VectorNNTPD.Common/` |
-| Service tests | `tests/VectorNNTPD.BackFillerService.Tests/` |
+| Service tests | `tests/VectorNNTPD.BackFillerService.Tests/`, `tests/VectorNNTPD.StorageService.Tests/`, `tests/VectorNNTPD.ReaderService.Tests/`, `tests/VectorNNTPD.TransitService.Tests/` |
 | Shared library tests | `tests/VectorNNTPD.Common.Tests/` |
+| Cursor guidance | `.cursor/rules/`, `.cursor/commands/`, `.cursor/agents/`, `.cursor/skills/`, `AGENTS.md` |
 | Permanent docs (explicitly accepted only) | `docs/` |
 | Local experiments, benches, audits, generated reports, prototypes | `.artifacts/` |
 | Local release staging | `.artifacts/release/win-64` and `.artifacts/release/linux-64` |

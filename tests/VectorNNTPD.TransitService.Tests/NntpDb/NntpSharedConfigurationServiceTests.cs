@@ -102,8 +102,10 @@ public sealed class NntpSharedConfigurationServiceTests
         Assert.Equal(NntpSharedConfigurationColumns.PlaceholderCloudFlareApiKey, nntp.Value.CloudFlareApiKey);
         Assert.Equal(NntpSharedConfigurationColumns.PlaceholderRabbitMqUsername, rabbit.Value.Username);
         Assert.Equal(NntpSharedConfigurationColumns.PlaceholderRabbitMqPassword, rabbit.Value.Password);
-        Assert.Equal("/articles", rabbit.Value.VirtualHost);
-        Assert.Equal("127.0.0.1", Assert.Single(rabbit.Value.Hosts!));
+        Assert.Equal("/", rabbit.Value.VirtualHost);
+        Assert.Equal("Placeholder", Assert.Single(rabbit.Value.Hosts!));
+        Assert.False(rabbit.Value.EnableSsl);
+        Assert.Equal("http://127.0.0.1:15672", rabbit.Value.Management.BaseUrl);
         Assert.DoesNotContain(NntpSharedConfigurationColumns.PlaceholderAcmeAccount, logger.Text, StringComparison.Ordinal);
         Assert.DoesNotContain(NntpSharedConfigurationColumns.PlaceholderAcmeCertificatePassword, logger.Text, StringComparison.Ordinal);
         Assert.DoesNotContain(NntpSharedConfigurationColumns.PlaceholderCloudFlareApiKey, logger.Text, StringComparison.Ordinal);
@@ -192,7 +194,8 @@ public sealed class NntpSharedConfigurationServiceTests
             "https://acme-v02.api.letsencrypt.org/directory",
             14,
             "0123456789abcdef0123456789abcdef",
-            "usenet.ninja");
+            "usenet.ninja",
+            RabbitMqConnectivity: NntpSharedRabbitMqConnectivity.Placeholder);
 
     private static async Task WaitUntilAsync(Func<bool> condition)
     {

@@ -90,6 +90,33 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting
         }
 
         /// <summary>
+        /// BF-SEC-06: the <c>[Service]</c> section sets <c>UMask=0027</c> exactly once, no other section sets a umask,
+        /// and the mask removes every bit that 0027 removes, so newly created logs are at most 0640 and directories 0750.
+        /// </summary>
+        [Fact]
+        public void Service_section_sets_umask_0027_so_new_logs_are_not_world_readable()
+        {
+            var unit = File.ReadAllText(RepositoryFiles.Under("deploy", "systemd", "vectornntp-backfiller.service"));
+            var sections = ActiveLinesBySection(unit);
+
+            var umask = Assert.Single(sections["Service"], static line => line.StartsWith("UMask=", StringComparison.Ordinal));
+            Assert.Equal("UMask=0027", umask);
+            foreach (var (section, lines) in sections.Where(static pair => pair.Key != "Service"))
+            {
+                Assert.DoesNotContain(lines, line => line.StartsWith("UMask", StringComparison.OrdinalIgnoreCase));
+            }
+
+            var mask = Convert.ToInt32(umask["UMask=".Length..], 8);
+            Assert.Equal(0b000_010_111, mask & 0b000_010_111);
+            Assert.Equal(Convert.ToInt32("640", 8), Convert.ToInt32("666", 8) & ~mask);
+            Assert.Equal(Convert.ToInt32("750", 8), Convert.ToInt32("777", 8) & ~mask);
+
+            var systemd = File.ReadAllText(RepositoryFiles.Under("docs", "systemd.md"));
+            Assert.Contains("UMask=0027", systemd, StringComparison.Ordinal);
+            Assert.Contains("does not change the mode of existing", systemd, StringComparison.Ordinal);
+        }
+
+        /// <summary>
         /// The example and the install docs name the one required variable and keep the shared secret names unset.
         /// </summary>
         [Fact]
@@ -184,6 +211,29 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting
                 .Select(static raw => raw.TrimEnd('\r').Trim())
                 .Where(static line => line.Length > 0 && line[0] is not '#' and not ';')
                 .ToList();
+
+        /// <summary>Active unit lines grouped by their <c>[Section]</c> header.</summary>
+        /// <param name="text">Unit file text.</param>
+        /// <returns>Section name to active setting lines. Lines before the first header use an empty name.</returns>
+        private static Dictionary<string, List<string>> ActiveLinesBySection(string text)
+        {
+            var sections = new Dictionary<string, List<string>>(StringComparer.Ordinal) { [string.Empty] = [] };
+            var current = sections[string.Empty];
+            foreach (var line in ActiveLines(text))
+            {
+                if (line.StartsWith('[') && line.EndsWith(']'))
+                {
+                    var name = line[1..^1];
+                    Assert.False(sections.ContainsKey(name), $"Duplicate unit section [{name}].");
+                    current = sections[name] = [];
+                    continue;
+                }
+
+                current.Add(line);
+            }
+
+            return sections;
+        }
 
         /// <summary>Markdown fenced blocks, without the fence markers.</summary>
         /// <param name="text">Markdown document.</param>

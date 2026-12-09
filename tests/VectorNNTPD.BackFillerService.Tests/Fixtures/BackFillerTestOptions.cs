@@ -185,29 +185,54 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
     }
 
     /// <summary>
-    /// Returns a fixed total physical memory byte count for validator tests.
+    /// Returns fixed host physical and optional GC-visible memory byte counts for validator tests.
     /// </summary>
-
-    internal sealed class FakePhysicalMemoryProvider(long totalBytes) : IPhysicalMemoryProvider
+    /// <param name="totalBytes">Host physical memory reported by <see cref="GetTotalPhysicalMemoryBytes"/>.</param>
+    /// <param name="gcTotalAvailableBytes">
+    /// Optional GC-visible total. Non-positive or omitted values are reported as unavailable
+    /// so the validator falls back to host physical memory for the effective ceiling.
+    /// </param>
+    internal sealed class FakePhysicalMemoryProvider(long totalBytes, long? gcTotalAvailableBytes = null) : IPhysicalMemoryProvider
     {
         /// <summary>
-        /// Returns the constructor byte count. Does not query the operating system.
+        /// Returns the constructor physical byte count. Does not query the operating system.
         /// </summary>
-
         public long GetTotalPhysicalMemoryBytes() => totalBytes;
+
+        /// <summary>
+        /// Returns a positive injected GC-visible total, or <see langword="null"/> when omitted or non-positive.
+        /// </summary>
+        public long? TryGetGcTotalAvailableMemoryBytes() =>
+            gcTotalAvailableBytes is > 0 ? gcTotalAvailableBytes : null;
     }
 
     /// <summary>
     /// GetTotalPhysicalMemoryBytes throws to exercise retention validation when OS memory is unknown.
     /// </summary>
-
     internal sealed class FailingPhysicalMemoryProvider : IPhysicalMemoryProvider
     {
         /// <summary>
         /// Always throws, so retention validation can observe an unknown memory size.
         /// </summary>
-
         public long GetTotalPhysicalMemoryBytes() =>
             throw new InvalidOperationException("Total physical memory could not be determined.");
+
+        /// <summary>
+        /// Returns <see langword="null"/>; physical probe failure prevents ceiling evaluation.
+        /// </summary>
+        public long? TryGetGcTotalAvailableMemoryBytes() => null;
+    }
+
+    /// <summary>
+    /// Physical memory succeeds; GC probe throws so validation must fall back to host physical memory.
+    /// </summary>
+    internal sealed class ThrowingGcPhysicalMemoryProvider(long totalBytes) : IPhysicalMemoryProvider
+    {
+        /// <inheritdoc />
+        public long GetTotalPhysicalMemoryBytes() => totalBytes;
+
+        /// <inheritdoc />
+        public long? TryGetGcTotalAvailableMemoryBytes() =>
+            throw new InvalidOperationException("GC-visible memory could not be determined.");
     }
 }

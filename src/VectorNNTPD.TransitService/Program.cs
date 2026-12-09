@@ -33,10 +33,6 @@ namespace VectorNNTPD.TransitService
                 ApplicationJsonConfiguration.UseEntryAssemblyJsonFiles(
                     builder.Configuration,
                     builder.Environment.EnvironmentName);
-                ApplicationJsonConfiguration.AddSharedRabbitMqJsonFile(
-                    builder.Configuration,
-                    builder.Environment.EnvironmentName,
-                    NntpServerJsonFiles.SharedRabbitMqFileName);
 
                 var startupSmoke = TransitStartupSmoke.IsRequested(
                     Environment.GetEnvironmentVariable(TransitStartupSmoke.EnvironmentVariable));

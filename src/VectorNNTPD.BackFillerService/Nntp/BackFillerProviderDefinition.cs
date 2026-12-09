@@ -1,3 +1,6 @@
+using System.Text;
+using VectorNNTPD.Common.Core;
+
 namespace VectorNNTPD.BackFillerService.Nntp
 {
     /// <summary>
@@ -37,6 +40,25 @@ namespace VectorNNTPD.BackFillerService.Nntp
 
         /// <summary>Returns whether idle DATE keepalive is enabled for this provider.</summary>
         internal bool DateKeepAliveEnabled => KeepAliveSeconds > 0;
+
+        /// <summary>
+        /// Writes the generated record members with <see cref="Password"/> replaced by <see cref="SecretRedaction.Marker"/>.
+        /// </summary>
+        /// <param name="builder">Builder used by the generated <c>ToString</c>.</param>
+        /// <returns><see langword="true"/>; members were written.</returns>
+        private bool PrintMembers(StringBuilder builder)
+        {
+            builder.Append("Backbone = ").Append(Backbone)
+                .Append(", Host = ").Append(Host)
+                .Append(", Port = ").Append(Port)
+                .Append(", UseTls = ").Append(UseTls)
+                .Append(", Username = ").Append(Username)
+                .Append(", Password = ").AppendSecret(Password)
+                .Append(", MinSessions = ").Append(MinSessions)
+                .Append(", MaxSessions = ").Append(MaxSessions)
+                .Append(", KeepAliveSeconds = ").Append(KeepAliveSeconds);
+            return true;
+        }
 
         /// <summary>
         /// Returns whether <paramref name="previous"/> differs only by a lower <see cref="MaxSessions"/>.

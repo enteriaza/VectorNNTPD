@@ -12,8 +12,8 @@ namespace VectorNNTPD.Common.Configuration
     /// <c>{assembly name}.{environment}.json</c>. Both use
     /// <see cref="Assembly.GetEntryAssembly"/>, not the process executable path.
     /// Generic Host defaults (<c>appsettings.json</c> and <c>{application}.settings.json</c>)
-    /// are removed and are not a fallback. The RabbitMQ file name is supplied by the caller.
-    /// There is no default RabbitMQ filename and no fallback to <c>RabbitMq.json</c>.
+    /// are removed and are not a fallback. RabbitMQ settings are not loaded from JSON;
+    /// MySQL <c>nntpsharedconfig</c> is the exclusive RabbitMQ authority.
     /// </remarks>
     public static class ApplicationJsonConfiguration
     {
@@ -139,79 +139,6 @@ namespace VectorNNTPD.Common.Configuration
             {
                 configuration.Sources.Insert(insertAt, CreateJsonSource(environmentFile, environmentTemplate ?? primaryTemplate));
             }
-        }
-
-        /// <summary>
-        /// Inserts the shared RabbitMQ JSON file after the entry-assembly JSON sources
-        /// and before later sources such as environment variables and command-line arguments.
-        /// </summary>
-        /// <param name="configuration">Host configuration builder after <see cref="UseEntryAssemblyJsonFiles"/>.</param>
-        /// <param name="environmentName">Current host environment name.</param>
-        /// <param name="sharedFileName">
-        /// RabbitMQ JSON filename. BackFiller passes <c>VectorNNTPD.RabbitMQ.json</c>.
-        /// The method registers this path only. It does not substitute <c>RabbitMq.json</c> or any other name.
-        /// </param>
-        /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is null.</exception>
-        /// <exception cref="ArgumentException">
-        /// <paramref name="environmentName"/> or <paramref name="sharedFileName"/> is empty.
-        /// </exception>
-        /// <exception cref="InvalidOperationException">The entry-assembly JSON sources were not found.</exception>
-        /// <remarks>
-        /// Optional and reload-on-change match the last entry-assembly JSON source found.
-        /// There is no environment-specific RabbitMQ file. The section name inside the file remains <c>RabbitMQ</c>.
-        /// A second call with the same filename does nothing. A missing file follows that source's optional flag
-        /// and does not cause another filename to be loaded.
-        /// </remarks>
-        internal static void AddSharedRabbitMqJsonFile(
-            IConfigurationBuilder configuration,
-            string environmentName,
-            string sharedFileName)
-        {
-            ArgumentNullException.ThrowIfNull(configuration);
-            ArgumentException.ThrowIfNullOrWhiteSpace(environmentName);
-            ArgumentException.ThrowIfNullOrWhiteSpace(sharedFileName);
-            var rabbitFile = sharedFileName.Trim();
-
-            var primary = PrimaryJsonFileName();
-            var environmentFile = EnvironmentJsonFileName(environmentName);
-            FileConfigurationSource? template = null;
-            var insertAt = -1;
-            for (var index = 0; index < configuration.Sources.Count; index++)
-            {
-                if (configuration.Sources[index] is not FileConfigurationSource file || string.IsNullOrEmpty(file.Path))
-                {
-                    continue;
-                }
-
-                if (file.Path.Equals(rabbitFile, StringComparison.OrdinalIgnoreCase))
-                {
-                    return;
-                }
-
-                if (file.Path.Equals(primary, StringComparison.OrdinalIgnoreCase)
-                    || file.Path.Equals(environmentFile, StringComparison.OrdinalIgnoreCase))
-                {
-                    template = file;
-                    insertAt = index + 1;
-                }
-            }
-
-            if (template is null)
-            {
-                throw new InvalidOperationException(
-                    "Entry-assembly JSON configuration sources were not found.");
-            }
-
-            var source = new JsonConfigurationSource
-            {
-                Path = rabbitFile,
-                Optional = template.Optional,
-                ReloadOnChange = template.ReloadOnChange,
-                FileProvider = template.FileProvider,
-                OnLoadException = template.OnLoadException,
-            };
-            source.ResolveFileProvider();
-            configuration.Sources.Insert(insertAt, source);
         }
 
         /// <summary>

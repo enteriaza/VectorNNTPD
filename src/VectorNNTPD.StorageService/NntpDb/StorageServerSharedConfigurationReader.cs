@@ -1,3 +1,4 @@
+using System.Globalization;
 using MySqlConnector;
 using VectorNNTPD.Common.NntpDb;
 
@@ -10,7 +11,7 @@ namespace VectorNNTPD.StorageService.NntpDb
     /// <remarks>
     /// The query does not select <c>maxartsize</c>, <c>sitename</c>, or <c>prometheusurl</c>.
     /// NNTPD and BackFiller keep the shared Common reader, which still selects those columns.
-    /// This type does not create schema or run migrations.
+    /// This type does not create schema or run migrations. RabbitMQ settings are MySQL-exclusive.
     /// </remarks>
     internal static class StorageServerSharedConfigurationReader
     {
@@ -18,13 +19,18 @@ namespace VectorNNTPD.StorageService.NntpDb
         /// Selects at most two rows so a second row is visible. A singleton table is still invalid when empty or duplicated.
         /// </summary>
         internal const string SelectSql =
-            "SELECT acmedirectoryurl, acmerenewalthresholddays, cloudflarezoneid, dnssuffix, acmeaccount, acmecertpass, cloudflareapikey, rabbitmqpassword, rabbitmqusername FROM nntpsharedconfig LIMIT 2";
+            "SELECT acmedirectoryurl, acmerenewalthresholddays, cloudflarezoneid, dnssuffix, acmeaccount, acmecertpass, cloudflareapikey, rabbitmqpassword, rabbitmqusername, "
+            + "rabbitmqhosts, rabbitmqport, rabbitmqenablessl, rabbitmqvirtualhost, rabbitmqmanagementbaseurl, rabbitmqmanagementrequesttimeoutseconds, "
+            + "rabbitmqrequestedheartbeatseconds, rabbitmqsockettimeoutseconds, rabbitmqrpctimeoutseconds, rabbitmqconnectionblockedtimeoutseconds, "
+            + "rabbitmqnetworkrecoveryintervalseconds, rabbitmqpoolreconnectbasedelayms, rabbitmqpoolreconnectmaxdelayms, rabbitmqrequestedchannelmax, "
+            + "rabbitmqchannelleasetimeoutseconds, rabbitmqchannelpoolsize, rabbitmqminconnections, rabbitmqmaxconnections, rabbitmqmaxpendingleasewaiters, "
+            + "rabbitmqconnectionscaledownidleseconds, rabbitmqscaledowncooldownseconds, rabbitmqminimumconnectionlifetimeseconds, "
+            + "rabbitmqpublishconfirmtimeoutseconds, rabbitmqmaximumshutdowndraintimeoutseconds, rabbitmqdegradedthreshold, rabbitmqunhealthythreshold, "
+            + "rabbitmqworkrequestmaxpayloadbytes, rabbitmqarticleworkdeliverylimit, rabbitmqarticleworkqueuemaxlength, rabbitmqarticleworkqueuemessagettlmilliseconds, "
+            + "rabbitmqconsumerprefetchcount, rabbitmqdiagnosticpayloadcorrelationid "
+            + "FROM nntpsharedconfig LIMIT 2";
 
         /// <summary>Reads one StorageServer <c>nntpsharedconfig</c> row and validates the columns this host applies.</summary>
-        /// <param name="session">Open logical session.</param>
-        /// <param name="cancellationToken">Token used to cancel the query.</param>
-        /// <returns>The validated snapshot. <c>maxartsize</c> and <c>sitename</c> are not taken from the database.</returns>
-        /// <exception cref="InvalidOperationException">The row is missing, duplicated, or a required column is invalid.</exception>
         internal static async ValueTask<NntpSharedConfiguration> ReadAsync(
             INntpDbSession session,
             CancellationToken cancellationToken)
@@ -52,9 +58,6 @@ namespace VectorNNTPD.StorageService.NntpDb
         }
 
         /// <summary>Validates one candidate after discarding <c>maxartsize</c> and <c>sitename</c>.</summary>
-        /// <param name="rows">Candidates. Exactly one is required.</param>
-        /// <returns>The validated snapshot.</returns>
-        /// <exception cref="InvalidOperationException">The candidates are not one valid row.</exception>
         internal static NntpSharedConfiguration Accept(IReadOnlyList<NntpSharedConfigurationCandidate> rows)
         {
             ArgumentNullException.ThrowIfNull(rows);
@@ -66,11 +69,47 @@ namespace VectorNNTPD.StorageService.NntpDb
             return NntpSharedConfigurationReader.Validate([DiscardUnusedColumns(rows[0])]);
         }
 
-        /// <summary>Maps one result row. Unused article columns are not read.</summary>
-        /// <param name="reader">Reader positioned on a <c>nntpsharedconfig</c> row.</param>
-        /// <returns>A candidate whose article-size and site-name fields are not from the database.</returns>
-        private static NntpSharedConfigurationCandidate ReadRow(MySqlDataReader reader) =>
-            new(
+        private static NntpSharedConfigurationCandidate ReadRow(MySqlDataReader reader)
+        {
+            var connectivity = new NntpSharedRabbitMqConnectivity(
+                HostsCsv: reader.IsDBNull(9) ? string.Empty : reader.GetString(9),
+                Port: ReadInt32(reader, 10),
+                EnableSsl: !reader.IsDBNull(11) && Convert.ToInt64(reader.GetValue(11), CultureInfo.InvariantCulture) != 0,
+                VirtualHost: reader.IsDBNull(12) ? string.Empty : reader.GetString(12),
+                ManagementBaseUrl: reader.IsDBNull(13) ? null : reader.GetString(13),
+                ManagementRequestTimeoutSeconds: ReadInt32(reader, 14),
+                RequestedHeartbeatSeconds: ReadInt32(reader, 15, missing: -1),
+                SocketTimeoutSeconds: ReadInt32(reader, 16),
+                RpcTimeoutSeconds: ReadInt32(reader, 17),
+                ConnectionBlockedTimeoutSeconds: ReadInt32(reader, 18),
+                NetworkRecoveryIntervalSeconds: ReadInt32(reader, 19),
+                PoolReconnectBaseDelayMs: ReadInt32(reader, 20),
+                PoolReconnectMaxDelayMs: ReadInt32(reader, 21),
+                RequestedChannelMax: ReadInt32(reader, 22));
+
+            var workload = new NntpSharedRabbitMqWorkload(
+                ChannelLeaseTimeoutSeconds: ReadInt32(reader, 23),
+                ChannelPoolSize: ReadInt32(reader, 24),
+                MinConnections: ReadInt32(reader, 25),
+                MaxConnections: ReadInt32(reader, 26),
+                MaxPendingLeaseWaiters: ReadInt32(reader, 27),
+                ConnectionScaleDownIdleSeconds: ReadInt32(reader, 28),
+                ScaleDownCooldownSeconds: ReadInt32(reader, 29),
+                MinimumConnectionLifetimeSeconds: ReadInt32(reader, 30),
+                PublishConfirmTimeoutSeconds: ReadInt32(reader, 31),
+                MaximumShutdownDrainTimeoutSeconds: ReadInt32(reader, 32),
+                DegradedThreshold: reader.IsDBNull(33)
+                    ? 0d
+                    : Convert.ToDouble(reader.GetValue(33), CultureInfo.InvariantCulture),
+                UnhealthyThreshold: ReadInt32(reader, 34),
+                WorkRequestMaxPayloadBytes: ReadInt32(reader, 35),
+                ArticleWorkDeliveryLimit: ReadInt32(reader, 36),
+                ArticleWorkQueueMaxLength: ReadInt32(reader, 37),
+                ArticleWorkQueueMessageTtlMilliseconds: ReadInt32(reader, 38),
+                ConsumerPrefetchCount: ReadPrefetch(reader, 39),
+                DiagnosticPayloadCorrelationId: reader.IsDBNull(40) ? null : reader.GetString(40));
+
+            return new(
                 MaxArticleBytes: 1,
                 SiteName: "unused",
                 PrometheusUrl: null,
@@ -82,11 +121,11 @@ namespace VectorNNTPD.StorageService.NntpDb
                 AcmeCertificatePassword: reader.IsDBNull(5) ? null : reader.GetString(5),
                 CloudFlareApiKey: reader.IsDBNull(6) ? null : reader.GetString(6),
                 RabbitMqPassword: reader.IsDBNull(7) ? null : reader.GetString(7),
-                RabbitMqUsername: reader.IsDBNull(8) ? null : reader.GetString(8));
+                RabbitMqUsername: reader.IsDBNull(8) ? null : reader.GetString(8),
+                RabbitMqConnectivity: connectivity,
+                RabbitMqWorkload: workload);
+        }
 
-        /// <summary>Replaces <c>maxartsize</c>, <c>sitename</c>, and <c>prometheusurl</c> so validation cannot observe database values.</summary>
-        /// <param name="row">Candidate from a row source. Those three fields are ignored.</param>
-        /// <returns>A candidate the shared validator can accept without those columns.</returns>
         private static NntpSharedConfigurationCandidate DiscardUnusedColumns(NntpSharedConfigurationCandidate row) =>
             row with
             {
@@ -94,5 +133,27 @@ namespace VectorNNTPD.StorageService.NntpDb
                 SiteName = "unused",
                 PrometheusUrl = null,
             };
+
+        private static int ReadInt32(MySqlDataReader reader, int ordinal, int missing = 0)
+        {
+            if (reader.IsDBNull(ordinal))
+            {
+                return missing;
+            }
+
+            var value = Convert.ToInt64(reader.GetValue(ordinal), CultureInfo.InvariantCulture);
+            return value is < int.MinValue or > int.MaxValue ? missing : (int)value;
+        }
+
+        private static ushort? ReadPrefetch(MySqlDataReader reader, int ordinal)
+        {
+            if (reader.IsDBNull(ordinal))
+            {
+                return null;
+            }
+
+            var raw = Convert.ToInt64(reader.GetValue(ordinal), CultureInfo.InvariantCulture);
+            return raw is >= 1 and <= 65535 ? (ushort)raw : null;
+        }
     }
 }

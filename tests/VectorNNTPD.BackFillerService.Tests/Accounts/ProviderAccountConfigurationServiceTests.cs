@@ -323,6 +323,60 @@ namespace VectorNNTPD.BackFillerService.Tests.Accounts
         }
 
         /// <summary>
+        /// Contract: a row above the 256 hard maximum is logged as rejected and never reaches the snapshot,
+        /// the catalog, a session pool, or an upstream connect attempt.
+        /// </summary>
+        [Fact]
+        public async Task Oversized_max_connections_row_is_rejected_before_any_pool_is_created()
+        {
+            var source = new FakeProviderAccountSource
+            {
+                Rows =
+                [
+                    ProviderAccountTestRows.Create(backbone: "Giganews", maxConnections: 100_000),
+                    ProviderAccountTestRows.Create(backbone: "Eweka", hostname: "eweka.example.test", maxConnections: 256),
+                ],
+            };
+            await using var harness = CreateHarness(source);
+
+            await harness.Service.StartAsync(CancellationToken.None);
+
+            Assert.Equal("Eweka", Assert.Single(harness.Service.PublishedProviders).Backbone);
+            Assert.False(harness.Catalog.TryGetProvider("Giganews", out _));
+            Assert.False(harness.Registry.TryGetPool("Giganews", out _));
+            Assert.DoesNotContain(
+                harness.Transport.ConnectAttempts,
+                static attempt => attempt.Backbone == "Giganews" || attempt.MaxSessions > 256);
+            Assert.Contains(
+                harness.Logger.Messages,
+                static message => message.Contains("Rejected provider account row", StringComparison.Ordinal)
+                                  && message.Contains("Giganews", StringComparison.Ordinal)
+                                  && message.Contains("maximum of 256", StringComparison.Ordinal));
+        }
+
+        /// <summary>
+        /// Contract: the configured runtime ceiling, not only the hard maximum, is applied by the service.
+        /// </summary>
+        [Fact]
+        public async Task Configured_lower_ceiling_rejects_rows_above_it()
+        {
+            var source = new FakeProviderAccountSource
+            {
+                Rows = [ProviderAccountTestRows.Create(maxConnections: 9)],
+            };
+            await using var harness = CreateHarness(source, maxConnectionsPerProvider: 8);
+
+            await harness.Service.StartAsync(CancellationToken.None);
+
+            Assert.Empty(harness.Service.PublishedProviders);
+            Assert.Empty(harness.Catalog.Providers);
+            Assert.Contains(
+                harness.Logger.Messages,
+                static message => message.Contains("Rejected provider account row", StringComparison.Ordinal)
+                                  && message.Contains("maximum of 8", StringComparison.Ordinal));
+        }
+
+        /// <summary>
         /// Contract: Cancellation during query is observed.
         /// </summary>
 
@@ -344,7 +398,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Accounts
         }
 
         /// <summary>
-        /// Contract: Cancellation during refresh is observed.
+        /// Contract: Cancellation during refresh try-body work (replacement warming connect) is observed.
+        /// Retiring-pool cleanup in ApplySnapshot finally does not use the reload token, so cancel must land
+        /// on an await that still observes it (here: blocked transport connect for the replacement pool).
         /// </summary>
 
         [Fact]
@@ -361,14 +417,17 @@ namespace VectorNNTPD.BackFillerService.Tests.Accounts
             var lease = await pool.AcquireAsync(CancellationToken.None);
 
             source.Rows = [ProviderAccountTestRows.Create(hostname: "replaced.example.test")];
+            harness.Transport.BlockConnect = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var cts = new CancellationTokenSource();
             var refresh = harness.Service.RefreshOnceAsync(cts.Token);
             await WaitUntilAsync(() =>
                 harness.Catalog.TryGetProvider("Giganews", out var published)
                 && published.Host == "replaced.example.test");
+            await WaitUntilAsync(() => harness.Transport.CurrentConcurrentConnects >= 1);
             await cts.CancelAsync();
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => refresh);
+            harness.Transport.BlockConnect.TrySetResult();
             await lease.DisposeAsync();
         }
 
@@ -593,14 +652,21 @@ namespace VectorNNTPD.BackFillerService.Tests.Accounts
         /// </summary>
         /// <param name="source">Fake account rows read by refresh.</param>
         /// <param name="refreshInterval">Optional override for runtime account refresh interval.</param>
+        /// <param name="maxConnectionsPerProvider">Optional <c>BackFiller:Accounts:MaxConnectionsPerProvider</c>; defaults to 256.</param>
 
         private static ServiceHarness CreateHarness(
             FakeProviderAccountSource source,
             TimeSpan? refreshInterval = null,
-            LabUpstreamIsolationOptions? labUpstreamIsolation = null)
+            LabUpstreamIsolationOptions? labUpstreamIsolation = null,
+            int? maxConnectionsPerProvider = null)
         {
             var options = BackFillerTestOptions.CreateValid();
             options.BackFillerAccountRefreshIntervalSeconds = 3600;
+            if (maxConnectionsPerProvider is { } ceiling)
+            {
+                options.Accounts.MaxConnectionsPerProvider = ceiling;
+            }
+
             var runtime = BackFillerRuntimeOptionsFactory.Create(
                 options,
                 BackFillerTestOptions.CreateValidNntpDb());

@@ -23,6 +23,7 @@ namespace VectorNNTPD.TransitService.NntpDb
         private readonly NntpDbService _nntpDb;
         private readonly IOptions<NntpdOptions> _options;
         private readonly IOptions<RabbitMqOptions> _rabbitMq;
+        private readonly IRabbitMqService? _rabbitMqService;
         private readonly ILogger<NntpSharedConfigurationService> _logger;
         private readonly TimeProvider _timeProvider;
         private readonly TimeSpan _interval;
@@ -36,14 +37,16 @@ namespace VectorNNTPD.TransitService.NntpDb
         /// <summary>Initializes a new instance of the <see cref="NntpSharedConfigurationService"/> class.</summary>
         /// <param name="nntpDb">Started database service.</param>
         /// <param name="options">Live NNTPD options. ACME, DNS, and Cloudflare credential fields are replaced from each published snapshot.</param>
-        /// <param name="rabbitMq">Live RabbitMQ options. Username and password are replaced from each published snapshot.</param>
+        /// <param name="rabbitMq">Live RabbitMQ options. Shared connectivity and credentials are replaced from each published snapshot.</param>
         /// <param name="logger">Lifecycle logger.</param>
+        /// <param name="rabbitMqService">Connection owner notified when shared AMQP connectivity changes.</param>
         public NntpSharedConfigurationService(
             NntpDbService nntpDb,
             IOptions<NntpdOptions> options,
             IOptions<RabbitMqOptions> rabbitMq,
-            ILogger<NntpSharedConfigurationService> logger)
-            : this(nntpDb, options, logger, TimeProvider.System, RefreshInterval, rabbitMq)
+            ILogger<NntpSharedConfigurationService> logger,
+            IRabbitMqService rabbitMqService)
+            : this(nntpDb, options, logger, TimeProvider.System, RefreshInterval, rabbitMq, rabbitMqService)
         {
         }
 
@@ -53,14 +56,16 @@ namespace VectorNNTPD.TransitService.NntpDb
         /// <param name="logger">Lifecycle logger.</param>
         /// <param name="timeProvider">Clock used by the refresh delay.</param>
         /// <param name="interval">Delay between refreshes.</param>
-        /// <param name="rabbitMq">Live RabbitMQ options. Username and password are replaced from each published snapshot.</param>
+        /// <param name="rabbitMq">Live RabbitMQ options. Shared connectivity and credentials are replaced from each published snapshot.</param>
+        /// <param name="rabbitMqService">Connection owner notified when shared AMQP connectivity changes. Optional in tests.</param>
         internal NntpSharedConfigurationService(
             NntpDbService nntpDb,
             IOptions<NntpdOptions> options,
             ILogger<NntpSharedConfigurationService> logger,
             TimeProvider timeProvider,
             TimeSpan interval,
-            IOptions<RabbitMqOptions>? rabbitMq = null)
+            IOptions<RabbitMqOptions>? rabbitMq = null,
+            IRabbitMqService? rabbitMqService = null)
         {
             ArgumentNullException.ThrowIfNull(nntpDb);
             ArgumentNullException.ThrowIfNull(options);
@@ -70,6 +75,7 @@ namespace VectorNNTPD.TransitService.NntpDb
             _nntpDb = nntpDb;
             _options = options;
             _rabbitMq = rabbitMq ?? Options.Create(new RabbitMqOptions());
+            _rabbitMqService = rabbitMqService;
             _logger = logger;
             _timeProvider = timeProvider;
             _interval = interval;
@@ -256,6 +262,7 @@ namespace VectorNNTPD.TransitService.NntpDb
 
             snapshot.CopyAcmeDnsTo(options);
             snapshot.CopyRabbitMqCredentialsTo(_rabbitMq.Value);
+            _ = _rabbitMqService?.ReloadSharedConnectivityIfChanged(snapshot.RabbitMqConnectivityFingerprint());
             Volatile.Write(ref _current, new PublishedSnapshot(snapshot));
             NntpSharedConfigurationLogMessages.SnapshotPublished(_logger, snapshot.MaxArticleBytes, snapshot.SiteName);
         }

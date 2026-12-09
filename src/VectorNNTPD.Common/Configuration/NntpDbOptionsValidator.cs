@@ -3,7 +3,10 @@ using VectorNNTPD.Common.NntpDb;
 namespace VectorNNTPD.Common.Configuration
 {
     /// <summary>Validates <see cref="NntpDbOptions"/> at bind / startup time.</summary>
-    /// <remarks>Never includes the connection string or credentials in failure messages.</remarks>
+    /// <remarks>
+    /// Never includes the connection string, credentials, or MySqlConnector parser text in failure messages.
+    /// A rejected string reports <see cref="NntpDbConfigurationException.MalformedMessage"/>.
+    /// </remarks>
     internal sealed class NntpDbOptionsValidator : IValidateOptions<NntpDbOptions>
     {
         /// <inheritdoc />

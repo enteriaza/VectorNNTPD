@@ -1,0 +1,58 @@
+---
+description: "C# conventions for every VectorNNTPD project: style, lifecycle, ownership, settlement, logging, analyzers."
+globs: **/*.cs
+alwaysApply: false
+---
+
+<!-- Derived from .github/instructions/csharp.instructions.md (Copilot applyTo glob preserved as globs). That text was written when the repository held only BackFiller; it is restated here for every project in VectorNNTPD.slnx without dropping a requirement. -->
+
+# C# project conventions
+
+Applies to every C# project in `VectorNNTPD.slnx`: `src/VectorNNTPD.BackFillerService`, `src/VectorNNTPD.StorageService`, `src/VectorNNTPD.ReaderService`, `src/VectorNNTPD.TransitService`, `src/VectorNNTPD.Common`, and their five test projects. Component-specific contracts are in the `component-*.mdc` rules.
+
+## Language, style, and layout
+
+- Target `net10.0`. `Directory.Build.props` sets `LangVersion` to `latest`, which is C# 14 with the .NET 10 SDK pinned in `global.json`; do not pin `LangVersion`. Nullable and implicit usings are enabled; platform is x64 only.
+- Use explicit access modifiers and follow the naming, formatting, and style rules in `CONTRIBUTING.md` and the project's `.editorconfig`.
+- Namespaces: every `src/` project and `tests/VectorNNTPD.BackFillerService.Tests`, `tests/VectorNNTPD.Common.Tests`, and `tests/VectorNNTPD.StorageService.Tests` require block-scoped namespaces (`.editorconfig`). `tests/VectorNNTPD.ReaderService.Tests` and `tests/VectorNNTPD.TransitService.Tests` have no `.editorconfig` and use file-scoped namespaces. Match the project's existing style; converting those two projects is a separate, explicit decision.
+- Reader and Transit session/command files are duplicated by design. A fix to a namespace-only duplicated file is applied to both trees.
+- Do not add filename banners or per-file copyright headers. Assembly copyright is emitted from `Directory.Build.targets`. During targeted changes, do not reformat unrelated files.
+
+## Documentation
+
+- Treat documentation as an engineering contract. Add meaningful XML documentation for public, protected, internal, and other symbols where it communicates useful engineering information. Document private helpers and test symbols when they contain non-obvious contracts, invariants, lifecycle rules, ownership rules, state transitions, validation rules, failure behavior, or framework intent. Do not add documentation merely to increase coverage or satisfy warning counts.
+
+## Configuration, lifecycle, and work settlement
+
+- Keep startup bind, validate, normalize, and canonical-snapshot logic authoritative in every service. After validation, use the immutable validated runtime snapshot rather than rebinding or independently interpreting raw configuration in later services.
+- Preserve explicit lifecycle and readiness ordering. Do not infer readiness from DI registration order or service construction order. BackFiller and the Common lifecycle stack (Storage, Reader, Transit) have different readiness triggers; verify the one you are changing.
+- Prefer asynchronous I/O and explicit cancellation and disposal ownership. Never introduce blocking waits, unobserved fire-and-forget tasks, arbitrary sleeps, polling-based synchronization, or timing hacks in concurrency and lifecycle code.
+- Preserve each component's work-admission and settlement contracts, bounded admission, backpressure, acknowledgement semantics, retry behavior, ownership transfer, cancellation behavior, and shutdown-drain guarantees. Examples: BackFiller Article Work ACK/NACK settlement (`docs/architecture.md`; a stale channel is not an ACK); Storage TAKETHIS `239` meaning queue admission, not durability (`docs/storage-nntp-feed.md`); Reader/Transit RabbitMQ consumers and OverviewDB handoffs.
+- Treat provider, peer, protocol, network, configuration, database, DNS, certificate, Redis, SPAMD, and other external inputs as failure-prone or untrusted. Validate boundaries and preserve safe failure behavior.
+- Make resource ownership explicit for sockets, streams, connections, buffers, pooled memory, timers, cancellation registrations, tasks, files, and other disposable resources. Avoid use-after-disposal, use-after-returned-buffer, double disposal, double-return, and resource leaks.
+- Prefer existing abstractions, patterns, and lifecycle mechanisms. Do not introduce new interfaces, wrappers, DI indirection, or abstractions solely to make straightforward code easier to test or mock.
+
+## Performance and logging
+
+- Keep hot paths allocation-conscious. Avoid unnecessary allocations, copies, boxing, closures, LINQ, temporary collections, task creation, synchronization, lock contention, and retained large buffers. Do not introduce speculative micro-optimizations without credible workload evidence.
+- Use source-generated structured logging where established by the repository. Preserve event IDs, levels, templates, and structured property names unless the change explicitly requires otherwise. Never log credentials, secrets, or article payloads.
+- Keep machine-facing formatting UTC and culture-invariant. Preserve structured correlation fields and diagnostic contracts where they are established by the implementation.
+
+## Analyzers and suppressions
+
+- Builds must remain analyzer-, style-, nullable-, and documentation-warning free for the affected production scope. Fix diagnostics in source. Do not add suppressions, `NoWarn`, exclusions, disabled analyzers, or equivalent mechanisms to hide them.
+- Existing test-project suppressions, which must not be widened:
+
+  | Test project | `GenerateDocumentationFile` | `NoWarn` |
+  |---|---|---|
+  | `VectorNNTPD.BackFillerService.Tests` | false | `CS1591;xUnit1051` |
+  | `VectorNNTPD.StorageService.Tests` | false | `CS1591;xUnit1051` |
+  | `VectorNNTPD.ReaderService.Tests` | false | `CS1591;CS0067;xUnit1051` |
+  | `VectorNNTPD.TransitService.Tests` | false | `CS1591;CS0067;xUnit1051` |
+  | `VectorNNTPD.Common.Tests` | inherited true | `xUnit1051` |
+
+- `xUnit1051` was added by commit `bcb2689` (xunit.v3 migration). It conflicts with the no-new-suppression rule and is recorded as an open decision: keep it as an accepted exception, or remove it by passing `TestContext.Current.CancellationToken` at each flagged call. Do not add further entries.
+
+## Behavior preservation
+
+- Preserve existing behavior, API contracts, lifecycle guarantees, cross-service wire contracts, and regression coverage unless a behavioral change is explicitly intended. When behavior changes, add or update meaningful regression protection for the actual contract or failure mode.

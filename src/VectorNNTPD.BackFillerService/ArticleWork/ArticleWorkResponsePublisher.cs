@@ -294,9 +294,12 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// </returns>
         /// <exception cref="ArgumentNullException">Thrown when <paramref name="intent"/> is null.</exception>
         /// <exception cref="InvalidOperationException">
-        /// Thrown when the publisher is not <see cref="ArticleWorkResponsePublisherState.Running"/>, correlation id or reply-to is missing,
+        /// Thrown when the publisher is not <see cref="ArticleWorkResponsePublisherState.Running"/>,
         /// no open publication channel is installed, the connection generation is no longer the channel generation, or that check fails again after confirmation.
-        /// <see cref="ArticleWorkResponseWireProtocol.SerializeV1"/> validation failures also propagate before the publication gate is taken.
+        /// </exception>
+        /// <exception cref="ArticleWorkResponseValidationException">
+        /// Thrown when correlation id / ReplyTo are missing or invalid, or
+        /// <see cref="ArticleWorkResponseWireProtocol.SerializeV1"/> rejects the intent. Logged as Event 5331 before rethrow.
         /// </exception>
         /// <exception cref="OperationCanceledException">
         /// Thrown when <paramref name="cancellationToken"/>, disposal, or the confirmation timeout cancels the attempt.
@@ -316,110 +319,127 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         {
             ArgumentNullException.ThrowIfNull(intent);
             ThrowIfNotRunning();
-            if (string.IsNullOrWhiteSpace(intent.CorrelationId) || string.IsNullOrWhiteSpace(intent.ReplyTo))
-            {
-                throw new InvalidOperationException("Response publication requires CorrelationId and ReplyTo.");
-            }
-
-            var serializeStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
-            var body = ArticleWorkResponseWireProtocol.SerializeV1(intent);
-            ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ReplySerialize, serializeStarted);
-
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _runCts.Token);
-            linked.CancelAfter(TimeSpan.FromSeconds(_runtime.RabbitMq.PublishConfirmTimeoutSeconds));
-
-            var gateWaitStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
-            await _publishGate.WaitAsync(linked.Token).ConfigureAwait(false);
-            ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ReplyPublishGateWait, gateWaitStarted);
-
-            var generation = 0L;
-            var confirmStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
             try
             {
-                ThrowIfNotRunning();
-                await EnsureOpenPublishChannelAsync(linked.Token).ConfigureAwait(false);
-                var channel = CurrentOpenChannelOrThrow();
-                generation = channel.Generation;
-                if (!IsPublisherGenerationCurrent(generation))
+                if (string.IsNullOrWhiteSpace(intent.CorrelationId) || !ArticleWorkReplyQueueName.IsValid(intent.ReplyTo))
                 {
-                    throw new InvalidOperationException("RabbitMQ publish generation is no longer current.");
+                    throw new ArticleWorkResponseValidationException(
+                        "Response publication requires CorrelationId and an Article Work reply queue name in ReplyTo.");
                 }
 
-                var publication = new BackFillerRabbitMqPublication(
-                    intent.ReplyTo,
-                    intent.CorrelationId,
-                    ArticleWorkResponseWireProtocol.JsonContentType,
-                    Guid.NewGuid().ToString("D"),
-                    intent.RequestId?.ToString("D"),
-                    ArticleWorkResponseWireProtocol.ExpirationMilliseconds,
-                    body);
+                var serializeStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
+                var body = ArticleWorkResponseWireProtocol.SerializeV1(intent);
+                ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ReplySerialize, serializeStarted);
 
-                // RabbitMQ.Client 7.x with publisherConfirmationTrackingEnabled: BasicPublishAsync
-                // completes only after broker confirm (or return). Confirm wait is not separable.
-                await channel.PublishConfirmedAsync(
-                        new RabbitMqConfirmedPublication(
-                            Exchange: string.Empty,
-                            RoutingKey: publication.ReplyTo,
-                            MessageId: publication.MessageId,
-                            AppId: null,
-                            CorrelationId: publication.CorrelationId,
-                            ContentType: publication.ContentType,
-                            RequestIdHeader: publication.RequestIdHeader,
-                            ExpirationMilliseconds: publication.ExpirationMilliseconds,
-                            Persistent: false,
-                            Mandatory: true,
-                            Body: publication.Body),
-                        linked.Token)
-                    .ConfigureAwait(false);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _runCts.Token);
+                linked.CancelAfter(TimeSpan.FromSeconds(_runtime.RabbitMq.PublishConfirmTimeoutSeconds));
 
-                if (!IsPublisherGenerationCurrent(generation) || !channel.IsOpen || !ReferenceEquals(Channel, channel))
+                var gateWaitStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
+                await _publishGate.WaitAsync(linked.Token).ConfigureAwait(false);
+                ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ReplyPublishGateWait, gateWaitStarted);
+
+                var generation = 0L;
+                var confirmStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
+                try
                 {
-                    throw new InvalidOperationException(
-                        "RabbitMQ publish generation became invalid during confirmation.");
+                    ThrowIfNotRunning();
+                    await EnsureOpenPublishChannelAsync(linked.Token).ConfigureAwait(false);
+                    var channel = CurrentOpenChannelOrThrow();
+                    generation = channel.Generation;
+                    if (!IsPublisherGenerationCurrent(generation))
+                    {
+                        throw new InvalidOperationException("RabbitMQ publish generation is no longer current.");
+                    }
+
+                    var publication = new BackFillerRabbitMqPublication(
+                        intent.ReplyTo,
+                        intent.CorrelationId,
+                        ArticleWorkResponseWireProtocol.JsonContentType,
+                        Guid.NewGuid().ToString("D"),
+                        intent.RequestId?.ToString("D"),
+                        ArticleWorkResponseWireProtocol.ExpirationMilliseconds,
+                        body);
+
+                    // RabbitMQ.Client 7.x with publisherConfirmationTrackingEnabled: BasicPublishAsync
+                    // completes only after broker confirm (or return). Confirm wait is not separable.
+                    await channel.PublishConfirmedAsync(
+                            new RabbitMqConfirmedPublication(
+                                Exchange: string.Empty,
+                                RoutingKey: publication.ReplyTo,
+                                MessageId: publication.MessageId,
+                                AppId: null,
+                                CorrelationId: publication.CorrelationId,
+                                ContentType: publication.ContentType,
+                                RequestIdHeader: publication.RequestIdHeader,
+                                ExpirationMilliseconds: publication.ExpirationMilliseconds,
+                                Persistent: false,
+                                Mandatory: true,
+                                Body: publication.Body),
+                            linked.Token)
+                        .ConfigureAwait(false);
+
+                    if (!IsPublisherGenerationCurrent(generation) || !channel.IsOpen || !ReferenceEquals(Channel, channel))
+                    {
+                        throw new InvalidOperationException(
+                            "RabbitMQ publish generation became invalid during confirmation.");
+                    }
+
+                    if (_logger.IsEnabled(LogLevel.Debug))
+                    {
+                        var requestId = intent.RequestId?.ToString("D") ?? "(none)";
+                        var outcome = ArticleWorkResponseWireProtocol.OutcomeName(intent.Outcome);
+                        ArticleWorkLogMessages.PublicationConfirmed(
+                            _logger,
+                            generation,
+                            requestId,
+                            intent.CorrelationId,
+                            outcome);
+                    }
                 }
-
-                if (_logger.IsEnabled(LogLevel.Debug))
+                catch (RabbitMqPublicationUnroutableException ex)
                 {
-                    var requestId = intent.RequestId?.ToString("D") ?? "(none)";
-                    var outcome = ArticleWorkResponseWireProtocol.OutcomeName(intent.Outcome);
-                    ArticleWorkLogMessages.PublicationConfirmed(
+                    // Permanent missing ReplyTo: article may already be retrieved; RPC delivery failed.
+                    // NACK without requeue discards the work message (no DLX). Log identity fields for recovery.
+                    ArticleWorkLogMessages.ReplyUnroutableTerminal(
                         _logger,
                         generation,
-                        requestId,
+                        intent.RequestId?.ToString("D") ?? "(none)",
+                        string.IsNullOrWhiteSpace(intent.MessageId) ? "(none)" : intent.MessageId,
+                        string.IsNullOrWhiteSpace(intent.Backbone) ? "(none)" : intent.Backbone,
                         intent.CorrelationId,
-                        outcome);
+                        intent.ReplyTo,
+                        intent.Outcome.ToString(),
+                        ex.Message);
+                    throw;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    ArticleWorkLogMessages.PublicationFailed(
+                        _logger,
+                        generation,
+                        intent.RequestId?.ToString("D") ?? "(none)",
+                        intent.Outcome.ToString(),
+                        ex.Message);
+                    throw;
+                }
+                finally
+                {
+                    ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ReplyPublishConfirm, confirmStarted);
+                    _publishGate.Release();
                 }
             }
-            catch (RabbitMqPublicationUnroutableException ex)
+            catch (ArticleWorkResponseValidationException ex)
             {
-                // Permanent missing ReplyTo: article may already be retrieved; RPC delivery failed.
-                // NACK without requeue discards the work message (no DLX). Log identity fields for recovery.
-                ArticleWorkLogMessages.ReplyUnroutableTerminal(
+                ArticleWorkLogMessages.ReplyValidationTerminal(
                     _logger,
-                    generation,
                     intent.RequestId?.ToString("D") ?? "(none)",
                     string.IsNullOrWhiteSpace(intent.MessageId) ? "(none)" : intent.MessageId,
                     string.IsNullOrWhiteSpace(intent.Backbone) ? "(none)" : intent.Backbone,
-                    intent.CorrelationId,
-                    intent.ReplyTo,
+                    string.IsNullOrWhiteSpace(intent.CorrelationId) ? "(none)" : intent.CorrelationId,
+                    string.IsNullOrWhiteSpace(intent.ReplyTo) ? "(none)" : intent.ReplyTo,
                     intent.Outcome.ToString(),
                     ex.Message);
                 throw;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                ArticleWorkLogMessages.PublicationFailed(
-                    _logger,
-                    generation,
-                    intent.RequestId?.ToString("D") ?? "(none)",
-                    intent.Outcome.ToString(),
-                    ex.Message);
-                throw;
-            }
-            finally
-            {
-                ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ReplyPublishConfirm, confirmStarted);
-                _publishGate.Release();
             }
         }
 

@@ -64,22 +64,25 @@ public sealed class NntpDbServiceTests
         var ex = await Assert.ThrowsAsync<NntpDbConfigurationException>(
             () => starting.WaitAsync(TimeSpan.FromSeconds(2)));
 
-        Assert.Contains("NntpDB connection string is invalid", ex.Message, StringComparison.Ordinal);
-        Assert.Contains("initialization string", ex.Reason, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("index", ex.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(NntpDbConfigurationException.MalformedMessage, ex.Message);
         Assert.IsType<ArgumentException>(ex.InnerException);
+        Assert.Equal(typeof(ArgumentException).FullName, ex.ParserExceptionType);
         Assert.Equal(0, service.StartupConnectAttempts);
         Assert.Equal(0, factory.OpenAttemptCount);
         Assert.False(service.HasStarted);
         Assert.False(service.IsAccepting);
         Assert.Contains(
             logger.Messages,
-            static message => message.Contains("NntpDB connection string is invalid", StringComparison.Ordinal));
+            static message => message.Contains(NntpDbConfigurationException.MalformedMessage, StringComparison.Ordinal)
+                && message.Contains(typeof(ArgumentException).FullName!, StringComparison.Ordinal));
         Assert.DoesNotContain(
             logger.Messages,
             static message => message.Contains("startup connectivity retry", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            logger.Messages,
+            static message => message.Contains("initialization string", StringComparison.OrdinalIgnoreCase));
         Assert.Equal(1, logger.Messages.Count(static message =>
-            message.Contains("NntpDB connection string is invalid", StringComparison.Ordinal)));
+            message.Contains(NntpDbConfigurationException.MalformedMessage, StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -96,7 +99,7 @@ public sealed class NntpDbServiceTests
             () => service.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2)));
 
         AssertSecretNotExposed(ex.Message);
-        AssertSecretNotExposed(ex.Reason);
+        AssertSecretNotExposed(ex.GetBaseException().ToString());
         AssertSecretNotExposed(ex.ToString());
         foreach (var message in logger.Messages)
         {
@@ -156,7 +159,7 @@ public sealed class NntpDbServiceTests
         var ex = await Assert.ThrowsAsync<NntpDbConfigurationException>(
             () => service.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2)));
 
-        Assert.Contains("NntpDB connection string is invalid", ex.Message, StringComparison.Ordinal);
+        Assert.Equal(NntpDbConfigurationException.MalformedMessage, ex.Message);
         Assert.Equal(0, service.StartupConnectAttempts);
         Assert.False(service.HasStarted);
     }
@@ -174,7 +177,7 @@ public sealed class NntpDbServiceTests
         var ex = await Assert.ThrowsAsync<NntpDbConfigurationException>(
             () => lifecycle.StartAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2)));
 
-        Assert.Contains("NntpDB connection string is invalid", ex.Message, StringComparison.Ordinal);
+        Assert.Equal(NntpDbConfigurationException.MalformedMessage, ex.Message);
         Assert.Equal(0, service.StartupConnectAttempts);
         Assert.Equal(0, factory.OpenAttemptCount);
         Assert.Equal(ApplicationState.Stopped, lifecycle.State);

@@ -369,6 +369,9 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         /// <summary>Number of exclusive dispose passes completed on this channel.</summary>
         public int DisposeCount { get; private set; }
 
+        /// <summary>When set, thrown after the dispose count is incremented under the settlement lease.</summary>
+        public Exception? DisposeException { get; set; }
+
         /// <summary>Successful basic.consume registrations on this channel.</summary>
         public int ConsumeCount { get; private set; }
 
@@ -775,6 +778,11 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
             {
                 DisposeCount++;
                 IsOpen = false;
+                if (DisposeException is { } disposeException)
+                {
+                    throw disposeException;
+                }
+
                 return Task.CompletedTask;
             }).ConfigureAwait(false);
         }

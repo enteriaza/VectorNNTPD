@@ -1,72 +1,85 @@
 ---
 name: configuration-and-security
 description: >-
-  Safely implements VectorNNTP configuration binding, validation, secrets handling,
-  bind-address NIC checks, and Cloudflare environment variables. Use when changing
-  BackFillerOptions, validators, VectorNNTPD.BackFillerService.json, VectorNNTPD.RabbitMQ.json, env vars, secrets, or configuration docs/tests.
+  Safely implements VectorNNTPD configuration binding, validation, secrets handling,
+  bind-address NIC checks, and shared ACME/Cloudflare/RabbitMQ/NntpDB settings for
+  every service. Use when changing options types or validators, service JSON files,
+  nntpsharedconfig RabbitMQ columns, environment variables, nntpsharedconfig projections,
+  secrets, or configuration docs/tests.
 ---
 
 # Configuration and security
 
 ## Purpose
 
-Keep configuration correct, fail-fast on mandatory errors, and never leak secrets.
+Keep configuration correct in every service, fail fast on mandatory errors, and never leak secrets.
 
 ## When to use
 
-- Options / `{entry assembly name}.json` / env var changes
-- Validation, bind addresses, ServerId/FQDN, Cloudflare settings
-- Secret handling in logs, tests, or docs
+- Options / `{entry assembly name}.json` / environment variable changes in any service
+- Validation, bind addresses, ServerId/FQDN, ACME and Cloudflare settings
+- Secret handling in logs, exceptions, tests, or docs
 
-## Authoritative contract
+## Authoritative contracts
 
-Inspect current sources before editing:
+Inspect current sources and the component's document before editing. Each service has its own section and validator; shared types come from Common.
 
-- `docs/configuration.md`
-- `BackFillerOptions`, `BackFillerOptionsValidator`
-- `AcmeCloudflareOptions`, `RabbitMqOptions`, `NntpDbOptions`
-- `BackFillerServiceCollectionExtensions` (`ValidateOnStart`)
-- `ILocalIpAddressAssignee` for deterministic NIC checks
+| Component | Section | Options / validator | FQDN | Document |
+|---|---|---|---|---|
+| BackFiller | `BackFiller` | `BackFillerOptions`, `BackFillerOptionsValidator` | `backfiller{ServerId:00}.{DnsSuffix}` | `docs/configuration.md` |
+| Storage | `StorageServer` | `StorageServerOptions`, `StorageServerOptionsValidator` | `cache{ServerId:00}.{DnsSuffix}` | `docs/storage.md` |
+| Reader / Transit | `Nntpd` (plus `NntpDb`, `Redis`, `Moderation`, `Email`, `Control`) | `NntpdOptions`, `NntpdOptionsValidator` (one copy per host) | `reader` / `transit` host-label prefix | `docs/nntpd-reader-transit.md` |
+| Common (shared) | `RabbitMQ` (top-level), `ConnectionStrings:NntpDB` | `AcmeCloudflareOptions`, `RabbitMqOptions`, `NntpDbOptions` and their validators; `VectorEnvironment`, `ApplicationLocalPath`, `ApplicationJsonConfiguration`, `ILocalIpAddressAssignee` | `ApplicationFqdn`, `ServerIdRules` | `docs/common/configuration.md` |
 
-Do not hardcode obsolete snake_case keys, `nntpd__` names, or `backfiller__` names. `VectorEnvironment` does not register those prefixes as aliases.
+Registration is in each host's service-collection extension (`BackFillerServiceCollectionExtensions`, `StorageServerServiceCollectionExtensions`, `NntpdServiceCollectionExtensions`) with `ValidateOnStart`. FQDNs are generated, not independently configurable.
 
-## Current naming (verify in repo)
+## Shared naming (verify in repo)
 
-PascalCase settings under section `BackFiller`, including `ServerId`, `BindAddress`, `BindPortTls`, `DnsSuffix`, and `CloudFlareZoneId`. There is no `BackFiller:BindPort`. Generated `Fqdn` is `backfiller{ServerId:00}.{DnsSuffix}` and is not independently configurable.
+- PascalCase keys. Do not hardcode obsolete snake_case keys, `nntpd__`, or `backfiller__` names; `VectorEnvironment` does not register those prefixes as aliases. (Reader/Transit `NNTPD__XTRACEKEY` binds through the ordinary double-underscore mapping of section `Nntpd`; it is not a prefix alias.)
+- JSON is `{entry assembly name}.json` loaded from `AppContext.BaseDirectory`. There is no RabbitMQ JSON file.
+- All RabbitMQ settings (connectivity, Management, workload, credentials) come exclusively from MySQL `nntpsharedconfig` via `AddMysqlExclusiveRabbitMqOptions`. JSON/env/CLI cannot bind or override them.
+- Storage additionally takes `DnsSuffix`, `CloudFlareZoneId`, and ACME settings from `nntpsharedconfig` and does not trust them from JSON after projection.
 
-RabbitMQ connectivity other than username and password binds from section `RabbitMQ`. Username and password are published from `nntpsharedconfig`.
-
-Shared secrets use the `VECTOR__` prefix. Exact names include:
+Shared non-RabbitMQ secrets use the `VECTOR__` prefix (`AddVectorEnvironmentVariables`). Exact names include:
 
 ```text
 VECTOR__CLOUDFLAREAPIKEY
 VECTOR__CLOUDFLAREZONEID
-VECTOR__RABBITMQ__USERNAME
-VECTOR__RABBITMQ__PASSWORD
 VECTOR__ACMEACCOUNT
 VECTOR__ACMECERTIFICATEPASSWORD
 ```
 
-The NntpDB connection string environment variable is `ConnectionStrings__NntpDB` (no `VECTOR__` prefix).
+Without the `VECTOR__` prefix:
+
+- `ConnectionStrings__NntpDB` (every service; normally in `/etc/vectornntp/<role>.env`).
+- `NNTPD__XTRACEKEY` (Reader and Transit; 32-byte key as 64 hex or Base64; mandatory).
+
+## Component-specific notes
+
+- **BackFiller**: `ServerId` is `int?`; `BindPortTls` only, there is no `BackFiller:BindPort`. Upstream provider credentials are loaded from the database; upstream `AUTHINFO` over clear TCP is a deliberate requirement.
+- **Storage**: `ServerId` 1-255 (missing is not `0`) and `BindPortTls` required; `BindPort` is never listened on. `DbDir`, `LogDir`, ACME directories, and each `SegmentPools:Directories` entry must be writable; `DbDir` must not coincide with a spool root.
+- **Reader / Transit**: plain `BindPort` and TLS `BindPortTls` listeners, `AllowCleartextAuth`, and `ProxyHosts` (trusted PROXY protocol sources) are deliberate operational settings. Review changes to them for credential exposure and trust-boundary effects, not for their existence. Transit peer catalogue settings apply to Transit only.
 
 ## Mandatory workflow
 
-1. Read existing options registration and validation path.
+1. Identify the component(s) and read their existing options registration and validation path.
 2. Distinguish **defaults** vs **required** settings; preserve missing-vs-zero distinctions (e.g. `ServerId` as `int?`).
 3. Ensure invalid mandatory config fails **startup** clearly (`ValidateOnStart` / `IValidateOptions`).
 4. Keep secrets out of `{entry assembly name}.json`, tracked samples, logs, exceptions, and test output.
 5. Validate bind addresses: wildcards vs explicit IPs assigned to local NICs; no `IsGlobal` requirement.
 6. Do not call Cloudflare or mutate DNS during ordinary validation.
-7. Add deterministic validation tests with injected NIC data.
-8. Update `docs/configuration.md` when the contract changes.
+7. Add deterministic validation tests with injected NIC data (`ILocalIpAddressAssignee`).
+8. When a Common configuration type changes, check every service that adapts it.
+9. Update the component's configuration document when the contract changes.
 
 ## Avoid
 
-- Logging entire options objects that contain API keys
+- Logging entire options objects that contain API keys, passwords, connection strings, or the XTRACE key
 - Inventing restrictive API-key format validators
 - Silent defaults for required settings
 - Retaining undocumented obsolete aliases
 - Committing `.env` files with secrets
+- Applying one service's section, FQDN, or validation rule to another
 
 ## Related skills
 
@@ -75,7 +88,7 @@ The NntpDB connection string environment variable is `ConnectionStrings__NntpDB`
 
 ## Validation checklist
 
-- [ ] Current contract inspected (not memorized)
+- [ ] Current contract inspected for each affected component (not memorized)
 - [ ] Required vs default behavior correct
 - [ ] Startup validation fails clearly without secret leakage
 - [ ] Env var names match documented exact strings

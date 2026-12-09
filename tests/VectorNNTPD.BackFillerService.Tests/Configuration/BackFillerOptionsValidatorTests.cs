@@ -425,6 +425,120 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
         }
 
         /// <summary>
+        /// BF-REL-09: when GC-visible total available memory is below host physical RAM, the lower effective
+        /// limit controls the 80% retention ceiling. A budget accepted on physical RAM alone is rejected.
+        /// </summary>
+        [Fact]
+        public void Validate_uses_lower_gc_visible_limit_for_retention_ceiling()
+        {
+            const long hostPhysicalBytes = 64L * BackFillerArticleRetentionOptions.BytesPerGibibyte;
+            const long gcVisibleBytes = 16L * BackFillerArticleRetentionOptions.BytesPerGibibyte;
+            Assert.Equal(51, BackFillerOptionsValidator.ComputePhysicalMemoryRetentionCeilingGigabytes(hostPhysicalBytes));
+            Assert.Equal(12, BackFillerOptionsValidator.ComputePhysicalMemoryRetentionCeilingGigabytes(gcVisibleBytes));
+            Assert.Equal(
+                gcVisibleBytes,
+                BackFillerOptionsValidator.SelectEffectiveMemoryBytesForRetention(hostPhysicalBytes, gcVisibleBytes));
+
+            var options = BackFillerTestOptions.CreateValid();
+            // 13 GiB fits the 51 GiB physical-only ceiling but exceeds the 12 GiB effective (GC) ceiling.
+            options.ArticleRetention.MaximumRetainedPayloadGigabytes = 13;
+
+            Assert.True(
+                BackFillerTestOptions
+                    .CreateValidator(memory: new FakePhysicalMemoryProvider(hostPhysicalBytes))
+                    .Validate(null, options)
+                    .Succeeded);
+
+            var result = BackFillerTestOptions
+                .CreateValidator(memory: new FakePhysicalMemoryProvider(hostPhysicalBytes, gcVisibleBytes))
+                .Validate(null, options);
+            Assert.True(result.Failed);
+            Assert.Contains(
+                result.Failures!,
+                static f => f.Contains("80% physical-memory ceiling (12 GiB)", StringComparison.Ordinal)
+                    && f.Contains($"host physical {hostPhysicalBytes} bytes", StringComparison.Ordinal)
+                    && f.Contains($"GC-visible total available {gcVisibleBytes} bytes", StringComparison.Ordinal)
+                    && f.Contains($"effective {gcVisibleBytes} bytes", StringComparison.Ordinal));
+        }
+
+        /// <summary>
+        /// BF-REL-09: GC-visible memory at or above host physical RAM does not raise the effective ceiling.
+        /// </summary>
+        [Theory]
+        [InlineData(null)]
+        [InlineData(0L)]
+        [InlineData(-1L)]
+        [InlineData(8L * 1024 * 1024 * 1024)]
+        [InlineData(64L * 1024 * 1024 * 1024)]
+        public void Validate_falls_back_or_caps_gc_visible_memory_without_raising_physical_ceiling(long? gcVisibleBytes)
+        {
+            var hostPhysicalBytes = BackFillerArticleRetentionOptions.MinimumPhysicalMemoryBytes;
+            var options = BackFillerTestOptions.CreateValid();
+            options.ArticleRetention.MaximumRetainedPayloadGigabytes = 6;
+
+            var result = BackFillerTestOptions
+                .CreateValidator(memory: new FakePhysicalMemoryProvider(hostPhysicalBytes, gcVisibleBytes))
+                .Validate(null, options);
+            Assert.True(result.Succeeded);
+            Assert.Equal(
+                hostPhysicalBytes,
+                BackFillerOptionsValidator.SelectEffectiveMemoryBytesForRetention(hostPhysicalBytes, gcVisibleBytes is > 0 ? gcVisibleBytes : null));
+        }
+
+        /// <summary>
+        /// BF-REL-09: a throwing GC probe falls back to host physical memory and still applies the 80% rule.
+        /// </summary>
+        [Fact]
+        public void Validate_falls_back_to_physical_when_gc_probe_throws()
+        {
+            var hostPhysicalBytes = BackFillerArticleRetentionOptions.MinimumPhysicalMemoryBytes;
+            var options = BackFillerTestOptions.CreateValid();
+            options.ArticleRetention.MaximumRetainedPayloadGigabytes = 7;
+
+            var result = BackFillerTestOptions
+                .CreateValidator(memory: new ThrowingGcPhysicalMemoryProvider(hostPhysicalBytes))
+                .Validate(null, options);
+            Assert.True(result.Failed);
+            Assert.Contains(
+                result.Failures!,
+                static f => f.Contains("80% physical-memory ceiling (6 GiB)", StringComparison.Ordinal)
+                    && f.Contains("GC-visible total available unavailable", StringComparison.Ordinal));
+        }
+
+        /// <summary>
+        /// BF-REL-09: retention within the GC-constrained effective ceiling remains accepted.
+        /// </summary>
+        [Fact]
+        public void Validate_accepts_retention_within_gc_constrained_effective_ceiling()
+        {
+            const long hostPhysicalBytes = 64L * BackFillerArticleRetentionOptions.BytesPerGibibyte;
+            const long gcVisibleBytes = 16L * BackFillerArticleRetentionOptions.BytesPerGibibyte;
+            var options = BackFillerTestOptions.CreateValid();
+            options.ArticleRetention.MaximumRetainedPayloadGigabytes = 12;
+
+            var result = BackFillerTestOptions
+                .CreateValidator(memory: new FakePhysicalMemoryProvider(hostPhysicalBytes, gcVisibleBytes))
+                .Validate(null, options);
+            Assert.True(result.Succeeded);
+        }
+
+        /// <summary>
+        /// SelectEffectiveMemoryBytesForRetention never returns a GC-driven zero when physical RAM is positive.
+        /// </summary>
+        [Fact]
+        public void SelectEffectiveMemoryBytesForRetention_ignores_non_positive_gc_values()
+        {
+            const long physical = 16L * BackFillerArticleRetentionOptions.BytesPerGibibyte;
+            Assert.Equal(physical, BackFillerOptionsValidator.SelectEffectiveMemoryBytesForRetention(physical, null));
+            Assert.Equal(physical, BackFillerOptionsValidator.SelectEffectiveMemoryBytesForRetention(physical, 0));
+            Assert.Equal(physical, BackFillerOptionsValidator.SelectEffectiveMemoryBytesForRetention(physical, -8));
+            Assert.Equal(8L * BackFillerArticleRetentionOptions.BytesPerGibibyte,
+                BackFillerOptionsValidator.SelectEffectiveMemoryBytesForRetention(
+                    physical,
+                    8L * BackFillerArticleRetentionOptions.BytesPerGibibyte));
+        }
+
+        /// <summary>
         /// Invalid or incomplete configuration is rejected with an expected failure message.
         /// </summary>
 
@@ -518,6 +632,112 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
             Assert.Equal(4, runtime.Nntp.MaxConcurrentSessionEstablishments);
         }
 
+        /// <summary>Default establishment timeout is 120 seconds and validates.</summary>
+        [Fact]
+        public void Validate_uses_default_establishment_timeout_when_omitted()
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            Assert.Equal(
+                BackFillerNntpOptions.DefaultEstablishmentTimeoutSeconds,
+                options.Nntp.EstablishmentTimeoutSeconds);
+            Assert.True(BackFillerTestOptions.CreateValidator().Validate(null, options).Succeeded);
+        }
+
+        /// <summary>Valid establishment timeout overrides are accepted.</summary>
+        [Theory]
+        [InlineData(1)]
+        [InlineData(120)]
+        [InlineData(600)]
+        public void Validate_accepts_valid_establishment_timeout_seconds(int value)
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            options.Nntp.EstablishmentTimeoutSeconds = value;
+            Assert.True(BackFillerTestOptions.CreateValidator().Validate(null, options).Succeeded);
+        }
+
+        /// <summary>Zero, negative, and excessive establishment timeouts fail validation.</summary>
+        [Theory]
+        [InlineData(0)]
+        [InlineData(-1)]
+        [InlineData(601)]
+        public void Validate_fails_for_invalid_establishment_timeout_seconds(int value)
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            options.Nntp.EstablishmentTimeoutSeconds = value;
+            var result = BackFillerTestOptions.CreateValidator().Validate(null, options);
+            Assert.True(result.Failed);
+            Assert.Contains(
+                result.Failures!,
+                static f => f.Contains("BackFiller:Nntp:EstablishmentTimeoutSeconds", StringComparison.Ordinal));
+        }
+
+        /// <summary>Runtime options project establishment timeout as a TimeSpan.</summary>
+        [Fact]
+        public void Runtime_options_project_establishment_timeout()
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            options.Nntp.EstablishmentTimeoutSeconds = 90;
+            var runtime = BackFillerRuntimeOptionsFactory.Create(
+                options,
+                BackFillerTestOptions.CreateValidNntpDb());
+            Assert.Equal(TimeSpan.FromSeconds(90), runtime.Nntp.EstablishmentTimeout);
+        }
+
+        /// <summary>Contract: the per-provider connection ceiling defaults to the 256 hard maximum and passes validation.</summary>
+        [Fact]
+        public void Validate_uses_hard_maximum_connections_per_provider_when_omitted()
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            Assert.Equal(256, BackFillerAccountsOptions.HardMaximumConnectionsPerProvider);
+            Assert.Equal(
+                BackFillerAccountsOptions.HardMaximumConnectionsPerProvider,
+                options.Accounts.MaxConnectionsPerProvider);
+            var result = BackFillerTestOptions.CreateValidator().Validate(null, options);
+            Assert.True(result.Succeeded);
+        }
+
+        /// <summary>Contract: per-provider connection ceilings from 1 through 256 pass validation.</summary>
+        [Theory]
+        [InlineData(1)]
+        [InlineData(64)]
+        [InlineData(256)]
+        public void Validate_accepts_max_connections_per_provider_within_range(int value)
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            options.Accounts.MaxConnectionsPerProvider = value;
+            var result = BackFillerTestOptions.CreateValidator().Validate(null, options);
+            Assert.True(result.Succeeded);
+        }
+
+        /// <summary>Contract: a ceiling below 1 or above the 256 hard maximum fails validation instead of clamping.</summary>
+        [Theory]
+        [InlineData(0)]
+        [InlineData(-1)]
+        [InlineData(257)]
+        [InlineData(int.MaxValue)]
+        public void Validate_fails_for_max_connections_per_provider_outside_range(int value)
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            options.Accounts.MaxConnectionsPerProvider = value;
+            var result = BackFillerTestOptions.CreateValidator().Validate(null, options);
+            Assert.True(result.Failed);
+            Assert.Contains(
+                result.Failures!,
+                static f => f == "BackFiller:Accounts:MaxConnectionsPerProvider must be between 1 and 256.");
+        }
+
+        /// <summary>Contract: the configured ceiling is projected into the runtime snapshot.</summary>
+        [Fact]
+        public void Runtime_options_project_max_connections_per_provider()
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            options.Accounts.MaxConnectionsPerProvider = 32;
+            var runtime = BackFillerRuntimeOptionsFactory.Create(
+                options,
+                BackFillerTestOptions.CreateValidNntpDb());
+            Assert.Equal(32, runtime.MaxConnectionsPerProvider);
+        }
+
         /// <summary>Omitted buffer keys keep the directional defaults and still pass validation.</summary>
         [Fact]
         public void Validate_uses_independent_default_tcp_buffers_when_omitted()
@@ -602,6 +822,80 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
             Assert.Equal(
                 BackFillerNntpOptions.DefaultMaxConcurrentSessionEstablishments,
                 runtime.Nntp.MaxConcurrentSessionEstablishments);
+        }
+
+        /// <summary>
+        /// Listener defaults: 10,000 connections, a 60 s session idle timeout, and the unchanged 30 s TLS handshake budget.
+        /// The defaults validate and are copied into the runtime snapshot unchanged.
+        /// </summary>
+        [Fact]
+        public void Listener_defaults_are_ten_thousand_connections_sixty_second_idle_and_thirty_second_handshake()
+        {
+            var defaults = new BackFillerListenerOptions();
+            Assert.Equal(10_000, defaults.MaxActiveConnections);
+            Assert.Equal(BackFillerListenerOptions.DefaultMaxActiveConnections, defaults.MaxActiveConnections);
+            Assert.Equal(60, defaults.IdleTimeoutSeconds);
+            Assert.Equal(30, defaults.TlsHandshakeTimeoutSeconds);
+
+            var options = BackFillerTestOptions.CreateValid();
+            options.Listener = new BackFillerListenerOptions();
+            var result = BackFillerTestOptions.CreateValidator().Validate(null, options);
+            Assert.True(result.Succeeded, string.Join("; ", result.Failures ?? []));
+
+            var runtime = BackFillerRuntimeOptionsFactory.Create(options, BackFillerTestOptions.CreateValidNntpDb());
+            Assert.Equal(10_000, runtime.Listener.MaxActiveConnections);
+            Assert.Equal(TimeSpan.FromSeconds(60), runtime.Listener.IdleTimeout);
+            Assert.Equal(TimeSpan.FromSeconds(30), runtime.Listener.TlsHandshakeTimeout);
+        }
+
+        /// <summary>MaxActiveConnections stays configurable: values from 1 up to well above 10,000 validate and are projected.</summary>
+        /// <param name="value">Configured connection cap.</param>
+        [Theory]
+        [InlineData(1)]
+        [InlineData(10_000)]
+        [InlineData(50_000)]
+        public void Max_active_connections_accepts_configured_values(int value)
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            options.Listener.MaxActiveConnections = value;
+            var result = BackFillerTestOptions.CreateValidator().Validate(null, options);
+            Assert.True(result.Succeeded, string.Join("; ", result.Failures ?? []));
+            var runtime = BackFillerRuntimeOptionsFactory.Create(options, BackFillerTestOptions.CreateValidNntpDb());
+            Assert.Equal(value, runtime.Listener.MaxActiveConnections);
+        }
+
+        /// <summary>IdleTimeoutSeconds accepts 1 through 600 and is projected independently of the handshake timeout.</summary>
+        /// <param name="value">Configured idle timeout in seconds.</param>
+        [Theory]
+        [InlineData(1)]
+        [InlineData(600)]
+        public void Idle_timeout_accepts_the_documented_range(int value)
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            options.Listener.IdleTimeoutSeconds = value;
+            options.Listener.TlsHandshakeTimeoutSeconds = 7;
+            var result = BackFillerTestOptions.CreateValidator().Validate(null, options);
+            Assert.True(result.Succeeded, string.Join("; ", result.Failures ?? []));
+            var runtime = BackFillerRuntimeOptionsFactory.Create(options, BackFillerTestOptions.CreateValidNntpDb());
+            Assert.Equal(TimeSpan.FromSeconds(value), runtime.Listener.IdleTimeout);
+            Assert.Equal(TimeSpan.FromSeconds(7), runtime.Listener.TlsHandshakeTimeout);
+        }
+
+        /// <summary>IdleTimeoutSeconds outside 1 through 600 fails validation with a keyed message.</summary>
+        /// <param name="value">Invalid idle timeout in seconds.</param>
+        [Theory]
+        [InlineData(0)]
+        [InlineData(-1)]
+        [InlineData(601)]
+        public void Idle_timeout_outside_the_range_fails(int value)
+        {
+            var options = BackFillerTestOptions.CreateValid();
+            options.Listener.IdleTimeoutSeconds = value;
+            var result = BackFillerTestOptions.CreateValidator().Validate(null, options);
+            Assert.False(result.Succeeded);
+            Assert.Contains(
+                result.Failures!,
+                static f => f.Contains("BackFiller:Listener:IdleTimeoutSeconds", StringComparison.Ordinal));
         }
 
         /// <summary>Buffer sizes outside 16 KiB through 16 MiB fail independently for each socket direction.</summary>

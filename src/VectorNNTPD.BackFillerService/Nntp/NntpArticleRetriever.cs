@@ -47,7 +47,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <param name="item">Work item. <see cref="ArticleWorkItem.Request"/> supplies the backbone and message id.</param>
         /// <param name="maxArticleBytes">Captured article-size boundary passed to the download.</param>
         /// <param name="consumePayload">
-        /// Passed to <see cref="NntpProviderSession.DownloadArticleAsync"/> and invoked there while the session busy lock is held.
+        /// Passed to <see cref="NntpProviderSession.DownloadArticleAsync(ReadOnlyMemory{byte}, CancellationToken, Func{ReadOnlyMemory{byte}, ArticleRecordCreateResult}?, int)"/> and invoked there while the session busy lock is held.
         /// </param>
         /// <param name="cancellationToken">
         /// When already canceled, acquisition is skipped. Otherwise it is passed to pool acquisition and download.
@@ -57,7 +57,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// or when acquisition throws <see cref="OperationCanceledException"/> because that token is canceled.
         /// <see cref="ArticleRetrievalKind.ProviderFailure"/> when <see cref="NntpProviderRegistry.TryGetPool"/> returns false.
         /// The connect exception's kind, status, and message when acquisition throws <see cref="NntpProviderConnectException"/>.
-        /// Otherwise the <see cref="NntpProviderSession.DownloadArticleAsync"/> result.
+        /// Otherwise the <see cref="NntpProviderSession.DownloadArticleAsync(ReadOnlyMemory{byte}, CancellationToken, Func{ReadOnlyMemory{byte}, ArticleRecordCreateResult}?, int)"/> result.
         /// </returns>
         /// <exception cref="ArgumentNullException"><paramref name="item"/> or <paramref name="consumePayload"/> is null.</exception>
         /// <exception cref="ArgumentException">
@@ -126,7 +126,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     var downloadStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
                     var result = await lease.Session
                         .DownloadArticleAsync(
-                            item.Request.MessageId,
+                            item.Request.MessageIdOctets,
                             cancellationToken,
                             consumePayload,
                             maxArticleBytes)
@@ -151,7 +151,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// Copies ARTICLE send timestamp and <see cref="NntpProviderSession.ConnectionId"/> onto <paramref name="exception"/>
         /// when download did not return a result.
         /// </summary>
-        /// <param name="exception">Exception propagating from <see cref="NntpProviderSession.DownloadArticleAsync"/>.</param>
+        /// <param name="exception">Exception propagating from <see cref="NntpProviderSession.DownloadArticleAsync(ReadOnlyMemory{byte}, CancellationToken, Func{ReadOnlyMemory{byte}, ArticleRecordCreateResult}?, int)"/>.</param>
         /// <param name="session">Leased session that owned the failed download.</param>
         private static void RememberLeaseCorrelation(Exception exception, NntpProviderSession session)
         {

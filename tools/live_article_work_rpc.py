@@ -120,7 +120,7 @@ DEFAULT_RPC_TIMEOUT_SECONDS = 30.0
 # TCP connect and TLS handshake budget. Also the discrete AMQP socket and blocked-connection budget.
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 30.0
 # Per-read and per-write socket timeout after the NNTP TLS handshake.
-# Aligned with BackFiller:Listener:IoProgressTimeoutSeconds.
+# Aligned with BackFiller:Listener:IoProgressTimeoutSeconds and IdleTimeoutSeconds.
 DEFAULT_NNTP_TIMEOUT_SECONDS = 60.0
 DEFAULT_RABBITMQ_PORT = 5672
 DEFAULT_RABBITMQ_VHOST = "/"

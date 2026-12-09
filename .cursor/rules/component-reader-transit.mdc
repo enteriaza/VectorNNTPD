@@ -1,0 +1,46 @@
+---
+description: "ReaderService and TransitService contracts: role isolation, duplicated NNTP session trees, CAPABILITIES gating, listeners, Redis/RabbitMQ/MySQL dependencies."
+globs: src/VectorNNTPD.ReaderService/**,src/VectorNNTPD.TransitService/**,tests/VectorNNTPD.ReaderService.Tests/**,tests/VectorNNTPD.TransitService.Tests/**,docs/nntpd-reader-transit.md,docs/schema/**
+alwaysApply: false
+---
+
+# ReaderService and TransitService contracts
+
+Solution-wide rules in `vectornntp-core.mdc` and the glob-scoped standards still apply. This file adds what is specific to the Reader and Transit hosts and their test projects.
+
+## Role
+
+Each project is an executable **and** a full NNTP server implementation for one role. Reader: reader session and commands, listeners, authentication, PostFilter, moderation, email, Redis session state, ingestion, RabbitMQ topology. Transit: peer DNS and authentication, `CHECK`/`TAKETHIS`/`IHAVE`, transit peer state, and the same shared session plumbing.
+
+Authoritative document: `docs/nntpd-reader-transit.md` (roles, protocol gating, canonical article bytes, packaging, deployment). Operator DDL is under `docs/schema/` (no in-process migrator; do not invent DDL beyond the checked-in scripts). PostFilter operator guidance: `docs/reference/upstream-nntpd/postfilter.md`. SPAMD protocol text: `docs/standards/spamd/`. PROXY protocol: `docs/standards/haproxy/`.
+
+## Duplication and role isolation
+
+- Reader and Transit session/command trees are intentionally duplicated; most corresponding files differ only by root namespace. When fixing a bug in a namespace-only session file, patch both trees. Fix transport bugs once in Common (`SocketAcceptListener`, `NntpConnection`, pipe and rate-limit helpers).
+- There is no `VectorNNTPD.NntpServer` project. Do not move session trees into Common, create a shared server assembly, or use linked sources or `#if` without an explicit product decision.
+- Each host registers only its role (`AddNntpReaderHosting` / `AddNntpTransitHosting`); the opposite-role API throws `NotSupportedException`. Combined hosting is not supported in production or tests. FQDN host-label prefixes are `reader` and `transit`.
+- **CAPABILITIES** is the authoritative role-filtered advertisement. Reader omits STREAMING/IHAVE/SPEEDTEST; Transit omits READER/MODE-READER/POST. **HELP** is one static inventory for both roles by design. MODE READER and MODE STREAM are role-gated.
+
+## Protocol and data
+
+- Read the applicable RFC text in `docs/standards/rfcs/` before protocol work (`nntp-protocol` skill). These hosts implement the server side of `AUTHINFO`, `STARTTLS`, `COMPRESS DEFLATE`, streaming, and LIST commands.
+- Both hosts have plain (`Nntpd:BindPort`) and TLS (`Nntpd:BindPortTls`) listeners, `Nntpd:AllowCleartextAuth`, and PROXY preamble parsing for `Nntpd:ProxyHosts`. These are deliberate operational settings, not defects by themselves; judge credential handling and trust of PROXY sources on their merits.
+- Ingress destuffs transport bytes once; `ArticleRecordFactory` / `NntpArticleCanonicalMaterializer` produce CanonicalV1 bytes with Path/Date rewrite and one storage body stuffing pass.
+
+## Lifecycle and dependencies
+
+- Uses the Common `ApplicationLifecycle` / `ApplicationServiceManager` stack via `NntpdHostedService` and `NntpdHostLifetime`. systemd READY follows `ApplicationState.Running` (`SystemdLifecycleNotifier`); startup failure never reports ready.
+- MySQL `ConnectionStrings__NntpDB` and `NNTPD__XTRACEKEY` (32-byte key, 64 hex or Base64) are mandatory environment values. Redis backs session state, transit peer state, and PostFilter quotas and history as enabled for the role.
+- RabbitMQ: these hosts publish Article Work requests to BackFiller (`BackfillArticleRetrievalTopology`), request articles from the Storage fleet (`cache.requests`), consume Storage `cache.broadcast` advertisements (`StorageServerFleetConsumerService`), and publish OverviewDB handoffs (`overviewdb.queue`). Wire changes must be coordinated with the other side.
+- Configuration section is `Nntpd`, plus top-level sections such as `NntpDb`, `Redis`, `Moderation`, `Email`, and `Control`. RabbitMQ settings come exclusively from MySQL `nntpsharedconfig` (no `VectorNNTPD.RabbitMQ.json`).
+
+## Tests
+
+- `tests/VectorNNTPD.ReaderService.Tests` and `tests/VectorNNTPD.TransitService.Tests` use file-scoped namespaces and have no `.editorconfig`. Match that style; do not mass-convert without an explicit decision. They suppress `CS1591`, `CS0067`, and `xUnit1051`.
+- Live integration tests skip unless their variable is set: `VECTORNNTP_NNTPDB_INTEGRATION` (MySQL), `VECTORNNTP_REDIS_INTEGRATION`, `VECTORNNTP_SPAMD_INTEGRATION`. Do not make them run by default.
+- Startup smoke: `VECTORNNTP_READER_STARTUP_SMOKE` / `_CONFIG` and `VECTORNNTP_TRANSIT_STARTUP_SMOKE` / `_CONFIG`, with fixtures under each test project's `Fixtures/`.
+- A duplicated session fix needs matching tests in both test projects.
+
+## Performance evidence
+
+`PERFORMANCE.md` records BENCHIT, TAKETHIS, CHECK, and IHAVE measurements taken on the predecessor `VectorNNTP.NNTPD` tree with a bench client (`tools/VectorNNTP.NNTPD.Bench`) that is not in this repository, plus a post-migration loopback note. Treat it as historical evidence for that environment, not a reproducible in-repo baseline.

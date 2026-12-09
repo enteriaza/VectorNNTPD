@@ -813,6 +813,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Logging
                 handle = default;
                 return false;
             }
+
+            /// <inheritdoc />
+            public bool ReloadSharedConnectivityIfChanged(string connectivityFingerprint) => false;
         }
 
         /// <summary>In-memory Serilog sink that records emitted events for assertions.</summary>

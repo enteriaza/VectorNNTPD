@@ -1,5 +1,6 @@
 using VectorNNTPD.BackFillerService.ArticleWork;
 using VectorNNTPD.BackFillerService.Tests.Fixtures;
+using VectorNNTPD.Common.Messaging.RabbitMq;
 using System.Text;
 using System.Text.Json;
 
@@ -328,6 +329,89 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
         }
 
         /// <summary>
+        /// Absent, empty, and whitespace-only ReplyTo are reported as missing.
+        /// </summary>
+        /// <param name="replyTo">AMQP ReplyTo value.</param>
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData("   ")]
+        [InlineData("\t")]
+        public void Absent_or_blank_reply_to_is_invalid_request(string? replyTo)
+        {
+            var parsed = ArticleWorkRequestParser.Parse(
+                ArticleWorkTestDeliveries.Create(ArticleWorkTestDeliveries.CanonicalRequestJson, replyTo: replyTo),
+                "Giganews",
+                MaxPayload);
+
+            Assert.False(parsed.IsValid);
+            Assert.Equal("RabbitMQ delivery is missing required AMQP ReplyTo property.", parsed.Failure!.Reason);
+        }
+
+        /// <summary>
+        /// Any ReplyTo that the Reader/Transit generator cannot produce is invalid. Values are
+        /// matched exactly: no trimming, case folding, or rewriting. Identities are still reported.
+        /// </summary>
+        /// <param name="replyTo">Disallowed AMQP ReplyTo value.</param>
+        [Theory]
+        [InlineData("nnrpd.rpc.responses")]
+        [InlineData("backfiller.giganews")]
+        [InlineData("cache.requests")]
+        [InlineData("amq.gen-JzTY20BRgKO-HjmUJj0wLg")]
+        [InlineData("amq.rabbitmq.reply-to")]
+        [InlineData("nntpd.01.0123456789abcdef0123456789abcdef.cache.lookup")]
+        [InlineData("NNTPD.01.0123456789ABCDEF0123456789ABCDEF.RPC")]
+        [InlineData("nntpd.01.0123456789ABCDEF0123456789abcdef.rpc")]
+        [InlineData(" nntpd.01.0123456789abcdef0123456789abcdef.rpc")]
+        [InlineData("nntpd.01.0123456789abcdef0123456789abcdef.rpc ")]
+        [InlineData("nntpd.00.0123456789abcdef0123456789abcdef.rpc")]
+        [InlineData("nntpd.256.0123456789abcdef0123456789abcdef.rpc")]
+        [InlineData("nntpd.1.0123456789abcdef0123456789abcdef.rpc")]
+        [InlineData("nntpd.001.0123456789abcdef0123456789abcdef.rpc")]
+        [InlineData("nntpd.099.0123456789abcdef0123456789abcdef.rpc")]
+        [InlineData("nntpd.01.0123456789abcdef0123456789abcde.rpc")]
+        [InlineData("nntpd.01.0123456789abcdef0123456789abcdeg.rpc")]
+        [InlineData("nntpd.01.0123456789abcdef-0123456789abcde.rpc")]
+        [InlineData("nntpd.0a.0123456789abcdef0123456789abcdef.rpc")]
+        [InlineData("nntpd.01x0123456789abcdef0123456789abcdef.rpc")]
+        public void Disallowed_reply_to_is_invalid_request(string replyTo)
+        {
+            var parsed = ArticleWorkRequestParser.Parse(
+                ArticleWorkTestDeliveries.Create(ArticleWorkTestDeliveries.CanonicalRequestJson, replyTo: replyTo),
+                "Giganews",
+                MaxPayload);
+
+            Assert.False(parsed.IsValid);
+            Assert.Equal(
+                "RabbitMQ delivery AMQP ReplyTo is not an Article Work reply queue name.",
+                parsed.Failure!.Reason);
+            Assert.Equal(Guid.Parse(ArticleWorkTestDeliveries.CanonicalRequestId), parsed.Failure.Identities.RequestId);
+        }
+
+        /// <summary>
+        /// Every name the Reader/Transit generator can produce is accepted, across ServerId boundaries.
+        /// </summary>
+        /// <param name="serverId">Reader/Transit ServerId.</param>
+        [Theory]
+        [InlineData(1)]
+        [InlineData(9)]
+        [InlineData(10)]
+        [InlineData(99)]
+        [InlineData(100)]
+        [InlineData(255)]
+        public void Reader_generated_reply_to_is_valid(int serverId)
+        {
+            var parsed = ArticleWorkRequestParser.Parse(
+                ArticleWorkTestDeliveries.Create(
+                    ArticleWorkTestDeliveries.CanonicalRequestJson,
+                    replyTo: ArticleWorkReplyQueueName.Create(serverId, Guid.NewGuid())),
+                "Giganews",
+                MaxPayload);
+
+            Assert.True(parsed.IsValid);
+        }
+
+        /// <summary>
         /// Absent or empty Content-Type is allowed; non-JSON content type when present is rejected.
         /// </summary>
         [Fact]
@@ -433,6 +517,71 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             Assert.False(ParseMessageId("<double..dot@example.com>").IsValid);
             Assert.False(ParseMessageId("<a b@c>").IsValid);
             Assert.False(ParseMessageId("<" + new string('a', 247) + "@b>").IsValid);
+        }
+
+        /// <summary>
+        /// Accepted Message-IDs keep owned octets that match ASCII encoding of the string form and survive body reuse.
+        /// </summary>
+        [Fact]
+        public void Accepted_message_id_octets_match_string_and_outlive_body()
+        {
+            var ids = new[]
+            {
+                "<a@b>",
+                ArticleWorkTestDeliveries.CanonicalMessageId,
+                "<foo.bar+baz@example.invalid>",
+                "<foo@[IPv6:2001:db8::1]>",
+                "<" + new string('a', 246) + "@b>",
+            };
+
+            foreach (var id in ids)
+            {
+                var body = Encoding.UTF8.GetBytes(
+                    "{\"version\":1,\"requestId\":\"7c1cb8a0-95f9-4c13-8e53-339773e3afaa\",\"messageId\":\""
+                    + id
+                    + "\",\"backbone\":\"Giganews\"}");
+                var delivery = new RabbitMqManualAckDelivery(
+                    7,
+                    body,
+                    ArticleWorkTestDeliveries.CanonicalCorrelationId,
+                    ArticleWorkTestDeliveries.CanonicalReplyTo,
+                    ArticleWorkRequestParser.JsonContentType,
+                    ArticleWorkTestDeliveries.CanonicalRequestId,
+                    Redelivered: false,
+                    RoutingKey: "backfiller.giganews",
+                    Exchange: "backfiller.giganews",
+                    ConsumerTag: "ctag-test",
+                    Generation: 1);
+
+                var parsed = ArticleWorkRequestParser.Parse(delivery, "Giganews", MaxPayload);
+                Assert.True(parsed.IsValid, id);
+                var request = parsed.Request!;
+                Assert.Equal(id, request.MessageId);
+                Assert.Equal(Encoding.ASCII.GetBytes(id), request.MessageIdOctets);
+
+                body.AsSpan().Clear();
+                Assert.Equal(Encoding.ASCII.GetBytes(id), request.MessageIdOctets);
+                Assert.Equal(id, request.MessageId);
+            }
+        }
+
+        /// <summary>
+        /// Rejected Message-ID forms stay invalid at the parser boundary and never yield owned octets.
+        /// </summary>
+        [Theory]
+        [InlineData("")]
+        [InlineData("   ")]
+        [InlineData("12345@example.invalid")]
+        [InlineData("<x>")]
+        [InlineData("<@b>")]
+        [InlineData("<a b@c>")]
+        [InlineData("<double..dot@example.com>")]
+        public void Rejected_message_ids_do_not_produce_request_octets(string messageId)
+        {
+            var parsed = ParseMessageId(messageId);
+            Assert.False(parsed.IsValid);
+            Assert.Null(parsed.Request);
+            Assert.Null(parsed.Failure!.Identities.MessageId);
         }
 
         /// <summary>

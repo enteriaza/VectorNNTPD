@@ -8,7 +8,9 @@ namespace VectorNNTPD.Common.NntpDb
     /// </summary>
     /// <remarks>
     /// Provider pooling is controlled only by <c>ConnectionStrings:NntpDB</c>.
-    /// This factory does not rewrite that string.
+    /// This factory does not rewrite that string. MySqlConnector parses it during open; a parse failure
+    /// becomes <see cref="NntpDbConfigurationException.Malformed"/> so the parser text, which echoes
+    /// supplied content, is never rendered.
     /// </remarks>
     public sealed class MySqlNntpDbConnectionFactory : INntpDbConnectionFactory
     {
@@ -25,9 +27,9 @@ namespace VectorNNTPD.Common.NntpDb
             {
                 throw new NntpDbAuthenticationException("MySQL authentication failed.", ex);
             }
-            catch (ArgumentException ex)
+            catch (Exception ex) when (NntpDbConnectionString.IsParserFailure(ex))
             {
-                throw new NntpDbConfigurationException(ex.Message, ex);
+                throw NntpDbConfigurationException.Malformed(ex);
             }
             catch (Exception ex) when (ex is not OperationCanceledException
                 and not NntpDbAuthenticationException

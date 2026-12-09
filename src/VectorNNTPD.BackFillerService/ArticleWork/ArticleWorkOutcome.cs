@@ -7,8 +7,9 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
     /// Terminal ACK + correlated reply outcomes are <see cref="Success"/>, <see cref="ArticleNotFound"/>,
     /// <see cref="InvalidArticle"/>, <see cref="InvalidRequest"/> (when replyable),
     /// <see cref="ProviderFailure"/>, <see cref="UnexpectedFailure"/>, and <see cref="RetentionRejected"/>.
-    /// <see cref="Cancelled"/> is the cooperative cancel/shutdown path: NACK requeue while the delivery
-    /// limit allows, without a terminal RPC reply. See <see cref="ArticleWorkDispositionPlanner"/>.
+    /// <see cref="Cancelled"/> is the cooperative cancel/shutdown path: NACK without a terminal RPC reply.
+    /// Requeue requires remaining delivery-limit retries and, on classic topology, an open shutdown/retire
+    /// cancel-requeue window. See <see cref="ArticleWorkDispositionPlanner"/>.
     /// </remarks>
     internal enum ArticleWorkOutcome
     {
@@ -35,7 +36,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         ProviderFailure = 4,
 
         /// <summary>
-        /// Processing cancelled or shut down before a terminal reply. NACK requeue while retries remain; no reply.
+        /// Processing cancelled or shut down before a terminal reply. NACK; requeue only while retries remain and
+        /// cancel requeue is allowed (classic: shutdown/retire window); no reply.
         /// </summary>
         Cancelled = 5,
 

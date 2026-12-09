@@ -126,6 +126,8 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         private readonly Pipe _toServer;
         /// <summary>Raw command lines read from the client.</summary>
         private readonly List<byte[]> _commands = [];
+        /// <summary>Each command line exactly as received, including its CRLF or bare LF terminator.</summary>
+        private readonly List<byte[]> _commandLineBytes = [];
         /// <summary>Maps uppercased command prefix to response bytes.</summary>
         private Func<string, byte[]> _onCommand;
 
@@ -157,6 +159,12 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         /// <summary>ASCII command lines read from the client after accept, in order.</summary>
         internal IReadOnlyList<string> Commands =>
             _commands.Select(static bytes => Encoding.ASCII.GetString(bytes)).ToArray();
+
+        /// <summary>
+        /// Command lines exactly as the client wrote them, terminator included. Unlike <see cref="Commands"/>, no byte is decoded,
+        /// so a non-ASCII byte is not replaced with <c>?</c>.
+        /// </summary>
+        internal IReadOnlyList<byte[]> CommandLineBytes => _commandLineBytes.ToArray();
 
         /// <summary>Reserved for TLS negotiation tests; the scripted server does not perform a real handshake.</summary>
         public bool UseTlsRequested { get; set; }
@@ -256,6 +264,12 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         /// The exception message does not include the password.
         /// </summary>
         public bool FaultClientAuthInfoPassWrite { get; set; }
+
+        /// <summary>
+        /// When set, the client stream throws <see cref="IOException"/> on <c>AUTHINFO USER</c> before any of those bytes are written.
+        /// The exception message does not include the user name.
+        /// </summary>
+        public bool FaultClientAuthInfoUserWrite { get; set; }
 
         /// <summary>
         /// When set, the first <c>AUTHINFO PASS</c> write waits here after the command bytes are still only in the caller buffer.
@@ -418,6 +432,18 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         /// <summary>When set, the server closes after writing the CAPABILITIES response.</summary>
         public bool CompleteAfterCapabilities { get; set; }
 
+        /// <summary>
+        /// When set, each CAPABILITIES body line (and the terminator) is delayed by this duration after the 101 status.
+        /// Used to drip-feed lines inside <c>CommandTimeout</c> while exceeding <c>EstablishmentTimeout</c>.
+        /// </summary>
+        public TimeSpan? CapabilitiesLineDelay { get; set; }
+
+        /// <summary>
+        /// Extra synthetic capability labels written before the terminator when <see cref="CapabilitiesResponse"/> is null.
+        /// Combined with <see cref="CapabilitiesLineDelay"/> for drip-feed establishment tests.
+        /// </summary>
+        public int CapabilitiesPadLineCount { get; set; }
+
         /// <summary>STARTTLS command response. Used only when the client issues STARTTLS.</summary>
         public string StartTlsResponse { get; set; } = "382 Continue with TLS negotiation\r\n";
 
@@ -497,6 +523,7 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
 
                     LastCommandUsedCrlf = reader.LastLineUsedCrlf;
                     _commands.Add(line);
+                    _commandLineBytes.Add([.. line, .. LastCommandUsedCrlf ? "\r\n"u8 : "\n"u8]);
                     var text = Encoding.ASCII.GetString(line);
                     if (text.StartsWith("QUIT", StringComparison.OrdinalIgnoreCase))
                     {
@@ -505,6 +532,17 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
 
                     if (text.Equals("CAPABILITIES", StringComparison.OrdinalIgnoreCase))
                     {
+                        if (CapabilitiesLineDelay is { } lineDelay)
+                        {
+                            var dripFlush = await WriteCapabilitiesDripAsync(lineDelay).ConfigureAwait(false);
+                            if (CompleteAfterCapabilities || dripFlush.IsCompleted)
+                            {
+                                break;
+                            }
+
+                            continue;
+                        }
+
                         var capabilities = Encoding.ASCII.GetBytes(BuildCapabilitiesResponse());
                         _toClient.Writer.Write(capabilities);
                         var capabilitiesFlush = await _toClient.Writer.FlushAsync().ConfigureAwait(false);
@@ -604,6 +642,81 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
 
             var body = new StringBuilder();
             body.Append("101 Capability list follows\r\n");
+            AppendCapabilityBodyLines(body);
+            body.Append(".\r\n");
+            return body.ToString();
+        }
+
+        /// <summary>
+        /// Writes the 101 status, then each body line and terminator with <paramref name="lineDelay"/> between flushes.
+        /// </summary>
+        /// <param name="lineDelay">Delay before each body line and before the terminator.</param>
+        /// <returns>The last flush result.</returns>
+        private async ValueTask<FlushResult> WriteCapabilitiesDripAsync(TimeSpan lineDelay)
+        {
+            if (CapabilitiesResponse is not null)
+            {
+                // Override path: split on CRLF and drip each line so the production reader still sees per-line budgets.
+                var text = CapabilitiesResponse.EndsWith("\r\n", StringComparison.Ordinal)
+                    ? CapabilitiesResponse
+                    : CapabilitiesResponse + "\r\n";
+                var lines = text.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+                FlushResult last = default;
+                for (var i = 0; i < lines.Length; i++)
+                {
+                    if (i > 0 && lineDelay > TimeSpan.Zero)
+                    {
+                        await Task.Delay(lineDelay).ConfigureAwait(false);
+                    }
+
+                    _toClient.Writer.Write(Encoding.ASCII.GetBytes(lines[i] + "\r\n"));
+                    last = await _toClient.Writer.FlushAsync().ConfigureAwait(false);
+                    if (last.IsCompleted)
+                    {
+                        return last;
+                    }
+                }
+
+                return last;
+            }
+
+            _toClient.Writer.Write("101 Capability list follows\r\n"u8);
+            var statusFlush = await _toClient.Writer.FlushAsync().ConfigureAwait(false);
+            if (statusFlush.IsCompleted)
+            {
+                return statusFlush;
+            }
+
+            var body = new StringBuilder();
+            AppendCapabilityBodyLines(body);
+            foreach (var line in body.ToString().Split("\r\n", StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (lineDelay > TimeSpan.Zero)
+                {
+                    await Task.Delay(lineDelay).ConfigureAwait(false);
+                }
+
+                _toClient.Writer.Write(Encoding.ASCII.GetBytes(line + "\r\n"));
+                var lineFlush = await _toClient.Writer.FlushAsync().ConfigureAwait(false);
+                if (lineFlush.IsCompleted)
+                {
+                    return lineFlush;
+                }
+            }
+
+            if (lineDelay > TimeSpan.Zero)
+            {
+                await Task.Delay(lineDelay).ConfigureAwait(false);
+            }
+
+            _toClient.Writer.Write(".\r\n"u8);
+            return await _toClient.Writer.FlushAsync().ConfigureAwait(false);
+        }
+
+        /// <summary>Appends capability labels (without the 101 status or terminator) to <paramref name="body"/>.</summary>
+        /// <param name="body">Builder receiving CRLF-terminated capability lines.</param>
+        private void AppendCapabilityBodyLines(StringBuilder body)
+        {
             body.Append("VERSION 2\r\n");
             body.Append("READER\r\n");
             if (AdvertiseStartTls)
@@ -617,8 +730,12 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
                 body.Append("COMPRESS DEFLATE\r\n");
             }
 
-            body.Append(".\r\n");
-            return body.ToString();
+            for (var i = 0; i < CapabilitiesPadLineCount; i++)
+            {
+                body.Append("IHAVE");
+                body.Append(i);
+                body.Append("\r\n");
+            }
         }
     }
 
@@ -680,7 +797,8 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
             if (owner is not null && owner.TryBeginInitialReadHold())
             {
                 owner.InitialReadEntered?.TrySetResult();
-                await owner.HoldInitialRead!.Task.ConfigureAwait(false);
+                // Observe the read token so establishment/command deadlines cancel a held greeting read.
+                await owner.HoldInitialRead!.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
 
             while (true)
@@ -730,7 +848,8 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         /// <inheritdoc />
         /// <remarks>
         /// Honors <see cref="ScriptedNntpServer.HoldQuitWrite"/>, <see cref="ScriptedNntpServer.HoldAuthInfoPassWrite"/>,
-        /// <see cref="ScriptedNntpServer.FaultClientDateWrite"/>, <see cref="ScriptedNntpServer.FaultClientAuthInfoPassWrite"/>, and
+        /// <see cref="ScriptedNntpServer.FaultClientDateWrite"/>, <see cref="ScriptedNntpServer.FaultClientAuthInfoPassWrite"/>,
+        /// <see cref="ScriptedNntpServer.FaultClientAuthInfoUserWrite"/>, and
         /// <see cref="ScriptedNntpServer.FaultClientQuitWrite"/> on the optional owner.
         /// A held QUIT waits on that gate and on <paramref name="cancellationToken"/> before any bytes are written.
         /// A QUIT fault throws <see cref="SocketException"/> before any bytes are written.
@@ -768,6 +887,12 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
                 && buffer.Span.StartsWith("AUTHINFO PASS "u8))
             {
                 throw new IOException("AUTHINFO PASS write fault");
+            }
+
+            if (owner?.FaultClientAuthInfoUserWrite == true
+                && buffer.Span.StartsWith("AUTHINFO USER "u8))
+            {
+                throw new IOException("AUTHINFO USER write fault");
             }
 
             writer.Write(buffer.Span);

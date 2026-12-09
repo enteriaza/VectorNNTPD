@@ -1,3 +1,6 @@
+using System.Text;
+using VectorNNTPD.Common.Core;
+
 namespace VectorNNTPD.Common.Messaging.RabbitMq
 {
     /// <summary>
@@ -77,6 +80,45 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
             ArgumentException.ThrowIfNullOrWhiteSpace(applicationPrefix);
             ArgumentException.ThrowIfNullOrWhiteSpace(fqdn);
             return $"{applicationPrefix}:{fqdn}";
+        }
+
+        /// <summary>
+        /// Writes the generated record members with <see cref="Password"/> replaced by <see cref="SecretRedaction.Marker"/>.
+        /// </summary>
+        /// <param name="builder">Builder used by the generated <c>ToString</c>.</param>
+        /// <returns><see langword="true"/>; members were written.</returns>
+        private bool PrintMembers(StringBuilder builder)
+        {
+            builder.Append("Hosts = ").Append(Hosts)
+                .Append(", Port = ").Append(Port)
+                .Append(", Username = ").Append(Username)
+                .Append(", Password = ").AppendSecret(Password)
+                .Append(", VirtualHost = ").Append(VirtualHost)
+                .Append(", EnableSsl = ").Append(EnableSsl)
+                .Append(", ChannelLeaseTimeoutSeconds = ").Append(ChannelLeaseTimeoutSeconds)
+                .Append(", RpcTimeoutSeconds = ").Append(RpcTimeoutSeconds)
+                .Append(", ConnectionBlockedTimeoutSeconds = ").Append(ConnectionBlockedTimeoutSeconds)
+                .Append(", ChannelPoolSize = ").Append(ChannelPoolSize)
+                .Append(", MinConnections = ").Append(MinConnections)
+                .Append(", MaxConnections = ").Append(MaxConnections)
+                .Append(", MaxPendingLeaseWaiters = ").Append(MaxPendingLeaseWaiters)
+                .Append(", ConnectionScaleDownIdleSeconds = ").Append(ConnectionScaleDownIdleSeconds)
+                .Append(", ScaleDownCooldownSeconds = ").Append(ScaleDownCooldownSeconds)
+                .Append(", NetworkRecoveryIntervalSeconds = ").Append(NetworkRecoveryIntervalSeconds)
+                .Append(", PoolReconnectBaseDelayMs = ").Append(PoolReconnectBaseDelayMs)
+                .Append(", PoolReconnectMaxDelayMs = ").Append(PoolReconnectMaxDelayMs)
+                .Append(", MinimumConnectionLifetimeSeconds = ").Append(MinimumConnectionLifetimeSeconds)
+                .Append(", PublishConfirmTimeoutSeconds = ").Append(PublishConfirmTimeoutSeconds)
+                .Append(", MaximumShutdownDrainTimeoutSeconds = ").Append(MaximumShutdownDrainTimeoutSeconds)
+                .Append(", DegradedThreshold = ").Append(DegradedThreshold)
+                .Append(", UnhealthyThreshold = ").Append(UnhealthyThreshold)
+                .Append(", RequestedHeartbeatSeconds = ").Append(RequestedHeartbeatSeconds)
+                .Append(", SocketTimeoutSeconds = ").Append(SocketTimeoutSeconds)
+                .Append(", RequestedChannelMax = ").Append(RequestedChannelMax)
+                .Append(", ConsumerPrefetchCount = ").Append(ConsumerPrefetchCount)
+                .Append(", DiagnosticPayloadCorrelationId = ").Append(DiagnosticPayloadCorrelationId)
+                .Append(", WorkRequestMaxPayloadBytes = ").Append(WorkRequestMaxPayloadBytes);
+            return true;
         }
     }
 }

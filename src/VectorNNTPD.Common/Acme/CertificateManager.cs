@@ -2,7 +2,9 @@ using System.Net.Http;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using VectorNNTPD.Common.Acme.Protocol;
+using VectorNNTPD.Common.Core;
 
 namespace VectorNNTPD.Common.Acme
 {
@@ -405,6 +407,19 @@ namespace VectorNNTPD.Common.Acme
         /// <summary>One PFX and the password that encrypts it.</summary>
         /// <param name="Material">Validated certificate material.</param>
         /// <param name="Password">PKCS#12 password for <paramref name="Material"/>. Not logged.</param>
-        private sealed record PublishedCredential(CertificateMaterial Material, string Password);
+        private sealed record PublishedCredential(CertificateMaterial Material, string Password)
+        {
+            /// <summary>
+            /// Writes the generated record members with <see cref="Password"/> replaced by <see cref="SecretRedaction.Marker"/>.
+            /// </summary>
+            /// <param name="builder">Builder used by the generated <c>ToString</c>.</param>
+            /// <returns><see langword="true"/>; members were written.</returns>
+            private bool PrintMembers(StringBuilder builder)
+            {
+                builder.Append("Material = ").Append(Material)
+                    .Append(", Password = ").AppendSecret(Password);
+                return true;
+            }
+        }
     }
 }

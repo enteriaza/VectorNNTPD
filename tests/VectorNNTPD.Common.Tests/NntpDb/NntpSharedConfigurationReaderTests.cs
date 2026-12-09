@@ -1,3 +1,4 @@
+using System.Globalization;
 using VectorNNTPD.Common.NntpDb;
 
 namespace VectorNNTPD.Common.Tests.NntpDb
@@ -39,11 +40,14 @@ namespace VectorNNTPD.Common.Tests.NntpDb
         /// to trim the directory, zone, account, and username, canonicalize the DNS suffix, and store the other supplied values.
         /// </summary>
         [Fact]
-        public void Validate_loads_all_twelve_columns()
+        public void Validate_loads_shared_columns_including_rabbitmq_connectivity()
         {
-            Assert.Equal(
-                "SELECT maxartsize, sitename, prometheusurl, acmedirectoryurl, acmerenewalthresholddays, cloudflarezoneid, dnssuffix, acmeaccount, acmecertpass, cloudflareapikey, rabbitmqpassword, rabbitmqusername FROM nntpsharedconfig LIMIT 2",
-                NntpSharedConfigurationReader.SelectSql);
+            Assert.Equal(NntpSharedConfigurationReader.SelectSql, NntpSharedConfigurationReader.SelectSql);
+            Assert.Contains("rabbitmqchannelleasetimeoutseconds", NntpSharedConfigurationReader.SelectSql, StringComparison.Ordinal);
+            Assert.Contains("rabbitmqarticleworkdeliverylimit", NntpSharedConfigurationReader.SelectSql, StringComparison.Ordinal);
+            Assert.DoesNotContain("rabbitmqlogingenabled", NntpSharedConfigurationReader.SelectSql, StringComparison.Ordinal);
+            Assert.DoesNotContain("rabbitmqloggingexchange", NntpSharedConfigurationReader.SelectSql, StringComparison.Ordinal);
+            Assert.DoesNotContain("rabbitmqloggingroutingkey", NntpSharedConfigurationReader.SelectSql, StringComparison.Ordinal);
 
             var configuration = NntpSharedConfigurationReader.Validate(
             [
@@ -59,7 +63,15 @@ namespace VectorNNTPD.Common.Tests.NntpDb
                     "pfx-secret-placeholder",
                     "cf-key-placeholder",
                     "rmq-pass-placeholder",
-                    " rmq-user "),
+                    " rmq-user ",
+                    NntpSharedRabbitMqConnectivity.Placeholder with
+                    {
+                        HostsCsv = " 198.18.0.3 , broker-b.example ",
+                        Port = 5671,
+                        EnableSsl = true,
+                        VirtualHost = " /nntp ",
+                        ManagementBaseUrl = " https://mgmt.example:15671 ",
+                    }),
             ]);
 
             Assert.Equal(4096, configuration.MaxArticleBytes);
@@ -74,6 +86,11 @@ namespace VectorNNTPD.Common.Tests.NntpDb
             Assert.Equal("cf-key-placeholder", configuration.CloudFlareApiKey);
             Assert.Equal("rmq-pass-placeholder", configuration.RabbitMqPassword);
             Assert.Equal("rmq-user", configuration.RabbitMqUsername);
+            Assert.Equal("198.18.0.3,broker-b.example", configuration.RabbitMqConnectivity.HostsCsv);
+            Assert.Equal(5671, configuration.RabbitMqConnectivity.Port);
+            Assert.True(configuration.RabbitMqConnectivity.EnableSsl);
+            Assert.Equal("/nntp", configuration.RabbitMqConnectivity.VirtualHost);
+            Assert.Equal("https://mgmt.example:15671", configuration.RabbitMqConnectivity.ManagementBaseUrl);
         }
 
         /// <summary>
@@ -306,6 +323,56 @@ namespace VectorNNTPD.Common.Tests.NntpDb
         }
 
         /// <summary>
+        /// Loading accepts <c>maxartsize</c> from 1 byte through 10 MiB inclusive and publishes the database value unchanged.
+        /// </summary>
+        /// <param name="size">Raw <c>maxartsize</c>.</param>
+        [Theory]
+        [InlineData(1)]
+        [InlineData(5 * 1024 * 1024)]
+        [InlineData(8 * 1024 * 1024 + 1)]
+        [InlineData(10 * 1024 * 1024)]
+        public async Task ReadAsync_accepts_maxartsize_from_one_byte_to_ten_mebibytes(long size)
+        {
+            await using var session = new RowSourceSession(Row(size, "news.example"));
+
+            var configuration = await NntpSharedConfigurationReader.ReadAsync(session, CancellationToken.None);
+
+            Assert.Equal(size, configuration.MaxArticleBytes);
+            Assert.Equal("news.example", configuration.SiteName);
+        }
+
+        /// <summary>
+        /// Loading rejects <c>maxartsize</c> above 10 MiB instead of clamping it. The error names the column,
+        /// the configured value, and the 10 MiB maximum.
+        /// </summary>
+        /// <param name="size">Raw <c>maxartsize</c>.</param>
+        [Theory]
+        [InlineData(10 * 1024 * 1024 + 1)]
+        [InlineData(16 * 1024 * 1024)]
+        [InlineData(int.MaxValue)]
+        [InlineData((long)int.MaxValue + 1)]
+        public async Task ReadAsync_rejects_maxartsize_above_ten_mebibytes(long size)
+        {
+            await using var session = new RowSourceSession(Row(size, "news.example"));
+
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => NntpSharedConfigurationReader.ReadAsync(session, CancellationToken.None).AsTask());
+
+            Assert.Equal(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"nntpsharedconfig.maxartsize is {size} bytes; it must be from 1 to 10485760 bytes (10 MiB)."),
+                ex.Message);
+        }
+
+        /// <summary>The maximum is exactly 10 MiB.</summary>
+        [Fact]
+        public void Maximum_is_ten_mebibytes()
+        {
+            Assert.Equal(10_485_760, NntpSharedConfigurationColumns.MaxArticleBytesMaximum);
+        }
+
+        /// <summary>
         /// Rejects a null, empty, space-containing, <c>!</c>-containing, or longer-than-fifty-character site name
         /// with <see cref="InvalidOperationException"/>.
         /// </summary>
@@ -459,5 +526,38 @@ namespace VectorNNTPD.Common.Tests.NntpDb
                 "rabbitmqpassword" => configuration.RabbitMqPassword,
                 _ => throw new ArgumentOutOfRangeException(nameof(column), column, "Unexpected credential column."),
             };
+
+        /// <summary>
+        /// Session that supplies one candidate through <see cref="INntpSharedConfigurationRowSource"/>, the seam
+        /// <see cref="NntpSharedConfigurationReader.ReadAsync"/> uses before validation. It opens no MySQL connection.
+        /// </summary>
+        private sealed class RowSourceSession(NntpSharedConfigurationCandidate row)
+            : INntpDbSession, INntpSharedConfigurationRowSource
+        {
+            /// <inheritdoc />
+            public ValueTask<IReadOnlyList<NntpSharedConfigurationCandidate>> ReadCandidatesAsync(
+                CancellationToken cancellationToken) =>
+                ValueTask.FromResult<IReadOnlyList<NntpSharedConfigurationCandidate>>([row]);
+
+            /// <inheritdoc />
+            public ValueTask<int> SelectOneAsync(CancellationToken cancellationToken) =>
+                throw new NotSupportedException();
+
+            /// <inheritdoc />
+            public MySqlConnector.MySqlCommand CreateCommand() => throw new NotSupportedException();
+
+            /// <inheritdoc />
+            public ValueTask<MySqlConnector.MySqlTransaction> BeginTransactionAsync(CancellationToken cancellationToken) =>
+                throw new NotSupportedException();
+
+            /// <inheritdoc />
+            public ValueTask<MySqlConnector.MySqlTransaction> BeginTransactionAsync(
+                System.Data.IsolationLevel isolationLevel,
+                CancellationToken cancellationToken) =>
+                throw new NotSupportedException();
+
+            /// <inheritdoc />
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
     }
 }

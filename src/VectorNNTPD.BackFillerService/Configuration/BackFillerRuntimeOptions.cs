@@ -1,5 +1,7 @@
+using System.Text;
 using VectorNNTPD.Common.Acme;
 using VectorNNTPD.Common.Configuration;
+using VectorNNTPD.Common.Core;
 
 namespace VectorNNTPD.BackFillerService.Configuration
 {
@@ -34,6 +36,9 @@ namespace VectorNNTPD.BackFillerService.Configuration
     /// <param name="RabbitMq">Article Work RabbitMQ knobs projected from Common options.</param>
     /// <param name="NntpDb">NntpDB connection projection. <see cref="NntpDbRuntimeOptions.ConnectionString"/> is secret.</param>
     /// <param name="AccountRefreshInterval">MySQL account-refresh poll interval.</param>
+    /// <param name="MaxConnectionsPerProvider">
+    /// Largest accepted <c>maxconnections</c> on a provider-account row. Validated 1–256; rows above it are rejected by the mapper.
+    /// </param>
     /// <param name="Nntp">Validated outbound NNTP provider session bounds.</param>
     /// <param name="TcpKeepAlive">Validated TCP keepalive timings for upstream and accepted listener sockets.</param>
     internal sealed record BackFillerRuntimeOptions(
@@ -49,6 +54,7 @@ namespace VectorNNTPD.BackFillerService.Configuration
         BackFillerRabbitMqRuntimeOptions RabbitMq,
         NntpDbRuntimeOptions NntpDb,
         TimeSpan AccountRefreshInterval,
+        int MaxConnectionsPerProvider,
         BackFillerNntpRuntimeOptions Nntp,
         Networking.TcpKeepAliveSettings TcpKeepAlive)
     {
@@ -152,23 +158,32 @@ namespace VectorNNTPD.BackFillerService.Configuration
     /// <param name="MaxActiveConnections">Maximum concurrently active accepted connections.</param>
     /// <param name="SendBufferBytes">TCP send-buffer limit applied to each accepted socket before TLS.</param>
     /// <param name="ReceiveBufferBytes">TCP receive-buffer limit applied to each accepted socket before TLS.</param>
+    /// <param name="IdleTimeout">
+    /// Idle deadline for one established session, measured from session start or the last well-formed
+    /// <c>ARTICLE &lt;message-id&gt;</c>. Server responses do not reset it.
+    /// </param>
     internal sealed record BackFillerListenerRuntimeOptions(
         TimeSpan TlsHandshakeTimeout,
         TimeSpan IoProgressTimeout,
         int MaxQueuedFoundPayloadBytes,
         int MaxActiveConnections,
         int SendBufferBytes,
-        int ReceiveBufferBytes);
+        int ReceiveBufferBytes,
+        TimeSpan IdleTimeout);
 
     /// <summary>Validated outbound NNTP provider session bounds.</summary>
     /// <param name="MaxConcurrentSessionEstablishments">
     /// Application-wide limit on concurrent provider-session establishment (TCP through Ready).
     /// Does not cap per-provider steady-state <c>MaxSessions</c>.
     /// </param>
+    /// <param name="EstablishmentTimeout">
+    /// Absolute budget for one session establishment (connect through Ready). Gate wait is excluded.
+    /// </param>
     /// <param name="SendBufferBytes">TCP send-buffer limit for each upstream provider socket.</param>
     /// <param name="ReceiveBufferBytes">TCP receive-buffer limit for each upstream provider socket.</param>
     internal sealed record BackFillerNntpRuntimeOptions(
         int MaxConcurrentSessionEstablishments,
+        TimeSpan EstablishmentTimeout,
         int SendBufferBytes,
         int ReceiveBufferBytes);
 
@@ -187,10 +202,28 @@ namespace VectorNNTPD.BackFillerService.Configuration
     /// <param name="ConnectionString">Full connection string. Secret.</param>
     /// <param name="Server">Server host.</param>
     /// <param name="Database">Database name.</param>
+    /// <remarks>
+    /// <see cref="BackFillerRuntimeOptions"/> prints this record through its generated <c>ToString</c>, so the
+    /// <see cref="ConnectionString"/> redaction here also covers the parent snapshot.
+    /// </remarks>
     internal sealed record NntpDbRuntimeOptions(
         string ConnectionString,
         string Server,
-        string Database);
+        string Database)
+    {
+        /// <summary>
+        /// Writes the generated record members with <see cref="ConnectionString"/> replaced by <see cref="SecretRedaction.Marker"/>.
+        /// </summary>
+        /// <param name="builder">Builder used by the generated <c>ToString</c>.</param>
+        /// <returns><see langword="true"/>; members were written.</returns>
+        private bool PrintMembers(StringBuilder builder)
+        {
+            builder.Append("ConnectionString = ").AppendSecret(ConnectionString)
+                .Append(", Server = ").Append(Server)
+                .Append(", Database = ").Append(Database);
+            return true;
+        }
+    }
 
     /// <summary>
     /// Slim Article Work RabbitMQ knobs projected from Common <c>RabbitMqOptions</c>.

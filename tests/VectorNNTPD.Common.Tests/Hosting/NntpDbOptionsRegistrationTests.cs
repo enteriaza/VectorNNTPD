@@ -65,5 +65,108 @@ namespace VectorNNTPD.Common.Tests.Hosting
             Assert.Contains("ConnectionStrings:NntpDB", ex.Message, StringComparison.Ordinal);
             Assert.DoesNotContain("Password", ex.Message, StringComparison.OrdinalIgnoreCase);
         }
+
+        /// <summary>
+        /// Asserts that <c>NntpDb:ConnectionString</c> and <c>NntpDb:StartupTimeout</c> bind from the <c>NntpDb</c>
+        /// section, and that a section connection string takes precedence over <c>ConnectionStrings:NntpDB</c>.
+        /// </summary>
+        [Fact]
+        public void AddNntpDbOptions_binds_the_nntpdb_section_before_the_connection_strings_fallback()
+        {
+            const string sectionValue = "Server=127.0.0.1;Database=section;User ID=nntpd";
+            using var provider = BuildProvider(new Dictionary<string, string?>
+            {
+                ["NntpDb:ConnectionString"] = sectionValue,
+                ["NntpDb:StartupTimeout"] = "00:00:42",
+                [$"ConnectionStrings:{NntpDbOptions.ConnectionStringName}"] = "Server=127.0.0.1;Database=fallback;User ID=nntpd",
+            });
+
+            var options = provider.GetRequiredService<IOptions<NntpDbOptions>>().Value;
+
+            Assert.Equal(sectionValue, options.ConnectionString);
+            Assert.Equal(TimeSpan.FromSeconds(42), options.StartupTimeout);
+        }
+
+        /// <summary>Asserts that an absent <c>NntpDb:StartupTimeout</c> keeps the 15 second default.</summary>
+        [Fact]
+        public void AddNntpDbOptions_keeps_the_default_startup_timeout()
+        {
+            using var provider = BuildProvider(new Dictionary<string, string?>
+            {
+                [$"ConnectionStrings:{NntpDbOptions.ConnectionStringName}"] = "Server=127.0.0.1;Database=nntpdb;User ID=nntpd",
+            });
+
+            Assert.Equal(TimeSpan.FromSeconds(15), provider.GetRequiredService<IOptions<NntpDbOptions>>().Value.StartupTimeout);
+        }
+
+        /// <summary>
+        /// Asserts that a bound non-positive <c>NntpDb:StartupTimeout</c> and a malformed connection string are
+        /// rejected by <see cref="NntpDbOptionsValidator"/> through the registered options pipeline.
+        /// </summary>
+        /// <param name="key">Configuration key that carries the invalid value.</param>
+        /// <param name="value">Invalid value.</param>
+        /// <param name="expected">Text the validation failure must contain.</param>
+        [Theory]
+        [InlineData("NntpDb:StartupTimeout", "00:00:00", "StartupTimeout must be greater than zero.")]
+        [InlineData("NntpDb:StartupTimeout", "-00:00:01", "StartupTimeout must be greater than zero.")]
+        [InlineData("NntpDb:ConnectionString", "Server=127.0.0.1;NoSuchOption=1", "NntpDB connection string is malformed.")]
+        public void AddNntpDbOptions_rejects_invalid_bound_values(string key, string value, string expected)
+        {
+            var values = new Dictionary<string, string?>
+            {
+                [$"ConnectionStrings:{NntpDbOptions.ConnectionStringName}"] = "Server=127.0.0.1;Database=nntpdb;User ID=nntpd",
+                [key] = value,
+            };
+            using var provider = BuildProvider(values);
+
+            var ex = Assert.Throws<OptionsValidationException>(
+                () => _ = provider.GetRequiredService<IOptions<NntpDbOptions>>().Value);
+            Assert.Contains(expected, ex.Message, StringComparison.Ordinal);
+        }
+
+        /// <summary>Asserts that a <c>NntpDb:StartupTimeout</c> the binder cannot convert fails resolution.</summary>
+        [Fact]
+        public void AddNntpDbOptions_rejects_an_unconvertible_startup_timeout()
+        {
+            using var provider = BuildProvider(new Dictionary<string, string?>
+            {
+                [$"ConnectionStrings:{NntpDbOptions.ConnectionStringName}"] = "Server=127.0.0.1;Database=nntpdb;User ID=nntpd",
+                ["NntpDb:StartupTimeout"] = "not-a-timespan",
+            });
+
+            var ex = Assert.Throws<InvalidOperationException>(
+                () => _ = provider.GetRequiredService<IOptions<NntpDbOptions>>().Value);
+            Assert.Contains("NntpDb:StartupTimeout", ex.Message, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// Asserts that Common is compiled with the configuration binding source generator, so the
+        /// <c>BindConfiguration</c> call in <see cref="NntpDbServiceCollectionExtensions"/> is intercepted by generated code
+        /// rather than the reflection binder that Native AOT rejects (IL2026/IL3050).
+        /// </summary>
+        /// <remarks>
+        /// JIT tests pass with either binder, so this is the only test-time signal for the Native AOT contract. A service's
+        /// bare <c>dotnet publish -r linux-x64</c> compiles Common without a global <c>PublishAot</c>; the generator must
+        /// not depend on that property.
+        /// </remarks>
+        [Fact]
+        public void Common_binds_options_with_the_source_generated_binder()
+        {
+            Assert.Contains(
+                typeof(NntpDbOptions).Assembly.GetTypes(),
+                static type => type.Namespace == "Microsoft.Extensions.Configuration.Binder.SourceGeneration");
+        }
+
+        /// <summary>Builds a provider with <c>AddNntpDbOptions</c> over in-memory configuration.</summary>
+        /// <param name="values">Configuration values.</param>
+        /// <returns>The service provider. The caller disposes it.</returns>
+        private static ServiceProvider BuildProvider(Dictionary<string, string?> values)
+        {
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+            var services = new ServiceCollection();
+            services.AddSingleton<IConfiguration>(configuration);
+            services.AddNntpDbOptions();
+            return services.BuildServiceProvider();
+        }
     }
 }

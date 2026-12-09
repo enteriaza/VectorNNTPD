@@ -23,7 +23,7 @@ Upstream `VectorNNTP.NNTPD` units and install paths are **not** documented here.
 
 | Item | Value |
 |------|-------|
-| Publish | `pwsh -File tools/Publish-Release.ps1 -Platform linux-64` → `release/linux-64/` (flat Native AOT layout for both hosts + shared `VectorNNTPD.RabbitMQ.json` + unit/env examples) |
+| Publish | `pwsh -File tools/Publish-Release.ps1 -Platform linux-64` → `release/linux-64/` (flat Native AOT layout per host + unit/env examples; RabbitMQ from MySQL) |
 | Service account | `vectornntp` / group `vectornntp` (may be shared by both trees under `/opt/vectornntp`) |
 | Unit type | `Type=notify`, `NotifyAccess=main` |
 | Watchdog in shipped units | `WatchdogSec` **commented out** until readiness is validated on the host |
@@ -50,11 +50,45 @@ Detection limitations (both hosts):
 | Unit | `deploy/systemd/vectornntp-backfiller.service` → `/etc/systemd/system/` |
 | Environment file | `EnvironmentFile=-/etc/vectornntp/backfiller.env` |
 | `ReadWritePaths` | `logs/`, `certs/` |
+| `UMask` | `0027` |
 | `TimeoutStartSec` / `TimeoutStopSec` | 180 / 60 (shipped) |
 
 Follow [../README.md](../README.md#linux-service) for the authoritative `install` sequence,
 environment-file permissions (`root:root` `0600`), and secret-handling rules. Do not
 `chown -R` the install tree to `vectornntp`.
+
+### Host memory
+
+Size the BackFiller host (or its cgroup / container memory limit) for **at least 16 GiB** when using the default 4 GiB article-retention budget. Startup still accepts **8 GiB** as the technical minimum; that is not the production recommendation. Details and the distinction between the retention accounting ceiling and process memory: [configuration.md](configuration.md#host-physical-memory).
+
+### File and directory permissions
+
+BackFiller does not set Unix modes itself. The active log file, rolled `.gz` archives, and ACME
+state under `certs/` are created with the .NET defaults (`0666` for files, `0777` for directories),
+and the process umask removes bits from those requests. Without a `UMask=` line systemd uses
+`0022`, which leaves new logs world-readable (`0644`) and new directories `0755`.
+
+The shipped unit sets `UMask=0027`. Files the service creates are normally `0640`
+(owner `vectornntp` read/write, group `vectornntp` read, no access for others), and directories it
+creates are normally `0750`. The filesystem or an ACL can still change the result.
+
+The umask applies only when the service creates a file or directory. It does not change the mode of existing
+files or directories, including log files written before this setting and directories created by
+the install step (`install -d … -m 0750`). The current day's active log keeps its mode until it
+rolls. A process started outside this unit (for example from a shell or under another service
+manager) uses that environment's umask instead.
+
+When deploying this unit to an existing host, inspect the log and certificate trees and correct
+any entry that grants access to others. For example:
+
+```bash
+sudo find /opt/vectornntp/backfiller/logs /opt/vectornntp/backfiller/certs -perm /o=rwx -ls
+sudo chmod 0750 /opt/vectornntp/backfiller/logs /opt/vectornntp/backfiller/certs
+sudo find /opt/vectornntp/backfiller/logs /opt/vectornntp/backfiller/certs -type f -exec chmod o-rwx {} +
+```
+
+Confirm the loaded value with `systemctl show -p UMask vectornntp-backfiller.service` after
+`systemctl daemon-reload`.
 
 ### Application options (`BackFiller:Systemd`)
 
@@ -112,7 +146,7 @@ Example skeleton (adjust if README Storage steps are extended later):
 ```bash
 sudo install -d -o root -g root -m 0755 /opt/vectornntp /opt/vectornntp/storageservice
 sudo install -o root -g root -m 0755 VectorNNTPD.StorageService /opt/vectornntp/storageservice/VectorNNTPD.StorageService
-sudo install -o root -g root -m 0644 VectorNNTPD.StorageService.json VectorNNTPD.RabbitMQ.json README.md /opt/vectornntp/storageservice/
+sudo install -o root -g root -m 0644 VectorNNTPD.StorageService.json README.md /opt/vectornntp/storageservice/
 sudo install -d -o vectornntp -g vectornntp -m 0750 \
   /opt/vectornntp/storageservice/logs \
   /opt/vectornntp/storageservice/certs \

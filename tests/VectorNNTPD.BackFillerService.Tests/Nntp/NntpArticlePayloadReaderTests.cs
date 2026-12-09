@@ -64,25 +64,40 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
         }
 
         /// <summary>
-        /// Dot-stuffing applies when lines end with LF-only; the framing dot is still stripped.
+        /// A lone LF does not start a line, so a following dot is data: it is neither stuffing nor a terminator.
         /// </summary>
 
         [Fact]
-        public async Task LfOnlySingleDotLine_DropsTheFramingDot()
+        public async Task DotAfterLoneLf_IsStoredAsData()
         {
-            var payload = await ReadAsync(".foo\n.\n"u8.ToArray());
-            Assert.Equal("foo\n"u8.ToArray(), payload);
+            var wire = ".foo\n.\n\r\n.\r\n"u8.ToArray();
+            var expected = "foo\n.\n\r\n"u8.ToArray();
+            Assert.Equal(expected, await ReadAsync(wire));
+            Assert.Equal(expected, await ReadAsync(wire, chunk: 1));
         }
 
         /// <summary>
-        /// Blank lines and mixed LF/CRLF body content survive destuffing unchanged.
+        /// A CRLF blank line keeps line-start state, so the next dot-leading line is destuffed.
         /// </summary>
 
         [Fact]
         public async Task EmptyBodyLine_IsPreservedBesideStuffedDots()
         {
-            var payload = await ReadAsync("\r\n.x\r\n\n.\r\n"u8.ToArray());
-            Assert.Equal("\r\nx\r\n\n"u8.ToArray(), payload);
+            var payload = await ReadAsync("\r\n.x\r\n\r\n..y\r\n.\r\n"u8.ToArray());
+            Assert.Equal("\r\nx\r\n\r\n.y\r\n"u8.ToArray(), payload);
+        }
+
+        /// <summary>
+        /// A dot-CRLF line after a lone LF is data, and the payload continues to the real terminator.
+        /// </summary>
+
+        [Fact]
+        public async Task DotCrlfAfterLoneLf_IsNotATerminator()
+        {
+            var wire = "a\n.\r\nrest\r\n.\r\n"u8.ToArray();
+            var expected = "a\n.\r\nrest\r\n"u8.ToArray();
+            Assert.Equal(expected, await ReadAsync(wire));
+            Assert.Equal(expected, await ReadAsync(wire, chunk: 1));
         }
 
         /// <summary>
@@ -132,14 +147,65 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
         }
 
         /// <summary>
-        /// When the last body line ends with CR immediately before the terminator, that CR remains in the payload.
+        /// A lone CR does not start a line, so <c>CR . CRLF</c> is not a terminator and the stream must still supply one.
+        /// </summary>
+        /// <remarks>
+        /// Replaces the former contract that returned <c>last CR</c> here. A conforming server sends <c>a CR . CRLF</c> unstuffed
+        /// because the dot is not at a CRLF line start, so treating it as the end left the rest of the article for the next command.
+        /// </remarks>
+
+        [Fact]
+        public async Task LoneCrBeforeDotCrlf_IsNotATerminator()
+        {
+            await Assert.ThrowsAsync<EndOfStreamException>(() => ReadAsync("last\r.\r\n"u8.ToArray()));
+            await Assert.ThrowsAsync<EndOfStreamException>(() => ReadAsync("last\r.\r\n"u8.ToArray(), chunk: 1));
+        }
+
+        /// <summary>
+        /// An article containing <c>CR . CRLF</c> is read to its real terminator, and the next response on the reader is intact.
         /// </summary>
 
         [Fact]
-        public async Task FinalLineWithoutCrlf_PreservesTrailingCr()
+        public async Task LoneCrBeforeDotCrlf_ReadsToRealTerminator_AndNextArticleIsIndependent()
         {
-            var payload = await ReadAsync("last\r.\r\n"u8.ToArray());
-            Assert.Equal("last\r"u8.ToArray(), payload);
+            foreach (var chunk in new[] { int.MaxValue, 1, 2, 3 })
+            {
+                var wire = "a\r.\r\nrest\r\n.\r\nnext\r\n.\r\n"u8.ToArray();
+                Stream stream = chunk == int.MaxValue
+                    ? new MemoryStream(wire, writable: false)
+                    : new ChunkStream(wire, chunk);
+                using var reader = new NntpStreamReader(stream, 1024);
+                var first = await reader.ReadArticlePayloadAsync(1024, TimeSpan.FromSeconds(5), CancellationToken.None);
+                var second = await reader.ReadArticlePayloadAsync(1024, TimeSpan.FromSeconds(5), CancellationToken.None);
+                Assert.Equal("a\r.\r\nrest\r\n"u8.ToArray(), first);
+                Assert.Equal("next\r\n"u8.ToArray(), second);
+            }
+        }
+
+        /// <summary>
+        /// A dot after a lone CR is data and is not removed as stuffing.
+        /// </summary>
+
+        [Fact]
+        public async Task DotAfterLoneCr_IsStoredAsData()
+        {
+            var wire = "a\r.foo\r\n.\r\n"u8.ToArray();
+            var expected = "a\r.foo\r\n"u8.ToArray();
+            Assert.Equal(expected, await ReadAsync(wire));
+            Assert.Equal(expected, await ReadAsync(wire, chunk: 1));
+        }
+
+        /// <summary>
+        /// A CRLF split across reads still establishes a line start for the terminator.
+        /// </summary>
+
+        [Fact]
+        public async Task CrlfSplitAcrossReads_StillStartsALine()
+        {
+            var wire = "x\r\n..y\r\n.\r\n"u8.ToArray();
+            var expected = "x\r\n.y\r\n"u8.ToArray();
+            Assert.Equal(expected, await ReadAsync(wire, chunk: 2));
+            Assert.Equal(expected, await ReadAsync(wire, chunk: 1));
         }
 
         /// <summary>
@@ -155,6 +221,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
                 payload[i] = (byte)(32 + (i % 90));
             }
 
+            payload[99] = (byte)'\r';
             payload[100] = (byte)'\n';
             payload[101] = (byte)'.';
             payload[102] = (byte)'x';
@@ -187,14 +254,27 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
         }
 
         /// <summary>
-        /// LF-only terminator line is recognized and excluded from payload.
+        /// A dot-LF terminator is still recognized at a CRLF line start.
         /// </summary>
 
         [Fact]
-        public async Task LfTerminator_OmitsTerminator()
+        public async Task LfTerminatorAfterCrLf_OmitsTerminator()
         {
-            var payload = await ReadAsync("abc\n.\n"u8.ToArray());
-            Assert.Equal("abc\n"u8.ToArray(), payload);
+            var payload = await ReadAsync("abc\r\n.\n"u8.ToArray());
+            Assert.Equal("abc\r\n"u8.ToArray(), payload);
+        }
+
+        /// <summary>
+        /// An LF-only response has no CRLF line start, so <c>LF . LF</c> does not end it.
+        /// </summary>
+        /// <remarks>
+        /// Replaces the former contract that returned <c>abc LF</c>. Such a payload contains a bare LF, which canonical framing rejects as not frameable.
+        /// </remarks>
+
+        [Fact]
+        public async Task LfOnlyTerminator_IsNotATerminator()
+        {
+            await Assert.ThrowsAsync<EndOfStreamException>(() => ReadAsync("abc\n.\n"u8.ToArray()));
         }
 
         /// <summary>

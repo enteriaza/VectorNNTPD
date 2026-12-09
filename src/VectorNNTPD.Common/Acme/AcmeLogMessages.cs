@@ -276,5 +276,46 @@ namespace VectorNNTPD.Common.Acme
             Level = LogLevel.Warning,
             Message = "ACME request to {Url} may have been accepted; outcome is uncertain and the request will not be replayed")]
         internal static partial void AcmeAmbiguousOutcome(ILogger logger, Uri Url);
+
+        /// <summary>
+        /// Written once when the persisted certificate thumbprint differs from the served certificate (or none is served).
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="StoredThumbprint">Canonical thumbprint of the persisted certificate.</param>
+        /// <param name="ServedThumbprint">Canonical served thumbprint, or <c>none</c> when unpublished.</param>
+        [LoggerMessage(
+            EventId = 1926,
+            Level = LogLevel.Information,
+            Message = "TLS certificate publication pending (stored={StoredThumbprint}, served={ServedThumbprint})")]
+        internal static partial void CertificatePublicationPending(
+            ILogger logger,
+            string StoredThumbprint,
+            string ServedThumbprint);
+
+        /// <summary>
+        /// Written at most once per stored thumbprint while publication keeps failing; cleared after a successful publish.
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="Failure">Sanitized failure text from <see cref="AcmeFailureSanitizer"/>.</param>
+        /// <param name="StoredThumbprint">Canonical thumbprint of the certificate that remains pending publication.</param>
+        [LoggerMessage(
+            EventId = 1927,
+            Level = LogLevel.Warning,
+            Message = "TLS certificate publication failed ({Failure}); stored certificate {StoredThumbprint} remains pending retry")]
+        internal static partial void CertificatePublicationFailed(
+            ILogger logger,
+            string Failure,
+            string StoredThumbprint);
+
+        /// <summary>
+        /// Written when a previously persisted certificate is published without a new ACME renewal on this check.
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="StoredThumbprint">Canonical thumbprint now served.</param>
+        [LoggerMessage(
+            EventId = 1928,
+            Level = LogLevel.Information,
+            Message = "TLS certificate publication reconciled (thumbprint={StoredThumbprint})")]
+        internal static partial void CertificatePublicationReconciled(ILogger logger, string StoredThumbprint);
     }
 }

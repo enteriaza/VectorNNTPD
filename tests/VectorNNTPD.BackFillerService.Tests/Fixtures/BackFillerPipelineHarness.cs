@@ -123,7 +123,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
         /// Does not enqueue NNTP servers or RabbitMQ deliveries.
         /// </summary>
         /// <param name="confirm">Fake publish confirm behavior for response publication.</param>
-        /// <param name="retentionTtl">Retention TTL; defaults to one minute.</param>
+        /// <param name="retentionTtl">Retention TTL; defaults to the production default of ten seconds.</param>
         /// <param name="maxArticleBytes">Optional NNTP max article size override.</param>
         /// <param name="maxRetainedPayloadBytes">Optional retention byte cap override.</param>
         /// <returns>Harness with RabbitMQ started and a default Giganews provider loaded.</returns>
@@ -138,7 +138,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
             var retention = ArticleRetentionAuthorityTests.Create(
                 time,
                 maxBytes: maxRetainedPayloadBytes ?? (1024 * 1024),
-                ttl: retentionTtl ?? TimeSpan.FromSeconds(60));
+                ttl: retentionTtl ?? TimeSpan.FromSeconds(10));
             var accounts = new FakeProviderAccountSource();
             var catalog = new ProviderConfigurationCatalog();
             var nntp = new ScriptedNntpTransportFactory();
@@ -248,10 +248,14 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
             {
                 await AccountService.StartAsync(CancellationToken.None).ConfigureAwait(false);
                 _accountsStarted = true;
+                // Warm-fill runs before any scripted peer is queued; those scaffolding dials arm connect
+                // backoff and must not block the first real EnqueueArticle/Acquire under test.
+                ClearConnectBackoff();
                 return;
             }
 
             Assert.True(await AccountService.RefreshOnceAsync(CancellationToken.None).ConfigureAwait(false));
+            ClearConnectBackoff();
         }
 
         /// <summary>
@@ -266,7 +270,29 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
         {
             var server = CreateArticleServer(payload, blockArticle);
             Nntp.Enqueue(server);
+            // A queued peer means the next dial is intentional test traffic; drop scaffolding/replenish
+            // backoff so Acquire can use this server without waiting on the real-time backoff clock.
+            ClearConnectBackoff();
             return server;
+        }
+
+        /// <summary>
+        /// Clears per-pool connect/authentication backoff for every catalog backbone on this harness registry.
+        /// </summary>
+        /// <remarks>
+        /// Production keeps backoff after failed warm-fill or replenish. The harness starts pools before
+        /// scripted servers exist, so empty-queue dial failures are scaffolding noise rather than the
+        /// scenario under test.
+        /// </remarks>
+        internal void ClearConnectBackoff()
+        {
+            foreach (var provider in Catalog.Providers)
+            {
+                if (Registry.TryGetPool(provider.Backbone, out var pool))
+                {
+                    pool.ConnectBackoff.Reset();
+                }
+            }
         }
 
         /// <summary>

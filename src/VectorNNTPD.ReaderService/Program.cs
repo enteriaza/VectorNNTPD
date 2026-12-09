@@ -33,10 +33,6 @@ namespace VectorNNTPD.ReaderService
                 ApplicationJsonConfiguration.UseEntryAssemblyJsonFiles(
                     builder.Configuration,
                     builder.Environment.EnvironmentName);
-                ApplicationJsonConfiguration.AddSharedRabbitMqJsonFile(
-                    builder.Configuration,
-                    builder.Environment.EnvironmentName,
-                    NntpServerJsonFiles.SharedRabbitMqFileName);
 
                 var startupSmoke = ReaderStartupSmoke.IsRequested(
                     Environment.GetEnvironmentVariable(ReaderStartupSmoke.EnvironmentVariable));

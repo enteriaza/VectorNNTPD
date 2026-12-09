@@ -6,13 +6,22 @@ namespace VectorNNTPD.BackFillerService.Listener
 {
     /// <summary>
     /// Partial RFC 3977 session on an already-authenticated TLS transport.
-    /// Serves <c>ARTICLE</c> by Message-ID, <c>DATE</c>, and <c>QUIT</c>. Does not own the socket or the certificate.
+    /// Serves <c>ARTICLE</c> by Message-ID and <c>QUIT</c>. Does not own the socket or the certificate.
     /// </summary>
     /// <remarks>
     /// <para>
     /// The greeting is <c>201</c> because this server does not implement <c>POST</c>.
     /// Commands are parsed from bytes. A command line longer than 512 octets, including CRLF, is rejected
     /// whole and is not split into a later command. Bytes after one command stay in the buffer for the next.
+    /// <c>DATE</c> is not implemented and is answered <c>500</c> like any other unknown command.
+    /// </para>
+    /// <para>
+    /// The session has one idle deadline. Only a well-formed <c>ARTICLE &lt;message-id&gt;</c> command counts as
+    /// client activity, whatever the lookup result. Received bytes that do not complete such a command, unknown
+    /// commands, overlong lines, syntax errors, and every response this session writes do not move the deadline.
+    /// When the deadline passes, a pending or later command read is cancelled and <see cref="RunAsync"/> throws
+    /// <see cref="CacheListenerIdleTimeoutException"/>. A response write already in progress is not interrupted;
+    /// it keeps the transport's own no-progress deadline. There is no limit on the total session lifetime.
     /// </para>
     /// <para>
     /// A successful <c>ARTICLE</c> writes <c>220 0</c>, the multiline article image, and one <c>.CRLF</c> terminator.
@@ -55,11 +64,11 @@ namespace VectorNNTPD.BackFillerService.Listener
         private static readonly byte[] NoNewsgroup = "412 No newsgroup selected\r\n"u8.ToArray();
 
         /// <summary>
-        /// <c>501</c> for an overlong command, <c>QUIT</c> or <c>DATE</c> with an argument, <c>ARTICLE</c> with more than one argument, or a Message-ID that is not a valid token.
+        /// <c>501</c> for an overlong command, <c>QUIT</c> with an argument, <c>ARTICLE</c> with more than one argument, or a Message-ID that is not a valid token.
         /// </summary>
         private static readonly byte[] SyntaxError = "501 Syntax error\r\n"u8.ToArray();
 
-        /// <summary><c>500</c> when the command is not <c>ARTICLE</c>, <c>DATE</c>, or <c>QUIT</c>.</summary>
+        /// <summary><c>500</c> when the command is not <c>ARTICLE</c> or <c>QUIT</c>, including <c>DATE</c>.</summary>
         private static readonly byte[] UnknownCommand = "500 Unknown command\r\n"u8.ToArray();
 
         /// <summary><c>205</c> written before the session stops reading after <c>QUIT</c>.</summary>
@@ -69,13 +78,10 @@ namespace VectorNNTPD.BackFillerService.Listener
         private static readonly byte[] ArticleKeyword = "ARTICLE"u8.ToArray();
 
         /// <summary>ASCII command verb compared case-insensitively.</summary>
-        private static readonly byte[] DateKeyword = "DATE"u8.ToArray();
-
-        /// <summary>ASCII command verb compared case-insensitively.</summary>
         private static readonly byte[] QuitKeyword = "QUIT"u8.ToArray();
 
-        /// <summary>Fixed prefix of an RFC 3977 <c>111</c> DATE response, before the fourteen UTC digits.</summary>
-        private static readonly byte[] DatePrefix = "111 "u8.ToArray();
+        /// <summary>Idle deadline used when the caller does not supply one. Matches the configuration default.</summary>
+        internal static readonly TimeSpan DefaultIdleTimeout = TimeSpan.FromSeconds(60);
 
         /// <summary>Connected transport. Disposed by the listener, not by this session.</summary>
         private readonly ICacheListenerTransport _transport;
@@ -84,9 +90,12 @@ namespace VectorNNTPD.BackFillerService.Listener
         private readonly IArticleRetentionAuthority _retention;
 
         /// <summary>
-        /// Clock for <c>DATE</c>. Production passes the same <see cref="TimeProvider"/> instance used for article admission.
+        /// Clock for the idle deadline. Timestamps and the idle timer both come from this provider.
         /// </summary>
         private readonly TimeProvider _time;
+
+        /// <summary>Positive idle deadline measured from the last client activity.</summary>
+        private readonly TimeSpan _idleTimeout;
 
         /// <summary>Unread command bytes. The command being handled stays at the front until its response writes finish.</summary>
         private byte[] _pending = new byte[MaximumCommandOctets];
@@ -95,9 +104,16 @@ namespace VectorNNTPD.BackFillerService.Listener
         private int _pendingCount;
 
         /// <summary>
-        /// Reused <c>111</c> response. Twenty octets. The next <c>DATE</c> does not write it until the previous write has returned.
+        /// <see cref="TimeProvider.GetTimestamp"/> of the last client activity, or of session start.
+        /// Written by the session loop and read by the idle timer callback.
         /// </summary>
-        private readonly byte[] _dateResponse = new byte[DatePrefix.Length + 14 + 2];
+        private long _lastActivityTimestamp;
+
+        /// <summary>Cancelled once when the idle deadline passes. Null before <see cref="RunAsync"/> and after it returns.</summary>
+        private CancellationTokenSource? _idle;
+
+        /// <summary>One-shot timer that re-checks the idle deadline. Null before <see cref="RunAsync"/> and after it returns.</summary>
+        private ITimer? _idleTimer;
 
         /// <summary>
         /// Reused <c>220</c> response. Sized for the longest RFC 5536 message-id.
@@ -110,37 +126,80 @@ namespace VectorNNTPD.BackFillerService.Listener
         /// <param name="transport">Connected transport. Not disposed by this session.</param>
         /// <param name="retention">Article owner. Claims are committed only after a complete article write.</param>
         /// <param name="time">
-        /// Clock for <c>DATE</c>. Null uses <see cref="TimeProvider.System"/>.
+        /// Clock for the idle deadline. Null uses <see cref="TimeProvider.System"/>.
         /// The listener service passes the retention clock.
         /// </param>
+        /// <param name="idleTimeout">Idle deadline. Null uses <see cref="DefaultIdleTimeout"/>.</param>
         /// <exception cref="ArgumentNullException"><paramref name="transport"/> or <paramref name="retention"/> is null.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="idleTimeout"/> is not positive.</exception>
         internal NntpCacheListenerSession(
             ICacheListenerTransport transport,
             IArticleRetentionAuthority retention,
-            TimeProvider? time = null)
+            TimeProvider? time = null,
+            TimeSpan? idleTimeout = null)
         {
             ArgumentNullException.ThrowIfNull(transport);
             ArgumentNullException.ThrowIfNull(retention);
+            var idle = idleTimeout ?? DefaultIdleTimeout;
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(idle, TimeSpan.Zero, nameof(idleTimeout));
             _transport = transport;
             _retention = retention;
             _time = time ?? TimeProvider.System;
+            _idleTimeout = idle;
         }
 
         /// <summary>
-        /// Sends the greeting, then reads commands until <c>QUIT</c>, peer close, or cancellation.
+        /// Sends the greeting, then reads commands until <c>QUIT</c>, peer close, idle timeout, or cancellation.
         /// </summary>
         /// <param name="cancellationToken">Cancels a blocked read or write. Does not commit an in-progress delivery.</param>
         /// <returns>A task that completes when the session stops reading.</returns>
+        /// <exception cref="CacheListenerIdleTimeoutException">
+        /// The idle deadline passed while <paramref name="cancellationToken"/> was not cancelled.
+        /// </exception>
         /// <remarks>
         /// <see cref="IOException"/> and <see cref="OperationCanceledException"/> propagate to the listener.
         /// An article claim is rolled back if the write sequence throws.
+        /// The idle clock starts when this method is called, after the TLS handshake, so the handshake budget is not part of it.
+        /// The idle timer is disposed before this method returns on every path. Call this method once per session.
         /// </remarks>
         internal async Task RunAsync(CancellationToken cancellationToken)
+        {
+            using var idle = new CancellationTokenSource();
+            using var reads = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, idle.Token);
+            Volatile.Write(ref _lastActivityTimestamp, _time.GetTimestamp());
+            _idle = idle;
+            var timer = _time.CreateTimer(
+                static state => ((NntpCacheListenerSession)state!).OnIdleTimer(),
+                this,
+                _idleTimeout,
+                Timeout.InfiniteTimeSpan);
+            Volatile.Write(ref _idleTimer, timer);
+            try
+            {
+                await RunCommandsAsync(reads.Token, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (idle.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                throw new CacheListenerIdleTimeoutException(_idleTimeout);
+            }
+            finally
+            {
+                Volatile.Write(ref _idleTimer, null);
+                timer.Dispose();
+                _idle = null;
+            }
+        }
+
+        /// <summary>Writes the greeting and runs the command loop.</summary>
+        /// <param name="readToken">Service token linked with the idle deadline. Used only for command reads.</param>
+        /// <param name="cancellationToken">Service token. Used for response writes, which the idle deadline does not cancel.</param>
+        /// <returns>A task that completes when the session stops reading.</returns>
+        private async Task RunCommandsAsync(CancellationToken readToken, CancellationToken cancellationToken)
         {
             await WriteFullyAsync(Greeting, cancellationToken).ConfigureAwait(false);
             while (!cancellationToken.IsCancellationRequested)
             {
-                var read = await ReadCommandAsync(cancellationToken).ConfigureAwait(false);
+                var read = await ReadCommandAsync(readToken).ConfigureAwait(false);
                 try
                 {
                     if (read.Kind == CommandReadKind.Disconnected)
@@ -165,18 +224,6 @@ namespace VectorNNTPD.BackFillerService.Listener
 
                         await WriteFullyAsync(Closing, cancellationToken).ConfigureAwait(false);
                         return;
-                    }
-
-                    if (EqualsIgnoreCase(Keyword(line), DateKeyword))
-                    {
-                        if (HasArgument(line))
-                        {
-                            await WriteFullyAsync(SyntaxError, cancellationToken).ConfigureAwait(false);
-                            continue;
-                        }
-
-                        await WriteFullyAsync(BuildDateResponse(), cancellationToken).ConfigureAwait(false);
-                        continue;
                     }
 
                     if (!EqualsIgnoreCase(Keyword(line), ArticleKeyword))
@@ -228,6 +275,7 @@ namespace VectorNNTPD.BackFillerService.Listener
                 return;
             }
 
+            Volatile.Write(ref _lastActivityTimestamp, _time.GetTimestamp());
             var claimed = _retention.TryClaimForDelivery(argument.Span);
             if (claimed.Kind == ArticleDeliveryClaimKind.NotFound)
             {
@@ -272,6 +320,8 @@ namespace VectorNNTPD.BackFillerService.Listener
         /// </remarks>
         private async Task<CommandRead> ReadCommandAsync(CancellationToken cancellationToken)
         {
+            // An expired idle deadline also stops commands that are already buffered.
+            cancellationToken.ThrowIfCancellationRequested();
             while (true)
             {
                 var crlf = IndexOfCrlf(_pending.AsSpan(0, _pendingCount));
@@ -542,37 +592,34 @@ namespace VectorNNTPD.BackFillerService.Listener
             return true;
         }
 
-        /// <summary>
-        /// Builds RFC 3977 <c>111 yyyymmddhhmmss</c> from <see cref="_time"/>, in UTC, ending in CRLF.
-        /// Seconds are the clock's whole seconds. The response has no subsecond field.
-        /// </summary>
-        /// <returns>Twenty octets in <see cref="_dateResponse"/>: the status, fourteen digits, and CRLF.</returns>
-        /// <remarks>The returned memory stays valid until the next <c>DATE</c> on this session, which waits for the write to finish.</remarks>
-        private ReadOnlyMemory<byte> BuildDateResponse()
+        /// <summary>Cancels the idle source when the deadline has passed, or re-arms the timer for the remainder.</summary>
+        /// <remarks>
+        /// Runs on a timer thread. Activity only publishes a timestamp, so the timer is not rescheduled per command.
+        /// A callback that races session end sees a null timer or a disposed source and does nothing.
+        /// </remarks>
+        private void OnIdleTimer()
         {
-            var utc = _time.GetUtcNow().UtcDateTime;
-            DatePrefix.CopyTo(_dateResponse);
-            var digits = _dateResponse.AsSpan(DatePrefix.Length, 14);
-            WriteDigits(digits[..4], utc.Year);
-            WriteDigits(digits.Slice(4, 2), utc.Month);
-            WriteDigits(digits.Slice(6, 2), utc.Day);
-            WriteDigits(digits.Slice(8, 2), utc.Hour);
-            WriteDigits(digits.Slice(10, 2), utc.Minute);
-            WriteDigits(digits.Slice(12, 2), utc.Second);
-            _dateResponse[^2] = (byte)'\r';
-            _dateResponse[^1] = (byte)'\n';
-            return _dateResponse;
-        }
-
-        /// <summary>Writes <paramref name="value"/> as ASCII digits into <paramref name="destination"/>, most significant digit first.</summary>
-        /// <param name="destination">Exact width of the field. Four for the year and two for each other field.</param>
-        /// <param name="value">Non-negative field value. Wider values keep only the least significant digits.</param>
-        private static void WriteDigits(Span<byte> destination, int value)
-        {
-            for (var i = destination.Length - 1; i >= 0; i--)
+            var timer = Volatile.Read(ref _idleTimer);
+            var idle = _idle;
+            if (timer is null || idle is null)
             {
-                destination[i] = (byte)((byte)'0' + (value % 10));
-                value /= 10;
+                return;
+            }
+
+            var remaining = _idleTimeout - _time.GetElapsedTime(Volatile.Read(ref _lastActivityTimestamp));
+            try
+            {
+                if (remaining > TimeSpan.Zero)
+                {
+                    timer.Change(remaining, Timeout.InfiniteTimeSpan);
+                    return;
+                }
+
+                idle.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // The session ended and disposed the timer or the source.
             }
         }
 

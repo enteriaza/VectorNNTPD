@@ -285,6 +285,15 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
         }
 
         /// <summary>
+        /// A body line containing <c>CR . CRLF</c> is read to the real terminator and is not frameable, so it is never retained or reported as success.
+        /// </summary>
+        [Fact]
+        public async Task Interior_lone_cr_before_dot_line_is_invalid_article_and_is_not_retained_or_reported_as_success()
+        {
+            await AssertInvalidArticleAsync(ArticleWorkTestArticles.Valid(body: "x\r.\r\nmore\r\n"), "NotFrameable");
+        }
+
+        /// <summary>
         /// Canonical retention rewrites Date and Path (single tracker insertion) while preserving the logical body bytes.
         /// </summary>
         [Fact]

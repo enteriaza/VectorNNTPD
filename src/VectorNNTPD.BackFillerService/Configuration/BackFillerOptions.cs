@@ -236,6 +236,12 @@ namespace VectorNNTPD.BackFillerService.Configuration
         public int BackFillerAccountRefreshIntervalSeconds { get; set; } = DefaultAccountRefreshIntervalSeconds;
 
         /// <summary>
+        /// Gets or sets bounds applied when <c>nntpbackfilleraccounts</c> rows are mapped.
+        /// </summary>
+        /// <remarks>Required. The runtime snapshot rejects a null section. Defaults and ranges live on <see cref="BackFillerAccountsOptions"/>.</remarks>
+        public BackFillerAccountsOptions Accounts { get; set; } = new();
+
+        /// <summary>
         /// Returns whether a bind-address token is a wildcard.
         /// </summary>
         /// <param name="entry">Configured token.</param>
@@ -307,6 +313,16 @@ namespace VectorNNTPD.BackFillerService.Configuration
         /// </remarks>
         public int IoProgressTimeoutSeconds { get; set; } = 60;
 
+        /// <summary>Idle deadline, in seconds, for one established cache-listener session.</summary>
+        /// <remarks>
+        /// Default 60. Validation accepts 1–600. Copied into the runtime snapshot as a <see cref="TimeSpan"/>.
+        /// Measured from session start (after the TLS handshake) or the last well-formed
+        /// <c>ARTICLE &lt;message-id&gt;</c> command. Partial lines, unknown commands, syntax errors, and server
+        /// responses do not reset it. Independent of <see cref="TlsHandshakeTimeoutSeconds"/> and
+        /// <see cref="IoProgressTimeoutSeconds"/>. There is no absolute session lifetime.
+        /// </remarks>
+        public int IdleTimeoutSeconds { get; set; } = 60;
+
         /// <summary>ReceiptAck wait after a completed Found transfer, in seconds.</summary>
         /// <remarks>
         /// Default 30. Validation accepts 1–300. The runtime listener snapshot does not copy this value.
@@ -322,11 +338,18 @@ namespace VectorNNTPD.BackFillerService.Configuration
 
         /// <summary>Maximum concurrently active accepted connections.</summary>
         /// <remarks>
-        /// Default 1024. Validation requires 1 through <see cref="int.MaxValue"/>.
+        /// Default <see cref="DefaultMaxActiveConnections"/>. Validation requires 1 through <see cref="int.MaxValue"/>.
         /// The cache listener rejects further accepts at this count.
         /// Larger TCP buffers do not raise this cap.
         /// </remarks>
-        public int MaxActiveConnections { get; set; } = 1024;
+        public int MaxActiveConnections { get; set; } = DefaultMaxActiveConnections;
+
+        /// <summary>Default maximum concurrently active cache-listener connections. Ten thousand.</summary>
+        /// <remarks>
+        /// Each admitted connection needs one file descriptor, so the process descriptor limit must exceed this value.
+        /// There is no per-source-address limit, because many legitimate clients can share one NAT address.
+        /// </remarks>
+        internal const int DefaultMaxActiveConnections = 10_000;
 
         /// <summary>Default TCP send-buffer limit for one accepted cache-listener socket, in bytes. Two MiB.</summary>
         /// <remarks>
@@ -346,8 +369,9 @@ namespace VectorNNTPD.BackFillerService.Configuration
         /// Default <see cref="DefaultSendBufferBytes"/>. Validation accepts
         /// <see cref="Networking.TcpSocketOptions.MinimumBufferBytes"/> through
         /// <see cref="Networking.TcpSocketOptions.MaximumBufferBytes"/>.
-        /// At the default <see cref="MaxActiveConnections"/> of 1024, the default send plus receive limits
-        /// are a 3 GiB kernel-buffer ceiling (1024 × 3 MiB), not memory reserved when the listener binds.
+        /// At the default <see cref="MaxActiveConnections"/> of 10,000, the default send plus receive limits
+        /// are a theoretical 29.3 GiB kernel-buffer ceiling (10,000 × 3 MiB), not memory reserved when the listener binds.
+        /// Idle sockets hold little buffered data; the kernel's global TCP memory limits apply before that ceiling.
         /// The operating system may round or double the stored limit.
         /// </remarks>
         public int SendBufferBytes { get; set; } = DefaultSendBufferBytes;
@@ -358,6 +382,29 @@ namespace VectorNNTPD.BackFillerService.Configuration
         /// Not inherited from the listening socket.
         /// </remarks>
         public int ReceiveBufferBytes { get; set; } = DefaultReceiveBufferBytes;
+    }
+
+    /// <summary>Bounds applied to provider-account rows before they enter the provider snapshot.</summary>
+    /// <remarks>
+    /// MySQL <c>maxconnections</c> becomes the per-provider session count, the number of Article Work
+    /// consumers (one AMQP channel each), and the session pool's permit count. A row above
+    /// <see cref="MaxConnectionsPerProvider"/> is rejected at the mapping boundary and never reaches any of them.
+    /// </remarks>
+    internal sealed class BackFillerAccountsOptions
+    {
+        /// <summary>Hard ceiling on connections per provider account. Configuration can lower it but never raise it.</summary>
+        internal const int HardMaximumConnectionsPerProvider = 256;
+
+        /// <summary>Smallest accepted <see cref="MaxConnectionsPerProvider"/>.</summary>
+        internal const int MinimumConnectionsPerProvider = 1;
+
+        /// <summary>Gets or sets the largest <c>maxconnections</c> value a provider-account row may carry.</summary>
+        /// <remarks>
+        /// Default and maximum <see cref="HardMaximumConnectionsPerProvider"/>. Validation accepts
+        /// <see cref="MinimumConnectionsPerProvider"/>–<see cref="HardMaximumConnectionsPerProvider"/>.
+        /// Rows above this value are rejected, not clamped.
+        /// </remarks>
+        public int MaxConnectionsPerProvider { get; set; } = HardMaximumConnectionsPerProvider;
     }
 
     /// <summary>Outbound NNTP provider session resource bounds.</summary>
@@ -383,6 +430,22 @@ namespace VectorNNTPD.BackFillerService.Configuration
 
         /// <summary>Maximum accepted concurrent establishment limit.</summary>
         internal const int MaximumMaxConcurrentSessionEstablishments = 1024;
+
+        /// <summary>
+        /// Default absolute session-establishment budget in seconds (connect through Ready).
+        /// </summary>
+        /// <remarks>
+        /// Two minutes covers TCP/TLS, greeting, CAPABILITIES, optional STARTTLS, and AUTHINFO under normal
+        /// provider latency while preventing a drip-fed CAPABILITIES list from holding a global establishment
+        /// slot for on the order of <c>MaxCapabilityLines × CommandTimeout</c> (~128 minutes at defaults).
+        /// </remarks>
+        internal const int DefaultEstablishmentTimeoutSeconds = 120;
+
+        /// <summary>Minimum accepted establishment timeout in seconds.</summary>
+        internal const int MinimumEstablishmentTimeoutSeconds = 1;
+
+        /// <summary>Maximum accepted establishment timeout in seconds (ten minutes).</summary>
+        internal const int MaximumEstablishmentTimeoutSeconds = 600;
 
         /// <summary>Default TCP send-buffer limit for one upstream provider socket, in bytes. One MiB.</summary>
         /// <remarks>
@@ -412,6 +475,18 @@ namespace VectorNNTPD.BackFillerService.Configuration
         /// </remarks>
         public int MaxConcurrentSessionEstablishments { get; set; } = DefaultMaxConcurrentSessionEstablishments;
 
+        /// <summary>
+        /// Absolute budget in seconds for establishing one upstream NNTP session (TCP through Ready).
+        /// </summary>
+        /// <remarks>
+        /// Default <see cref="DefaultEstablishmentTimeoutSeconds"/>. Range
+        /// <see cref="MinimumEstablishmentTimeoutSeconds"/>–<see cref="MaximumEstablishmentTimeoutSeconds"/>.
+        /// Zero and negative values are invalid. Does not replace <c>ConnectTimeout</c> or <c>CommandTimeout</c>
+        /// (still applied per operation inside this budget). The establishment deadline wins when it expires first.
+        /// Does not include time waiting for <see cref="MaxConcurrentSessionEstablishments"/>.
+        /// </remarks>
+        public int EstablishmentTimeoutSeconds { get; set; } = DefaultEstablishmentTimeoutSeconds;
+
         /// <summary>Requested TCP send-buffer limit, in bytes, for each upstream provider socket.</summary>
         /// <remarks>
         /// Default <see cref="DefaultSendBufferBytes"/>. Validation accepts
@@ -439,7 +514,9 @@ namespace VectorNNTPD.BackFillerService.Configuration
         /// Minimum supported host physical RAM in whole gibibytes (8 GiB).
         /// </summary>
         /// <remarks>
-        /// This is the production floor enforced at <c>ValidateOnStart</c>. Intended production hosts are 32–64 GiB.
+        /// Technical/configuration floor enforced at <c>ValidateOnStart</c>, not the recommended production size.
+        /// With the default 4 GiB retention budget, production hosts should provide at least 16 GiB of usable RAM;
+        /// larger intended fleet hosts remain 32–64 GiB. See <c>docs/configuration.md</c> (Host physical memory).
         /// Derived byte form: <see cref="MinimumPhysicalMemoryBytes"/>.
         /// </remarks>
         internal const int MinimumPhysicalMemoryGibibytes = 8;
@@ -475,8 +552,8 @@ namespace VectorNNTPD.BackFillerService.Configuration
         /// Maximum retention lifetime in seconds from insertion.
         /// TTL expiry removes the entry and clears remaining openable RequestIds.
         /// </summary>
-        /// <remarks>Default 60. Validation accepts 1–60. The snapshot stores a <see cref="TimeSpan"/>.</remarks>
-        public int RetentionTtlSeconds { get; set; } = 60;
+        /// <remarks>Default 10. Validation accepts 1–60. The snapshot stores a <see cref="TimeSpan"/>.</remarks>
+        public int RetentionTtlSeconds { get; set; } = 10;
 
         /// <summary>
         /// Maximum concurrently openable Article Work RequestIds attached to one retained Message-ID.

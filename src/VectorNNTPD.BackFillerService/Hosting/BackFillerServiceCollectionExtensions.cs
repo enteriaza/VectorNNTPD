@@ -86,16 +86,9 @@ namespace VectorNNTPD.BackFillerService.Hosting
 
             builder.Services.TryAddSingleton<IBackFillerStartupJournal, BackFillerStartupJournal>();
 
-            builder.Services
-                .AddOptions<RabbitMqOptions>()
-                .BindConfiguration(RabbitMqOptions.SectionName)
-                .PostConfigure(static options =>
-                {
-                    options.Management ??= new RabbitMqManagementOptions();
-                    options.Username = null;
-                    options.Password = null;
-                })
-                .ValidateOnStart();
+            // RabbitMQ options are MySQL-exclusive: no JSON/env/CLI bind; published from nntpsharedconfig.
+            VectorNNTPD.Common.Hosting.RabbitMqOptionsServiceCollectionExtensions
+                .AddMysqlExclusiveRabbitMqOptions(builder.Services);
             builder.Services.AddSingleton<IValidateOptions<RabbitMqOptions>, RabbitMqOptionsValidator>();
 
             builder.Services
@@ -205,7 +198,8 @@ namespace VectorNNTPD.BackFillerService.Hosting
                 provider.GetRequiredService<IOptions<AcmeCloudflareOptions>>(),
                 provider.GetRequiredService<ILogger<ProviderAccountConfigurationService>>(),
                 provider.GetRequiredService<IOptions<RabbitMqOptions>>(),
-                provider.GetRequiredService<IOptions<LabUpstreamIsolationOptions>>()));
+                provider.GetRequiredService<IOptions<LabUpstreamIsolationOptions>>(),
+                provider.GetRequiredService<IRabbitMqService>()));
             builder.Services.AddSingleton<INntpSharedConfigurationCatalogue>(static provider =>
                 provider.GetRequiredService<ProviderAccountConfigurationService>());
             builder.Services

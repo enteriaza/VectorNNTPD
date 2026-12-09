@@ -3,8 +3,8 @@ Description=VectorNNTP StorageService
 # Install the flat linux-x64 release directory contents needed for this service
 # at this path. The shared release also contains BackFiller binaries and units.
 # This unit uses only VectorNNTPD.StorageService, VectorNNTPD.StorageService.json,
-# VectorNNTPD.RabbitMQ.json, README.md, vectornntp-storageservice.service, and
-# storageservice.env.example.
+# README.md, vectornntp-storageservice.service, and storageservice.env.example.
+# RabbitMQ settings come from MySQL nntpsharedconfig.
 # Copy the unit to /etc/systemd/system/. Create user and group vectornntp,
 # create logs/, certs/, db/, and spool/ owned by that account, and install
 # /etc/vectornntp/storageservice.env before enable.
@@ -22,8 +22,8 @@ User=vectornntp
 Group=vectornntp
 
 # The executable directory is the configuration root. The process loads
-# VectorNNTPD.StorageService.json and VectorNNTPD.RabbitMQ.json from that directory,
-# not appsettings.json, RabbitMq.json, or the process working directory.
+# VectorNNTPD.StorageService.json from that directory, not appsettings.json
+# or the process working directory. RabbitMQ is MySQL-exclusive.
 # Relative logs (logs/), ACME state (certs/), article index (db/), and spool
 # roots also resolve there.
 WorkingDirectory=/opt/vectornntp/storageservice

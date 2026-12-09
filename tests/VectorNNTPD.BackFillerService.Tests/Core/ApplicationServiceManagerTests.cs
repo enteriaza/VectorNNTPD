@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using VectorNNTPD.BackFillerService.Configuration;
 using VectorNNTPD.BackFillerService.Tests.Fixtures;
@@ -245,6 +246,111 @@ namespace VectorNNTPD.BackFillerService.Tests.Core
         }
 
         /// <summary>
+        /// BF-REL-08: a throwing UnexpectedServiceTermination handler faults the monitor but StopAsync still
+        /// stops every started service in reverse order and then surfaces the handler exception.
+        /// </summary>
+        [Fact]
+        public async Task Throwing_termination_handler_still_stops_all_started_services_in_reverse_order()
+        {
+            var order = new List<string>();
+            var execution = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var worker = new TrackingMonitoredService("worker", order, execution.Task);
+            var listener = new TrackingService("listener", order);
+            var manager = CreateManager([worker, listener], TimeSpan.FromSeconds(30));
+            var handlerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            manager.UnexpectedServiceTermination += (_, _) =>
+            {
+                handlerEntered.TrySetResult();
+                throw new InvalidOperationException("termination handler boom");
+            };
+
+            await manager.StartAsync(CancellationToken.None);
+            Assert.Equal(["start:worker", "start:listener"], order);
+            execution.SetResult();
+            await handlerEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+            var aggregate = await Assert.ThrowsAsync<AggregateException>(
+                () => manager.StopAsync(CancellationToken.None));
+            Assert.Equal(
+                "termination handler boom",
+                Assert.IsType<InvalidOperationException>(Assert.Single(aggregate.InnerExceptions)).Message);
+            Assert.Equal(
+                ["start:worker", "start:listener", "stop:listener", "stop:worker"],
+                order);
+            Assert.Equal(1, worker.StopCount);
+            Assert.Equal(1, listener.StopCount);
+            Assert.Empty(manager.StartedServices);
+        }
+
+        /// <summary>
+        /// BF-REL-08: monitor failure and a later stop failure are both preserved in AggregateException.
+        /// </summary>
+        [Fact]
+        public async Task Monitor_failure_and_stop_failure_are_both_preserved()
+        {
+            var order = new List<string>();
+            var execution = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var worker = new TrackingMonitoredService("worker", order, execution.Task);
+            var broken = new FaultingStopService("broken", new InvalidOperationException("stop boom"));
+            var manager = CreateManager([worker, broken], TimeSpan.FromSeconds(30));
+            var handlerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            manager.UnexpectedServiceTermination += (_, _) =>
+            {
+                handlerEntered.TrySetResult();
+                throw new InvalidOperationException("termination handler boom");
+            };
+
+            await manager.StartAsync(CancellationToken.None);
+            execution.SetResult();
+            await handlerEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+            var aggregate = await Assert.ThrowsAsync<AggregateException>(
+                () => manager.StopAsync(CancellationToken.None));
+            Assert.Contains(
+                aggregate.InnerExceptions,
+                static ex => ex is InvalidOperationException { Message: "termination handler boom" });
+            Assert.Contains(
+                aggregate.InnerExceptions,
+                static ex => ex is InvalidOperationException { Message: "stop boom" });
+            Assert.Equal(
+                "termination handler boom",
+                Assert.IsType<InvalidOperationException>(aggregate.InnerExceptions[0]).Message);
+            Assert.Equal(["start:worker", "stop:worker"], order);
+            Assert.Equal(1, worker.StopCount);
+            Assert.Empty(manager.StartedServices);
+        }
+
+        /// <summary>
+        /// BF-REL-08: a logger that throws while recording stop failures does not prevent remaining stop attempts.
+        /// </summary>
+        [Fact]
+        public async Task Throwing_stop_logger_does_not_skip_remaining_service_stops()
+        {
+            var order = new List<string>();
+            var first = new FaultingStopService("broken", new InvalidOperationException("stop boom"));
+            var second = new TrackingService("survivor", order);
+            var logger = new ThrowingStopFailedLogger();
+            var runtime = BackFillerRuntimeOptionsFactory.Create(
+                BackFillerTestOptions.CreateValid(),
+                BackFillerTestOptions.CreateValidNntpDb());
+            runtime = runtime with
+            {
+                Shutdown = runtime.Shutdown with { GracePeriod = TimeSpan.FromSeconds(30) },
+            };
+            var manager = new BackFillerApplicationServiceManager([first, second], runtime, logger);
+
+            await manager.StartAsync(CancellationToken.None);
+            var aggregate = await Assert.ThrowsAsync<AggregateException>(
+                () => manager.StopAsync(CancellationToken.None));
+            Assert.Contains(
+                aggregate.InnerExceptions,
+                static ex => ex is InvalidOperationException { Message: "stop boom" });
+            Assert.Equal(["start:survivor", "stop:survivor"], order);
+            Assert.True(logger.StopFailedAttempts > 0);
+            Assert.Empty(manager.StartedServices);
+        }
+
+        /// <summary>
         /// Builds a manager with a custom shutdown budget for cancellation/timeout tests.
         /// </summary>
         private static BackFillerApplicationServiceManager CreateManager(
@@ -328,6 +434,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Core
             /// <inheritdoc />
             public Task? Execution => null;
 
+            /// <summary>How many times <see cref="StopAsync"/> ran.</summary>
+            internal int StopCount { get; private set; }
+
             /// <inheritdoc />
             public Task StartAsync(CancellationToken cancellationToken)
             {
@@ -343,8 +452,82 @@ namespace VectorNNTPD.BackFillerService.Tests.Core
             /// <inheritdoc />
             public Task StopAsync(CancellationToken cancellationToken)
             {
+                StopCount++;
                 _order.Add("stop:" + Name);
                 return Task.CompletedTask;
+            }
+        }
+
+        /// <summary>Tracking service that also exposes a monitored <see cref="Execution"/> task.</summary>
+        private sealed class TrackingMonitoredService : IApplicationService
+        {
+            /// <summary>Shared list mutated with start/stop markers.</summary>
+            private readonly List<string> _order;
+
+            /// <summary>Creates a monitored tracker.</summary>
+            /// <param name="name">Logical service name.</param>
+            /// <param name="order">Shared ordering list.</param>
+            /// <param name="execution">Background execution watched by the manager.</param>
+            internal TrackingMonitoredService(string name, List<string> order, Task execution)
+            {
+                Name = name;
+                _order = order;
+                Execution = execution;
+            }
+
+            /// <inheritdoc />
+            public string Name { get; }
+
+            /// <inheritdoc />
+            public Task? Execution { get; }
+
+            /// <summary>How many times <see cref="StopAsync"/> ran.</summary>
+            internal int StopCount { get; private set; }
+
+            /// <inheritdoc />
+            public Task StartAsync(CancellationToken cancellationToken)
+            {
+                _order.Add("start:" + Name);
+                return Task.CompletedTask;
+            }
+
+            /// <inheritdoc />
+            public Task StopAsync(CancellationToken cancellationToken)
+            {
+                StopCount++;
+                _order.Add("stop:" + Name);
+                return Task.CompletedTask;
+            }
+        }
+
+        /// <summary>
+        /// Logger that throws from the service-stop-failed event (id 6) so shutdown must continue without it.
+        /// </summary>
+        private sealed class ThrowingStopFailedLogger : ILogger<BackFillerApplicationServiceManager>
+        {
+            /// <summary>How many times event id 6 was attempted.</summary>
+            internal int StopFailedAttempts { get; private set; }
+
+            /// <inheritdoc />
+            public IDisposable? BeginScope<TState>(TState state)
+                where TState : notnull => null;
+
+            /// <inheritdoc />
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            /// <inheritdoc />
+            public void Log<TState>(
+                LogLevel logLevel,
+                EventId eventId,
+                TState state,
+                Exception? exception,
+                Func<TState, Exception?, string> formatter)
+            {
+                if (eventId.Id == 6)
+                {
+                    StopFailedAttempts++;
+                    throw new InvalidOperationException("stop-failed logger boom");
+                }
             }
         }
 

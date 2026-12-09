@@ -63,7 +63,7 @@ release/<platform>/reader/
 release/<platform>/transit/
 ```
 
-Each package contains that host’s Native AOT executable, its primary JSON, and `VectorNNTPD.RabbitMQ.json`. Linux packages also include that role’s systemd unit, environment example, and `README.md`. Reader and Transit never share a package directory. CI writes the same package names under `.artifacts/win-x64/` and `.artifacts/linux-x64/`.
+Each package contains that host’s Native AOT executable and its primary JSON. RabbitMQ settings come from MySQL `nntpsharedconfig` (no `VectorNNTPD.RabbitMQ.json` in packages). Linux packages also include that role’s systemd unit, environment example, and `README.md`. Reader and Transit never share a package directory. CI writes the same package names under `.artifacts/win-x64/` and `.artifacts/linux-x64/`.
 
 Per-project Native AOT publish still works. Example for StorageService:
 
@@ -86,7 +86,7 @@ BackFiller references `VectorNNTPD.Common` for `IApplicationService`, NntpDB, AC
 
 ## Host requirements
 
-**Minimum supported physical RAM: 8 GiB.** Intended production hosts are **32–64 GiB**. Startup validation fails when total physical memory cannot be determined or is below the minimum. Article retention capacity is further limited to 80% of detected physical memory (truncated to whole gibibytes; at 8 GiB that ceiling is 6 GiB). See `docs/configuration.md`.
+**Recommended minimum for production BackFiller with the default 4 GiB retention budget: 16 GiB RAM** that the process can actually use (including any container or cgroup limit). **Startup validation still requires at least 8 GiB**; that floor is the technical/configuration minimum, not the production recommendation. Larger intended fleet hosts remain **32–64 GiB**. Article retention capacity is further limited to 80% of detected physical memory (truncated to whole gibibytes; at 8 GiB that policy cap is 6 GiB, so the default 4 GiB budget remains valid). The 4 GiB setting accounts rented article arrays (including claim-held buffers); it is not a process RSS limit. See `docs/configuration.md` (Host physical memory).
 
 ## Linux service
 
@@ -94,7 +94,7 @@ BackFiller references `VectorNNTPD.Common` for `IApplicationService`, NntpDB, AC
 
 Install BackFiller from `backfiller/` at `/opt/vectornntp/backfiller`. `deploy/systemd/vectornntp-backfiller.service` uses that path for `ExecStart`, `WorkingDirectory`, and `Documentation=`. `ReadWritePaths` lists only `logs/` and `certs/`. Under `ProtectSystem=strict` that re-opens those two directories for writing. It does not change Unix ownership or mode. The shipped JSON writes file logs under `logs/` and ACME state under `certs/`, and startup creates files inside directories that must already exist.
 
-Install StorageService from `storage/` at `/opt/vectornntp/storageservice` using `VectorNNTPD.StorageService`, `VectorNNTPD.StorageService.json`, `VectorNNTPD.RabbitMQ.json`, `vectornntp-storageservice.service`, and `storageservice.env.example`. That unit’s `ReadWritePaths` also include `db/` and `spool/` for the article index and segment-pool roots.
+Install StorageService from `storage/` at `/opt/vectornntp/storageservice` using `VectorNNTPD.StorageService`, `VectorNNTPD.StorageService.json`, `vectornntp-storageservice.service`, and `storageservice.env.example`. RabbitMQ comes from MySQL. That unit’s `ReadWritePaths` also include `db/` and `spool/` for the article index and segment-pool roots.
 
 Install ReaderService from `reader/` at `/opt/vectornntp/reader` and TransitService from `transit/` at `/opt/vectornntp/transit`. See `docs/nntpd-reader-transit.md` for the Reader/Transit deployment handoff (environment files, schema, peers, rollback).
 
@@ -105,13 +105,15 @@ sudo groupadd --system vectornntp || true
 sudo useradd --system --gid vectornntp --home-dir /opt/vectornntp --shell /usr/sbin/nologin vectornntp || true
 sudo install -d -o root -g root -m 0755 /opt/vectornntp /opt/vectornntp/backfiller
 sudo install -o root -g root -m 0755 VectorNNTPD.BackFillerService /opt/vectornntp/backfiller/VectorNNTPD.BackFillerService
-sudo install -o root -g root -m 0644 VectorNNTPD.BackFillerService.json VectorNNTPD.RabbitMQ.json README.md /opt/vectornntp/backfiller/
+sudo install -o root -g root -m 0644 VectorNNTPD.BackFillerService.json README.md /opt/vectornntp/backfiller/
 sudo install -d -o vectornntp -g vectornntp -m 0750 /opt/vectornntp/backfiller/logs /opt/vectornntp/backfiller/certs
 sudo install -d -o root -g root -m 0755 /etc/vectornntp
 sudo install -o root -g root -m 0600 backfiller.env.example /etc/vectornntp/backfiller.env
 sudo install -o root -g root -m 0644 vectornntp-backfiller.service /etc/systemd/system/vectornntp-backfiller.service
 sudo systemctl daemon-reload
 ```
+
+The unit sets `UMask=0027`, so log files and other files the service creates are normally `0640` and directories it creates are normally `0750`. That does not change existing files. On an upgraded host, check `logs/` and `certs/` for entries readable by others; see [docs/systemd.md](docs/systemd.md#file-and-directory-permissions).
 
 Replace every `REPLACE_WITH_` placeholder before the first start. Open the file with a root editor. Do not pass the connection string as a shell argument, do not commit the installed file, and do not leave it mode `0644`. systemd reads the file as root, so `vectornntp` does not need permission to read it. Owner `root:root` and mode `0600` are the installed permissions.
 

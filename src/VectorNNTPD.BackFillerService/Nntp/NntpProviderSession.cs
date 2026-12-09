@@ -43,7 +43,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         private readonly string _wireIdentity;
 
         /// <summary>
-        /// Serializes <see cref="DownloadArticleAsync"/> and <see cref="SendDateKeepAliveAsync"/>.
+        /// Serializes <see cref="DownloadArticleAsync(ReadOnlyMemory{byte}, CancellationToken, Func{ReadOnlyMemory{byte}, ArticleRecordCreateResult}?, int)"/> and <see cref="SendDateKeepAliveAsync"/>.
         /// Held from the start of the command until its response has been consumed or the attempt has failed.
         /// Not held during connect. <see cref="WaitForCurrentCommandAsync"/> waits for the current holder and does not keep the gate.
         /// </summary>
@@ -99,6 +99,13 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// The factory must leave the inner stream owned by the wrapper.
         /// </summary>
         private Func<Stream, SslStream>? _tlsStreamFactory;
+
+        /// <summary>
+        /// Test gate invoked with the user and password arrays once encoding has been attempted, before any
+        /// <c>AUTHINFO</c> command is written. A credential that is not ASCII leaves its array, and any later one, empty.
+        /// Null in production.
+        /// </summary>
+        private Action<byte[], byte[]>? _afterCredentialsEncoded;
 
         /// <summary>
         /// Test gate after the pre-lock ARTICLE readiness check and before <see cref="_busy"/> is acquired.
@@ -189,7 +196,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         internal byte KeepAliveSeconds => _provider.KeepAliveSeconds;
 
         /// <summary>
-        /// Pauses ARTICLE after the pre-lock readiness check and before <see cref="DownloadArticleAsync"/> waits for <see cref="_busy"/>.
+        /// Pauses ARTICLE after the pre-lock readiness check and before <see cref="DownloadArticleAsync(ReadOnlyMemory{byte}, CancellationToken, Func{ReadOnlyMemory{byte}, ArticleRecordCreateResult}?, int)"/> waits for <see cref="_busy"/>.
         /// Null in production.
         /// </summary>
         /// <remarks>
@@ -252,6 +259,20 @@ namespace VectorNNTPD.BackFillerService.Nntp
         }
 
         /// <summary>
+        /// Receives the user and password arrays that authentication encodes and owns, including when a credential is not ASCII.
+        /// Null in production.
+        /// </summary>
+        /// <remarks>
+        /// A test keeps the references to prove that authentication zeroes both arrays on every exit.
+        /// It must not retain or copy the contents.
+        /// </remarks>
+        internal Action<byte[], byte[]>? AfterCredentialsEncoded
+        {
+            get => _afterCredentialsEncoded;
+            set => _afterCredentialsEncoded = value;
+        }
+
+        /// <summary>
         /// Connects, validates the greeting, issues CAPABILITIES, upgrades via STARTTLS
         /// when that capability is advertised and the provider is not already using implicit TLS, and authenticates when configured.
         /// </summary>
@@ -266,7 +287,10 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// A 200 or 201 greeting is required. <c>CAPABILITIES</c> is always sent. <c>STARTTLS</c> is sent only when advertised and <see cref="BackFillerProviderDefinition.UseTls"/> is false.
         /// Protocol, timeout, socket, and I/O failures return a non-reusable <see cref="ArticleRetrievalResult"/> with <see cref="State"/> <see cref="NntpSessionState.Retiring"/>.
         /// <see cref="SocketException"/> is classified here. The reason stored on that result is the exception type name, not the socket message.
-        /// The transport connect budget is <see cref="NntpSessionOptions.ConnectTimeout"/>. The greeting and later status lines use <see cref="NntpSessionOptions.CommandTimeout"/>.
+        /// The absolute establishment budget is <see cref="NntpSessionOptions.EstablishmentTimeout"/> and starts when this method begins.
+        /// It covers transport connect, greeting, CAPABILITIES (every multiline line), STARTTLS, TLS handshake, and AUTHINFO.
+        /// Per-operation <see cref="NntpSessionOptions.ConnectTimeout"/> and <see cref="NntpSessionOptions.CommandTimeout"/> still apply inside that budget;
+        /// reading another CAPABILITIES line does not reset the establishment deadline.
         /// The connected stream is published under <see cref="_transportGate"/> after <see cref="INntpTransportFactory.ConnectAsync"/> returns.
         /// The gate is not held across that connect. Disposal that wins first leaves the fields clear, and this method disposes the unpublished stream once.
         /// The caller still owns disposal of this session when a failure result is returned.
@@ -284,9 +308,13 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 _provider.Host,
                 _provider.Port,
                 _provider.UseTls ? "true" : "false");
+            using var establishmentCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             try
             {
-                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                establishmentCts.CancelAfter(_options.EstablishmentTimeout);
+                var establishmentToken = establishmentCts.Token;
+
+                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(establishmentToken);
                 connectCts.CancelAfter(_options.ConnectTimeout);
                 var connected = await transport.ConnectAsync(_provider, _options, connectCts.Token).ConfigureAwait(false);
                 if (!TryPublishConnectedTransport(connected))
@@ -299,7 +327,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                         sessionReusable: false);
                 }
 
-                var greeting = await ReadStatusLineAsync(cancellationToken).ConfigureAwait(false);
+                var greeting = await ReadStatusLineAsync(establishmentToken).ConfigureAwait(false);
                 if (greeting is null)
                 {
                     return FailClosed(ArticleRetrievalKind.ProviderFailure, null, "NNTP greeting was empty.", reusable: false);
@@ -316,13 +344,13 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     return FailClosed(ArticleRetrievalKind.ProviderFailure, parsedGreeting.Code, parsedGreeting.Text, reusable: false);
                 }
 
-                var startTls = await NegotiateCapabilitiesAndStartTlsAsync(cancellationToken).ConfigureAwait(false);
+                var startTls = await NegotiateCapabilitiesAndStartTlsAsync(establishmentToken).ConfigureAwait(false);
                 if (startTls is not null)
                 {
                     return startTls;
                 }
 
-                var auth = await AuthenticateIfConfiguredAsync(cancellationToken).ConfigureAwait(false);
+                var auth = await AuthenticateIfConfiguredAsync(establishmentToken).ConfigureAwait(false);
                 if (auth is not null)
                 {
                     return auth;
@@ -344,6 +372,19 @@ namespace VectorNNTPD.BackFillerService.Nntp
             }
             catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
             {
+                if (establishmentCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                {
+                    NntpLogMessages.SessionEstablishmentDeadlineExpired(
+                        _logger,
+                        _wireIdentity,
+                        (int)_options.EstablishmentTimeout.TotalSeconds);
+                    return FailClosed(
+                        ArticleRetrievalKind.ProviderFailure,
+                        null,
+                        EstablishmentTimedOutReason,
+                        reusable: false);
+                }
+
                 return FailClosed(ArticleRetrievalKind.ProviderFailure, null, "NNTP connect timed out.", reusable: false);
             }
             catch (Exception ex) when (ex is SocketException or IOException or ObjectDisposedException or InvalidOperationException or AuthenticationException or FormatException or InvalidDataException or TimeoutException)
@@ -352,8 +393,53 @@ namespace VectorNNTPD.BackFillerService.Nntp
             }
         }
 
-        /// <summary>Issues ARTICLE with the exact Message-ID bytes.</summary>
+        /// <summary>
+        /// Reason stored when <see cref="NntpSessionOptions.EstablishmentTimeout"/> expires before Ready.
+        /// Pool connect backoff treats this as non-authentication (does not arm BF-REL-03).
+        /// </summary>
+        internal const string EstablishmentTimedOutReason = "NNTP establishment timed out.";
+
+        /// <summary>Issues ARTICLE with the exact Message-ID text after ASCII encoding.</summary>
         /// <param name="messageId">Argument appended to <c>ARTICLE </c>. Sent as ASCII with no angle-bracket check. CR and LF are not rejected.</param>
+        /// <param name="cancellationToken">Cancellation for the download.</param>
+        /// <param name="consumePayload">Optional synchronous payload consumer. See the octet overload.</param>
+        /// <param name="maxArticleBytes">Article-size boundary for this download. Zero uses <see cref="NntpSessionOptions.MaxArticleBytes"/>.</param>
+        /// <returns>The ARTICLE classification. See the octet overload.</returns>
+        /// <exception cref="ArgumentException"><paramref name="messageId"/> is null or whitespace.</exception>
+        /// <remarks>
+        /// Encodes <paramref name="messageId"/> once, then forwards to
+        /// <see cref="DownloadArticleAsync(ReadOnlyMemory{byte}, CancellationToken, Func{ReadOnlyMemory{byte}, ArticleRecordCreateResult}?, int)"/>.
+        /// Article Work uses the octet overload directly so validated request bytes are not re-encoded.
+        /// </remarks>
+        internal Task<ArticleRetrievalResult> DownloadArticleAsync(
+            string messageId,
+            CancellationToken cancellationToken,
+            Func<ReadOnlyMemory<byte>, ArticleRecordCreateResult>? consumePayload = null,
+            int maxArticleBytes = 0)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+            if (!NntpProtocolIo.TryEncodeAscii(messageId, out var messageIdBytes))
+            {
+                ArticleCommandStartedTimestamp = 0;
+                return Task.FromResult(WithCommandTimestamp(ArticleRetrievalResult.Failed(
+                    ArticleRetrievalKind.ProviderFailure,
+                    null,
+                    "Message-ID is not ASCII and cannot be sent on the NNTP wire.",
+                    sessionReusable: true)));
+            }
+
+            return DownloadArticleAsync(
+                messageIdBytes,
+                cancellationToken,
+                consumePayload,
+                maxArticleBytes);
+        }
+
+        /// <summary>Issues ARTICLE with the exact Message-ID octets.</summary>
+        /// <param name="messageIdOctets">
+        /// Argument appended to <c>ARTICLE </c>. Copied into the command buffer before the write.
+        /// No angle-bracket check. CR and LF are not rejected. The span is not retained after this call returns.
+        /// </param>
         /// <param name="cancellationToken">
         /// Cancellation while waiting for <see cref="_busy"/> throws <see cref="OperationCanceledException"/> and leaves the session unchanged.
         /// After the lock is held, cancellation returns <see cref="ArticleRetrievalKind.Cancelled"/> and marks the session unhealthy.
@@ -384,7 +470,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <see cref="NntpStatusCode.ServiceTemporarilyUnavailable"/>, statuses 412, 420, and 423, empty or malformed
         /// status lines, multiline desynchronization, and transport failures mark the session unhealthy.
         /// </returns>
-        /// <exception cref="ArgumentException"><paramref name="messageId"/> is null or whitespace.</exception>
+        /// <exception cref="ArgumentException"><paramref name="messageIdOctets"/> is empty.</exception>
         /// <remarks>
         /// A non-ASCII message-id fails before the lock is taken and leaves the session reusable.
         /// A closed or retiring session, or one whose reader or stream is missing, returns a non-reusable provider failure without taking the lock and without setting <see cref="_unhealthy"/>.
@@ -395,7 +481,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// Disposal during the command clears the session fields and aborts the transport. It does not dispose <see cref="_busy"/>. The in-flight call keeps the reader it already captured and releases the gate after the attempt ends.
         /// </remarks>
         internal async Task<ArticleRetrievalResult> DownloadArticleAsync(
-            string messageId,
+            ReadOnlyMemory<byte> messageIdOctets,
             CancellationToken cancellationToken,
             Func<ReadOnlyMemory<byte>, ArticleRecordCreateResult>? consumePayload = null,
             int maxArticleBytes = 0)
@@ -406,7 +492,11 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 maxArticleBytes = _options.MaxArticleBytes;
             }
 
-            ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+            if (messageIdOctets.IsEmpty)
+            {
+                throw new ArgumentException("Message-ID octets must not be empty.", nameof(messageIdOctets));
+            }
+
             var reader = _reader;
             if (reader is null || _stream is null || State is NntpSessionState.Closed or NntpSessionState.Retiring)
             {
@@ -417,7 +507,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     sessionReusable: false));
             }
 
-            if (!NntpProtocolIo.TryEncodeAscii(messageId, out var messageIdBytes))
+            if (!IsAscii(messageIdOctets.Span))
             {
                 return WithCommandTimestamp(ArticleRetrievalResult.Failed(
                     ArticleRetrievalKind.ProviderFailure,
@@ -448,16 +538,16 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 }
 
                 AssignState(NntpSessionState.Busy);
-                var commandLength = NntpProtocolIo.ArticlePrefix.Length + messageIdBytes.Length + NntpProtocolIo.Crlf.Length;
+                var commandLength = NntpProtocolIo.ArticlePrefix.Length + messageIdOctets.Length + NntpProtocolIo.Crlf.Length;
                 var command = ArrayPool<byte>.Shared.Rent(commandLength);
                 var commandStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
                 try
                 {
                     NntpProtocolIo.ArticlePrefix.CopyTo(command.AsSpan());
-                    messageIdBytes.CopyTo(command.AsSpan(NntpProtocolIo.ArticlePrefix.Length));
-                    NntpProtocolIo.Crlf.CopyTo(command.AsSpan(NntpProtocolIo.ArticlePrefix.Length + messageIdBytes.Length));
+                    messageIdOctets.Span.CopyTo(command.AsSpan(NntpProtocolIo.ArticlePrefix.Length));
+                    NntpProtocolIo.Crlf.CopyTo(command.AsSpan(NntpProtocolIo.ArticlePrefix.Length + messageIdOctets.Length));
                     ArticleCommandStartedTimestamp = Stopwatch.GetTimestamp();
-                    var wireCommand = FormatArticleDebugCommand(_logger, messageId);
+                    var wireCommand = FormatArticleDebugCommand(_logger, messageIdOctets.Span);
                     await WriteCommandAsync(
                             wireCommand,
                             command.AsMemory(0, commandLength),
@@ -689,7 +779,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <returns>A task that completes when the gate was observed free and released.</returns>
         /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled before the gate is acquired.</exception>
         /// <remarks>
-        /// <see cref="SendDateKeepAliveAsync"/> and <see cref="DownloadArticleAsync"/> hold <see cref="_busy"/> until the response is consumed or the attempt fails, and they update <see cref="State"/> before releasing it.
+        /// <see cref="SendDateKeepAliveAsync"/> and <see cref="DownloadArticleAsync(ReadOnlyMemory{byte}, CancellationToken, Func{ReadOnlyMemory{byte}, ArticleRecordCreateResult}?, int)"/> hold <see cref="_busy"/> until the response is consumed or the attempt fails, and they update <see cref="State"/> before releasing it.
         /// A caller that only observed <see cref="NntpSessionState.Busy"/> uses this wait instead of polling that state.
         /// The wait takes the gate and drops it immediately, so the caller does not own the command and a later ARTICLE can acquire the gate.
         /// Completing some other keepalive task does not release this gate. After the wait, the caller must read <see cref="IsReusable"/> again.
@@ -1393,6 +1483,8 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <remarks>
         /// <see cref="BackFillerProviderDefinition.RequiresAuthentication"/> is true when either credential is non-whitespace, but both must be present and ASCII or this returns <see cref="ArticleRetrievalKind.AuthenticationFailure"/> without writing a command.
         /// Wire logs use <c>AUTHINFO USER ***</c> and <c>AUTHINFO PASS ***</c>. A 281 reply to USER does not send PASS.
+        /// This method owns the ASCII user and password arrays it encodes. One <c>finally</c> zeroes both on every exit, including
+        /// a 281 or rejected USER where PASS is never sent, a write or read failure, and cancellation. The provider's strings are not changed.
         /// </remarks>
         private async Task<ArticleRetrievalResult?> AuthenticateIfConfiguredAsync(CancellationToken cancellationToken)
         {
@@ -1410,70 +1502,82 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     reusable: false);
             }
 
-            if (!NntpProtocolIo.TryEncodeAscii(_provider.Username, out var userBytes)
-                || !NntpProtocolIo.TryEncodeAscii(_provider.Password, out var passBytes))
+            byte[] userBytes = [];
+            byte[] passBytes = [];
+            try
             {
-                return FailClosed(
-                    ArticleRetrievalKind.AuthenticationFailure,
-                    null,
-                    "Provider credentials contain non-ASCII bytes.",
-                    reusable: false);
-            }
+                var encoded = NntpProtocolIo.TryEncodeAscii(_provider.Username, out userBytes)
+                    && NntpProtocolIo.TryEncodeAscii(_provider.Password, out passBytes);
+                _afterCredentialsEncoded?.Invoke(userBytes, passBytes);
+                if (!encoded)
+                {
+                    return FailClosed(
+                        ArticleRetrievalKind.AuthenticationFailure,
+                        null,
+                        "Provider credentials contain non-ASCII bytes.",
+                        reusable: false);
+                }
 
-            AssignState(NntpSessionState.Authenticating);
-            await WritePrefixedAsync(
-                    NntpProtocolIo.AuthInfoUserPrefix,
-                    userBytes,
-                    "AUTHINFO USER ***",
-                    cancellationToken)
-                .ConfigureAwait(false);
-            var userLine = await ReadStatusLineAsync(cancellationToken).ConfigureAwait(false);
-            if (userLine is null)
+                AssignState(NntpSessionState.Authenticating);
+                await WritePrefixedAsync(
+                        NntpProtocolIo.AuthInfoUserPrefix,
+                        userBytes,
+                        "AUTHINFO USER ***",
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                var userLine = await ReadStatusLineAsync(cancellationToken).ConfigureAwait(false);
+                if (userLine is null)
+                {
+                    return FailClosed(ArticleRetrievalKind.ProviderFailure, null, "Malformed AUTHINFO USER status line.", reusable: false);
+                }
+
+                var userStatus = ConsumedStatus.Parse(userLine.ConsumedLine.Span, StatusTextNeed.UnlessAuthAcceptedOrPassword);
+                if (userStatus.IsMalformed)
+                {
+                    return FailClosed(ArticleRetrievalKind.ProviderFailure, null, "Malformed AUTHINFO USER status line.", reusable: false);
+                }
+
+                var userCode = userStatus.Code;
+                var userText = userStatus.Text;
+
+                if (userCode == NntpStatusCode.AuthenticationAccepted)
+                {
+                    return null;
+                }
+
+                if (userCode != NntpStatusCode.PasswordRequired)
+                {
+                    return ClassifyAuthFailure(userCode, userText);
+                }
+
+                await WritePrefixedAsync(
+                        NntpProtocolIo.AuthInfoPassPrefix,
+                        passBytes,
+                        "AUTHINFO PASS ***",
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                var passLine = await ReadStatusLineAsync(cancellationToken).ConfigureAwait(false);
+                if (passLine is null)
+                {
+                    return FailClosed(ArticleRetrievalKind.ProviderFailure, null, "Malformed AUTHINFO PASS status line.", reusable: false);
+                }
+
+                var passStatus = ConsumedStatus.Parse(passLine.ConsumedLine.Span, StatusTextNeed.UnlessAuthAccepted);
+                if (passStatus.IsMalformed)
+                {
+                    return FailClosed(ArticleRetrievalKind.ProviderFailure, null, "Malformed AUTHINFO PASS status line.", reusable: false);
+                }
+
+                var passCode = passStatus.Code;
+                var passText = passStatus.Text;
+
+                return passCode == NntpStatusCode.AuthenticationAccepted ? null : ClassifyAuthFailure(passCode, passText);
+            }
+            finally
             {
-                return FailClosed(ArticleRetrievalKind.ProviderFailure, null, "Malformed AUTHINFO USER status line.", reusable: false);
+                CryptographicOperations.ZeroMemory(userBytes);
+                CryptographicOperations.ZeroMemory(passBytes);
             }
-
-            var userStatus = ConsumedStatus.Parse(userLine.ConsumedLine.Span, StatusTextNeed.UnlessAuthAcceptedOrPassword);
-            if (userStatus.IsMalformed)
-            {
-                return FailClosed(ArticleRetrievalKind.ProviderFailure, null, "Malformed AUTHINFO USER status line.", reusable: false);
-            }
-
-            var userCode = userStatus.Code;
-            var userText = userStatus.Text;
-
-            if (userCode == NntpStatusCode.AuthenticationAccepted)
-            {
-                return null;
-            }
-
-            if (userCode != NntpStatusCode.PasswordRequired)
-            {
-                return ClassifyAuthFailure(userCode, userText);
-            }
-
-            await WritePrefixedAsync(
-                    NntpProtocolIo.AuthInfoPassPrefix,
-                    passBytes,
-                    "AUTHINFO PASS ***",
-                    cancellationToken)
-                .ConfigureAwait(false);
-            var passLine = await ReadStatusLineAsync(cancellationToken).ConfigureAwait(false);
-            if (passLine is null)
-            {
-                return FailClosed(ArticleRetrievalKind.ProviderFailure, null, "Malformed AUTHINFO PASS status line.", reusable: false);
-            }
-
-            var passStatus = ConsumedStatus.Parse(passLine.ConsumedLine.Span, StatusTextNeed.UnlessAuthAccepted);
-            if (passStatus.IsMalformed)
-            {
-                return FailClosed(ArticleRetrievalKind.ProviderFailure, null, "Malformed AUTHINFO PASS status line.", reusable: false);
-            }
-
-            var passCode = passStatus.Code;
-            var passText = passStatus.Text;
-
-            return passCode == NntpStatusCode.AuthenticationAccepted ? null : ClassifyAuthFailure(passCode, passText);
         }
 
         /// <summary>Maps an AUTHINFO rejection to authentication failure or a generic provider failure.</summary>
@@ -1543,7 +1647,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
 
         /// <summary>Writes <paramref name="prefix"/>, <paramref name="argument"/>, and CRLF, logging <paramref name="wireCommand"/> instead of the argument.</summary>
         /// <param name="prefix">Command prefix, such as <see cref="NntpProtocolIo.AuthInfoUserPrefix"/>.</param>
-        /// <param name="argument">ASCII credential field. Cleared after it is copied into the rented command. Not written to the log.</param>
+        /// <param name="argument">ASCII credential field. Copied into the rented command and not written to the log. The caller owns and clears it.</param>
         /// <param name="wireCommand">Debug TX text. Callers pass a redacted command for credentials.</param>
         /// <param name="cancellationToken">Forwarded to <see cref="WriteCommandAsync"/>.</param>
         /// <remarks>
@@ -1564,7 +1668,6 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 prefix.CopyTo(rented.AsSpan());
                 argument.CopyTo(rented.AsSpan(prefix.Length));
                 NntpProtocolIo.Crlf.CopyTo(rented.AsSpan(prefix.Length + argument.Length));
-                CryptographicOperations.ZeroMemory(argument);
                 await WriteCommandAsync(wireCommand, rented.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
             }
             finally
@@ -1578,18 +1681,34 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// Debug text for one ARTICLE command. The message-id concatenation runs only when Debug is enabled.
         /// </summary>
         /// <param name="logger">Session logger. <see cref="ILogger.IsEnabled"/> for <see cref="LogLevel.Debug"/> selects the text.</param>
-        /// <param name="messageId">ARTICLE argument already accepted for the wire. Not revalidated.</param>
+        /// <param name="messageIdOctets">ARTICLE argument already accepted for the wire. Not revalidated.</param>
         /// <returns>
-        /// <c>ARTICLE</c> when Debug is disabled. Otherwise <c>ARTICLE </c> followed by <paramref name="messageId"/>.
-        /// The returned text is not written to the socket.
+        /// <c>ARTICLE</c> when Debug is disabled. Otherwise <c>ARTICLE </c> followed by the ASCII decode of
+        /// <paramref name="messageIdOctets"/>. The returned text is not written to the socket.
         /// </returns>
         /// <exception cref="ArgumentNullException"><paramref name="logger"/> is null.</exception>
-        internal static string FormatArticleDebugCommand(ILogger logger, string messageId)
+        internal static string FormatArticleDebugCommand(ILogger logger, ReadOnlySpan<byte> messageIdOctets)
         {
             ArgumentNullException.ThrowIfNull(logger);
             return logger.IsEnabled(LogLevel.Debug)
-                ? "ARTICLE " + messageId
+                ? "ARTICLE " + Encoding.ASCII.GetString(messageIdOctets)
                 : "ARTICLE";
+        }
+
+        /// <summary>Returns whether every octet in <paramref name="value"/> is in the 0–127 range.</summary>
+        /// <param name="value">Candidate ARTICLE argument bytes.</param>
+        /// <returns><see langword="false"/> when any byte is above 127.</returns>
+        private static bool IsAscii(ReadOnlySpan<byte> value)
+        {
+            for (var i = 0; i < value.Length; i++)
+            {
+                if (value[i] > 127)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         /// <summary>Logs <paramref name="wireCommand"/> at Debug, then writes <paramref name="bytes"/> under <see cref="NntpSessionOptions.CommandTimeout"/>.</summary>
@@ -1663,7 +1782,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// Stores <see cref="ArticleCommandStartedTimestamp"/> and <see cref="ConnectionId"/> on <paramref name="exception"/>
         /// for handler correlation when download throws.
         /// </summary>
-        /// <param name="exception">Exception that leaves <see cref="DownloadArticleAsync"/> after the session is known.</param>
+        /// <param name="exception">Exception that leaves <see cref="DownloadArticleAsync(ReadOnlyMemory{byte}, CancellationToken, Func{ReadOnlyMemory{byte}, ArticleRecordCreateResult}?, int)"/> after the session is known.</param>
         private void RememberCommandTimestamp(Exception exception)
         {
             if (ArticleCommandStartedTimestamp != 0)

@@ -37,10 +37,6 @@ internal static class Program
             ApplicationJsonConfiguration.UseEntryAssemblyJsonFiles(
                 builder.Configuration,
                 builder.Environment.EnvironmentName);
-            ApplicationJsonConfiguration.AddSharedRabbitMqJsonFile(
-                builder.Configuration,
-                builder.Environment.EnvironmentName,
-                "VectorNNTPD.RabbitMQ.json");
 
             var startupSmoke = StorageServerStartupSmoke.IsRequested(
                 Environment.GetEnvironmentVariable(StorageServerStartupSmoke.EnvironmentVariable));

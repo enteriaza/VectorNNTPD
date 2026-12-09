@@ -7,7 +7,8 @@ description: >-
   Document contract-bearing C# symbols at every accessibility, including private
   and nested declarations when the comment carries engineering information.
   Skip symbols with nothing beyond the identifier to say. Do not require a
-  documentation coverage count. Tests suppress CS1591.
+  documentation coverage count. Service test projects suppress CS1591;
+  VectorNNTPD.Common.Tests does not.
 ---
 
 # Documentation
@@ -16,9 +17,17 @@ description: >-
 
 Write useful engineering-contract documentation grounded in real behavior.
 
-Document a symbol when its behavior or contract would help an engineer maintain it, at every accessibility including private and nested declarations. Skip a symbol that has nothing engineering-specific to say. Do not add comments to raise a coverage count. The test project suppresses `CS1591` and disables documentation generation. Do not remove that suppression to force test comments, and do not add further `NoWarn` entries.
+Document a symbol when its behavior or contract would help an engineer maintain it, at every accessibility including private and nested declarations. Skip a symbol that has nothing engineering-specific to say. Do not add comments to raise a coverage count. The BackFiller, Storage, Reader, and Transit test projects suppress `CS1591` and disable documentation generation; `VectorNNTPD.Common.Tests` generates documentation and keeps `CS1591` active. Do not remove those suppressions to force test comments, and do not add further `NoWarn` entries.
+
+Applies to every project in the solution. Read the `component-*.mdc` rule for the target file's project so the documentation describes that component's contracts, not another's. A duplicated Reader/Transit session file is a single target per tree; document the second tree only when asked.
 
 This is not a request for useless comments on trivial implementation details. The content stays useful and proportional to the symbol. Do not add filename banners or per-file copyright headers. Assembly copyright is emitted from `Directory.Build.targets`.
+
+## Companion material
+
+- [documentation-methodology.md](documentation-methodology.md) is the documentation skill migrated verbatim from `.github/skills/documentation/SKILL.md`. Read it for every documentation pass; all of its requirements apply, including the single-target-file restriction and the per-tag report.
+- `/documentation <file>` is the single-file workflow; `/project-documentation` is the project-wide orchestrator. Durable standards are in `.cursor/rules/documentation-standards.mdc`.
+- Where this file and the methodology differ, apply the stricter requirement.
 
 ## When to use
 

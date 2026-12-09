@@ -146,9 +146,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
         }
 
         /// <summary>
-        /// Contract: Production provider type is not gc based.
+        /// Contract: production physical detection remains OS-based; GC is a separate optional probe on the same type.
         /// </summary>
-
         [Fact]
         public void Production_provider_type_is_not_gc_based()
         {
@@ -156,6 +155,18 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
             Assert.DoesNotContain("Gc", typeof(OsPhysicalMemoryProvider).Name, StringComparison.Ordinal);
             Assert.Null(typeof(OsPhysicalMemoryProvider).Assembly.GetType(
                 "VectorNNTPD.BackFillerService.Configuration.GcPhysicalMemoryProvider"));
+            Assert.NotNull(typeof(OsPhysicalMemoryProvider).GetMethod(nameof(OsPhysicalMemoryProvider.TryGetGcTotalAvailableMemoryBytes)));
+        }
+
+        /// <summary>
+        /// Contract: TryGetGcTotalAvailableMemoryBytes returns a positive runtime value or null, never zero.
+        /// </summary>
+        [Fact]
+        public void TryGetGcTotalAvailableMemoryBytes_returns_positive_or_null()
+        {
+            var provider = new OsPhysicalMemoryProvider();
+            var gcBytes = provider.TryGetGcTotalAvailableMemoryBytes();
+            Assert.True(gcBytes is null or > 0);
         }
 
         /// <summary>

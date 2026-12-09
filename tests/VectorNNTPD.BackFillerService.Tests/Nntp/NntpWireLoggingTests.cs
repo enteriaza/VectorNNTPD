@@ -199,10 +199,12 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
         [Fact]
         public void Article_debug_text_allocates_only_when_debug_is_enabled()
         {
-            var messageId = "<alloc-probe@example.invalid>";
+            var messageId = "<alloc-probe@example.invalid>"u8;
             var disabled = new DebugDisabledLogger();
             var enabled = new CollectingLogger<NntpProviderSession>();
-            Assert.Equal("ARTICLE " + messageId, NntpProviderSession.FormatArticleDebugCommand(enabled, messageId));
+            Assert.Equal(
+                "ARTICLE " + Encoding.ASCII.GetString(messageId),
+                NntpProviderSession.FormatArticleDebugCommand(enabled, messageId));
             WarmDisabledDebugText(disabled, messageId);
 
             var before = GC.GetAllocatedBytesForCurrentThread();
@@ -217,7 +219,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
         /// <param name="logger">Logger whose Debug level is disabled.</param>
         /// <param name="messageId">ARTICLE argument that must not be concatenated.</param>
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
-        private static void WarmDisabledDebugText(ILogger logger, string messageId)
+        private static void WarmDisabledDebugText(ILogger logger, ReadOnlySpan<byte> messageId)
         {
             for (var i = 0; i < 2_000; i++)
             {
@@ -232,7 +234,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
         /// <param name="messageId">ARTICLE argument that must not be concatenated.</param>
         /// <returns>The helper result.</returns>
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
-        private static string ReadDisabledDebugText(ILogger logger, string messageId) =>
+        private static string ReadDisabledDebugText(ILogger logger, ReadOnlySpan<byte> messageId) =>
             NntpProviderSession.FormatArticleDebugCommand(logger, messageId);
 
         /// <summary>

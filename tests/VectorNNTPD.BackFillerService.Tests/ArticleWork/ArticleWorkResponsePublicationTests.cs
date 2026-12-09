@@ -320,6 +320,142 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
         }
 
         /// <summary>
+        /// A ReplyTo outside the Article Work reply queue contract makes even a well-formed request
+        /// InvalidRequest: the handler never runs, nothing is published to the supplied destination,
+        /// and the delivery is acked without requeue.
+        /// </summary>
+        /// <param name="replyTo">Disallowed AMQP ReplyTo.</param>
+        [Theory]
+        [InlineData("backfiller.giganews")]
+        [InlineData("nntpd.01.0123456789abcdef0123456789abcdef.cache.lookup")]
+        [InlineData("amq.gen-JzTY20BRgKO-HjmUJj0wLg")]
+        [InlineData("NNTPD.01.0123456789ABCDEF0123456789ABCDEF.RPC")]
+        public async Task Disallowed_reply_to_acks_InvalidRequest_without_publishing(string replyTo)
+        {
+            await using var context = await PublicationContext.StartAsync(FakePublishConfirmBehavior.Confirm);
+            var handler = SuccessHandler();
+            var channel = new FakeBackFillerRabbitMqChannel(1);
+            var pipeline = new ArticleWorkDeliveryPipeline(handler, context.Publisher, 1024);
+
+            var outcome = await pipeline.ProcessAsync(
+                ArticleWorkTestDeliveries.Create(ArticleWorkTestDeliveries.CanonicalRequestJson, replyTo: replyTo),
+                "Giganews",
+                channel,
+                static () => true,
+                CancellationToken.None);
+
+            Assert.Equal(ArticleWorkOutcome.InvalidRequest, outcome);
+            Assert.Equal(0, handler.HandleCount);
+            Assert.Empty(context.PublishChannel.Publications);
+            var settlement = Assert.Single(channel.Settlements);
+            Assert.True(settlement.Acknowledge);
+            Assert.False(settlement.Requeue);
+        }
+
+        /// <summary>
+        /// A malformed body with a disallowed ReplyTo gets no InvalidRequest reply either; only
+        /// contract-shaped destinations ever receive an Article Work response.
+        /// </summary>
+        [Fact]
+        public async Task Malformed_request_with_disallowed_reply_to_is_not_answered()
+        {
+            await using var context = await PublicationContext.StartAsync(FakePublishConfirmBehavior.Confirm);
+            var channel = new FakeBackFillerRabbitMqChannel(1);
+            var pipeline = new ArticleWorkDeliveryPipeline(SuccessHandler(), context.Publisher, 1024);
+
+            var outcome = await pipeline.ProcessAsync(
+                ArticleWorkTestDeliveries.Create("{}", replyTo: "backfiller.eweka"),
+                "Giganews",
+                channel,
+                static () => true,
+                CancellationToken.None);
+
+            Assert.Equal(ArticleWorkOutcome.InvalidRequest, outcome);
+            Assert.Empty(context.PublishChannel.Publications);
+            var settlement = Assert.Single(channel.Settlements);
+            Assert.True(settlement.Acknowledge);
+            Assert.False(settlement.Requeue);
+        }
+
+        /// <summary>
+        /// A Reader/Transit-generated ReplyTo is answered on the default exchange with that exact
+        /// routing key, the caller's correlation id, mandatory and non-persistent, after confirm.
+        /// </summary>
+        /// <param name="serverId">Reader/Transit ServerId boundary.</param>
+        [Theory]
+        [InlineData(1)]
+        [InlineData(99)]
+        [InlineData(100)]
+        [InlineData(255)]
+        public async Task Reader_generated_reply_to_is_published_confirmed_and_mandatory(int serverId)
+        {
+            await using var context = await PublicationContext.StartAsync(FakePublishConfirmBehavior.Confirm);
+            var channel = new FakeBackFillerRabbitMqChannel(1);
+            var pipeline = new ArticleWorkDeliveryPipeline(SuccessHandler(), context.Publisher, 1024);
+            var replyTo = ArticleWorkReplyQueueName.Create(serverId, Guid.NewGuid());
+
+            var outcome = await pipeline.ProcessAsync(
+                ArticleWorkTestDeliveries.Create(ArticleWorkTestDeliveries.CanonicalRequestJson, replyTo: replyTo),
+                "Giganews",
+                channel,
+                static () => true,
+                CancellationToken.None);
+
+            Assert.Equal(ArticleWorkOutcome.Success, outcome);
+            var publication = Assert.Single(context.PublishChannel.Publications);
+            Assert.Equal(string.Empty, publication.Exchange);
+            Assert.Equal(replyTo, publication.RoutingKey);
+            Assert.Equal(ArticleWorkTestDeliveries.CanonicalCorrelationId, publication.CorrelationId);
+            Assert.True(publication.Mandatory);
+            Assert.False(publication.Persistent);
+            var settlement = Assert.Single(channel.Settlements);
+            Assert.True(settlement.Acknowledge);
+        }
+
+        /// <summary>
+        /// A contract-shaped ReplyTo whose queue no longer exists (Reader session gone) stays terminal:
+        /// mandatory return maps to NACK without requeue, exactly as before validation.
+        /// </summary>
+        [Fact]
+        public async Task Valid_but_unroutable_reply_to_remains_terminal_nack_without_requeue()
+        {
+            await using var context = await PublicationContext.StartAsync(FakePublishConfirmBehavior.Unroutable);
+            var channel = new FakeBackFillerRabbitMqChannel(1);
+            var pipeline = new ArticleWorkDeliveryPipeline(SuccessHandler(), context.Publisher, 1024);
+
+            var outcome = await pipeline.ProcessAsync(
+                ArticleWorkTestDeliveries.Create(
+                    ArticleWorkTestDeliveries.CanonicalRequestJson,
+                    replyTo: ArticleWorkReplyQueueName.Create(7, Guid.NewGuid())),
+                "Giganews",
+                channel,
+                static () => true,
+                CancellationToken.None);
+
+            Assert.Equal(ArticleWorkOutcome.UnexpectedFailure, outcome);
+            Assert.Single(context.PublishChannel.Publications);
+            var settlement = Assert.Single(channel.Settlements);
+            Assert.False(settlement.Acknowledge);
+            Assert.False(settlement.Requeue);
+        }
+
+        /// <summary>
+        /// The publisher enforces the same rule as the parser, so no future caller can route a
+        /// response to a non-contract destination.
+        /// </summary>
+        [Fact]
+        public async Task Publisher_refuses_a_disallowed_reply_to_without_publishing()
+        {
+            await using var context = await PublicationContext.StartAsync(FakePublishConfirmBehavior.Confirm);
+
+            await Assert.ThrowsAsync<ArticleWorkResponseValidationException>(
+                () => context.Publisher.PublishAsync(
+                    CreateSuccessIntent("corr-x", "backfiller.giganews"),
+                    CancellationToken.None));
+            Assert.Empty(context.PublishChannel.Publications);
+        }
+
+        /// <summary>
         /// A publisher nack after the reply is recorded is an ambiguous confirm. The delivery NACK-requeues and is not ACKed.
         /// </summary>
         [Fact]
@@ -574,11 +710,13 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
                 }
             };
 
+            var replyA = ArticleWorkReplyQueueName.Create(1, Guid.NewGuid());
+            var replyB = ArticleWorkReplyQueueName.Create(2, Guid.NewGuid());
             var first = context.Publisher.PublishAsync(
-                CreateSuccessIntent("corr-a", "reply-a"),
+                CreateSuccessIntent("corr-a", replyA),
                 CancellationToken.None);
             var second = context.Publisher.PublishAsync(
-                CreateSuccessIntent("corr-b", "reply-b"),
+                CreateSuccessIntent("corr-b", replyB),
                 CancellationToken.None);
 
             await reachedTwo.Task.WaitAsync(TimeSpan.FromSeconds(2));
@@ -590,10 +728,10 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             Assert.Equal(2, context.PublishChannel.Publications.Count);
             Assert.Contains(
                 context.PublishChannel.Publications,
-                static p => p.CorrelationId == "corr-a" && p.RoutingKey == "reply-a");
+                p => p.CorrelationId == "corr-a" && p.RoutingKey == replyA);
             Assert.Contains(
                 context.PublishChannel.Publications,
-                static p => p.CorrelationId == "corr-b" && p.RoutingKey == "reply-b");
+                p => p.CorrelationId == "corr-b" && p.RoutingKey == replyB);
             Assert.All(context.PublishChannel.Publications, static p => Assert.False(p.Persistent));
             Assert.All(context.PublishChannel.Publications, static p => Assert.True(p.Mandatory));
         }
@@ -616,10 +754,10 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             context.PublishChannel.ConfirmGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
             var first = context.Publisher.PublishAsync(
-                CreateSuccessIntent("corr-1", "reply-1"),
+                CreateSuccessIntent("corr-1", ArticleWorkReplyQueueName.Create(1, Guid.NewGuid())),
                 CancellationToken.None);
             var second = context.Publisher.PublishAsync(
-                CreateSuccessIntent("corr-2", "reply-2"),
+                CreateSuccessIntent("corr-2", ArticleWorkReplyQueueName.Create(2, Guid.NewGuid())),
                 CancellationToken.None);
 
             await bothOverlapping.Task.WaitAsync(TimeSpan.FromSeconds(2));
@@ -806,6 +944,46 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
 
             Assert.Equal(ArticleWorkOutcome.UnexpectedFailure, outcome);
             Assert.Equal(1, handler.HandleCount);
+            var settlement = Assert.Single(channel.Settlements);
+            Assert.False(settlement.Acknowledge);
+            Assert.False(settlement.Requeue);
+        }
+
+        /// <summary>
+        /// Real publisher + pipeline: Success with a non-canonical FQDN fails SerializeV1 validation and
+        /// settles NACK without requeue after a single handler invocation (BF-REL-02 hot-loop regression).
+        /// </summary>
+        [Fact]
+        public async Task Deterministic_reply_validation_failure_nacks_without_requeue_and_does_not_loop_handler()
+        {
+            await using var context = await PublicationContext.StartAsync(FakePublishConfirmBehavior.Confirm);
+            var handler = new ControllableArticleWorkHandler
+            {
+                Outcome = ArticleWorkOutcome.Success,
+                Fqdn = "not-a-canonical-fqdn",
+                ListenerPort = ArticleWorkTestDeliveries.CanonicalListenerPort,
+                ArticleId = VectorNNTPD.Common.Articles.ArticleId.ParseLowerHex(
+                    ArticleWorkTestDeliveries.CanonicalArticleIdHex),
+            };
+            var channel = new FakeBackFillerRabbitMqChannel(1);
+            var pipeline = new ArticleWorkDeliveryPipeline(
+                handler,
+                context.Publisher,
+                maxPayloadBytes: 1024,
+                deliveryLimit: 10,
+                treatMissingRedeliveryCountAsExhausted: false);
+
+            var outcome = await pipeline.ProcessAsync(
+                ArticleWorkTestDeliveries.Canonical(),
+                "Giganews",
+                channel,
+                static () => true,
+                CancellationToken.None,
+                allowCancelRequeue: static () => false);
+
+            Assert.Equal(ArticleWorkOutcome.UnexpectedFailure, outcome);
+            Assert.Equal(1, handler.HandleCount);
+            Assert.Empty(context.PublishChannel.Publications);
             var settlement = Assert.Single(channel.Settlements);
             Assert.False(settlement.Acknowledge);
             Assert.False(settlement.Requeue);

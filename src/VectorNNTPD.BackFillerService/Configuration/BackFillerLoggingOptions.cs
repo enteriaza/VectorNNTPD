@@ -55,7 +55,10 @@ namespace VectorNNTPD.BackFillerService.Configuration
 
         /// <summary>Gets or sets the RabbitMQ target.</summary>
         /// <remarks>
-        /// Connectivity stays in <c>VectorNNTPD.RabbitMQ.json</c>. This object does not carry broker credentials.
+        /// Sink enablement, exchange, and routing key bind from <c>BackFiller:Logging:RabbitMQ</c> in
+        /// <c>VectorNNTPD.BackFillerService.json</c>. Broker connectivity for the sink comes from the
+        /// MySQL-backed shared <see cref="VectorNNTPD.Common.Messaging.RabbitMq.IRabbitMqService"/>.
+        /// This object does not carry broker credentials.
         /// </remarks>
         public BackFillerRabbitMqLoggingTargetOptions RabbitMq { get; set; } = new();
 

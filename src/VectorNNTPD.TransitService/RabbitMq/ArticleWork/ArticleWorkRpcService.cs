@@ -360,7 +360,7 @@ namespace VectorNNTPD.TransitService.RabbitMq.ArticleWork
         private string CreateReplyQueueName()
         {
             var serverId = _nntpdOptions.Value.ServerId ?? 0;
-            return RabbitMqTopologyNames.Normalize($"nntpd.{serverId:00}.{_instanceId:N}.rpc");
+            return ArticleWorkReplyQueueName.Create(serverId, _instanceId);
         }
 
         private sealed class RpcSession : IAsyncDisposable

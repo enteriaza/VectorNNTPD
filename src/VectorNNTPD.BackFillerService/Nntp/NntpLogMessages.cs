@@ -317,5 +317,120 @@ namespace VectorNNTPD.BackFillerService.Nntp
             Level = LogLevel.Information,
             Message = "NNTP upstream sockets noDelay=true sendBufferBytes={SendBufferBytes} receiveBufferBytes={ReceiveBufferBytes}")]
         internal static partial void UpstreamSocketOptions(ILogger logger, int SendBufferBytes, int ReceiveBufferBytes);
+
+        /// <summary>
+        /// Written when consecutive connect/authentication failures arm or extend the per-pool dial backoff.
+        /// </summary>
+        /// <param name="logger">Logger that receives the warning.</param>
+        /// <param name="Backbone">Provider backbone whose pool is backing off.</param>
+        /// <param name="ConsecutiveFailures">Failures since the last successful authentication.</param>
+        /// <param name="BaseDelayMs">Pre-jitter delay in milliseconds.</param>
+        /// <param name="AppliedDelayMs">Post-jitter delay in milliseconds until the next dial is allowed.</param>
+        /// <param name="Reason">Non-secret connect failure reason that triggered this update.</param>
+        [LoggerMessage(
+            EventId = 5422,
+            Level = LogLevel.Warning,
+            Message = "NNTP connect backoff armed backbone={Backbone} consecutiveFailures={ConsecutiveFailures} baseDelayMs={BaseDelayMs} appliedDelayMs={AppliedDelayMs} reason={Reason}")]
+        internal static partial void ConnectBackoffArmed(
+            ILogger logger,
+            string Backbone,
+            int ConsecutiveFailures,
+            double BaseDelayMs,
+            double AppliedDelayMs,
+            string Reason);
+
+        /// <summary>
+        /// Written at most once per backoff window when an acquire/fill dial is suppressed.
+        /// </summary>
+        /// <param name="logger">Logger that receives the information event.</param>
+        /// <param name="Backbone">Provider backbone whose dial was suppressed.</param>
+        /// <param name="RemainingMs">Milliseconds remaining in the active backoff window.</param>
+        [LoggerMessage(
+            EventId = 5423,
+            Level = LogLevel.Information,
+            Message = "NNTP connect backoff suppressing dial backbone={Backbone} remainingMs={RemainingMs}")]
+        internal static partial void ConnectBackoffSuppressingDial(ILogger logger, string Backbone, double RemainingMs);
+
+        /// <summary>
+        /// Written when a fully authenticated Ready session clears connect backoff state.
+        /// </summary>
+        /// <param name="logger">Logger that receives the information event.</param>
+        /// <param name="Backbone">Provider backbone whose backoff was cleared.</param>
+        [LoggerMessage(
+            EventId = 5424,
+            Level = LogLevel.Information,
+            Message = "NNTP connect backoff reset after successful authentication backbone={Backbone}")]
+        internal static partial void ConnectBackoffReset(ILogger logger, string Backbone);
+
+        /// <summary>
+        /// Written when a pool is removed from the active registry map and registered for retiring ownership.
+        /// </summary>
+        /// <param name="logger">Logger that receives the information event.</param>
+        /// <param name="Backbone">Provider backbone of the detached pool.</param>
+        [LoggerMessage(
+            EventId = 5425,
+            Level = LogLevel.Information,
+            Message = "NNTP provider pool detached for retirement backbone={Backbone}")]
+        internal static partial void PoolDetachedForRetirement(ILogger logger, string Backbone);
+
+        /// <summary>
+        /// Written when the shared retiring-pool disposal task begins drain/dispose.
+        /// </summary>
+        /// <param name="logger">Logger that receives the information event.</param>
+        /// <param name="Backbone">Provider backbone being cleaned up.</param>
+        [LoggerMessage(
+            EventId = 5426,
+            Level = LogLevel.Information,
+            Message = "NNTP retiring provider pool cleanup started backbone={Backbone}")]
+        internal static partial void RetiringPoolCleanupStarted(ILogger logger, string Backbone);
+
+        /// <summary>
+        /// Written when a retiring pool has completed drain and dispose.
+        /// </summary>
+        /// <param name="logger">Logger that receives the information event.</param>
+        /// <param name="Backbone">Provider backbone that finished cleanup.</param>
+        [LoggerMessage(
+            EventId = 5427,
+            Level = LogLevel.Information,
+            Message = "NNTP retiring provider pool disposed backbone={Backbone}")]
+        internal static partial void RetiringPoolDisposed(ILogger logger, string Backbone);
+
+        /// <summary>
+        /// Written when retiring-pool drain/dispose throws a non-fatal exception.
+        /// </summary>
+        /// <param name="logger">Logger that receives the warning.</param>
+        /// <param name="Backbone">Provider backbone whose cleanup failed.</param>
+        /// <param name="Reason">Non-secret failure text.</param>
+        [LoggerMessage(
+            EventId = 5428,
+            Level = LogLevel.Warning,
+            Message = "NNTP retiring provider pool dispose failed backbone={Backbone}: {Reason}")]
+        internal static partial void RetiringPoolDisposeFailed(ILogger logger, string Backbone, string Reason);
+
+        /// <summary>
+        /// Written when ApplySnapshot's bounded wait for retiring cleanup times out while disposal continues.
+        /// </summary>
+        /// <param name="logger">Logger that receives the warning.</param>
+        /// <param name="Backbone">Provider backbone still owned for later cleanup or shutdown.</param>
+        [LoggerMessage(
+            EventId = 5429,
+            Level = LogLevel.Warning,
+            Message = "NNTP retiring provider pool cleanup timed out; ownership retained backbone={Backbone}")]
+        internal static partial void RetiringPoolCleanupTimedOut(ILogger logger, string Backbone);
+
+        /// <summary>
+        /// Written when the absolute session-establishment budget expires before the session reaches Ready.
+        /// </summary>
+        /// <param name="logger">Logger that receives the warning.</param>
+        /// <param name="Session"><see cref="NntpProviderSession.WireLogIdentity"/> for the session.</param>
+        /// <param name="TimeoutSeconds">Configured establishment timeout in whole seconds.</param>
+        [LoggerMessage(
+            EventId = 5430,
+            Level = LogLevel.Warning,
+            Message = "NNTP session establishment deadline expired session={Session} establishmentTimeoutSeconds={TimeoutSeconds}")]
+        internal static partial void SessionEstablishmentDeadlineExpired(
+            ILogger logger,
+            string Session,
+            int TimeoutSeconds);
     }
 }

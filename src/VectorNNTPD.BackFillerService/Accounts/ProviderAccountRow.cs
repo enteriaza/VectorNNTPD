@@ -1,3 +1,6 @@
+using System.Text;
+using VectorNNTPD.Common.Core;
+
 namespace VectorNNTPD.BackFillerService.Accounts
 {
     /// <summary>
@@ -30,7 +33,26 @@ namespace VectorNNTPD.BackFillerService.Accounts
         string? Username,
         string? Password,
         int? Port,
-        string? UseSslRaw);
+        string? UseSslRaw)
+    {
+        /// <summary>
+        /// Writes the generated record members with <see cref="Password"/> replaced by <see cref="SecretRedaction.Marker"/>.
+        /// </summary>
+        /// <param name="builder">Builder used by the generated <c>ToString</c>.</param>
+        /// <returns><see langword="true"/>; members were written.</returns>
+        private bool PrintMembers(StringBuilder builder)
+        {
+            builder.Append("Backbone = ").Append(Backbone)
+                .Append(", Hostname = ").Append(Hostname)
+                .Append(", KeepAliveSeconds = ").Append(KeepAliveSeconds)
+                .Append(", MaxConnections = ").Append(MaxConnections)
+                .Append(", Username = ").Append(Username)
+                .Append(", Password = ").AppendSecret(Password)
+                .Append(", Port = ").Append(Port)
+                .Append(", UseSslRaw = ").Append(UseSslRaw);
+            return true;
+        }
+    }
 
     /// <summary>A row that was not published into the provider snapshot.</summary>
     /// <param name="Backbone">Backbone associated with the rejection. Map failures keep the raw value; duplicates use the canonical label.</param>

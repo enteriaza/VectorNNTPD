@@ -305,8 +305,161 @@ namespace VectorNNTPD.BackFillerService.Tests.Acme
         }
 
         /// <summary>
-        /// Builds a TLS-enabled certificate service on a manual clock with watchdog health and an in-memory publisher.
+        /// BF-REL-06: after renewal persists a certificate, a failed first PublishFromPfx is retried on the next
+        /// check without a second ACME issuance, and a later matching check does not republish.
         /// </summary>
+        [Fact]
+        public async Task Renewal_persists_then_failed_publish_is_retried_without_second_acme_renewal()
+        {
+            var started = DateTimeOffset.UtcNow;
+            await using var scope = CreatePasswordRenewal(started, fixedPassword: null);
+            await scope.Service.StartAsync(CancellationToken.None);
+            Assert.Equal(1, scope.Issuer.IssueCount);
+            Assert.Equal(1, scope.Publisher.SuccessfulPublishCount);
+            var startupThumbprint = scope.Publisher.ServedThumbprint;
+            Assert.False(string.IsNullOrEmpty(startupThumbprint));
+
+            scope.Publisher.FailuresBeforeSuccess = 1;
+            await ArticleWorkTestDeliveries.WaitUntilAsync(() => scope.Service.RenewalWaitsStarted == 1, TimeSpan.FromSeconds(2));
+            var firstCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            scope.Service.NotifyOnNextRenewalCheckForTests(firstCheck);
+            scope.Time.Advance(TimeSpan.FromHours(6));
+            await firstCheck.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Equal(1, scope.Service.RenewalChecksCompleted);
+            Assert.Equal(2, scope.Issuer.IssueCount);
+            Assert.Equal(1, scope.Publisher.SuccessfulPublishCount);
+            Assert.Equal(startupThumbprint, scope.Publisher.ServedThumbprint);
+            Assert.NotNull(scope.Manager.CurrentMaterial);
+            var storedThumbprint = CertificateThumbprints.FromMaterial(
+                scope.Manager.CurrentMaterial,
+                scope.Manager.CurrentPfxPassword);
+            Assert.False(CertificateThumbprints.EqualsNormalized(startupThumbprint!, storedThumbprint));
+
+            await ArticleWorkTestDeliveries.WaitUntilAsync(() => scope.Service.RenewalWaitsStarted == 2, TimeSpan.FromSeconds(2));
+            var secondCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            scope.Service.NotifyOnNextRenewalCheckForTests(secondCheck);
+            scope.Time.Advance(TimeSpan.FromHours(6));
+            await secondCheck.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Equal(2, scope.Service.RenewalChecksCompleted);
+            Assert.Equal(2, scope.Issuer.IssueCount);
+            Assert.Equal(2, scope.Publisher.SuccessfulPublishCount);
+            Assert.Equal(storedThumbprint, scope.Publisher.ServedThumbprint);
+
+            await ArticleWorkTestDeliveries.WaitUntilAsync(() => scope.Service.RenewalWaitsStarted == 3, TimeSpan.FromSeconds(2));
+            var thirdCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            scope.Service.NotifyOnNextRenewalCheckForTests(thirdCheck);
+            scope.Time.Advance(TimeSpan.FromHours(6));
+            await thirdCheck.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Equal(3, scope.Service.RenewalChecksCompleted);
+            Assert.Equal(2, scope.Issuer.IssueCount);
+            Assert.Equal(2, scope.Publisher.SuccessfulPublishCount);
+        }
+
+        /// <summary>
+        /// BF-REL-06: startup publishes a newer on-disk certificate without contacting the issuer when TLS has no served cert.
+        /// </summary>
+        [Fact]
+        public async Task Startup_publishes_persisted_certificate_without_renewal()
+        {
+            var started = DateTimeOffset.UtcNow;
+            await using var scope = CreatePasswordRenewal(started, fixedPassword: null, seedDiskOnly: true);
+            Assert.Equal(0, scope.Issuer.IssueCount);
+            Assert.False(scope.Publisher.TryGetServedCertificateIdentity(out _));
+
+            await scope.Service.StartAsync(CancellationToken.None);
+
+            Assert.Equal(0, scope.Issuer.IssueCount);
+            Assert.Equal(1, scope.Publisher.SuccessfulPublishCount);
+            Assert.True(scope.Publisher.TryGetServedCertificateIdentity(out var served));
+            Assert.NotNull(scope.Manager.CurrentMaterial);
+            Assert.True(CertificateThumbprints.EqualsNormalized(
+                CertificateThumbprints.FromMaterial(scope.Manager.CurrentMaterial, scope.Manager.CurrentPfxPassword),
+                served.Thumbprint));
+        }
+
+        /// <summary>
+        /// BF-REL-06: a startup publish failure leaves the stored certificate; a later process start publishes without renewal.
+        /// </summary>
+        [Fact]
+        public async Task Startup_publication_failure_is_retried_on_next_start_without_renewal()
+        {
+            var started = DateTimeOffset.UtcNow;
+            await using var first = CreatePasswordRenewal(started, fixedPassword: null, seedDiskOnly: true);
+            first.Publisher.FailuresBeforeSuccess = 1;
+            await Assert.ThrowsAsync<InvalidOperationException>(() => first.Service.StartAsync(CancellationToken.None));
+            Assert.Equal(0, first.Issuer.IssueCount);
+            Assert.Equal(0, first.Publisher.SuccessfulPublishCount);
+            Assert.NotNull(first.Manager.CurrentMaterial);
+            var storedThumbprint = CertificateThumbprints.FromMaterial(
+                first.Manager.CurrentMaterial,
+                first.Manager.CurrentPfxPassword);
+
+            await using var second = CreatePasswordRenewal(
+                started,
+                fixedPassword: null,
+                seedDiskOnly: true,
+                reuseDirectory: first.Directory);
+            await second.Service.StartAsync(CancellationToken.None);
+            Assert.Equal(0, second.Issuer.IssueCount);
+            Assert.Equal(1, second.Publisher.SuccessfulPublishCount);
+            Assert.Equal(storedThumbprint, second.Publisher.ServedThumbprint);
+        }
+
+        /// <summary>
+        /// BF-REL-06: health follows the served certificate expiry even when a newer valid certificate is already stored.
+        /// </summary>
+        [Fact]
+        public async Task Health_follows_served_certificate_when_newer_certificate_is_stored()
+        {
+            var started = DateTimeOffset.UtcNow;
+            var issuer = new ScriptedIssuer((call, domains, password) => call switch
+            {
+                1 => CreateMaterial(domains, password, started.AddHours(8)),
+                _ => CreateMaterial(domains, password, started.AddDays(90)),
+            });
+            await using var scope = CreateObservedPasswordRenewal(started, issuer);
+            scope.Health.MarkStarted();
+            await scope.Service.StartAsync(CancellationToken.None);
+            Assert.True(scope.Health.IsHealthyForWatchdog);
+            Assert.True(scope.Publisher.TryGetServedCertificateIdentity(out var initialServed));
+
+            scope.Publisher.FailuresBeforeSuccess = 1;
+            await ArticleWorkTestDeliveries.WaitUntilAsync(() => scope.Service.RenewalWaitsStarted == 1, TimeSpan.FromSeconds(2));
+            var checkDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            scope.Service.NotifyOnNextRenewalCheckForTests(checkDone);
+            scope.Time.Advance(TimeSpan.FromHours(6));
+            await checkDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Equal(2, issuer.IssueCount);
+            Assert.Equal(1, scope.Publisher.SuccessfulPublishCount);
+            Assert.Equal(initialServed.Thumbprint, scope.Publisher.ServedThumbprint);
+            Assert.True(scope.Health.IsHealthyForWatchdog);
+            Assert.NotNull(scope.Manager.CurrentMaterial);
+            Assert.False(CertificateThumbprints.EqualsNormalized(
+                CertificateThumbprints.FromMaterial(scope.Manager.CurrentMaterial, scope.Manager.CurrentPfxPassword),
+                initialServed.Thumbprint));
+
+            var remaining = initialServed.NotAfter - scope.Time.GetUtcNow();
+            Assert.True(remaining > TimeSpan.Zero);
+            scope.Time.Advance(remaining);
+            Assert.False(scope.Health.IsHealthyForWatchdog);
+        }
+
+        /// <summary>
+        /// BF-REL-06: an unavailable served certificate is never treated as healthy based on stored material alone.
+        /// </summary>
+        [Fact]
+        public void Watchdog_treats_unpublished_served_state_as_blocking()
+        {
+            Assert.True(AcmeCertificateWatchdog.CertificateRequiresWatchdogBlock(
+                new CertificateStatus(Usable: false, DueForRenewal: false, Material: null, Reason: "unpublished"),
+                renewalReplacedCertificate: false,
+                utcNow: DateTimeOffset.UtcNow));
+        }
+
         /// <summary>
         /// A password changed after startup is the password used to issue, store, and publish the next renewal.
         /// </summary>
@@ -409,10 +562,25 @@ namespace VectorNNTPD.BackFillerService.Tests.Acme
         }
 
         /// <summary>Builds a renewal service whose issuer and publisher expose the PFX password used for each attempt.</summary>
-        private static PasswordRenewal CreatePasswordRenewal(DateTimeOffset clock, string? fixedPassword)
+        /// <param name="clock">Initial UTC instant for the manual clock.</param>
+        /// <param name="fixedPassword">Optional frozen issuer password; <see langword="null"/> reads live options.</param>
+        /// <param name="seedDiskOnly">
+        /// When <see langword="true"/>, writes a long-lived certificate before constructing the manager so startup
+        /// can publish without issuance.
+        /// </param>
+        /// <param name="reuseDirectory">
+        /// Existing temp directory to reuse (for cross-start publication retry). When set, the returned harness
+        /// does not delete the directory on dispose.
+        /// </param>
+        private static PasswordRenewal CreatePasswordRenewal(
+            DateTimeOffset clock,
+            string? fixedPassword,
+            bool seedDiskOnly = false,
+            TempAcmeDir? reuseDirectory = null)
         {
             var time = new ManualTimeProvider(clock);
-            var directory = new TempAcmeDir();
+            var ownsDirectory = reuseDirectory is null;
+            var directory = reuseDirectory ?? new TempAcmeDir();
             var options = BackFillerTestOptions.CreateValidAcme();
             options.AcmeStateDir = directory.Path;
             options.Fqdn = "backfiller01.usenet.ninja";
@@ -424,6 +592,11 @@ namespace VectorNNTPD.BackFillerService.Tests.Acme
                 options.AcmeCertificatePassword,
                 domains,
                 TimeSpan.FromDays(options.AcmeRenewalThresholdDays));
+            if (seedDiskOnly && ownsDirectory)
+            {
+                store.Save(CreateMaterial(domains, options.AcmeCertificatePassword, clock.AddDays(90)));
+            }
+
             var issuer = new PasswordIssuer(options, clock, fixedPassword);
             var manager = new CertificateManager(
                 options.Fqdn,
@@ -444,7 +617,59 @@ namespace VectorNNTPD.BackFillerService.Tests.Acme
                 NullLogger<AcmeCertificateService>.Instance,
                 time,
                 observation: null);
-            return new PasswordRenewal(service, time, options, issuer, publisher, directory, domains, manager);
+            return new PasswordRenewal(
+                service,
+                time,
+                options,
+                issuer,
+                publisher,
+                directory,
+                domains,
+                manager,
+                ownsDirectory);
+        }
+
+        /// <summary>
+        /// Builds an observed renewal harness that uses <see cref="RecordingPublisher"/> so publication failures can be injected.
+        /// </summary>
+        private static ObservedPasswordRenewal CreateObservedPasswordRenewal(
+            DateTimeOffset clock,
+            ICertificateIssuer issuer)
+        {
+            var time = new ManualTimeProvider(clock);
+            var directory = new TempAcmeDir();
+            var options = BackFillerTestOptions.CreateValidAcme();
+            options.AcmeStateDir = directory.Path;
+            options.Fqdn = "backfiller01.usenet.ninja";
+            options.IncludeNewsHostnameInCertificate = false;
+            var domains = CertificateIdentities.ForFqdn(options.Fqdn, includeNewsHostname: false);
+            var store = new CertificateStore(
+                directory.Path,
+                options.Fqdn,
+                options.AcmeCertificatePassword,
+                domains,
+                TimeSpan.FromDays(options.AcmeRenewalThresholdDays));
+            var manager = new CertificateManager(
+                options.Fqdn,
+                directory.Path,
+                options.AcmeDirectoryUrl,
+                store,
+                issuer,
+                options.AcmeCertificatePassword,
+                TimeSpan.FromDays(options.AcmeRenewalThresholdDays),
+                NullLogger<CertificateManager>.Instance,
+                includeNewsHostname: false);
+            var publisher = new RecordingPublisher();
+            var health = new BackFillerApplicationHealth(time);
+            var service = new AcmeCertificateService(
+                Options.Create<AcmeCloudflareOptions>(options),
+                new InjectedManagerFactory(manager, Options.Create<AcmeCloudflareOptions>(options)),
+                publisher,
+                new AcmeCertificateReadiness(),
+                NullLogger<AcmeCertificateService>.Instance,
+                time,
+                new AcmeCertificateWatchdog(health, NullLogger<AcmeCertificateWatchdog>.Instance, time));
+            return new ObservedPasswordRenewal(service, health, time, publisher, manager, directory);
         }
 
         /// <summary>Loads the live PFX with <paramref name="password"/>.</summary>
@@ -871,6 +1096,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Acme
             /// <summary>Number of completed <see cref="IssueAsync"/> calls.</summary>
             private int _calls;
 
+            /// <summary>Completed <see cref="IssueAsync"/> invocations.</summary>
+            internal int IssueCount => Volatile.Read(ref _calls);
+
             /// <summary>Stores the script. Call 1 is the first <see cref="IssueAsync"/>.</summary>
             internal ScriptedIssuer(Func<int, IReadOnlyList<string>, string, CertificateMaterial> next)
             {
@@ -910,6 +1138,13 @@ namespace VectorNNTPD.BackFillerService.Tests.Acme
             public void PublishFromPfx(ReadOnlySpan<byte> pfxBytes, string password)
             {
             }
+
+            /// <inheritdoc />
+            public bool TryGetServedCertificateIdentity(out ServedCertificateIdentity identity)
+            {
+                identity = default;
+                return false;
+            }
         }
 
         /// <summary>Publisher double that records whether Publish was invoked.</summary>
@@ -917,6 +1152,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Acme
         {
             /// <summary>Readiness marked when publish is invoked.</summary>
             private readonly IAcmeCertificateReadiness _readiness;
+
+            /// <summary>Last successfully published leaf identity, when any.</summary>
+            private ServedCertificateIdentity? _served;
 
             /// <summary>Records readiness on publish without writing certificate files.</summary>
             /// <param name="readiness">Gate updated in <see cref="PublishFromPfx"/>.</param>
@@ -932,13 +1170,31 @@ namespace VectorNNTPD.BackFillerService.Tests.Acme
             /// <param name="password">PFX password (ignored).</param>
             public void PublishFromPfx(ReadOnlySpan<byte> pfxBytes, string password)
             {
+                using var certificate = PfxCrypto.LoadCertificate(pfxBytes, password);
+                _served = CertificateThumbprints.FromLeaf(certificate);
                 _readiness.MarkReady();
+            }
+
+            /// <inheritdoc />
+            public bool TryGetServedCertificateIdentity(out ServedCertificateIdentity identity)
+            {
+                if (_served is null)
+                {
+                    identity = default;
+                    return false;
+                }
+
+                identity = _served.Value;
+                return true;
             }
         }
 
         /// <summary>Renewal collaborators whose password the test can change between attempts.</summary>
         private sealed class PasswordRenewal : IAsyncDisposable
         {
+            /// <summary>When <see langword="true"/>, <see cref="DisposeAsync"/> deletes <see cref="Directory"/>.</summary>
+            private readonly bool _ownsDirectory;
+
             /// <summary>Retains the service, clock, options, issuer, publisher, directory, domains, and manager.</summary>
             internal PasswordRenewal(
                 AcmeCertificateService service,
@@ -948,7 +1204,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Acme
                 RecordingPublisher publisher,
                 TempAcmeDir directory,
                 IReadOnlyList<string> domains,
-                CertificateManager manager)
+                CertificateManager manager,
+                bool ownsDirectory = true)
             {
                 Service = service;
                 Time = time;
@@ -958,6 +1215,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Acme
                 Directory = directory;
                 Domains = domains;
                 Manager = manager;
+                _ownsDirectory = ownsDirectory;
             }
 
             /// <summary>Service under test.</summary>
@@ -984,11 +1242,61 @@ namespace VectorNNTPD.BackFillerService.Tests.Acme
             /// <summary>Manager whose persist hook the test can arm.</summary>
             internal CertificateManager Manager { get; }
 
-            /// <summary>Disposes the service and deletes the state directory.</summary>
+            /// <summary>Disposes the service and optionally deletes the state directory.</summary>
             public async ValueTask DisposeAsync()
             {
                 await Service.DisposeAsync().ConfigureAwait(false);
-                Directory.Dispose();
+                if (_ownsDirectory)
+                {
+                    Directory.Dispose();
+                }
+            }
+        }
+
+        /// <summary>Observed renewal harness with injectable publication failures and watchdog health.</summary>
+        private sealed class ObservedPasswordRenewal : IAsyncDisposable
+        {
+            /// <summary>Temp ACME state directory.</summary>
+            private readonly TempAcmeDir _directory;
+
+            /// <summary>Stores collaborators. The caller starts the service.</summary>
+            internal ObservedPasswordRenewal(
+                AcmeCertificateService service,
+                BackFillerApplicationHealth health,
+                ManualTimeProvider time,
+                RecordingPublisher publisher,
+                CertificateManager manager,
+                TempAcmeDir directory)
+            {
+                Service = service;
+                Health = health;
+                Time = time;
+                Publisher = publisher;
+                Manager = manager;
+                _directory = directory;
+            }
+
+            /// <summary>Certificate service under test.</summary>
+            internal AcmeCertificateService Service { get; }
+
+            /// <summary>Watchdog health updated from served-certificate observations.</summary>
+            internal BackFillerApplicationHealth Health { get; }
+
+            /// <summary>Clock advanced by the test.</summary>
+            internal ManualTimeProvider Time { get; }
+
+            /// <summary>Publisher that can inject publication failures.</summary>
+            internal RecordingPublisher Publisher { get; }
+
+            /// <summary>Manager holding persisted material.</summary>
+            internal CertificateManager Manager { get; }
+
+            /// <inheritdoc />
+            public async ValueTask DisposeAsync()
+            {
+                await Service.StopAsync(CancellationToken.None).ConfigureAwait(false);
+                await Service.DisposeAsync().ConfigureAwait(false);
+                _directory.Dispose();
             }
         }
 
@@ -1015,6 +1323,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Acme
                 _fixedPassword = fixedPassword;
             }
 
+            /// <summary>Completed <see cref="IssueAsync"/> invocations.</summary>
+            internal int IssueCount => Volatile.Read(ref _calls);
+
             /// <summary>Later issues embed <paramref name="password"/> even if options change.</summary>
             internal void FreezePassword(string password) => _fixedPassword = password;
 
@@ -1035,8 +1346,45 @@ namespace VectorNNTPD.BackFillerService.Tests.Acme
             /// <summary>Passwords passed to <see cref="PublishFromPfx"/>, in order.</summary>
             internal List<string> Passwords { get; } = [];
 
+            /// <summary>Successful publish count after optional injected failures.</summary>
+            internal int SuccessfulPublishCount { get; private set; }
+
+            /// <summary>Remaining publish attempts that should throw before accepting a PFX.</summary>
+            internal int FailuresBeforeSuccess { get; set; }
+
+            /// <summary>Last successfully published leaf identity, when any.</summary>
+            private ServedCertificateIdentity? _served;
+
             /// <inheritdoc />
-            public void PublishFromPfx(ReadOnlySpan<byte> pfxBytes, string password) => Passwords.Add(password);
+            public void PublishFromPfx(ReadOnlySpan<byte> pfxBytes, string password)
+            {
+                if (FailuresBeforeSuccess > 0)
+                {
+                    FailuresBeforeSuccess--;
+                    throw new InvalidOperationException("injected publication failure");
+                }
+
+                Passwords.Add(password);
+                using var certificate = PfxCrypto.LoadCertificate(pfxBytes, password);
+                _served = CertificateThumbprints.FromLeaf(certificate);
+                SuccessfulPublishCount++;
+            }
+
+            /// <inheritdoc />
+            public bool TryGetServedCertificateIdentity(out ServedCertificateIdentity identity)
+            {
+                if (_served is null)
+                {
+                    identity = default;
+                    return false;
+                }
+
+                identity = _served.Value;
+                return true;
+            }
+
+            /// <summary>Canonical served thumbprint, or <see langword="null"/> when unpublished.</summary>
+            internal string? ServedThumbprint => _served?.Thumbprint;
         }
     }
 }

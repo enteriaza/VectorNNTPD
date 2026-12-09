@@ -2,9 +2,11 @@
 name: nntp-protocol
 description: >-
   Implements and reviews NNTP protocol behavior against the repository local RFC
-  standards library under docs/standards/rfcs/. Use when adding or changing NNTP
-  commands, responses, multiline framing, capabilities, AUTHINFO, TLS/STARTTLS,
-  LIST extensions, compression, or protocol conformance tests.
+  standards library under docs/standards/rfcs/, for every NNTP surface in the solution
+  (BackFiller client and cache listener, Storage feed, Reader and Transit servers).
+  Use when adding or changing NNTP commands, responses, multiline framing,
+  capabilities, AUTHINFO, TLS/STARTTLS, LIST extensions, compression, streaming,
+  or protocol conformance tests.
 ---
 
 # NNTP protocol
@@ -24,7 +26,27 @@ Implement and review NNTP behavior from **local RFC text**, not memory.
 
 Primary path: `docs/standards/rfcs/` (see `docs/standards/rfcs/README.md`).
 
-BackFiller speaks a client subset: greeting check, `CAPABILITIES`, `STARTTLS` when advertised and the session is not already implicit TLS, `AUTHINFO USER`/`PASS`, `ARTICLE` by Message-ID, and `DATE` as idle keepalive. It also has an NNTP listener, deliberately a partial RFC 3977 session: the greeting is `201 NNTP Service Ready, posting prohibited`, and the only commands are `ARTICLE <message-id>`, `DATE`, and `QUIT`. Article delivery takes a retention claim and consumes the article only after the local socket has accepted the status line, the multiline article image, and the terminating `.\r\n`. Header lines that begin with a dot are stuffed only in that image; the retained body is not stuffed again. A successful local write does not prove that the peer received the article. The listener does not implement `COMPRESS`, streaming (`IHAVE`/`TAKETHIS`/`MODE STREAM`), `LIST`, PGPVERIFY, or SPAMD. `docs/standards/pgpverify/` and `docs/standards/spamd/` are not in this repository. Article parsing recognizes `Control: cancel` and PGP armor as article-type bits. That is not cancel propagation or PGPVERIFY.
+Other local standards: `docs/standards/spamd/` (SPAMC/SPAMD protocol, Reader/Transit PostFilter), `docs/standards/pgpverify/` (INN pgpverify format notes), `docs/standards/haproxy/` (PROXY protocol, Reader/Transit `ProxyHosts`).
+
+### NNTP surfaces in this solution
+
+Each component implements a different surface. Identify which one a change touches; do not assume another component's command set or response codes.
+
+| Component | Role | Surface | Contract |
+|---|---|---|---|
+| BackFiller upstream | Client | Greeting check, `CAPABILITIES`, `STARTTLS` when advertised and the session is not already implicit TLS, `AUTHINFO USER`/`PASS` (clear TCP allowed by design), `ARTICLE` by Message-ID, idle `DATE` | `docs/architecture.md` § NNTP client |
+| BackFiller cache listener | Partial server, TLS-only | Greeting `201 NNTP Service Ready, posting prohibited`; `ARTICLE <message-id>`, `QUIT`; `DATE` is `500` and does not refresh the idle deadline | `docs/architecture.md` § NNTP listener |
+| StorageService feed | Partial server, TLS-only | Greeting `200 VectorNNTP StorageServer ready`; `ARTICLE`, `TAKETHIS`, `QUIT`; no `CAPABILITIES`, `AUTHINFO`, `MODE STREAM`, or `CHECK` | `docs/storage-nntp-feed.md` (code wins where it diverges from RFCs) |
+| ReaderService | Full server, plain and TLS | Reader commands, `AUTHINFO`, `STARTTLS`, `COMPRESS DEFLATE`, LIST extensions, `POST`; role-filtered `CAPABILITIES` | `docs/nntpd-reader-transit.md` |
+| TransitService | Full server, plain and TLS | Streaming (`MODE STREAM`, `CHECK`, `TAKETHIS`), `IHAVE`, peer authentication; role-filtered `CAPABILITIES` | `docs/nntpd-reader-transit.md` |
+
+Component details to preserve:
+
+- BackFiller listener: article delivery takes a retention claim and consumes the article only after the local socket accepted the status line, the multiline article image, and the terminating `.\r\n`. Header lines that begin with a dot are stuffed only in that image; the retained body is not stuffed again. A successful local write does not prove peer receipt. The listener does not implement `COMPRESS`, streaming, `LIST`, PGPVERIFY, or SPAMD.
+- Storage: TAKETHIS `239` is queue admission, not durability; reject paths drain the body before the status; `ARTICLE` frames the whole article before writing `220`.
+- Reader/Transit: CAPABILITIES is authoritative and role-filtered; HELP is one static inventory for both roles by design. Session code is duplicated; fix both trees.
+- Article parsing (Common) recognizes `Control: cancel` and PGP armor as article-type bits. That alone is not cancel propagation or PGPVERIFY; check the Reader/Transit control-message code before claiming either.
+- Ingress destuffs transport bytes once; CanonicalV1 materialization applies one storage body stuffing pass (`docs/nntpd-reader-transit.md` § Canonical article bytes).
 
 | Start with | Role |
 |------------|------|
@@ -41,6 +63,8 @@ BackFiller speaks a client subset: greeting check, `CAPABILITIES`, `STARTTLS` wh
 | `rfc1036.txt` | Historical Usenet messages only (obsoleted by 5536/5537) |
 | `rfc977.txt` | Historical only (obsoleted) |
 | [`docs/standards/pgpverify/`](../../../docs/standards/pgpverify/) | PGPVERIFY FORMAT/README: de-facto control-message authentication. **Not an RFC.** RFC 5537 §5.1 cites it as unstandardized. |
+| [`docs/standards/spamd/`](../../../docs/standards/spamd/) | SPAMC/SPAMD protocol. **Not an RFC.** Reader/Transit PostFilter only. |
+| [`docs/standards/haproxy/`](../../../docs/standards/haproxy/) | HAProxy PROXY protocol. **Not an RFC.** Reader/Transit `ProxyHosts` only. |
 
 Do **not** treat every file as applicable to every feature. Check obsolescence/updates in the README and RFC headers. Consult RFC Editor errata when behavior is ambiguous.
 

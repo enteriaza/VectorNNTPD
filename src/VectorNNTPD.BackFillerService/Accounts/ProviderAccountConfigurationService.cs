@@ -31,7 +31,10 @@ namespace VectorNNTPD.BackFillerService.Accounts
         /// <summary>Receives each changed snapshot through <see cref="NntpProviderRegistry.ApplySnapshotAsync"/>.</summary>
         private readonly NntpProviderRegistry _registry;
 
-        /// <summary>Supplies <see cref="BackFillerRuntimeOptions.ServerId"/> and <see cref="BackFillerRuntimeOptions.AccountRefreshInterval"/>.</summary>
+        /// <summary>
+        /// Supplies <see cref="BackFillerRuntimeOptions.ServerId"/>, <see cref="BackFillerRuntimeOptions.AccountRefreshInterval"/>,
+        /// and the <see cref="BackFillerRuntimeOptions.MaxConnectionsPerProvider"/> ceiling passed to the mapper.
+        /// </summary>
         private readonly BackFillerRuntimeOptions _runtime;
 
         /// <summary>Live BackFiller options. Shared ACME and DNS fields are replaced from each published snapshot.</summary>
@@ -40,8 +43,13 @@ namespace VectorNNTPD.BackFillerService.Accounts
         /// <summary>Live ACME and Cloudflare options. Shared fields and FQDN are replaced from each published snapshot.</summary>
         private readonly IOptions<AcmeCloudflareOptions> _acmeOptions;
 
-        /// <summary>Live RabbitMQ options. Username and password are replaced from each published snapshot.</summary>
+        /// <summary>Live RabbitMQ options. Shared connectivity and credentials are replaced from each published snapshot.</summary>
         private readonly IOptions<RabbitMqOptions> _rabbitMq;
+
+        /// <summary>
+        /// Connection owner notified when shared AMQP connectivity changes. Optional in unit tests.
+        /// </summary>
+        private readonly IRabbitMqService? _rabbitMqService;
 
         /// <summary>
         /// Lab isolation options. When rewrite is enabled, published dial targets are replaced after mapping.
@@ -95,9 +103,12 @@ namespace VectorNNTPD.BackFillerService.Accounts
         /// <param name="backFillerOptions">Live BackFiller options updated from each shared snapshot.</param>
         /// <param name="acmeOptions">Live ACME options updated from each shared snapshot.</param>
         /// <param name="logger">Logger passed to <see cref="ProviderAccountLogMessages"/>.</param>
-        /// <param name="rabbitMqOptions">Live RabbitMQ options. Username and password are replaced from each shared snapshot.</param>
+        /// <param name="rabbitMqOptions">Live RabbitMQ options. Shared connectivity and credentials are replaced from each shared snapshot.</param>
         /// <param name="labUpstreamIsolation">
         /// Lab isolation options. Optional in tests; defaults to disabled rewrite when omitted.
+        /// </param>
+        /// <param name="rabbitMqService">
+        /// Connection owner that reconnects when shared AMQP connectivity changes. Optional in tests.
         /// </param>
         /// <exception cref="ArgumentNullException">Any argument is null.</exception>
         /// <remarks>
@@ -113,7 +124,8 @@ namespace VectorNNTPD.BackFillerService.Accounts
             IOptions<AcmeCloudflareOptions> acmeOptions,
             ILogger<ProviderAccountConfigurationService> logger,
             IOptions<RabbitMqOptions>? rabbitMqOptions = null,
-            IOptions<LabUpstreamIsolationOptions>? labUpstreamIsolation = null)
+            IOptions<LabUpstreamIsolationOptions>? labUpstreamIsolation = null,
+            IRabbitMqService? rabbitMqService = null)
         {
             ArgumentNullException.ThrowIfNull(source);
             ArgumentNullException.ThrowIfNull(sharedConfiguration);
@@ -130,6 +142,7 @@ namespace VectorNNTPD.BackFillerService.Accounts
             _labUpstreamIsolation = labUpstreamIsolation ?? Options.Create(new LabUpstreamIsolationOptions());
             _acmeOptions = acmeOptions;
             _rabbitMq = rabbitMqOptions ?? Options.Create(new RabbitMqOptions());
+            _rabbitMqService = rabbitMqService;
             _logger = logger;
         }
 
@@ -282,7 +295,7 @@ namespace VectorNNTPD.BackFillerService.Accounts
                 DnsZoneCoverage.RequireIdentitiesInDnsZone(
                     CertificateIdentities.ForFqdn(fqdn, includeNewsHostname: false),
                     shared.DnsSuffix);
-                var mapped = ProviderAccountMapper.Map(rows);
+                var mapped = ProviderAccountMapper.Map(rows, _runtime.MaxConnectionsPerProvider);
                 foreach (var rejected in mapped.Rejected)
                 {
                     ProviderAccountLogMessages.RowRejected(_logger, rejected.Backbone, rejected.Reason);
@@ -367,12 +380,14 @@ namespace VectorNNTPD.BackFillerService.Accounts
         /// <param name="shared">Snapshot captured for this refresh.</param>
         /// <param name="fqdn">FQDN already checked for that same snapshot.</param>
         /// <remarks>
-        /// ACME, DNS, and RabbitMQ credentials use <see cref="NntpSharedConfiguration.CopyAcmeDnsTo"/> and
+        /// ACME, DNS, and shared RabbitMQ connectivity use <see cref="NntpSharedConfiguration.CopyAcmeDnsTo"/> and
         /// <see cref="NntpSharedConfiguration.CopyRabbitMqCredentialsTo"/>. The application FQDN is assigned
         /// after the copy because the snapshot copy does not set it. BackFiller-owned option fields that
-        /// mirror directory, renewal, zone, and suffix are assigned separately. Hosts, virtual host, and TLS
-        /// settings are left unchanged. <see cref="BackFillerRuntimeOptions.ApplySharedDnsIdentity"/> updates the
+        /// mirror directory, renewal, zone, and suffix are assigned separately.
+        /// <see cref="BackFillerRuntimeOptions.ApplySharedDnsIdentity"/> updates the
         /// provisional config-file FQDN on the singleton runtime snapshot in place.
+        /// When <see cref="IRabbitMqService"/> is present and has started, AMQP-affecting connectivity
+        /// changes request a generation recovery without blocking this refresh.
         /// </remarks>
         private void Project(NntpSharedConfiguration shared, string fqdn)
         {
@@ -393,6 +408,8 @@ namespace VectorNNTPD.BackFillerService.Accounts
 
             var rabbit = _rabbitMq.Value;
             shared.CopyRabbitMqCredentialsTo(rabbit);
+            // Logging:RabbitMQ (Enabled/Exchange/RoutingKey) stays on BackFiller JSON; do not overwrite from MySQL.
+            _ = _rabbitMqService?.ReloadSharedConnectivityIfChanged(shared.RabbitMqConnectivityFingerprint());
         }
 
         /// <summary>Logs additions, record changes, and removals. Passwords are not written.</summary>

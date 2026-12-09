@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using VectorNNTPD.BackFillerService.ArticleWork;
 using VectorNNTPD.BackFillerService.Retention;
@@ -56,10 +57,13 @@ namespace VectorNNTPD.BackFillerService.Tests.Integration
                 Encoding.ASCII.GetBytes(ArticleWorkTestDeliveries.CanonicalMessageId));
             Assert.Equal(ArticleDeliveryClaimKind.Claimed, claimed.Kind);
             var retained = claimed.Claim!.ArticleBytes.ToArray();
+            Assert.True(MemoryMarshal.TryGetArray(claimed.Claim.ArticleBytes, out var rented));
+            var rentedLength = rented.Array!.Length;
+            Assert.True(rentedLength >= retained.Length);
             Assert.Contains("body"u8, retained);
             Assert.Equal(ArticleId.FromMessageId(Encoding.ASCII.GetBytes(ArticleWorkTestDeliveries.CanonicalMessageId)), articleId);
             claimed.Claim.Dispose();
-            Assert.Equal(retained.Length, harness.Retention.RetainedPayloadBytes);
+            Assert.Equal(rentedLength, harness.Retention.RetainedPayloadBytes);
             Assert.Equal(1, harness.Retention.RetainedCount);
         }
         /// <summary>ThrowOnPublish and publish nack NACK-requeue inbound work after successful retention. They do not ACK.</summary>

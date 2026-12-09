@@ -245,5 +245,16 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
             ILogger logger,
             Exception exception,
             string Operation);
+
+        /// <summary>
+        /// Logs event 2822 (information): shared MySQL RabbitMQ connectivity changed; recovery requested.
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="Generation">Connection generation current when recovery was requested.</param>
+        [LoggerMessage(
+            EventId = 2822,
+            Level = LogLevel.Information,
+            Message = "Shared RabbitMQ connectivity changed; requesting connection recovery (generation {Generation})")]
+        internal static partial void SharedConnectivityChanged(ILogger logger, long Generation);
     }
 }
