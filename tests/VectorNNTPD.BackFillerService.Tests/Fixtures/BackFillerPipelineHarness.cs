@@ -146,10 +146,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
             options.BackFillerAccountRefreshIntervalSeconds = 3600;
             var runtime = BackFillerRuntimeOptionsFactory.Create(
                 options,
-                BackFillerTestOptions.CreateValidNntpDb()) with
-            {
-                RabbitMq = RabbitMqServiceTests.CreateFastRuntime().RabbitMq,
-            };
+                BackFillerTestOptions.CreateValidNntpDb());
+            runtime.ArticleWorkRabbitMq.Apply(RabbitMqServiceTests.CreateFastRuntime().RabbitMq);
 
             var sessionOptions = NntpSessionOptions.Default with
             {

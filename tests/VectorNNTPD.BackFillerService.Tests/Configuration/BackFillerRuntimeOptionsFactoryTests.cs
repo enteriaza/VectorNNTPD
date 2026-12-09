@@ -112,6 +112,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
             var withInterval = runtime with { AccountRefreshInterval = TimeSpan.FromSeconds(12) };
             Assert.NotSame(runtime, withInterval);
             Assert.Same(runtime.DnsIdentity, withInterval.DnsIdentity);
+            Assert.Same(runtime.ArticleWorkRabbitMq, withInterval.ArticleWorkRabbitMq);
             Assert.Equal("backfiller01.usenet.ninja", runtime.Fqdn);
 
             runtime.ApplySharedDnsIdentity("other.example", "backfiller01.other.example", includeNewsHostnameInCertificate: false);

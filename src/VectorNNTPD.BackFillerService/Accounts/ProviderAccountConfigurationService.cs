@@ -386,6 +386,9 @@ namespace VectorNNTPD.BackFillerService.Accounts
         /// mirror directory, renewal, zone, and suffix are assigned separately.
         /// <see cref="BackFillerRuntimeOptions.ApplySharedDnsIdentity"/> updates the
         /// provisional config-file FQDN on the singleton runtime snapshot in place.
+        /// <see cref="BackFillerRuntimeOptions.ApplySharedArticleWorkRabbitMq"/> replaces Placeholder
+        /// Article Work topology/workload knobs from the same published live options before consumers
+        /// declare queues (hosted-service order: this service starts before Article Work consumers).
         /// When <see cref="IRabbitMqService"/> is present and has started, AMQP-affecting connectivity
         /// changes request a generation recovery without blocking this refresh.
         /// </remarks>
@@ -409,6 +412,13 @@ namespace VectorNNTPD.BackFillerService.Accounts
             var rabbit = _rabbitMq.Value;
             shared.CopyRabbitMqCredentialsTo(rabbit);
             // Logging:RabbitMQ (Enabled/Exchange/RoutingKey) stays on BackFiller JSON; do not overwrite from MySQL.
+            // Credential-only snapshots (HostsCsv null) leave Hosts/workload untouched on live options; do not
+            // replace Article Work runtime from that partial publish.
+            if (shared.RabbitMqConnectivity.HostsCsv is not null)
+            {
+                _runtime.ApplySharedArticleWorkRabbitMq(rabbit);
+            }
+
             _ = _rabbitMqService?.ReloadSharedConnectivityIfChanged(shared.RabbitMqConnectivityFingerprint());
         }
 
