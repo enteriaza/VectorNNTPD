@@ -398,7 +398,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Accounts
         }
 
         /// <summary>
-        /// Contract: Cancellation during refresh is observed.
+        /// Contract: Cancellation during refresh try-body work (replacement warming connect) is observed.
+        /// Retiring-pool cleanup in ApplySnapshot finally does not use the reload token, so cancel must land
+        /// on an await that still observes it (here: blocked transport connect for the replacement pool).
         /// </summary>
 
         [Fact]
@@ -415,14 +417,17 @@ namespace VectorNNTPD.BackFillerService.Tests.Accounts
             var lease = await pool.AcquireAsync(CancellationToken.None);
 
             source.Rows = [ProviderAccountTestRows.Create(hostname: "replaced.example.test")];
+            harness.Transport.BlockConnect = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var cts = new CancellationTokenSource();
             var refresh = harness.Service.RefreshOnceAsync(cts.Token);
             await WaitUntilAsync(() =>
                 harness.Catalog.TryGetProvider("Giganews", out var published)
                 && published.Host == "replaced.example.test");
+            await WaitUntilAsync(() => harness.Transport.CurrentConcurrentConnects >= 1);
             await cts.CancelAsync();
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => refresh);
+            harness.Transport.BlockConnect.TrySetResult();
             await lease.DisposeAsync();
         }
 

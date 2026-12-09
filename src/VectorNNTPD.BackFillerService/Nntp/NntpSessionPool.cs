@@ -390,6 +390,9 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <summary>Connect/authentication backoff state for this pool (tests and diagnostics).</summary>
         internal NntpConnectBackoff ConnectBackoff => _connectBackoff;
 
+        /// <summary>True after dispose has been claimed; replenish and new acquires are stopped.</summary>
+        internal bool IsDisposed => Volatile.Read(ref _disposed) == 1;
+
         /// <summary>Gets <see cref="BackFillerProviderDefinition.Backbone"/> from the bound provider snapshot.</summary>
         internal string Backbone => _provider.Backbone;
 

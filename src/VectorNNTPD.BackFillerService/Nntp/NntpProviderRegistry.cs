@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.ExceptionServices;
 using VectorNNTPD.BackFillerService.Accounts;
 using VectorNNTPD.BackFillerService.ArticleWork;
 using VectorNNTPD.BackFillerService.Configuration;
@@ -52,7 +53,26 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <summary>Live pools keyed by backbone, ordinal ignore-case.</summary>
         private readonly ConcurrentDictionary<string, NntpSessionPool> _pools = new(StringComparer.OrdinalIgnoreCase);
 
-        /// <summary>Serializes pool-map edits, catalog publication, and the provider list read for capacity.</summary>
+        /// <summary>
+        /// Pools removed from <see cref="_pools"/> that this registry must still drain and dispose.
+        /// Identity comparison; guarded by <see cref="_gate"/>.
+        /// </summary>
+        /// <remarks>
+        /// Detachment from the active map does not end ownership. Entries leave only after the shared disposal task
+        /// completes (success or fault). A cleanup wait timeout does not remove ownership.
+        /// </remarks>
+        private readonly HashSet<NntpSessionPool> _retiringOwned = new(PoolReferenceComparer.Instance);
+
+        /// <summary>
+        /// Shared disposal tasks for <see cref="_retiringOwned"/> pools. Guarded by <see cref="_gate"/>.
+        /// </summary>
+        /// <remarks>
+        /// Reload cleanup and registry shutdown share disposal via the EnsureRetiringDisposal helpers so each pool is
+        /// disposed exactly once even when those paths race.
+        /// </remarks>
+        private readonly Dictionary<NntpSessionPool, Task> _retiringDisposalTasks = new(PoolReferenceComparer.Instance);
+
+        /// <summary>Serializes pool-map edits, catalog publication, retiring ownership, and the provider list read for capacity.</summary>
         private readonly object _gate = new();
 
         /// <summary>Zero while the registry accepts work. Set to 1 by the first <see cref="DisposeCoreAsync"/>.</summary>
@@ -198,6 +218,18 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <summary>Gets the usable-capacity snapshot published by this registry.</summary>
         private BackboneUsableCapacityState Capacity => _capacity;
 
+        /// <summary>Number of pools detached from <see cref="_pools"/> and not yet fully disposed (tests).</summary>
+        internal int RetiringOwnedCount
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _retiringOwned.Count;
+                }
+            }
+        }
+
         /// <summary>
         /// Returns the live pool for <paramref name="backbone"/> when it matches the catalog provider, creating that pool on first use.
         /// </summary>
@@ -256,14 +288,17 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// Other catalog implementations are not updated.
         /// </param>
         /// <param name="cancellationToken">
-        /// Cancels consumer retirement, pool shrink, pool drain, and warming connects.
+        /// Cancels consumer retirement, pool shrink, growth/warming connects, and reconcile.
+        /// Cancellation does <strong>not</strong> cancel disposal of pools already detached into retiring ownership;
+        /// that cleanup uses a bounded registry grace independent of this token.
         /// Cancellation after a replacement pool has been inserted leaves that pool in the map.
         /// </param>
         /// <remarks>
         /// A disposed registry returns without changing pools. After shrinks, in-place growth, and removals, new and replacement pools are connected, capacity is published, and a running consumer reconciler is asked to reconcile.
         /// Consumer retirement is skipped when <see cref="Consumers"/> is missing or not running.
-        /// Each replaced pool waits for its own leases on <paramref name="cancellationToken"/> and then uses one retirement grace for its sessions.
-        /// That grace is not the deadline captured by <see cref="StopAsync"/> or <see cref="DisposeAsync"/>, and pools replaced by the same snapshot do not share it, because one pool's lease wait must not expire another pool's QUIT budget.
+        /// Pools removed from <see cref="_pools"/> are registered in <see cref="_retiringOwned"/> under the same lock so an exception or cancellation during the subsequent awaits cannot orphan them.
+        /// Drain/dispose of those pools always runs in a <c>finally</c> on a bounded cleanup budget; a wait timeout retains ownership for shutdown or a later cleanup.
+        /// Reload cleanup and <see cref="DisposeCoreAsync"/> share one disposal task per pool.
         /// </remarks>
         internal async Task ApplySnapshotAsync(
             IReadOnlyList<BackFillerProviderDefinition> providers,
@@ -299,6 +334,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                         if (_pools.TryRemove(pair.Key, out var removed))
                         {
                             Unhook(removed);
+                            RegisterRetiringOwnership_NoLock(removed);
                             retiring.Add(removed);
                         }
 
@@ -327,6 +363,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     if (_pools.TryRemove(pair.Key, out var replaced))
                     {
                         Unhook(replaced);
+                        RegisterRetiringOwnership_NoLock(replaced);
                         retiring.Add(replaced);
                     }
 
@@ -351,47 +388,81 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 }
             }
 
-            if (Consumers is { IsRunning: true } retiringConsumers)
+            Exception? primaryFailure = null;
+            try
             {
+                if (Consumers is { IsRunning: true } retiringConsumers)
+                {
+                    foreach (var pool in shrinking)
+                    {
+                        await retiringConsumers.RetireCapacityAsync(pool.Backbone, pool.Provider.MaxSessions, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+
+                    foreach (var pool in retiring)
+                    {
+                        await retiringConsumers.RetireCapacityAsync(pool.Backbone, 0, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+
                 foreach (var pool in shrinking)
                 {
-                    await retiringConsumers.RetireCapacityAsync(pool.Backbone, pool.Provider.MaxSessions, cancellationToken)
-                        .ConfigureAwait(false);
+                    await pool.ShrinkToBoundAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                foreach (var pool in retiring)
+                foreach (var pool in growing)
                 {
-                    await retiringConsumers.RetireCapacityAsync(pool.Backbone, 0, cancellationToken).ConfigureAwait(false);
+                    pool.GrowToBound();
+                    await pool.EnsureDesiredSessionsAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                foreach (var pool in warming)
+                {
+                    await pool.EnsureDesiredSessionsAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                // EnsureDesiredSessionsAsync contains connect failures/cancels; surface reload cancellation here
+                // before publishing capacity so a cancelled warming pass is not reported as success.
+                cancellationToken.ThrowIfCancellationRequested();
+
+                PublishCapacity();
+                if (Consumers is { IsRunning: true } reconcile)
+                {
+                    await reconcile.ReconcileAsync(cancellationToken).ConfigureAwait(false);
                 }
             }
-
-            foreach (var pool in shrinking)
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
             {
-                await pool.ShrinkToBoundAsync(cancellationToken).ConfigureAwait(false);
+                primaryFailure = ex;
             }
-
-            foreach (var pool in growing)
+            finally
             {
-                pool.GrowToBound();
-                await pool.EnsureDesiredSessionsAsync(cancellationToken).ConfigureAwait(false);
-            }
+                Exception? cleanupFailure = null;
+                try
+                {
+                    await AwaitRetiringPoolCleanupAsync(retiring).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                {
+                    cleanupFailure = ex;
+                }
 
-            foreach (var pool in retiring)
-            {
-                await pool.DrainAndDisposeAsync(cancellationToken).ConfigureAwait(false);
-            }
+                if (primaryFailure is not null && cleanupFailure is not null)
+                {
+                    throw new AggregateException(primaryFailure, cleanupFailure);
+                }
 
-            cancellationToken.ThrowIfCancellationRequested();
+                if (primaryFailure is not null)
+                {
+                    ExceptionDispatchInfo.Capture(primaryFailure).Throw();
+                }
 
-            foreach (var pool in warming)
-            {
-                await pool.EnsureDesiredSessionsAsync(cancellationToken).ConfigureAwait(false);
-            }
-
-            PublishCapacity();
-            if (Consumers is { IsRunning: true } reconcile)
-            {
-                await reconcile.ReconcileAsync(cancellationToken).ConfigureAwait(false);
+                if (cleanupFailure is not null)
+                {
+                    ExceptionDispatchInfo.Capture(cleanupFailure).Throw();
+                }
             }
         }
 
@@ -567,47 +638,224 @@ namespace VectorNNTPD.BackFillerService.Nntp
         }
 
         /// <summary>
-        /// Marks the registry disposed, drains each pool under <paramref name="deadline"/>, and publishes an empty capacity snapshot.
+        /// Marks the registry disposed, drains every active and retiring pool under <paramref name="deadline"/>, and publishes an empty capacity snapshot.
         /// </summary>
         /// <param name="cancellationToken">
-        /// Passed to each <see cref="NntpSessionPool.DrainAndDisposeAsync(CancellationToken, NntpShutdownDeadline)"/>.
-        /// A cancelled wait still retires that pool's remaining sessions.
+        /// Passed to each newly started <see cref="NntpSessionPool.DrainAndDisposeAsync(CancellationToken, NntpShutdownDeadline)"/>.
+        /// A cancelled wait still retires that pool's remaining sessions. In-flight reload cleanup tasks are awaited as-is.
         /// </param>
         /// <param name="deadline">The instant captured by <see cref="StopAsync"/> or <see cref="DisposeAsync"/>. Not recreated per pool.</param>
         /// <remarks>
-        /// The first caller clears <see cref="_pools"/>. A concurrent or later call returns without draining again.
+        /// The first caller clears <see cref="_pools"/> and folds those pools into <see cref="_retiringOwned"/>.
+        /// A concurrent or later call awaits any still-running retiring disposal tasks instead of starting a second drain.
         /// Pools are unhooked before any drain so active-session notifications cannot re-enter the registry during teardown.
-        /// A pool fault does not skip the other pools. After every pool has been attempted, those faults are thrown and the empty capacity snapshot is still published.
+        /// Disposal is shared per pool with <see cref="ApplySnapshotAsync"/> cleanup. A pool fault does not skip the others;
+        /// after every owned disposal has been attempted, faults are thrown and the empty capacity snapshot is still published.
         /// </remarks>
         private async Task DisposeCoreAsync(CancellationToken cancellationToken, NntpShutdownDeadline deadline)
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 1)
             {
+                Task[] pending;
+                lock (_gate)
+                {
+                    pending = [.. _retiringDisposalTasks.Values];
+                }
+
+                if (pending.Length == 0)
+                {
+                    return;
+                }
+
+                try
+                {
+                    await Task.WhenAll(pending).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                {
+                    NntpLogMessages.RetiringPoolDisposeFailed(_logger, "(pending)", ex.Message);
+                }
+
                 return;
             }
 
-            List<NntpSessionPool> pools;
+            List<Task> disposals;
             lock (_gate)
             {
-                pools = [.. _pools.Values];
+                var active = _pools.Values.ToArray();
                 _pools.Clear();
-            }
+                foreach (var pool in active)
+                {
+                    Unhook(pool);
+                    RegisterRetiringOwnership_NoLock(pool);
+                }
 
-            foreach (var pool in pools)
-            {
-                Unhook(pool);
+                disposals = new List<Task>(_retiringOwned.Count);
+                foreach (var pool in _retiringOwned)
+                {
+                    disposals.Add(EnsureRetiringDisposal_NoLock(pool, cancellationToken, deadline));
+                }
             }
 
             try
             {
-                await NntpShutdownWork.RunBoundedAsync(
-                    pools,
-                    pool => pool.DrainAndDisposeAsync(cancellationToken, deadline)).ConfigureAwait(false);
+                if (disposals.Count > 0)
+                {
+                    await NntpShutdownWork.RunBoundedAsync(disposals, static task => task).ConfigureAwait(false);
+                }
             }
             finally
             {
                 _capacity.PublishSnapshot(new Dictionary<string, int>());
             }
+        }
+
+        /// <summary>
+        /// Records that <paramref name="pool"/> left <see cref="_pools"/> and remains this registry's responsibility until disposed.
+        /// </summary>
+        /// <param name="pool">Pool already unhooked and removed from the active map.</param>
+        /// <remarks>Must run under <see cref="_gate"/>.</remarks>
+        private void RegisterRetiringOwnership_NoLock(NntpSessionPool pool)
+        {
+            if (_retiringOwned.Add(pool))
+            {
+                NntpLogMessages.PoolDetachedForRetirement(_logger, pool.Provider.Backbone);
+            }
+        }
+
+        /// <summary>
+        /// Starts or returns the shared disposal task for a retiring pool using a private grace budget.
+        /// </summary>
+        /// <param name="pool">Pool in <see cref="_retiringOwned"/>.</param>
+        /// <returns>The single disposal task for <paramref name="pool"/>.</returns>
+        /// <remarks>Must run under <see cref="_gate"/>.</remarks>
+        private Task EnsureRetiringDisposal_NoLock(NntpSessionPool pool)
+        {
+            if (_retiringDisposalTasks.TryGetValue(pool, out var existing))
+            {
+                return existing;
+            }
+
+            var deadline = NntpShutdownDeadline.FromBudget(_shutdownGrace);
+            var task = DisposeRetiringObservedAsync(pool, deadline.Cancellation, deadline, ownsDeadline: true);
+            _retiringDisposalTasks[pool] = task;
+            return task;
+        }
+
+        /// <summary>
+        /// Starts or returns the shared disposal task for a retiring pool using a caller-owned shutdown deadline.
+        /// </summary>
+        /// <param name="pool">Pool in <see cref="_retiringOwned"/>.</param>
+        /// <param name="cancellationToken">Caller cancellation linked into drain.</param>
+        /// <param name="deadline">Shared shutdown deadline; not disposed by this registry path.</param>
+        /// <returns>The single disposal task for <paramref name="pool"/>.</returns>
+        /// <remarks>Must run under <see cref="_gate"/>. An in-flight reload cleanup task is returned unchanged.</remarks>
+        private Task EnsureRetiringDisposal_NoLock(
+            NntpSessionPool pool,
+            CancellationToken cancellationToken,
+            NntpShutdownDeadline deadline)
+        {
+            if (_retiringDisposalTasks.TryGetValue(pool, out var existing))
+            {
+                return existing;
+            }
+
+            var task = DisposeRetiringObservedAsync(pool, cancellationToken, deadline, ownsDeadline: false);
+            _retiringDisposalTasks[pool] = task;
+            return task;
+        }
+
+        /// <summary>
+        /// Drains and disposes <paramref name="pool"/>, then drops retiring ownership when the attempt finishes.
+        /// </summary>
+        private async Task DisposeRetiringObservedAsync(
+            NntpSessionPool pool,
+            CancellationToken cancellationToken,
+            NntpShutdownDeadline deadline,
+            bool ownsDeadline)
+        {
+            try
+            {
+                NntpLogMessages.RetiringPoolCleanupStarted(_logger, pool.Provider.Backbone);
+                try
+                {
+                    await pool.DrainAndDisposeAsync(cancellationToken, deadline).ConfigureAwait(false);
+                    NntpLogMessages.RetiringPoolDisposed(_logger, pool.Provider.Backbone);
+                }
+                catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                {
+                    NntpLogMessages.RetiringPoolDisposeFailed(_logger, pool.Provider.Backbone, ex.Message);
+                    throw;
+                }
+            }
+            finally
+            {
+                if (ownsDeadline)
+                {
+                    deadline.Dispose();
+                }
+
+                lock (_gate)
+                {
+                    _retiringDisposalTasks.Remove(pool);
+                    _retiringOwned.Remove(pool);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Ensures disposal tasks for <paramref name="retiring"/> and awaits them under a bounded cleanup budget.
+        /// </summary>
+        /// <param name="retiring">Pools detached by the current <see cref="ApplySnapshotAsync"/> call.</param>
+        /// <remarks>
+        /// Uses <see cref="_shutdownGrace"/> as the wait budget. A timeout logs and leaves ownership in place so
+        /// <see cref="DisposeCoreAsync"/> can finish the work. Disposal itself is not cancelled by the reload token.
+        /// </remarks>
+        private async Task AwaitRetiringPoolCleanupAsync(IReadOnlyList<NntpSessionPool> retiring)
+        {
+            if (retiring.Count == 0)
+            {
+                return;
+            }
+
+            Task[] tasks;
+            lock (_gate)
+            {
+                tasks = new Task[retiring.Count];
+                for (var i = 0; i < retiring.Count; i++)
+                {
+                    tasks[i] = EnsureRetiringDisposal_NoLock(retiring[i]);
+                }
+            }
+
+            using var budget = NntpShutdownDeadline.FromBudget(_shutdownGrace);
+            try
+            {
+                await Task.WhenAll(tasks).WaitAsync(budget.Cancellation).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (budget.IsCancellationRequested)
+            {
+                foreach (var pool in retiring)
+                {
+                    if (!pool.IsDisposed)
+                    {
+                        NntpLogMessages.RetiringPoolCleanupTimedOut(_logger, pool.Provider.Backbone);
+                    }
+                }
+            }
+        }
+
+        /// <summary>Reference equality for retiring-pool ownership tables.</summary>
+        private sealed class PoolReferenceComparer : IEqualityComparer<NntpSessionPool>
+        {
+            /// <summary>Shared comparer instance.</summary>
+            internal static readonly PoolReferenceComparer Instance = new();
+
+            /// <inheritdoc />
+            public bool Equals(NntpSessionPool? x, NntpSessionPool? y) => ReferenceEquals(x, y);
+
+            /// <inheritdoc />
+            public int GetHashCode(NntpSessionPool obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
         }
     }
 }
