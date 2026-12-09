@@ -100,8 +100,9 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <param name="consumingBackbone">Queue backbone context passed to the parser.</param>
         /// <param name="channel">Original consumer channel bound into the settlement lease.</param>
         /// <param name="channelStillCurrent">
-        /// Evaluated again before publication and settlement. Must not be captured only at admission: a generation
-        /// can disappear while work is in flight.
+        /// Live session/generation predicate. Evaluated before publication decisions and again by the settlement lease
+        /// after exclusive gate acquisition (never as a Boolean snapshotted before the gate wait). Must not be
+        /// captured only at admission: a generation can disappear while work is in flight.
         /// </param>
         /// <param name="cancellationToken">
         /// Processing cancellation. When it is already cancelled, a valid request becomes
@@ -135,8 +136,9 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <param name="preParsed">Optional pre-parsed result. When supplied, the pipeline will not reparse the body and will use
         /// the supplied failure reason for diagnostics when the delivery is invalid.</param>
         /// <remarks>
-        /// Settlement calls use <see cref="CancellationToken.None"/>. A stale <paramref name="channelStillCurrent"/> result, or a lease
-        /// that is not the original channel, returns without ACK or NACK. After the handler returns, a cancelled token forces
+        /// Settlement calls use <see cref="CancellationToken.None"/>. The live <paramref name="channelStillCurrent"/> predicate
+        /// (combined with original-channel checks) is evaluated after settlement-gate acquisition; a false result yields
+        /// <see cref="ArticleWorkSettlementStatus.NotAttempted"/> without ACK/REJECT. After the handler returns, a cancelled token forces
         /// <see cref="ArticleWorkOutcome.Cancelled"/> settlement even when the handler outcome was terminal. A required publication that
         /// is cancelled or fails transiently NACK-requeues and returns <see cref="ArticleWorkOutcome.UnexpectedFailure"/>, including when the planned
         /// disposition was ACK — except deterministic validation/unroutable failures, which are terminal without requeue.
@@ -296,7 +298,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                     await SettleOnceAsync(
                             lease,
                             pending,
-                            channelStillCurrent() && lease.IsOriginalChannel(channel),
+                            () => channelStillCurrent() && lease.IsOriginalChannel(channel),
                             FormatRequestId(item.Request.RequestId),
                             item.Request.MessageId,
                             item.Request.Backbone)
@@ -351,7 +353,9 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <summary>NACK with requeue while retries remain; NACK without requeue when the delivery limit is exhausted.</summary>
         /// <param name="lease">Settlement lease for this delivery.</param>
         /// <param name="channel">Channel originally bound to <paramref name="lease"/>.</param>
-        /// <param name="channelStillCurrent">Rechecked immediately before the NACK.</param>
+        /// <param name="channelStillCurrent">
+        /// Live session/generation predicate passed through to the lease and evaluated only after gate acquisition.
+        /// </param>
         /// <param name="deliveryCount">Broker <c>x-delivery-count</c> for this delivery.</param>
         /// <param name="redelivered">AMQP redelivered flag for missing-count handling.</param>
         /// <param name="requestId">Request id for settlement diagnostics.</param>
@@ -374,7 +378,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             return SettleOnceAsync(
                 lease,
                 retry,
-                channelStillCurrent() && lease.IsOriginalChannel(channel),
+                () => channelStillCurrent() && lease.IsOriginalChannel(channel),
                 requestId,
                 messageId,
                 backbone);
@@ -406,7 +410,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             return SettleOnceAsync(
                 lease,
                 cancel,
-                channelStillCurrent() && lease.IsOriginalChannel(channel),
+                () => channelStillCurrent() && lease.IsOriginalChannel(channel),
                 requestId,
                 messageId,
                 backbone);
@@ -415,10 +419,18 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <summary>
         /// Performs the single lease settlement attempt and requires callers to observe the structured result.
         /// </summary>
+        /// <param name="lease">Settlement lease for this delivery.</param>
+        /// <param name="disposition">ACK/REJECT plan.</param>
+        /// <param name="channelStillCurrent">
+        /// Live validity predicate. Must not be pre-evaluated; the lease invokes it after acquiring the settlement gate.
+        /// </param>
+        /// <param name="requestId">Request id for settlement diagnostics.</param>
+        /// <param name="messageId">Message-ID for settlement diagnostics.</param>
+        /// <param name="backbone">Backbone for settlement diagnostics.</param>
         private async Task<ArticleWorkSettlementResult> SettleOnceAsync(
             ArticleWorkSettlementLease lease,
             ArticleWorkDisposition disposition,
-            bool channelStillCurrent,
+            Func<bool> channelStillCurrent,
             string? requestId,
             string? messageId,
             string? backbone)
@@ -537,7 +549,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 await SettleOnceAsync(
                         lease,
                         terminal,
-                        channelStillCurrent() && lease.IsOriginalChannel(channel),
+                        () => channelStillCurrent() && lease.IsOriginalChannel(channel),
                         requestId,
                         messageId,
                         backbone)
@@ -579,7 +591,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             await SettleOnceAsync(
                     lease,
                     disposition,
-                    channelStillCurrent() && lease.IsOriginalChannel(channel),
+                    () => channelStillCurrent() && lease.IsOriginalChannel(channel),
                     requestId,
                     messageId,
                     backbone)

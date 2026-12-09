@@ -309,7 +309,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             string? backbone = null) =>
             lease.TrySettleAsync(
                 disposition,
-                channelStillCurrent,
+                () => channelStillCurrent,
                 new ArticleWorkSettlementLogContext(requestId, messageId, backbone),
                 logger ?? new CollectingLogger<object>(),
                 CancellationToken.None);

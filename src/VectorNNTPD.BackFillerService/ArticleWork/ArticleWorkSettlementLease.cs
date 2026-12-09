@@ -64,8 +64,12 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// </summary>
         /// <param name="disposition">Settlement plan.</param>
         /// <param name="channelStillCurrent">
-        /// <see langword="true"/> when the lease generation is still the process current generation
-        /// and the channel is still the session channel.
+        /// Live channel/generation validity predicate. Invoked exactly once per eligible attempt,
+        /// only after this call has acquired the exclusive settlement gate and immediately before
+        /// the one-attempt claim. Must not be pre-evaluated by the caller. A <see langword="false"/>
+        /// result yields <see cref="ArticleWorkSettlementStatus.NotAttempted"/> without claiming or
+        /// issuing ACK/REJECT. Exceptions from the predicate propagate; the lease remains unclaimed
+        /// and no broker RPC is issued (never reported as <see cref="ArticleWorkSettlementStatus.Settled"/>).
         /// </param>
         /// <param name="logContext">Request/Message-ID/backbone correlation for diagnostics.</param>
         /// <param name="logger">Logger for failed/ambiguous settlement. Must not receive credentials or payloads.</param>
@@ -75,13 +79,15 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// Article Work passes <see cref="CancellationToken.None"/> because broker settlement is not cancelled with the handler.
         /// </param>
         /// <returns>Structured settlement outcome; never reports <see cref="ArticleWorkSettlementStatus.Settled"/> on RPC failure.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="channelStillCurrent"/> or <paramref name="logger"/> is null.</exception>
         internal async Task<ArticleWorkSettlementResult> TrySettleAsync(
             ArticleWorkDisposition disposition,
-            bool channelStillCurrent,
+            Func<bool> channelStillCurrent,
             ArticleWorkSettlementLogContext logContext,
             ILogger logger,
             CancellationToken cancellationToken)
         {
+            ArgumentNullException.ThrowIfNull(channelStillCurrent);
             ArgumentNullException.ThrowIfNull(logger);
 
             Exception? failure = null;
@@ -97,8 +103,14 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                             return new ArticleWorkSettlementResult(ArticleWorkSettlementStatus.AlreadySettled, false);
                         }
 
-                        if (cancellationToken.IsCancellationRequested
-                            || !channelStillCurrent
+                        if (cancellationToken.IsCancellationRequested)
+                        {
+                            return new ArticleWorkSettlementResult(ArticleWorkSettlementStatus.NotAttempted, false);
+                        }
+
+                        // M1: evaluate validity only after gate acquisition so a waiter cannot settle
+                        // against a generation replaced while blocked. Predicate exceptions propagate.
+                        if (!channelStillCurrent()
                             || _channel.Generation != _generation
                             || !_channel.IsOpen)
                         {

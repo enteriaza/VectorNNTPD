@@ -817,6 +817,13 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             ArticleWorkDisposition disposition,
             bool channelStillCurrent,
             CancellationToken cancellationToken = default) =>
+            SettleAsync(lease, disposition, () => channelStillCurrent, cancellationToken);
+
+        private static Task<ArticleWorkSettlementResult> SettleAsync(
+            ArticleWorkSettlementLease lease,
+            ArticleWorkDisposition disposition,
+            Func<bool> channelStillCurrent,
+            CancellationToken cancellationToken = default) =>
             lease.TrySettleAsync(
                 disposition,
                 channelStillCurrent,
