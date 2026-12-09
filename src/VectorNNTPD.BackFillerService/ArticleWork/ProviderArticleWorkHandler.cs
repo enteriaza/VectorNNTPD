@@ -73,7 +73,10 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// </summary>
         private readonly Lock _sharedArticleGate = new();
 
-        /// <summary>Log outcome when the article was retrieved and accepted.</summary>
+        /// <summary>
+        /// Terminal log outcome when retrieval, validation, and retention admission made the article available.
+        /// Not emitted for retrieval alone.
+        /// </summary>
         private const string OutcomeFound = "Found";
 
         /// <summary>Log outcome when the provider reports that the article does not exist.</summary>
@@ -429,23 +432,24 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                             "NotFrameable");
                     }
 
-                    LogArticleProcessed(
-                        item,
-                        OutcomeFound,
-                        string.Empty,
-                        retrieval.StatusCode,
-                        retrieval.ConnectionId,
-                        retrieval.CommandStartedTimestamp);
-
                     if (!System.Runtime.InteropServices.MemoryMarshal.TryGetArray(record.ArtData, out var segment)
                         || segment.Array is null
                         || segment.Offset != 0
                         || segment.Count != record.ArtSize)
                     {
                         LastRetentionKind = ArticleRetentionKind.InvalidPayload;
+                        const string nonContiguous =
+                            "Canonical ArtData is not an owned contiguous buffer.";
+                        LogArticleProcessed(
+                            item,
+                            OutcomeFailed,
+                            nonContiguous,
+                            retrieval.StatusCode,
+                            retrieval.ConnectionId,
+                            retrieval.CommandStartedTimestamp);
                         return new ArticleWorkHandlerResult(
                             ArticleWorkOutcome.RetentionRejected,
-                            "Canonical ArtData is not an owned contiguous buffer.");
+                            nonContiguous);
                     }
 
                     var retainStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
@@ -461,6 +465,14 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                     LastListenerPort = retained.ListenerPort;
                     if (retained.IsAvailable)
                     {
+                        // Terminal Found only after retention admission made the article available.
+                        LogArticleProcessed(
+                            item,
+                            OutcomeFound,
+                            string.Empty,
+                            retrieval.StatusCode,
+                            retrieval.ConnectionId,
+                            retrieval.CommandStartedTimestamp);
                         return new ArticleWorkHandlerResult(
                             ArticleWorkOutcome.Success,
                             null,
@@ -470,6 +482,13 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                             ArticleId: record.ArtId);
                     }
 
+                    LogArticleProcessed(
+                        item,
+                        OutcomeFailed,
+                        retained.Kind.ToString(),
+                        retrieval.StatusCode,
+                        retrieval.ConnectionId,
+                        retrieval.CommandStartedTimestamp);
                     return new ArticleWorkHandlerResult(
                         ArticleWorkOutcome.RetentionRejected,
                         retained.Kind.ToString(),
@@ -490,11 +509,12 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         }
 
         /// <summary>
-        /// Writes one article-processing Information event. Does not include the article body.
+        /// Writes the single terminal article-processing Information event for this work item.
+        /// Does not include the article body. Emits only after the handler's authoritative outcome is known.
         /// </summary>
-        /// <param name="item">Work item whose Message-ID and backbone are logged.</param>
-        /// <param name="outcome">Terminal processing outcome.</param>
-        /// <param name="reason">Validation or provider failure text. Empty for successful <c>Found</c>.</param>
+        /// <param name="item">Work item whose RequestId, Message-ID, and backbone are logged.</param>
+        /// <param name="outcome">Terminal processing outcome label for Event 5321.</param>
+        /// <param name="reason">Validation, retention, or provider failure text. Empty for successful <c>Found</c>.</param>
         /// <param name="statusCode">NNTP status when present.</param>
         /// <param name="connectionId">Physical session identity, or <see cref="Guid.Empty"/> when none was leased.</param>
         /// <param name="commandStartedTimestamp">ARTICLE send timestamp. Zero when the command was not sent.</param>
@@ -508,6 +528,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         {
             ArticleWorkLogMessages.ArticleProcessed(
                 _logger,
+                item.Request.RequestId.ToString("D"),
                 DisplayIdentity(item.Request.MessageId),
                 DisplayIdentity(item.Request.Backbone),
                 FormatConnectionId(connectionId),

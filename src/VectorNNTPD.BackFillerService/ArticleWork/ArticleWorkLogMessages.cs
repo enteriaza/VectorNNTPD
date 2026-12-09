@@ -442,19 +442,27 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             string reason);
 
         /// <summary>
-        /// Writes the single Information event for one processed ARTICLE after validation or a terminal outcome.
+        /// Writes the single Information terminal event for one handled Article Work item after the
+        /// authoritative processing outcome is known (including retention admission when that path runs).
         /// </summary>
         /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="requestId">
+        /// Work item <see cref="ArticleWorkRequest.RequestId"/> as a "D" GUID string. Never a Message-ID,
+        /// delivery tag, or AMQP correlation id.
+        /// </param>
         /// <param name="messageId">Request Message-ID, or <c>(none)</c> when it was not resolved.</param>
         /// <param name="backbone">Request backbone, or <c>(none)</c> when it was not resolved.</param>
         /// <param name="connectionId">
         /// <see cref="VectorNNTPD.BackFillerService.Nntp.NntpProviderSession.ConnectionId"/> as a "D" GUID string,
         /// or empty when no physical session was leased for this outcome.
         /// </param>
-        /// <param name="outcome"><c>Found</c>, <c>NotFound</c>, <c>ValidationFailed</c>, or <c>Failed</c>.</param>
+        /// <param name="outcome">
+        /// <c>Found</c> only after retention made the article available; otherwise <c>NotFound</c>,
+        /// <c>ValidationFailed</c>, or <c>Failed</c> for the terminal handler outcome.
+        /// </param>
         /// <param name="reason">
-        /// Validation failure reason, or provider/retrieval diagnostic for <c>Failed</c>. Empty for <c>Found</c>
-        /// and typically empty for <c>NotFound</c>.
+        /// Validation failure reason, retention rejection kind, or provider/retrieval diagnostic for
+        /// <c>Failed</c>. Empty for successful <c>Found</c> and typically empty for <c>NotFound</c>.
         /// </param>
         /// <param name="statusCode">
         /// NNTP status as decimal text when the server produced one; empty otherwise.
@@ -466,9 +474,10 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         [LoggerMessage(
             EventId = 5321,
             Level = LogLevel.Information,
-            Message = "Article processed messageId={MessageId} backbone={Backbone} connectionId={ConnectionId} outcome={Outcome} reason={Reason} statusCode={StatusCode} elapsed={Elapsed:0.000} s")]
+            Message = "Article processed requestId={RequestId} messageId={MessageId} backbone={Backbone} connectionId={ConnectionId} outcome={Outcome} reason={Reason} statusCode={StatusCode} elapsed={Elapsed:0.000} s")]
         internal static partial void ArticleProcessed(
             ILogger logger,
+            string requestId,
             string messageId,
             string backbone,
             string connectionId,
