@@ -46,12 +46,13 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         private readonly Lock _gate = new();
 
         /// <summary>
-        /// Bounds concurrent confirmed publications to <see cref="MaxConcurrentConfirmedPublications"/>.
-        /// Disposal acquires every permit before disposing the semaphore so in-flight publishes have finished or cancelled.
+        /// Bounds concurrent confirmed publications.
+        /// Disposed only after every admitted <see cref="PublishAsync"/> has released both this gate and its admission count.
         /// </summary>
-        private readonly SemaphoreSlim _publishGate = new(
-            MaxConcurrentConfirmedPublications,
-            MaxConcurrentConfirmedPublications);
+        private readonly SemaphoreSlim _publishGate;
+
+        /// <summary>Configured maximum concurrent confirmed publications (production default matches the const).</summary>
+        private readonly int _maxConcurrentConfirmedPublications;
 
         /// <summary>Serializes startup, channel replacement, and disposal of the publication channel.</summary>
         private readonly SemaphoreSlim _replaceGate = new(1, 1);
@@ -65,14 +66,29 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <summary>Latest connection-replacement rebuild. Callers do not await a task that a later replacement overwrote.</summary>
         private Task _replaceTask = Task.CompletedTask;
 
+        /// <summary>
+        /// Shared disposal task. Concurrent and repeated <see cref="DisposeAsync"/> callers await this one operation.
+        /// Null until disposal begins. Mutations under <see cref="_gate"/>.
+        /// </summary>
+        private Task? _disposeTask;
+
+        /// <summary>
+        /// Completed when <see cref="_admittedPublications"/> reaches zero after disposal has stopped admission.
+        /// Null when disposal has not started or when no admissions remained at the stop-admission boundary.
+        /// </summary>
+        private TaskCompletionSource? _admittedDrain;
+
         /// <summary>Local lifecycle. Mutations are made under <see cref="_gate"/>.</summary>
         private ArticleWorkResponsePublisherState _state = ArticleWorkResponsePublisherState.Created;
 
         /// <summary>One after <see cref="StartAsync"/> has entered startup. Reset to zero when that attempt fails.</summary>
         private int _started;
 
-        /// <summary>One after <see cref="DisposeAsync"/> has entered disposal.</summary>
-        private int _disposed;
+        /// <summary>
+        /// Count of <see cref="PublishAsync"/> calls that passed admission and have not yet finished their cleanup
+        /// (including those still waiting for <see cref="_publishGate"/>). Mutations under <see cref="_gate"/>.
+        /// </summary>
+        private int _admittedPublications;
 
         /// <summary>Set under <see cref="_gate"/> when disposal has begun. Blocks new publications and replacement scheduling.</summary>
         private bool _stopping;
@@ -83,21 +99,34 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <param name="connections">Sole connection owner.</param>
         /// <param name="runtime">Validated runtime snapshot.</param>
         /// <param name="logger">Publisher logger.</param>
+        /// <param name="maxConcurrentConfirmedPublications">
+        /// Concurrent confirmed-publication bound. Production uses <see cref="MaxConcurrentConfirmedPublications"/>.
+        /// Tests may pass <c>1</c> to force semaphore waiters without filling the production depth.
+        /// </param>
         /// <exception cref="ArgumentNullException">
         /// Thrown when <paramref name="connections"/>, <paramref name="runtime"/>, or <paramref name="logger"/> is null.
+        /// </exception>
+        /// <exception cref="ArgumentOutOfRangeException">
+        /// Thrown when <paramref name="maxConcurrentConfirmedPublications"/> is less than 1.
         /// </exception>
         /// <remarks>Does not open a channel. <see cref="State"/> remains <see cref="ArticleWorkResponsePublisherState.Created"/>.</remarks>
         internal ArticleWorkResponsePublisher(
             IRabbitMqService connections,
             BackFillerRuntimeOptions runtime,
-            ILogger<ArticleWorkResponsePublisher> logger)
+            ILogger<ArticleWorkResponsePublisher> logger,
+            int maxConcurrentConfirmedPublications = MaxConcurrentConfirmedPublications)
         {
             ArgumentNullException.ThrowIfNull(connections);
             ArgumentNullException.ThrowIfNull(runtime);
             ArgumentNullException.ThrowIfNull(logger);
+            ArgumentOutOfRangeException.ThrowIfLessThan(maxConcurrentConfirmedPublications, 1);
             _connections = connections;
             _runtime = runtime;
             _logger = logger;
+            _maxConcurrentConfirmedPublications = maxConcurrentConfirmedPublications;
+            _publishGate = new SemaphoreSlim(
+                maxConcurrentConfirmedPublications,
+                maxConcurrentConfirmedPublications);
         }
 
         /// <inheritdoc />
@@ -138,6 +167,23 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 }
             }
         }
+
+        /// <summary>
+        /// Gets the number of admitted <see cref="PublishAsync"/> operations that have not finished cleanup (tests).
+        /// </summary>
+        internal int AdmittedPublicationCount
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _admittedPublications;
+                }
+            }
+        }
+
+        /// <summary>Gets the concurrent confirmed-publication bound used by this instance (tests).</summary>
+        internal int MaxConcurrentPublications => _maxConcurrentConfirmedPublications;
 
         /// <summary>
         /// Opens a confirm-enabled publication channel on the current connection and subscribes to connection replacement.
@@ -210,37 +256,81 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         }
 
         /// <summary>
-        /// Stops accepting publications, cancels in-flight confirm waits, disposes the publication channel, and releases the gates.
+        /// Stops accepting publications, cancels in-flight confirm waits, drains admitted publications, then disposes the channel and gates.
         /// </summary>
-        /// <returns>A task that completes when the publisher is <see cref="ArticleWorkResponsePublisherState.Stopped"/>. A second call returns a completed task.</returns>
+        /// <returns>
+        /// A task that completes when the publisher is <see cref="ArticleWorkResponsePublisherState.Stopped"/>.
+        /// Concurrent and repeated callers await the same disposal operation.
+        /// </returns>
         /// <remarks>
-        /// Waits for the tracked replacement task and logs its failure without rethrowing.
-        /// The replacement-gate wait is not cancellable. After the channel is disposed, disposal waits up to the confirmation timeout
-        /// to acquire every <see cref="_publishGate"/> permit (drain). A timeout is ignored, so disposal still finishes.
+        /// Stop-admission is atomic under <see cref="_gate"/> with respect to <see cref="TryAdmitPublication"/>.
+        /// Disposal then cancels <see cref="_runCts"/> (unblocking gate waiters and confirm waits), awaits the tracked
+        /// replacement task, disposes the publish channel, waits until every admitted publication has finished its
+        /// <see cref="_publishGate"/> release and admission decrement, and only then disposes the semaphores.
         /// The stopped log reads <see cref="Generation"/> after the channel is cleared, so that value is zero.
         /// </remarks>
-        public async ValueTask DisposeAsync()
+        public ValueTask DisposeAsync()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) == 1)
-            {
-                return;
-            }
-
             lock (_gate)
             {
+                if (_disposeTask is not null)
+                {
+                    return new ValueTask(_disposeTask);
+                }
+
                 _stopping = true;
                 _state = ArticleWorkResponsePublisherState.Retiring;
-            }
+                if (_admittedPublications > 0)
+                {
+                    _admittedDrain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                }
 
+                // Incomplete sentinel so concurrent callers share one task before DisposeCore is scheduled.
+                var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _disposeTask = started.Task;
+                _ = RunDisposeCoreAsync(started);
+                return new ValueTask(_disposeTask);
+            }
+        }
+
+        /// <summary>
+        /// Runs <see cref="DisposeCoreAsync"/> outside <see cref="_gate"/> and completes the shared disposal sentinel.
+        /// </summary>
+        /// <param name="started">Sentinel observed by concurrent <see cref="DisposeAsync"/> callers.</param>
+        private async Task RunDisposeCoreAsync(TaskCompletionSource started)
+        {
+            try
+            {
+                await DisposeCoreAsync().ConfigureAwait(false);
+                started.TrySetResult();
+            }
+            // codeql[cs/catch-of-all-exceptions] Disposal failures must complete the shared sentinel for concurrent waiters.
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                started.TrySetException(ex);
+            }
+        }
+
+        /// <summary>
+        /// Performs the single disposal sequence started by the first <see cref="DisposeAsync"/> caller.
+        /// </summary>
+        /// <returns>A task that completes when the publisher is stopped and shutdown handles are disposed.</returns>
+        /// <remarks>
+        /// Invoked only via <see cref="RunDisposeCoreAsync"/> after <see cref="DisposeAsync"/> has released <see cref="_gate"/>.
+        /// </remarks>
+        private async Task DisposeCoreAsync()
+        {
             ArticleWorkLogMessages.PublisherRetiring(_logger, Generation);
             _connections.ConnectionReplaced -= OnConnectionReplaced;
             DetachPublishChannelFaultHandler();
             await _runCts.CancelAsync().ConfigureAwait(false);
 
             Task replace;
+            Task? admittedDrain;
             lock (_gate)
             {
                 replace = _replaceTask;
+                admittedDrain = _admittedDrain?.Task;
             }
 
             try
@@ -257,19 +347,24 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             try
             {
                 await DisposeChannelAsync().ConfigureAwait(false);
-                await WaitForPublishGateReleaseAsync().ConfigureAwait(false);
-                lock (_gate)
-                {
-                    _state = ArticleWorkResponsePublisherState.Stopped;
-                }
-
-                ArticleWorkLogMessages.PublisherStopped(_logger, Generation);
             }
             finally
             {
                 _replaceGate.Release();
-                DisposeShutdownHandles();
             }
+
+            if (admittedDrain is not null)
+            {
+                await admittedDrain.ConfigureAwait(false);
+            }
+
+            DisposeShutdownHandles();
+            lock (_gate)
+            {
+                _state = ArticleWorkResponsePublisherState.Stopped;
+            }
+
+            ArticleWorkLogMessages.PublisherStopped(_logger, Generation);
         }
 
         /// <summary>Releases the replacement gate, the publish gate, and the run cancellation source.</summary>
@@ -318,7 +413,6 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         public async Task PublishAsync(ArticleWorkResponseIntent intent, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(intent);
-            ThrowIfNotRunning();
             try
             {
                 if (string.IsNullOrWhiteSpace(intent.CorrelationId) || !ArticleWorkReplyQueueName.IsValid(intent.ReplyTo))
@@ -331,101 +425,109 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 var body = ArticleWorkResponseWireProtocol.SerializeV1(intent);
                 ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ReplySerialize, serializeStarted);
 
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _runCts.Token);
-                linked.CancelAfter(TimeSpan.FromSeconds(_runtime.RabbitMq.PublishConfirmTimeoutSeconds));
-
-                var gateWaitStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
-                await _publishGate.WaitAsync(linked.Token).ConfigureAwait(false);
-                ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ReplyPublishGateWait, gateWaitStarted);
-
-                var generation = 0L;
-                var confirmStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
+                TryAdmitPublication();
                 try
                 {
-                    ThrowIfNotRunning();
-                    await EnsureOpenPublishChannelAsync(linked.Token).ConfigureAwait(false);
-                    var channel = CurrentOpenChannelOrThrow();
-                    generation = channel.Generation;
-                    if (!IsPublisherGenerationCurrent(generation))
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _runCts.Token);
+                    linked.CancelAfter(TimeSpan.FromSeconds(_runtime.RabbitMq.PublishConfirmTimeoutSeconds));
+
+                    var gateWaitStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
+                    await _publishGate.WaitAsync(linked.Token).ConfigureAwait(false);
+                    ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ReplyPublishGateWait, gateWaitStarted);
+
+                    var generation = 0L;
+                    var confirmStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
+                    try
                     {
-                        throw new InvalidOperationException("RabbitMQ publish generation is no longer current.");
+                        ThrowIfNotRunning();
+                        await EnsureOpenPublishChannelAsync(linked.Token).ConfigureAwait(false);
+                        var channel = CurrentOpenChannelOrThrow();
+                        generation = channel.Generation;
+                        if (!IsPublisherGenerationCurrent(generation))
+                        {
+                            throw new InvalidOperationException("RabbitMQ publish generation is no longer current.");
+                        }
+
+                        var publication = new BackFillerRabbitMqPublication(
+                            intent.ReplyTo,
+                            intent.CorrelationId,
+                            ArticleWorkResponseWireProtocol.JsonContentType,
+                            Guid.NewGuid().ToString("D"),
+                            intent.RequestId?.ToString("D"),
+                            ArticleWorkResponseWireProtocol.ExpirationMilliseconds,
+                            body);
+
+                        // RabbitMQ.Client 7.x with publisherConfirmationTrackingEnabled: BasicPublishAsync
+                        // completes only after broker confirm (or return). Confirm wait is not separable.
+                        await channel.PublishConfirmedAsync(
+                                new RabbitMqConfirmedPublication(
+                                    Exchange: string.Empty,
+                                    RoutingKey: publication.ReplyTo,
+                                    MessageId: publication.MessageId,
+                                    AppId: null,
+                                    CorrelationId: publication.CorrelationId,
+                                    ContentType: publication.ContentType,
+                                    RequestIdHeader: publication.RequestIdHeader,
+                                    ExpirationMilliseconds: publication.ExpirationMilliseconds,
+                                    Persistent: false,
+                                    Mandatory: true,
+                                    Body: publication.Body),
+                                linked.Token)
+                            .ConfigureAwait(false);
+
+                        if (!IsPublisherGenerationCurrent(generation) || !channel.IsOpen || !ReferenceEquals(Channel, channel))
+                        {
+                            throw new InvalidOperationException(
+                                "RabbitMQ publish generation became invalid during confirmation.");
+                        }
+
+                        if (_logger.IsEnabled(LogLevel.Debug))
+                        {
+                            var requestId = intent.RequestId?.ToString("D") ?? "(none)";
+                            var outcome = ArticleWorkResponseWireProtocol.OutcomeName(intent.Outcome);
+                            ArticleWorkLogMessages.PublicationConfirmed(
+                                _logger,
+                                generation,
+                                requestId,
+                                intent.CorrelationId,
+                                outcome);
+                        }
                     }
-
-                    var publication = new BackFillerRabbitMqPublication(
-                        intent.ReplyTo,
-                        intent.CorrelationId,
-                        ArticleWorkResponseWireProtocol.JsonContentType,
-                        Guid.NewGuid().ToString("D"),
-                        intent.RequestId?.ToString("D"),
-                        ArticleWorkResponseWireProtocol.ExpirationMilliseconds,
-                        body);
-
-                    // RabbitMQ.Client 7.x with publisherConfirmationTrackingEnabled: BasicPublishAsync
-                    // completes only after broker confirm (or return). Confirm wait is not separable.
-                    await channel.PublishConfirmedAsync(
-                            new RabbitMqConfirmedPublication(
-                                Exchange: string.Empty,
-                                RoutingKey: publication.ReplyTo,
-                                MessageId: publication.MessageId,
-                                AppId: null,
-                                CorrelationId: publication.CorrelationId,
-                                ContentType: publication.ContentType,
-                                RequestIdHeader: publication.RequestIdHeader,
-                                ExpirationMilliseconds: publication.ExpirationMilliseconds,
-                                Persistent: false,
-                                Mandatory: true,
-                                Body: publication.Body),
-                            linked.Token)
-                        .ConfigureAwait(false);
-
-                    if (!IsPublisherGenerationCurrent(generation) || !channel.IsOpen || !ReferenceEquals(Channel, channel))
+                    catch (RabbitMqPublicationUnroutableException ex)
                     {
-                        throw new InvalidOperationException(
-                            "RabbitMQ publish generation became invalid during confirmation.");
-                    }
-
-                    if (_logger.IsEnabled(LogLevel.Debug))
-                    {
-                        var requestId = intent.RequestId?.ToString("D") ?? "(none)";
-                        var outcome = ArticleWorkResponseWireProtocol.OutcomeName(intent.Outcome);
-                        ArticleWorkLogMessages.PublicationConfirmed(
+                        // Permanent missing ReplyTo: article may already be retrieved; RPC delivery failed.
+                        // NACK without requeue discards the work message (no DLX). Log identity fields for recovery.
+                        ArticleWorkLogMessages.ReplyUnroutableTerminal(
                             _logger,
                             generation,
-                            requestId,
+                            intent.RequestId?.ToString("D") ?? "(none)",
+                            string.IsNullOrWhiteSpace(intent.MessageId) ? "(none)" : intent.MessageId,
+                            string.IsNullOrWhiteSpace(intent.Backbone) ? "(none)" : intent.Backbone,
                             intent.CorrelationId,
-                            outcome);
+                            intent.ReplyTo,
+                            intent.Outcome.ToString(),
+                            ex.Message);
+                        throw;
                     }
-                }
-                catch (RabbitMqPublicationUnroutableException ex)
-                {
-                    // Permanent missing ReplyTo: article may already be retrieved; RPC delivery failed.
-                    // NACK without requeue discards the work message (no DLX). Log identity fields for recovery.
-                    ArticleWorkLogMessages.ReplyUnroutableTerminal(
-                        _logger,
-                        generation,
-                        intent.RequestId?.ToString("D") ?? "(none)",
-                        string.IsNullOrWhiteSpace(intent.MessageId) ? "(none)" : intent.MessageId,
-                        string.IsNullOrWhiteSpace(intent.Backbone) ? "(none)" : intent.Backbone,
-                        intent.CorrelationId,
-                        intent.ReplyTo,
-                        intent.Outcome.ToString(),
-                        ex.Message);
-                    throw;
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    ArticleWorkLogMessages.PublicationFailed(
-                        _logger,
-                        generation,
-                        intent.RequestId?.ToString("D") ?? "(none)",
-                        intent.Outcome.ToString(),
-                        ex.Message);
-                    throw;
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        ArticleWorkLogMessages.PublicationFailed(
+                            _logger,
+                            generation,
+                            intent.RequestId?.ToString("D") ?? "(none)",
+                            intent.Outcome.ToString(),
+                            ex.Message);
+                        throw;
+                    }
+                    finally
+                    {
+                        ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ReplyPublishConfirm, confirmStarted);
+                        _publishGate.Release();
+                    }
                 }
                 finally
                 {
-                    ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ReplyPublishConfirm, confirmStarted);
-                    _publishGate.Release();
+                    ReleaseAdmission();
                 }
             }
             catch (ArticleWorkResponseValidationException ex)
@@ -729,29 +831,42 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         }
 
         /// <summary>
-        /// Acquires every <see cref="_publishGate"/> permit so no confirmed publish still holds a slot, then leaves them held
-        /// until <see cref="DisposeShutdownHandles"/> disposes the semaphore.
+        /// Atomically admits one publication when the publisher is still running and disposal has not begun.
         /// </summary>
-        /// <returns>
-        /// A task that completes when all permits are held or the confirmation-timeout bound elapses.
-        /// <see cref="OperationCanceledException"/> from that timeout is swallowed; any permits acquired are not released.
-        /// </returns>
-        private async Task WaitForPublishGateReleaseAsync()
+        /// <exception cref="InvalidOperationException">Thrown when the publisher is not accepting publications.</exception>
+        /// <remarks>
+        /// Admission happens before <see cref="_publishGate"/> wait so dispose can account for waiters.
+        /// Pair every successful call with exactly one <see cref="ReleaseAdmission"/>.
+        /// </remarks>
+        private void TryAdmitPublication()
         {
-            using var waitCts = new CancellationTokenSource(
-                TimeSpan.FromSeconds(Math.Max(1, _runtime.RabbitMq.PublishConfirmTimeoutSeconds)));
-            var acquired = 0;
-            try
+            lock (_gate)
             {
-                for (; acquired < MaxConcurrentConfirmedPublications; acquired++)
+                if (_stopping || _state != ArticleWorkResponsePublisherState.Running)
                 {
-                    await _publishGate.WaitAsync(waitCts.Token).ConfigureAwait(false);
+                    throw new InvalidOperationException("Article Work response publisher is not accepting publications.");
+                }
+
+                _admittedPublications++;
+            }
+        }
+
+        /// <summary>
+        /// Decrements the admitted-publication count and signals disposal drain when the last admission completes after stop-admission.
+        /// </summary>
+        private void ReleaseAdmission()
+        {
+            TaskCompletionSource? drain = null;
+            lock (_gate)
+            {
+                _admittedPublications--;
+                if (_stopping && _admittedPublications == 0)
+                {
+                    drain = _admittedDrain;
                 }
             }
-            catch (OperationCanceledException)
-            {
-                ShutdownObservations.Canceled(_logger, "response publisher gate release");
-            }
+
+            drain?.TrySetResult();
         }
 
         /// <summary>Returns the installed channel when it reports itself open.</summary>

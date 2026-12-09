@@ -902,6 +902,12 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         /// <summary>When confirm behavior is wait, blocks until this task completes or cancellation fires.</summary>
         public TaskCompletionSource? ConfirmGate { get; set; }
 
+        /// <summary>
+        /// When <see langword="true"/>, <see cref="ConfirmGate"/> is awaited without the publish cancellation token
+        /// so dispose-drain tests can hold the protected section past <c>_runCts</c> cancellation.
+        /// </summary>
+        public bool ConfirmGateIgnoresCancellation { get; set; }
+
         /// <summary>Optional hook invoked immediately after enqueue and before confirm simulation.</summary>
         public Action? AfterEnqueue { get; set; }
 
@@ -987,7 +993,14 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
                 {
                     if (ConfirmGate is not null)
                     {
-                        await ConfirmGate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                        if (ConfirmGateIgnoresCancellation)
+                        {
+                            await ConfirmGate.Task.ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            await ConfirmGate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                        }
                     }
                     else
                     {
