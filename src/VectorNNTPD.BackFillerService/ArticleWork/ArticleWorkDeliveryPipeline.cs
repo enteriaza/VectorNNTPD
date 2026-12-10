@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using VectorNNTPD.BackFillerService.Diagnostics;
+using VectorNNTPD.BackFillerService.Diagnostics.Prometheus;
 using VectorNNTPD.BackFillerService.Nntp;
 using VectorNNTPD.BackFillerService.Retention;
 using VectorNNTPD.Common.Messaging.RabbitMq;
@@ -186,8 +187,35 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             var profiler = ArticleWorkStageProfiler.Installed;
             profiler?.BeginActive();
             var pipelineFailed = false;
+            var metrics = BackFillerPrometheusMetrics.Current;
+            var metricsBackbone = consumingBackbone;
+            ArticleWorkOutcome? metricsOutcome = null;
+            var metricsInFlight = false;
+            ArticleWorkOutcome FinishMetrics(ArticleWorkOutcome outcome)
+            {
+                metricsOutcome = outcome;
+                return outcome;
+            }
+
             try
             {
+                metrics.RecordArticleWorkReceived(metricsBackbone);
+                metrics.RecordConsumerDelivery(metricsBackbone);
+                if (delivery.Redelivered)
+                {
+                    metrics.RecordRabbitMqRedelivery(metricsBackbone);
+                }
+
+                if (delivery.Timestamp is { } publishedUtc)
+                {
+                    var waitSeconds = Math.Max(
+                        0,
+                        (DateTimeOffset.UtcNow - publishedUtc).TotalSeconds);
+                    metrics.ObserveArticleWorkQueueWaitSeconds(metricsBackbone, waitSeconds);
+                }
+
+                metrics.AdjustArticleWorkInFlight(metricsBackbone, 1);
+                metricsInFlight = true;
                 var parsed = preParsed ?? ArticleWorkRequestParser.Parse(delivery, consumingBackbone, _maxPayloadBytes);
                 var lease = new ArticleWorkSettlementLease(channel, delivery.DeliveryTag, delivery.Generation);
                 var replyable = !string.IsNullOrWhiteSpace(delivery.CorrelationId)
@@ -208,7 +236,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                         CancelRequeueAllowed());
                     if (!channelStillCurrent() || !lease.IsOriginalChannel(channel))
                     {
-                        return ArticleWorkOutcome.InvalidRequest;
+                        return FinishMetrics(ArticleWorkOutcome.InvalidRequest);
                     }
 
                     var replyStartedInvalid = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
@@ -241,7 +269,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                             failure.Identities.MessageId,
                             failure.Identities.Backbone)
                         .ConfigureAwait(false);
-                    return publishOutcome;
+                    return FinishMetrics(publishOutcome);
                 }
 
                 var item = new ArticleWorkItem(
@@ -302,7 +330,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
 
                 if (!channelStillCurrent() || !lease.IsOriginalChannel(channel))
                 {
-                    return outcome;
+                    return FinishMetrics(outcome);
                 }
 
                 if (outcome == ArticleWorkOutcome.Success && !_publisher.CompletesSuccessPublication)
@@ -316,7 +344,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                             item.Request.MessageId,
                             item.Request.Backbone)
                         .ConfigureAwait(false);
-                    return outcome;
+                    return FinishMetrics(outcome);
                 }
 
                 var published = ArticleWorkPublishAttempt.Confirmed;
@@ -354,10 +382,25 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                         item.Request.MessageId,
                         item.Request.Backbone)
                     .ConfigureAwait(false);
-                return finalOutcome;
+                return FinishMetrics(finalOutcome);
             }
             finally
             {
+                if (metricsInFlight)
+                {
+                    metrics.AdjustArticleWorkInFlight(metricsBackbone, -1);
+                }
+
+                if (metricsOutcome is { } recorded)
+                {
+                    var outcomeLabel = BackFillerPrometheusOutcomeMapper.FromArticleWorkOutcome(recorded);
+                    metrics.RecordArticleWorkOutcome(metricsBackbone, outcomeLabel);
+                    if (outcomeLabel == BackFillerPrometheusOutcomes.Failed)
+                    {
+                        metrics.RecordArticleWorkProcessingFailure(metricsBackbone);
+                    }
+                }
+
                 profiler?.Record(ArticleWorkStageId.PipelineTotal, pipelineStarted);
                 profiler?.EndActive(pipelineFailed);
             }
@@ -458,6 +501,24 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
 
             // Exhaustive observation: Failed/Ambiguous already logged and aborted inside the lease.
             ObserveSettlementResult(result);
+            var metricsBackbone = string.IsNullOrWhiteSpace(backbone) ? "unknown" : backbone;
+            var metrics = BackFillerPrometheusMetrics.Current;
+            if (result.Status is ArticleWorkSettlementStatus.Settled or ArticleWorkSettlementStatus.AlreadySettled)
+            {
+                if (disposition.Acknowledge)
+                {
+                    metrics.RecordConsumerAck(metricsBackbone);
+                }
+                else if (disposition.Requeue)
+                {
+                    metrics.RecordConsumerRequeue(metricsBackbone);
+                }
+            }
+            else if (result.Status is ArticleWorkSettlementStatus.Failed or ArticleWorkSettlementStatus.Ambiguous)
+            {
+                metrics.RecordRabbitMqSettlementFailure(metricsBackbone);
+            }
+
             return result;
         }
 

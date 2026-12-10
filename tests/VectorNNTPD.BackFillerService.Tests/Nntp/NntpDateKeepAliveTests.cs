@@ -112,6 +112,35 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
         }
 
         /// <summary>
+        /// Cancelling an idle DATE delay when the session is acquired ends the keep-alive loop
+        /// without faulting its task (Phase 13B non-throwing delay wait).
+        /// </summary>
+        /// <remarks>
+        /// AppDomain-wide first-chance counts are not used here: parallel tests can throw
+        /// <see cref="TaskCanceledException"/> unrelated to this pool.
+        /// </remarks>
+        [Fact]
+        public async Task Acquire_cancel_of_idle_keepalive_delay_does_not_first_chance_tce()
+        {
+            var time = new ManualTimeProvider(new DateTimeOffset(2026, 9, 26, 12, 0, 0, TimeSpan.Zero));
+            var factory = new ScriptedNntpTransportFactory();
+            factory.Enqueue(NntpSessionPoolTests.CreateDateAwareServer());
+            await using var pool = NntpSessionPoolTests.CreatePool(
+                factory,
+                max: 1,
+                min: 1,
+                keepAliveSeconds: 30,
+                time: time);
+            await pool.EnsureDesiredSessionsAsync(CancellationToken.None);
+
+            // Idle keep-alive is waiting on the armed delay; acquire cancels that registration.
+            await using var lease = await pool.AcquireAsync(CancellationToken.None);
+            Assert.NotNull(lease.Session);
+            await WaitUntilAsync(() => pool.ActiveKeepAliveCount == 0);
+            Assert.Equal(0, pool.ActiveKeepAliveCount);
+        }
+
+        /// <summary>
         /// Successful DATE leaves the session reusable for ARTICLE without extra connects.
         /// </summary>
 

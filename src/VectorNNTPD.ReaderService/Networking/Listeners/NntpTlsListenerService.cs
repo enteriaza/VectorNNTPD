@@ -27,6 +27,7 @@ using VectorNNTPD.ReaderService.Moderation;
 using VectorNNTPD.ReaderService.Newsgroups;
 using VectorNNTPD.ReaderService.RabbitMq.ArticleWork;
 using VectorNNTPD.ReaderService.Storage;
+using VectorNNTPD.ReaderService.Transport.BackFillerNntp;
 using VectorNNTPD.ReaderService.Transport.Vatp;
 using VectorNNTPD.Common.Configuration;
 using VectorNNTPD.Common.Networking.Listeners;
@@ -71,6 +72,7 @@ namespace VectorNNTPD.ReaderService.Networking.Listeners
         private readonly IAccountRateAllocator _accountRates;
         private readonly IArticleWorkRpcClient? _articleWorkRpc;
         private readonly IVatpArticleClient? _vatpArticleClient;
+        private readonly IBackFillerNntpArticleClient? _backFillerNntpArticleClient;
         private readonly IStorageArticleLookupClient? _storageArticleLookup;
         private readonly IPostFilter _postFilter;
         private readonly PostFilterMetrics _postFilterMetrics;
@@ -128,7 +130,8 @@ namespace VectorNNTPD.ReaderService.Networking.Listeners
             INewsLogWriter? newsLog = null,
             INntpArticlePolicySource? sharedConfiguration = null,
             IListenerDnsPublication? publication = null,
-            NntpServerRole serverRole = NntpServerRole.Reader)
+            NntpServerRole serverRole = NntpServerRole.Reader,
+            IBackFillerNntpArticleClient? backFillerNntpArticleClient = null)
         {
             ArgumentNullException.ThrowIfNull(options);
             ArgumentNullException.ThrowIfNull(certificateProvider);
@@ -162,6 +165,7 @@ namespace VectorNNTPD.ReaderService.Networking.Listeners
             _accountRates = accountRates ?? NullAccountRateAllocator.Instance;
             _articleWorkRpc = articleWorkRpc;
             _vatpArticleClient = vatpArticleClient;
+            _backFillerNntpArticleClient = backFillerNntpArticleClient;
             _storageArticleLookup = storageArticleLookup;
             _postFilter = postFilter ?? DisabledPostFilter.Instance;
             _postFilterMetrics = postFilterMetrics ?? new PostFilterMetrics();
@@ -438,7 +442,8 @@ namespace VectorNNTPD.ReaderService.Networking.Listeners
                     postFilterEvidence: _postFilterEvidence,
                     newsLog: _newsLog,
                     transit: _options.Value.Transit,
-                    serverRole: _serverRole)
+                    serverRole: _serverRole,
+                    backFillerNntpArticleClient: _backFillerNntpArticleClient)
                 {
                     SharedConfiguration = _sharedConfiguration,
                 };

@@ -39,6 +39,7 @@ using VectorNNTPD.ReaderService.Logging;
 using VectorNNTPD.ReaderService.Ninpaths;
 using VectorNNTPD.ReaderService.Telemetry;
 using VectorNNTPD.ReaderService.Transit;
+using VectorNNTPD.ReaderService.Transport.BackFillerNntp;
 using VectorNNTPD.ReaderService.Transport.Vatp;
 using VectorNNTPD.Common.Configuration;
 using VectorNNTPD.ReaderService.SessionState.RateLimiting;
@@ -213,6 +214,7 @@ namespace VectorNNTPD.ReaderService.Hosting
                     options.HostApplicationPrefix = applicationPrefix;
                     options.Systemd ??= new SystemdOptions();
                     options.ArticleIngestion ??= new ArticleIngestionOptions();
+                    options.BackFillerNntp ??= new BackFillerNntpOptions();
                     options.Transit ??= new TransitOptions();
                     options.SpeedTest ??= new SpeedTestOptions();
                     options.FeedDiagnostics ??= new FeedDiagnosticsOptions();
@@ -352,6 +354,7 @@ namespace VectorNNTPD.ReaderService.Hosting
             // StorageServer fleet consumer (hard dep; cache.<fqdn> + in-memory registry) →
             // StorageServer article lookup (hard dep; cache.requests publish + reply consumer) →
             // RabbitMQ article-work RPC (hard dep; reply consumer + request orchestration) →
+            // BackFiller NNTP cache client pool (idle sweep; stops after the listeners drain) →
             // newsgroup catalogue (initial snapshot before RUNNING) →
             // moderator catalogue (nntpmoderators snapshot before RUNNING) →
             // PostFilter policy → PostFilter rejection evidence →
@@ -429,6 +432,12 @@ namespace VectorNNTPD.ReaderService.Hosting
             services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, ArticleWorkRpcService>(
                     static sp => sp.GetRequiredService<ArticleWorkRpcService>()));
+
+            services.TryAddSingleton<BackFillerNntpConnectionManager>();
+            services.TryAddSingleton<IBackFillerNntpArticleClient, BackFillerNntpArticleClient>();
+            services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<IApplicationService, BackFillerNntpConnectionManager>(
+                    static sp => sp.GetRequiredService<BackFillerNntpConnectionManager>()));
 
             services.TryAddSingleton<NewsgroupCatalogueService>();
             services.TryAddSingleton<INewsgroupCatalogue>(static sp =>

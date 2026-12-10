@@ -12,8 +12,9 @@ namespace VectorNNTPD.ReaderService.RabbitMq.ArticleWork
     /// </summary>
     /// <remarks>
     /// Property names are <c>version</c>, <c>requestId</c>, <c>messageId</c>, <c>backbone</c>,
-    /// and on responses <c>outcome</c>, <c>fqdn</c>, <c>vatpPort</c>, <c>articleId</c>, and <c>error</c>.
-    /// A response that includes <c>uri</c> is rejected. AMQP <c>CorrelationId</c>,
+    /// and on responses <c>outcome</c>, <c>fqdn</c>, <c>listenerPort</c>, <c>articleId</c>, and <c>error</c>.
+    /// <c>listenerPort</c> is the BackFiller TLS NNTP cache listener port. A response that includes
+    /// the retired <c>uri</c> or <c>vatpPort</c> property is rejected; there is no fallback. AMQP <c>CorrelationId</c>,
     /// <c>ReplyTo</c>, and <c>Expiration</c> are never JSON fields. JSON <c>requestId</c> must
     /// match the AMQP <c>RequestId</c> property. Serialization writes compact UTF-8 with no indentation.
     /// </remarks>
@@ -153,12 +154,18 @@ namespace VectorNNTPD.ReaderService.RabbitMq.ArticleWork
                     return false;
                 }
 
+                if (root.TryGetProperty("vatpPort", out _))
+                {
+                    reason = "Response payload must not include 'vatpPort'; the cache endpoint port is 'listenerPort'.";
+                    return false;
+                }
+
                 var hasFqdn = root.TryGetProperty("fqdn", out var fqdnElement);
-                var hasVatpPort = root.TryGetProperty("vatpPort", out var vatpPortElement);
+                var hasListenerPort = root.TryGetProperty("listenerPort", out var listenerPortElement);
                 var hasError = root.TryGetProperty("error", out var errorElement);
                 var hasArticleId = root.TryGetProperty("articleId", out var articleIdElement);
                 string? fqdn = null;
-                int? vatpPort = null;
+                int? listenerPort = null;
                 string? error = null;
                 ArticleId? articleId = null;
                 if (hasFqdn && !TryReadStringValue(fqdnElement, "fqdn", out fqdn, out reason))
@@ -166,15 +173,16 @@ namespace VectorNNTPD.ReaderService.RabbitMq.ArticleWork
                     return false;
                 }
 
-                if (hasVatpPort)
+                if (hasListenerPort)
                 {
-                    if (vatpPortElement.ValueKind != JsonValueKind.Number || !vatpPortElement.TryGetInt32(out var parsedPort))
+                    if (listenerPortElement.ValueKind != JsonValueKind.Number
+                        || !listenerPortElement.TryGetInt32(out var parsedPort))
                     {
-                        reason = "Response payload property 'vatpPort' must be an integer.";
+                        reason = "Response payload property 'listenerPort' must be an integer.";
                         return false;
                     }
 
-                    vatpPort = parsedPort;
+                    listenerPort = parsedPort;
                 }
 
                 if (hasError && !TryReadStringValue(errorElement, "error", out error, out reason))
@@ -208,8 +216,8 @@ namespace VectorNNTPD.ReaderService.RabbitMq.ArticleWork
                         backbone,
                         hasFqdn,
                         fqdn,
-                        hasVatpPort,
-                        vatpPort,
+                        hasListenerPort,
+                        listenerPort,
                         hasArticleId,
                         articleId,
                         hasError,
@@ -226,7 +234,7 @@ namespace VectorNNTPD.ReaderService.RabbitMq.ArticleWork
                     backbone,
                     outcome,
                     fqdn,
-                    vatpPort,
+                    listenerPort,
                     articleId,
                     error);
                 reason = string.Empty;
@@ -241,8 +249,8 @@ namespace VectorNNTPD.ReaderService.RabbitMq.ArticleWork
             string? backbone,
             bool hasFqdn,
             string? fqdn,
-            bool hasVatpPort,
-            int? vatpPort,
+            bool hasListenerPort,
+            int? listenerPort,
             bool hasArticleId,
             ArticleId? articleId,
             bool hasError,
@@ -276,9 +284,9 @@ namespace VectorNNTPD.ReaderService.RabbitMq.ArticleWork
                     return false;
                 }
 
-                if (!hasVatpPort || vatpPort is not int port || !VatpEndpointFields.IsCanonicalPort(port))
+                if (!hasListenerPort || listenerPort is not int port || !VatpEndpointFields.IsCanonicalPort(port))
                 {
-                    reason = "Success response payload requires a 'vatpPort' in the range 1–65535.";
+                    reason = "Success response payload requires a 'listenerPort' in the range 1–65535.";
                     return false;
                 }
 
@@ -317,9 +325,9 @@ namespace VectorNNTPD.ReaderService.RabbitMq.ArticleWork
                     return false;
                 }
 
-                if (hasFqdn || hasVatpPort)
+                if (hasFqdn || hasListenerPort)
                 {
-                    reason = "Terminal failure response payload must not include 'fqdn' or 'vatpPort'.";
+                    reason = "Terminal failure response payload must not include 'fqdn' or 'listenerPort'.";
                     return false;
                 }
 
@@ -356,9 +364,9 @@ namespace VectorNNTPD.ReaderService.RabbitMq.ArticleWork
                 return false;
             }
 
-            if (hasFqdn || hasVatpPort)
+            if (hasFqdn || hasListenerPort)
             {
-                reason = "InvalidRequest payload must not include 'fqdn' or 'vatpPort'.";
+                reason = "InvalidRequest payload must not include 'fqdn' or 'listenerPort'.";
                 return false;
             }
 

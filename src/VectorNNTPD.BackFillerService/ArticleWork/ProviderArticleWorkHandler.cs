@@ -4,6 +4,7 @@ using System.Globalization;
 using Microsoft.Extensions.Logging.Abstractions;
 using VectorNNTPD.BackFillerService.Configuration;
 using VectorNNTPD.BackFillerService.Diagnostics;
+using VectorNNTPD.BackFillerService.Diagnostics.Prometheus;
 using VectorNNTPD.BackFillerService.Nntp;
 using VectorNNTPD.Common.NntpDb;
 using VectorNNTPD.BackFillerService.Retention;
@@ -278,38 +279,38 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             LastRetentionKind = null;
             LastFqdn = null;
             LastListenerPort = null;
-            if (cancellationToken.IsCancellationRequested)
-            {
-                LastKind = ArticleRetrievalKind.Cancelled;
-                LogArticleProcessed(
-                    item,
-                    OutcomeFailed,
-                    string.Empty,
-                    statusCode: null,
-                    connectionId: Guid.Empty,
-                    commandStartedTimestamp: 0);
-                return new ArticleWorkHandlerResult(ArticleWorkOutcome.Cancelled, null);
-            }
-
-            ArticleRetrievalResult retrieval;
+            var handlerStarted = Stopwatch.GetTimestamp();
             ArticleRecordCreateResult created = default;
-            var consumed = false;
-            var maxArticleBytes = 0;
-            byte[]? siteNameUtf8 = null;
-            var parser = _fallbackParser();
-            string? endpointFqdn = null;
-            if (_sharedConfiguration is not null)
-            {
-                var prepared = ResolveSharedArticlePreparation();
-                maxArticleBytes = prepared.MaxArticleBytes;
-                siteNameUtf8 = prepared.SiteNameUtf8;
-                parser = prepared.Parser;
-                endpointFqdn = prepared.EndpointFqdn;
-            }
-
-            var handlerStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
             try
             {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    LastKind = ArticleRetrievalKind.Cancelled;
+                    LogArticleProcessed(
+                        item,
+                        OutcomeFailed,
+                        string.Empty,
+                        statusCode: null,
+                        connectionId: Guid.Empty,
+                        commandStartedTimestamp: 0);
+                    return new ArticleWorkHandlerResult(ArticleWorkOutcome.Cancelled, null);
+                }
+
+                ArticleRetrievalResult retrieval;
+                var consumed = false;
+                var maxArticleBytes = 0;
+                byte[]? siteNameUtf8 = null;
+                var parser = _fallbackParser();
+                string? endpointFqdn = null;
+                if (_sharedConfiguration is not null)
+                {
+                    var prepared = ResolveSharedArticlePreparation();
+                    maxArticleBytes = prepared.MaxArticleBytes;
+                    siteNameUtf8 = prepared.SiteNameUtf8;
+                    parser = prepared.Parser;
+                    endpointFqdn = prepared.EndpointFqdn;
+                }
+
                 try
                 {
                     retrieval = await _retriever.RetrieveAsync(
@@ -458,7 +459,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                         item.Request.RequestId,
                         record,
                         created.SelectedDateHeaderName,
-                        endpointFqdn);
+                        endpointFqdn,
+                        item.Request.Backbone);
                     ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.Retain, retainStarted);
                     LastRetentionKind = retained.Kind;
                     LastFqdn = retained.Fqdn;
@@ -500,6 +502,9 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             }
             finally
             {
+                BackFillerPrometheusMetrics.Current.ObserveHandlerSeconds(
+                    item.Request.Backbone,
+                    Stopwatch.GetElapsedTime(handlerStarted).TotalSeconds);
                 ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.HandlerTotal, handlerStarted);
                 if (created.IsAccepted)
                 {

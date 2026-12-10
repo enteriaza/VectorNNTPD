@@ -123,7 +123,7 @@ Provider queue type is derived from the configured unique `RabbitMQ:Hosts` count
 | Outcome | Broker action | Publish terminal response |
 |---|---|---|
 | Success | Basic.Ack | Yes |
-| ArticleNotFound | Basic.Ack | Yes. Definitive provider `430` or ARTICLE `451`; callers must not republish the same logical lookup to another backbone because of this outcome. |
+| ArticleNotFound | Basic.Ack | Yes. Definitive provider `430` or ARTICLE `451`; callers must not republish the same logical lookup to another backbone because of this outcome. Prometheus treats only RFC `430` as `backfiller_nntp_article_not_found_total` / `status_class=not_found`; provider `451` is `status_class=other` and `errors_total{error_category=protocol}` while this disposition stays lookup-terminal. |
 | InvalidArticle | Basic.Ack | Yes. Includes an article `ArticleWorkDeliveryFraming` cannot send. That rejection happens before retention, so the article is not stored. |
 | InvalidRequest | Basic.Ack | Yes when `CorrelationId` is present and `ReplyTo` is an Article Work reply queue name (below). Otherwise ACK without publication |
 | ProviderFailure | Basic.Ack | Yes. Correlated failure reply (`outcome=ProviderFailure`). Must not NACK-requeue: classic queues lack enforceable delivery-count exhaustion and requeue without a reply caused unbounded redelivery plus client timeout republish. |

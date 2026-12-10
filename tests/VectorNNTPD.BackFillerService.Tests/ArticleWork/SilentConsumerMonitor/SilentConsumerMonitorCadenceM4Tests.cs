@@ -64,15 +64,18 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork.SilentConsumerMonitor
                     () => context.HostedLogger.Entries.Count(e => e.EventId.Id == 9124) >= 1,
                     TimeSpan.FromSeconds(5));
 
+                // A full budget consumes the local interval, so DelayUntilNext may return immediately and
+                // the next cycle's polls can start before this read. Capture after 9124, then require a
+                // further poll-start increase after one more PollInterval (not merely a second 9124).
                 var startsAfterFirstDeadline = Volatile.Read(ref pollStarts);
                 clock.Advance(TimeSpan.FromSeconds(SilentConsumerMonitorDefaults.PollIntervalSeconds));
                 await ArticleWorkTestDeliveries.WaitUntilAsync(
-                    () => context.HostedLogger.Entries.Count(e => e.EventId.Id == 9124) >= 2,
+                    () => Volatile.Read(ref pollStarts) > startsAfterFirstDeadline,
                     TimeSpan.FromSeconds(5));
 
                 Assert.True(
-                    Volatile.Read(ref pollStarts) > startsAfterFirstDeadline,
-                    "A second monitor cycle must start Management polls after one PollInterval.");
+                    context.HostedLogger.Entries.Count(e => e.EventId.Id == 9124) >= 2,
+                    "A second Management cycle budget must emit Event 9124 after one PollInterval.");
                 Assert.DoesNotContain(context.EngineLogger.Entries, e => e.EventId.Id == 9122);
             }
             finally
@@ -153,22 +156,28 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork.SilentConsumerMonitor
         {
             var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-09T12:00:00Z"));
             var firstCyclePolls = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var firstCycleManagementSettled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var secondCycleStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var pollStarts = 0;
 
-            var management = new FakeManagementQueueClient((_, _, _) =>
+            var management = new FakeManagementQueueClient(async (_, _, ct) =>
             {
                 var n = Interlocked.Increment(ref pollStarts);
                 if (n == 1)
                 {
                     firstCyclePolls.TrySetResult();
+                    // Yield so PollManagementQueuesAsync can observe fan-out completion and enter the
+                    // local remaining-interval Delay before the test advances FakeTimeProvider.
+                    await Task.Yield();
+                    firstCycleManagementSettled.TrySetResult();
                 }
                 else if (n == 2)
                 {
                     secondCycleStarted.TrySetResult();
                 }
 
-                return Task.FromResult(SuccessSnapshot());
+                _ = ct;
+                return SuccessSnapshot();
             });
 
             await using var context = await CreateContextAsync(providerCount: 1, management, clock);
@@ -176,7 +185,13 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork.SilentConsumerMonitor
             try
             {
                 await firstCyclePolls.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                Assert.False(secondCycleStarted.Task.IsCompleted);
+                await firstCycleManagementSettled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                // Allow the monitor thread to leave WhenAny and arm the remaining-interval Delay.
+                await ArticleWorkTestDeliveries.WaitUntilAsync(
+                    () => Volatile.Read(ref pollStarts) == 1
+                        && !secondCycleStarted.Task.IsCompleted,
+                    TimeSpan.FromSeconds(5));
+                Assert.DoesNotContain(context.HostedLogger.Entries, e => e.EventId.Id == 9124);
 
                 clock.Advance(TimeSpan.FromSeconds(SilentConsumerMonitorDefaults.PollIntervalSeconds));
                 await secondCycleStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));

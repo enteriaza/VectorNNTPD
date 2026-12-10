@@ -93,7 +93,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
                 Guid requestId,
                 VectorNNTPD.Common.Articles.ArticleRecord record,
                 VectorNNTPD.Common.Articles.Parsing.NntpArticleHeaderName selectedDateHeaderName,
-                string? endpointFqdn = null) =>
+                string? endpointFqdn = null, string? backbone = null) =>
                 new(ArticleRetentionKind.ShuttingDown, null, null, null, 0, 0);
 
             /// <inheritdoc />
@@ -153,7 +153,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
                 Guid requestId,
                 VectorNNTPD.Common.Articles.ArticleRecord record,
                 VectorNNTPD.Common.Articles.Parsing.NntpArticleHeaderName selectedDateHeaderName,
-                string? endpointFqdn = null) =>
+                string? endpointFqdn = null, string? backbone = null) =>
                 new(ArticleRetentionKind.ShuttingDown, null, null, null, 0, 0);
 
             /// <inheritdoc />
@@ -207,7 +207,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
                 Guid requestId,
                 VectorNNTPD.Common.Articles.ArticleRecord record,
                 VectorNNTPD.Common.Articles.Parsing.NntpArticleHeaderName selectedDateHeaderName,
-                string? endpointFqdn = null) =>
+                string? endpointFqdn = null, string? backbone = null) =>
                 new(ArticleRetentionKind.ShuttingDown, null, null, null, 0, 0);
 
             /// <inheritdoc />

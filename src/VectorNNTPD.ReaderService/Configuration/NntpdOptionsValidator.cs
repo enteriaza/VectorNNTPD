@@ -46,6 +46,7 @@ namespace VectorNNTPD.ReaderService.Configuration
             ValidateAcme(options, failures);
             ValidateLogDir(options, failures);
             ValidateArticleIngestion(options, failures);
+            ValidateBackFillerNntp(options, failures);
             ValidateTransitQueueMemoryLimit(options, failures);
             ValidateTransit(options, failures);
             ValidateSpeedTest(options, failures);
@@ -56,6 +57,43 @@ namespace VectorNNTPD.ReaderService.Configuration
             return failures.Count > 0
                 ? ValidateOptionsResult.Fail(failures)
                 : ValidateOptionsResult.Success;
+        }
+
+        private static void ValidateBackFillerNntp(NntpdOptions options, List<string> failures)
+        {
+            var nntp = options.BackFillerNntp ?? new BackFillerNntpOptions();
+            const string prefix = nameof(NntpdOptions.BackFillerNntp) + ".";
+            AddRangeFailure(failures, prefix + nameof(BackFillerNntpOptions.MaxConnectionsPerEndpoint), nntp.MaxConnectionsPerEndpoint, 1, 1024);
+            AddRangeFailure(failures, prefix + nameof(BackFillerNntpOptions.MaxConnectionsPerProcess), nntp.MaxConnectionsPerProcess, 1, 4096);
+            AddRangeFailure(failures, prefix + nameof(BackFillerNntpOptions.MaxPendingPerEndpoint), nntp.MaxPendingPerEndpoint, 1, 65536);
+            AddRangeFailure(failures, prefix + nameof(BackFillerNntpOptions.MinWarmConnectionsPerEndpoint), nntp.MinWarmConnectionsPerEndpoint, 0, 0);
+            AddRangeFailure(failures, prefix + nameof(BackFillerNntpOptions.IdleTimeoutSeconds), nntp.IdleTimeoutSeconds, 1, 3600);
+            AddRangeFailure(failures, prefix + nameof(BackFillerNntpOptions.ConnectTimeoutSeconds), nntp.ConnectTimeoutSeconds, 1, 300);
+            AddRangeFailure(failures, prefix + nameof(BackFillerNntpOptions.TlsHandshakeTimeoutSeconds), nntp.TlsHandshakeTimeoutSeconds, 1, 300);
+            AddRangeFailure(failures, prefix + nameof(BackFillerNntpOptions.ArticleIoTimeoutSeconds), nntp.ArticleIoTimeoutSeconds, 1, 3600);
+            AddRangeFailure(failures, prefix + nameof(BackFillerNntpOptions.MaxConcurrentEstablishments), nntp.MaxConcurrentEstablishments, 1, 256);
+
+            if (nntp.MaxConnectionsPerEndpoint > nntp.MaxConnectionsPerProcess)
+            {
+                failures.Add(
+                    $"{prefix}{nameof(BackFillerNntpOptions.MaxConnectionsPerEndpoint)} must be less than or equal to {nameof(BackFillerNntpOptions.MaxConnectionsPerProcess)}.");
+            }
+
+            if (nntp.MaxPendingPerEndpoint < nntp.MaxConnectionsPerEndpoint)
+            {
+                failures.Add(
+                    $"{prefix}{nameof(BackFillerNntpOptions.MaxPendingPerEndpoint)} must be greater than or equal to {nameof(BackFillerNntpOptions.MaxConnectionsPerEndpoint)}.");
+            }
+        }
+
+        private static void AddRangeFailure(List<string> failures, string name, int value, int min, int max)
+        {
+            if (value < min || value > max)
+            {
+                failures.Add(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{name} must be between {min} and {max}."));
+            }
         }
 
         private static void ValidateSpeedTest(NntpdOptions options, List<string> failures)

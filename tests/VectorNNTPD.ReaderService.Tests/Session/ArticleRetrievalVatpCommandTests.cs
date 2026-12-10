@@ -23,12 +23,15 @@ using VectorNNTPD.ReaderService.Session.CommandProcessor;
 using VectorNNTPD.ReaderService.Tests.Fixtures;
 using VectorNNTPD.ReaderService.Tests.RabbitMq;
 using VectorNNTPD.ReaderService.Tests.TestDoubles;
+using VectorNNTPD.ReaderService.Tests.Transport.BackFillerNntp;
+using VectorNNTPD.ReaderService.Transport.BackFillerNntp;
 using VectorNNTPD.ReaderService.Transport.Vatp;
 using VectorNNTPD.Common.Networking.Proxy;
 namespace VectorNNTPD.ReaderService.Tests.Session;
 
 /// <summary>
-/// Message-id ARTICLE/HEAD/BODY/STAT through StorageServer lookup, then ArticleWork only on silence, then VATP.
+/// Message-id ARTICLE/HEAD/BODY/STAT through StorageServer lookup (VATP fetch), then ArticleWork only on silence,
+/// then the BackFiller NNTP cache listener.
 /// </summary>
 public sealed class ArticleRetrievalVatpCommandTests
 {
@@ -50,15 +53,21 @@ public sealed class ArticleRetrievalVatpCommandTests
     [InlineData("HEAD")]
     [InlineData("BODY")]
     [InlineData("STAT")]
-    public async Task MessageId_Success_ServesFromVatp(string verb)
+    public async Task MessageId_Success_ServesFromBackFillerNntp(string verb)
     {
         var prepared = PrepareArticle(MessageId, body: "hello\r\n.dot\r\n");
         await using var duplex = await ArticleDuplex.CreateAsync();
         var queue = new RecordingIngestionQueue();
         var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
         var rpc = new StubArticleWorkRpcClient(ArticleWorkOutcome.Success, prepared.Record.ArtId, BackfillFqdn, BackfillPort);
-        var vatp = new RecordingVatpArticleClient(VatpFetchResult.FromSuccess(prepared.Record, prepared.RequestId, prepared.Record.ArtId));
-        var session = duplex.CreateSession(articleWorkRpc: rpc, vatp: vatp, ingestion: queue, storageLookup: lookup);
+        var vatp = new StubVatpArticleClient(VatpFetchResult.ConnectionFailure("unused"));
+        var backFiller = new RecordingBackFillerNntpClient(BackFillerNntpFetchResult.FromSuccess(prepared.Record));
+        var session = duplex.CreateSession(
+            articleWorkRpc: rpc,
+            vatp: vatp,
+            ingestion: queue,
+            storageLookup: lookup,
+            backFiller: backFiller);
 
         await DispatchLineAsync(duplex, session, $"{verb} {MessageId}");
 
@@ -105,9 +114,12 @@ public sealed class ArticleRetrievalVatpCommandTests
 
         Assert.Equal(1, lookup.LookupCount);
         Assert.Equal(1, rpc.LookupCount);
-        Assert.Equal(1, vatp.FetchCount);
-        Assert.Equal(BackfillFqdn, vatp.Fqdn);
-        Assert.Equal(BackfillPort, vatp.VatpPort);
+        Assert.Equal(0, vatp.FetchCount);
+        Assert.Equal(1, backFiller.FetchCount);
+        Assert.Equal(BackfillFqdn, backFiller.Fqdn);
+        Assert.Equal(BackfillPort, backFiller.ListenerPort);
+        Assert.Equal(MessageId, backFiller.MessageId);
+        Assert.Equal(prepared.Record.ArtId, backFiller.ExpectedArticleId);
         Assert.Equal(1, queue.AdmitCalls);
         var admitted = Assert.Single(queue.Admitted);
         Assert.Equal(InboundArticleProducer.BackFiller, admitted.Producer);
@@ -208,16 +220,16 @@ public sealed class ArticleRetrievalVatpCommandTests
         await using var duplex = await ArticleDuplex.CreateAsync();
         var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
         var rpc = new StubArticleWorkRpcClient(ArticleWorkOutcome.Success, prepared.Record.ArtId, BackfillFqdn, BackfillPort);
-        var vatp = new StubVatpArticleClient(VatpFetchResult.FromSuccess(prepared.Record, prepared.RequestId, prepared.Record.ArtId));
-        var session = duplex.CreateSession(articleWorkRpc: rpc, vatp: vatp, storageLookup: lookup);
+        var backFiller = new RecordingBackFillerNntpClient(BackFillerNntpFetchResult.FromSuccess(prepared.Record));
+        var session = duplex.CreateSession(articleWorkRpc: rpc, storageLookup: lookup, backFiller: backFiller);
 
         await DispatchLineAsync(duplex, session, $"HEAD {MessageId}");
         _ = await duplex.ReadMultilineAsync();
-        Assert.Equal(1, vatp.FetchCount);
+        Assert.Equal(1, backFiller.FetchCount);
 
         await DispatchLineAsync(duplex, session, $"BODY {MessageId}");
         _ = await duplex.ReadMultilineAsync();
-        Assert.Equal(2, vatp.FetchCount);
+        Assert.Equal(2, backFiller.FetchCount);
         Assert.Equal(2, lookup.LookupCount);
         Assert.Equal(2, rpc.LookupCount);
     }
@@ -238,14 +250,14 @@ public sealed class ArticleRetrievalVatpCommandTests
     }
 
     [Fact]
-    public async Task Vatp_ConnectionFailure_Returns400()
+    public async Task BackFillerNntp_TransportFailure_Returns400()
     {
         var prepared = PrepareArticle(MessageId);
         await using var duplex = await ArticleDuplex.CreateAsync();
         var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
         var rpc = new StubArticleWorkRpcClient(ArticleWorkOutcome.Success, prepared.Record.ArtId, BackfillFqdn, BackfillPort);
-        var vatp = new StubVatpArticleClient(VatpFetchResult.ConnectionFailure("down"));
-        var session = duplex.CreateSession(articleWorkRpc: rpc, vatp: vatp, storageLookup: lookup);
+        var backFiller = new RecordingBackFillerNntpClient(BackFillerNntpFetchResult.Temporary("down"));
+        var session = duplex.CreateSession(articleWorkRpc: rpc, storageLookup: lookup, backFiller: backFiller);
         await DispatchLineAsync(duplex, session, $"ARTICLE {MessageId}");
         Assert.Equal("400 Service temporarily unavailable", await duplex.ReadClientLineAsync());
         await DispatchLineAsync(duplex, session, "DATE");
@@ -253,45 +265,184 @@ public sealed class ArticleRetrievalVatpCommandTests
     }
 
     [Fact]
-    public async Task Vatp_RemoteFailure_Returns400()
+    public async Task BackFillerNntp_403_Returns400()
     {
         var prepared = PrepareArticle(MessageId);
         await using var duplex = await ArticleDuplex.CreateAsync();
         var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
         var rpc = new StubArticleWorkRpcClient(ArticleWorkOutcome.Success, prepared.Record.ArtId, BackfillFqdn, BackfillPort);
-        var vatp = new StubVatpArticleClient(VatpFetchResult.RemoteFailure("open", VatpErrorCode.OpenRejected, prepared.RequestId, prepared.Record.ArtId));
-        var session = duplex.CreateSession(articleWorkRpc: rpc, vatp: vatp, storageLookup: lookup);
+        var backFiller = new RecordingBackFillerNntpClient(
+            BackFillerNntpFetchResult.Temporary("Listener answered 403 (article in delivery or not available)."));
+        var session = duplex.CreateSession(articleWorkRpc: rpc, storageLookup: lookup, backFiller: backFiller);
         await DispatchLineAsync(duplex, session, $"BODY {MessageId}");
         Assert.Equal("400 Service temporarily unavailable", await duplex.ReadClientLineAsync());
     }
 
     [Fact]
-    public async Task Vatp_Incomplete_NeverServed_Returns400()
+    public async Task BackFillerNntp_430_AfterSuccess_Returns400_NotNotFound()
+    {
+        var prepared = PrepareArticle(MessageId);
+        await using var duplex = await ArticleDuplex.CreateAsync();
+        var queue = new RecordingIngestionQueue();
+        var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
+        var rpc = new StubArticleWorkRpcClient(ArticleWorkOutcome.Success, prepared.Record.ArtId, BackfillFqdn, BackfillPort);
+        var backFiller = new RecordingBackFillerNntpClient(
+            BackFillerNntpFetchResult.NotFound("Listener answered 430 (retention expired or unavailable)."));
+        var session = duplex.CreateSession(articleWorkRpc: rpc, ingestion: queue, storageLookup: lookup, backFiller: backFiller);
+        await DispatchLineAsync(duplex, session, $"ARTICLE {MessageId}");
+        Assert.Equal("400 Service temporarily unavailable", await duplex.ReadClientLineAsync());
+        Assert.Equal(1, rpc.LookupCount);
+        Assert.Equal(1, backFiller.FetchCount);
+        Assert.Equal(0, queue.AdmitCalls);
+    }
+
+    [Fact]
+    public async Task BackFillerNntp_PendingAdmissionRejected_AfterSuccess_Returns400()
     {
         var prepared = PrepareArticle(MessageId);
         await using var duplex = await ArticleDuplex.CreateAsync();
         var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
         var rpc = new StubArticleWorkRpcClient(ArticleWorkOutcome.Success, prepared.Record.ArtId, BackfillFqdn, BackfillPort);
-        var vatp = new StubVatpArticleClient(
-            VatpFetchResult.IncompleteOrMalformed("truncated", VatpErrorCode.IncompleteTransfer, prepared.RequestId, prepared.Record.ArtId));
-        var session = duplex.CreateSession(articleWorkRpc: rpc, vatp: vatp, storageLookup: lookup);
+        var backFiller = new RecordingBackFillerNntpClient(
+            BackFillerNntpFetchResult.Temporary("BackFiller endpoint has too many pending retrievals."));
+        var session = duplex.CreateSession(articleWorkRpc: rpc, storageLookup: lookup, backFiller: backFiller);
+        await DispatchLineAsync(duplex, session, $"ARTICLE {MessageId}");
+        Assert.Equal("400 Service temporarily unavailable", await duplex.ReadClientLineAsync());
+        Assert.Equal(1, backFiller.FetchCount);
+    }
+
+    [Fact]
+    public async Task BackFillerNntp_ConnectionWaitTimeout_AfterSuccess_Returns400()
+    {
+        var prepared = PrepareArticle(MessageId);
+        await using var duplex = await ArticleDuplex.CreateAsync();
+        var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
+        var rpc = new StubArticleWorkRpcClient(ArticleWorkOutcome.Success, prepared.Record.ArtId, BackfillFqdn, BackfillPort);
+        var backFiller = new RecordingBackFillerNntpClient(
+            BackFillerNntpFetchResult.Temporary("Timed out waiting for a BackFiller NNTP connection."));
+        var session = duplex.CreateSession(articleWorkRpc: rpc, storageLookup: lookup, backFiller: backFiller);
         await DispatchLineAsync(duplex, session, $"ARTICLE {MessageId}");
         Assert.Equal("400 Service temporarily unavailable", await duplex.ReadClientLineAsync());
     }
 
     [Fact]
-    public async Task ArticleId_Mismatch_Returns430()
+    public async Task BackFillerNntp_EstablishmentFailure_AfterSuccess_Returns400()
+    {
+        var prepared = PrepareArticle(MessageId);
+        await using var duplex = await ArticleDuplex.CreateAsync();
+        var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
+        var rpc = new StubArticleWorkRpcClient(ArticleWorkOutcome.Success, prepared.Record.ArtId, BackfillFqdn, BackfillPort);
+        var backFiller = new RecordingBackFillerNntpClient(
+            BackFillerNntpFetchResult.Temporary("Failed to establish a BackFiller NNTP TLS connection."));
+        var session = duplex.CreateSession(articleWorkRpc: rpc, storageLookup: lookup, backFiller: backFiller);
+        await DispatchLineAsync(duplex, session, $"ARTICLE {MessageId}");
+        Assert.Equal("400 Service temporarily unavailable", await duplex.ReadClientLineAsync());
+    }
+
+    [Fact]
+    public async Task BackFillerNntp_RealClient_Listener430_AfterSuccess_Returns400_AndReleasesPool()
+    {
+        var prepared = PrepareArticle(MessageId);
+        await using var listener = new ScriptedCacheListener();
+        // Unregistered Message-ID → CacheListener 430 (retention-miss stand-in).
+        await using var manager = CreateBackFillerManager(listener);
+        var client = new BackFillerNntpArticleClient(manager, NullLogger<BackFillerNntpArticleClient>.Instance);
+        await using var duplex = await ArticleDuplex.CreateAsync();
+        var queue = new RecordingIngestionQueue();
+        var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
+        var rpc = new StubArticleWorkRpcClient(ArticleWorkOutcome.Success, prepared.Record.ArtId, BackfillFqdn, BackfillPort);
+        var session = duplex.CreateSession(articleWorkRpc: rpc, ingestion: queue, storageLookup: lookup, backFiller: client);
+
+        await DispatchLineAsync(duplex, session, $"ARTICLE {MessageId}").WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal("400 Service temporarily unavailable", await duplex.ReadClientLineAsync());
+        Assert.Equal(0, queue.AdmitCalls);
+        var snapshot = manager.GetSnapshot();
+        Assert.Equal(0, snapshot.Admitted);
+        Assert.Equal(1, snapshot.Idle);
+        Assert.Equal(1, snapshot.Connections);
+    }
+
+    [Fact]
+    public async Task Found_PoolSaturation_ThenRelease_CollectsFromSameEndpoint_WithoutSecondArticleWork()
+    {
+        var prepared = PrepareArticle(MessageId);
+        await using var listener = new ScriptedCacheListener();
+        listener.Register(prepared.Record);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        listener.OnArticle = async exchange =>
+        {
+            await release.Task.WaitAsync(exchange.Stopping);
+            await exchange.ServeRegisteredAsync();
+        };
+        await using var manager = new BackFillerNntpConnectionManager(
+            NullLogger<BackFillerNntpConnectionManager>.Instance,
+            new BackFillerNntpOptions
+            {
+                MaxConnectionsPerEndpoint = 1,
+                MaxPendingPerEndpoint = 4,
+                ConnectTimeoutSeconds = 1,
+            },
+            TimeProvider.System)
+        {
+            TestStreamFactory = listener.ConnectAsync,
+        };
+        var client = new BackFillerNntpArticleClient(manager, NullLogger<BackFillerNntpArticleClient>.Instance);
+
+        // Occupy the sole connection with a direct pool lease (Found-collection peer contention).
+        var (hold, holdFailure) = await manager.AcquireAsync(BackfillFqdn, BackfillPort, CancellationToken.None);
+        Assert.Null(holdFailure);
+        Assert.NotNull(hold);
+
+        await using var duplex = await ArticleDuplex.CreateAsync();
+        var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
+        var rpc = new StubArticleWorkRpcClient(ArticleWorkOutcome.Success, prepared.Record.ArtId, BackfillFqdn, BackfillPort);
+        var session = duplex.CreateSession(articleWorkRpc: rpc, storageLookup: lookup, backFiller: client);
+
+        var dispatch = DispatchLineAsync(duplex, session, $"ARTICLE {MessageId}");
+        await Task.Delay(TimeSpan.FromMilliseconds(1200));
+        Assert.False(dispatch.IsCompleted);
+        Assert.Equal(1, rpc.LookupCount);
+
+        await manager.ReleaseAsync(hold);
+        release.TrySetResult();
+        await dispatch.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.StartsWith("220 ", await duplex.ReadClientLineAsync(), StringComparison.Ordinal);
+        Assert.Equal(1, rpc.LookupCount);
+        Assert.Equal(BackfillFqdn, Assert.Single(listener.Commands).Host);
+        var snapshot = manager.GetSnapshot();
+        Assert.Equal(0, snapshot.Admitted);
+        Assert.Equal(0, manager.GetEndpointCounts(BackfillFqdn, BackfillPort).Waiters);
+    }
+
+    [Fact]
+    public async Task BackFillerNntp_ClientMissing_Returns400_WithoutVatp()
+    {
+        var prepared = PrepareArticle(MessageId);
+        await using var duplex = await ArticleDuplex.CreateAsync();
+        var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
+        var rpc = new StubArticleWorkRpcClient(ArticleWorkOutcome.Success, prepared.Record.ArtId, BackfillFqdn, BackfillPort);
+        var vatp = new StubVatpArticleClient(VatpFetchResult.FromSuccess(prepared.Record, prepared.RequestId, prepared.Record.ArtId));
+        var session = duplex.CreateSession(articleWorkRpc: rpc, vatp: vatp, storageLookup: lookup);
+        await DispatchLineAsync(duplex, session, $"ARTICLE {MessageId}");
+        Assert.Equal("400 Service temporarily unavailable", await duplex.ReadClientLineAsync());
+        Assert.Equal(0, vatp.FetchCount);
+    }
+
+    [Fact]
+    public async Task ArticleId_Mismatch_AfterSuccess_Returns400()
     {
         var prepared = PrepareArticle(MessageId);
         var other = PrepareArticle("<other@example.test>");
         await using var duplex = await ArticleDuplex.CreateAsync();
         var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
         var rpc = new StubArticleWorkRpcClient(ArticleWorkOutcome.Success, prepared.Record.ArtId, BackfillFqdn, BackfillPort);
-        // VATP returns a valid record whose ArtId/MID do not match the OPEN identity.
-        var vatp = new StubVatpArticleClient(VatpFetchResult.FromSuccess(other.Record, prepared.RequestId, other.Record.ArtId));
-        var session = duplex.CreateSession(articleWorkRpc: rpc, vatp: vatp, storageLookup: lookup);
+        // The cache client returns a valid record whose ArtId/MID do not match the ArticleWork Success identity.
+        var backFiller = new RecordingBackFillerNntpClient(BackFillerNntpFetchResult.FromSuccess(other.Record));
+        var session = duplex.CreateSession(articleWorkRpc: rpc, storageLookup: lookup, backFiller: backFiller);
         await DispatchLineAsync(duplex, session, $"ARTICLE {MessageId}");
-        Assert.Equal("430 No article with that message-id", await duplex.ReadClientLineAsync());
+        Assert.Equal("400 Service temporarily unavailable", await duplex.ReadClientLineAsync());
     }
 
     [Fact]
@@ -302,8 +453,8 @@ public sealed class ArticleRetrievalVatpCommandTests
         var queue = new RecordingIngestionQueue { NextResult = ArticleEnqueueResult.Full };
         var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
         var rpc = new StubArticleWorkRpcClient(ArticleWorkOutcome.Success, prepared.Record.ArtId, BackfillFqdn, BackfillPort);
-        var vatp = new StubVatpArticleClient(VatpFetchResult.FromSuccess(prepared.Record, prepared.RequestId, prepared.Record.ArtId));
-        var session = duplex.CreateSession(articleWorkRpc: rpc, vatp: vatp, ingestion: queue, storageLookup: lookup);
+        var backFiller = new RecordingBackFillerNntpClient(BackFillerNntpFetchResult.FromSuccess(prepared.Record));
+        var session = duplex.CreateSession(articleWorkRpc: rpc, ingestion: queue, storageLookup: lookup, backFiller: backFiller);
         await DispatchLineAsync(duplex, session, $"ARTICLE {MessageId}");
         var wire = Encoding.ASCII.GetString(await duplex.ReadMultilineAsync());
         Assert.StartsWith($"220 0 {MessageId}\r\n", wire, StringComparison.Ordinal);
@@ -321,35 +472,219 @@ public sealed class ArticleRetrievalVatpCommandTests
         var queue = new RecordingIngestionQueue();
         var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
         var rpc = new StubArticleWorkRpcClient(ArticleWorkOutcome.Success, prepared.Record.ArtId, BackfillFqdn, BackfillPort);
-        var vatp = new StubVatpArticleClient(VatpFetchResult.FromSuccess(prepared.Record, prepared.RequestId, prepared.Record.ArtId));
+        var backFiller = new RecordingBackFillerNntpClient(BackFillerNntpFetchResult.FromSuccess(prepared.Record));
         var session = duplex.CreateSession(
             articleWorkRpc: rpc,
-            vatp: vatp,
             ingestion: queue,
             historyDb: history,
-            storageLookup: lookup);
+            storageLookup: lookup,
+            backFiller: backFiller);
         await DispatchLineAsync(duplex, session, $"STAT {MessageId}");
         Assert.Equal($"223 0 {MessageId}", await duplex.ReadClientLineAsync());
         Assert.Equal(MessageId, Encoding.ASCII.GetString(Assert.Single(history.Remembered).Span));
     }
 
     [Fact]
-    public async Task Cancellation_DuringVatp_Propagates()
+    public async Task Cancellation_DuringBackFillerNntp_Propagates()
     {
         var prepared = PrepareArticle(MessageId);
         await using var duplex = await ArticleDuplex.CreateAsync();
         var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
         var rpc = new StubArticleWorkRpcClient(ArticleWorkOutcome.Success, prepared.Record.ArtId, BackfillFqdn, BackfillPort);
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var vatp = new GatedVatpArticleClient(gate.Task);
-        var session = duplex.CreateSession(articleWorkRpc: rpc, vatp: vatp, storageLookup: lookup);
+        var backFiller = new GatedBackFillerNntpClient(gate.Task);
+        var session = duplex.CreateSession(articleWorkRpc: rpc, storageLookup: lookup, backFiller: backFiller);
         using var cts = new CancellationTokenSource();
         var dispatch = DispatchLineAsync(duplex, session, $"ARTICLE {MessageId}", cts.Token);
-        await vatp.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await backFiller.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
         await cts.CancelAsync();
         gate.TrySetResult();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await dispatch);
-        Assert.True(vatp.SawCancellation);
+        Assert.True(backFiller.SawCancellation);
+        Assert.Null(await duplex.TryReadClientLineAsync(TimeSpan.FromMilliseconds(100)));
+    }
+
+    [Fact]
+    public async Task RetrievalDeadline_BeforeArticleWorkReply_Returns430_WithoutFetch()
+    {
+        var prepared = PrepareArticle(MessageId);
+        var time = new FakeTimeProvider();
+        await using var duplex = await ArticleDuplex.CreateAsync();
+        var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
+        var rpc = new GatedArticleWorkRpcClient();
+        var backFiller = new RecordingBackFillerNntpClient(BackFillerNntpFetchResult.FromSuccess(prepared.Record));
+        var session = duplex.CreateSession(articleWorkRpc: rpc, storageLookup: lookup, backFiller: backFiller, time: time);
+
+        var dispatch = DispatchLineAsync(duplex, session, $"ARTICLE {MessageId}");
+        await rpc.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        time.Advance(ArticleWorkRetrievalDeadline.HardLimit - TimeSpan.FromTicks(1));
+        Assert.False(rpc.Token.IsCancellationRequested);
+        time.Advance(TimeSpan.FromTicks(1));
+        await dispatch.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal("430 No article with that message-id", await duplex.ReadClientLineAsync());
+        Assert.True(rpc.SawCancellation);
+        Assert.Equal(0, backFiller.FetchCount);
+    }
+
+    [Fact]
+    public async Task RetrievalDeadline_SpansLookupAndFetch_FetchGetsOnlyRemainingBudget()
+    {
+        var prepared = PrepareArticle(MessageId);
+        var time = new FakeTimeProvider();
+        await using var duplex = await ArticleDuplex.CreateAsync();
+        var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
+        var rpc = new GatedArticleWorkRpcClient();
+        var never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var backFiller = new GatedBackFillerNntpClient(never.Task);
+        var session = duplex.CreateSession(articleWorkRpc: rpc, storageLookup: lookup, backFiller: backFiller, time: time);
+
+        var dispatch = DispatchLineAsync(duplex, session, $"ARTICLE {MessageId}");
+        await rpc.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        time.Advance(TimeSpan.FromSeconds(25));
+        rpc.Complete(SuccessLookup(prepared.Record.ArtId));
+        await backFiller.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // The NNTP stage inherits the 5 s left, not a fresh 30 s.
+        time.Advance(TimeSpan.FromSeconds(5) - TimeSpan.FromTicks(1));
+        Assert.False(backFiller.Token.IsCancellationRequested);
+        time.Advance(TimeSpan.FromTicks(1));
+        await dispatch.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal("400 Service temporarily unavailable", await duplex.ReadClientLineAsync());
+        Assert.True(backFiller.SawCancellation);
+    }
+
+    [Fact]
+    public async Task RetrievalDeadline_AfterSuccessBeforeAcquire_Returns400_WithoutConnecting()
+    {
+        var prepared = PrepareArticle(MessageId);
+        var time = new FakeTimeProvider();
+        await using var listener = new ScriptedCacheListener();
+        listener.Register(prepared.Record);
+        await using var manager = CreateBackFillerManager(listener);
+        var client = new BackFillerNntpArticleClient(manager, NullLogger<BackFillerNntpArticleClient>.Instance);
+        await using var duplex = await ArticleDuplex.CreateAsync();
+        var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
+        // The reply wins the race with the timer, but the whole budget is already spent.
+        var rpc = new ClockAdvancingArticleWorkRpcClient(time, ArticleWorkRetrievalDeadline.HardLimit, SuccessLookup(prepared.Record.ArtId));
+        var session = duplex.CreateSession(articleWorkRpc: rpc, storageLookup: lookup, backFiller: client, time: time);
+
+        await DispatchLineAsync(duplex, session, $"ARTICLE {MessageId}").WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal("400 Service temporarily unavailable", await duplex.ReadClientLineAsync());
+        Assert.Equal(0, listener.ConnectionCount);
+        var snapshot = manager.GetSnapshot();
+        Assert.Equal(0, snapshot.Connections);
+        Assert.Equal(0, snapshot.Admitted);
+    }
+
+    [Fact]
+    public async Task RetrievalDeadline_DuringArticleBody_Returns400_AndRetiresConnection()
+    {
+        var prepared = PrepareArticle(MessageId);
+        var time = new FakeTimeProvider();
+        await using var listener = new ScriptedCacheListener();
+        listener.Register(prepared.Record);
+        var bodyStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        listener.OnArticle = async exchange =>
+        {
+            var wire = ScriptedCacheListener.ListenerWireImage(prepared.Record);
+            await exchange.WriteAsync("220 0 " + exchange.MessageId + " article follows\r\n");
+            await exchange.WriteAsync(wire.AsMemory(0, wire.Length / 2));
+            bodyStarted.TrySetResult();
+            await exchange.HoldAsync();
+        };
+        await using var manager = CreateBackFillerManager(listener);
+        var client = new BackFillerNntpArticleClient(manager, NullLogger<BackFillerNntpArticleClient>.Instance);
+        await using var duplex = await ArticleDuplex.CreateAsync();
+        var queue = new RecordingIngestionQueue();
+        var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
+        var rpc = new StubArticleWorkRpcClient(ArticleWorkOutcome.Success, prepared.Record.ArtId, BackfillFqdn, BackfillPort);
+        var session = duplex.CreateSession(articleWorkRpc: rpc, ingestion: queue, storageLookup: lookup, backFiller: client, time: time);
+
+        var dispatch = DispatchLineAsync(duplex, session, $"ARTICLE {MessageId}");
+        await bodyStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        time.Advance(ArticleWorkRetrievalDeadline.HardLimit);
+        await dispatch.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal("400 Service temporarily unavailable", await duplex.ReadClientLineAsync());
+        Assert.Equal(0, queue.AdmitCalls);
+        var snapshot = manager.GetSnapshot();
+        Assert.Equal(0, snapshot.Connections);
+        Assert.Equal(0, snapshot.Idle);
+        Assert.Equal(0, snapshot.Admitted);
+        Assert.Equal(1, snapshot.RetiredTotal);
+    }
+
+    [Fact]
+    public async Task CustomerCancel_DuringArticleWorkLookup_Propagates_Not430()
+    {
+        var prepared = PrepareArticle(MessageId);
+        var time = new FakeTimeProvider();
+        await using var duplex = await ArticleDuplex.CreateAsync();
+        var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
+        var rpc = new GatedArticleWorkRpcClient();
+        var backFiller = new RecordingBackFillerNntpClient(BackFillerNntpFetchResult.FromSuccess(prepared.Record));
+        var session = duplex.CreateSession(articleWorkRpc: rpc, storageLookup: lookup, backFiller: backFiller, time: time);
+        using var cts = new CancellationTokenSource();
+
+        var dispatch = DispatchLineAsync(duplex, session, $"ARTICLE {MessageId}", cts.Token);
+        await rpc.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        time.Advance(TimeSpan.FromSeconds(10));
+        await cts.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await dispatch);
+        Assert.True(rpc.SawCancellation);
+        Assert.Equal(0, backFiller.FetchCount);
+        Assert.Null(await duplex.TryReadClientLineAsync(TimeSpan.FromMilliseconds(100)));
+    }
+
+    [Fact]
+    public async Task CustomerCancel_DuringBackFillerFetch_AfterLookupTime_Propagates_Not430()
+    {
+        var prepared = PrepareArticle(MessageId);
+        var time = new FakeTimeProvider();
+        await using var duplex = await ArticleDuplex.CreateAsync();
+        var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
+        var rpc = new GatedArticleWorkRpcClient();
+        var never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var backFiller = new GatedBackFillerNntpClient(never.Task);
+        var session = duplex.CreateSession(articleWorkRpc: rpc, storageLookup: lookup, backFiller: backFiller, time: time);
+        using var cts = new CancellationTokenSource();
+
+        var dispatch = DispatchLineAsync(duplex, session, $"ARTICLE {MessageId}", cts.Token);
+        await rpc.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        time.Advance(TimeSpan.FromSeconds(20));
+        rpc.Complete(SuccessLookup(prepared.Record.ArtId));
+        await backFiller.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await cts.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await dispatch);
+        Assert.True(backFiller.SawCancellation);
+        Assert.Null(await duplex.TryReadClientLineAsync(TimeSpan.FromMilliseconds(100)));
+    }
+
+    [Fact]
+    public async Task Success_JustBeforeRetrievalDeadline_IsServed()
+    {
+        var prepared = PrepareArticle(MessageId);
+        var time = new FakeTimeProvider();
+        await using var duplex = await ArticleDuplex.CreateAsync();
+        var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
+        var rpc = new GatedArticleWorkRpcClient();
+        var backFiller = new RecordingBackFillerNntpClient(BackFillerNntpFetchResult.FromSuccess(prepared.Record));
+        var session = duplex.CreateSession(articleWorkRpc: rpc, storageLookup: lookup, backFiller: backFiller, time: time);
+
+        var dispatch = DispatchLineAsync(duplex, session, $"ARTICLE {MessageId}");
+        await rpc.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        time.Advance(ArticleWorkRetrievalDeadline.HardLimit - TimeSpan.FromMilliseconds(1));
+        rpc.Complete(SuccessLookup(prepared.Record.ArtId));
+
+        var wire = Encoding.ASCII.GetString(await duplex.ReadMultilineAsync());
+        await dispatch.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.StartsWith($"220 0 {MessageId}\r\n", wire, StringComparison.Ordinal);
+        Assert.Equal(1, backFiller.FetchCount);
     }
 
     [Fact]
@@ -1093,8 +1428,7 @@ public sealed class ArticleRetrievalVatpCommandTests
         var filledRpc = new StubArticleWorkRpcClient(ArticleWorkOutcome.Success, filled.Record.ArtId, BackfillFqdn, BackfillPort);
         var storedVatp = new RecordingVatpArticleClient(
             VatpFetchResult.FromSuccess(stored.Record, Guid.NewGuid(), stored.Record.ArtId));
-        var filledVatp = new RecordingVatpArticleClient(
-            VatpFetchResult.FromSuccess(filled.Record, Guid.NewGuid(), filled.Record.ArtId));
+        var filledBackFiller = new RecordingBackFillerNntpClient(BackFillerNntpFetchResult.FromSuccess(filled.Record));
         var storedQueue = new RecordingIngestionQueue();
         var filledQueue = new RecordingIngestionQueue();
         var storedSession = storedDuplex.CreateSession(
@@ -1104,9 +1438,9 @@ public sealed class ArticleRetrievalVatpCommandTests
             storageLookup: storedLookup);
         var filledSession = filledDuplex.CreateSession(
             articleWorkRpc: filledRpc,
-            vatp: filledVatp,
             ingestion: filledQueue,
-            storageLookup: filledLookup);
+            storageLookup: filledLookup,
+            backFiller: filledBackFiller);
 
         await Task.WhenAll(
             DispatchLineAsync(storedDuplex, storedSession, $"ARTICLE {MessageId}"),
@@ -1125,9 +1459,9 @@ public sealed class ArticleRetrievalVatpCommandTests
         Assert.Equal(StorageFqdn, storedVatp.Fqdn);
         Assert.Equal(StoragePort, storedVatp.VatpPort);
         Assert.Equal(stored.Record.ArtId, storedVatp.ArticleId);
-        Assert.Equal(BackfillFqdn, filledVatp.Fqdn);
-        Assert.Equal(BackfillPort, filledVatp.VatpPort);
-        Assert.Equal(filled.Record.ArtId, filledVatp.ArticleId);
+        Assert.Equal(BackfillFqdn, filledBackFiller.Fqdn);
+        Assert.Equal(BackfillPort, filledBackFiller.ListenerPort);
+        Assert.Equal(filled.Record.ArtId, filledBackFiller.ExpectedArticleId);
         Assert.Equal(1, storedLookup.LookupCount);
         Assert.Equal(stored.Record.ArtId, storedLookup.LastArticleId);
         Assert.Equal(1, filledLookup.LookupCount);
@@ -1250,7 +1584,7 @@ public sealed class ArticleRetrievalVatpCommandTests
         ArticleWorkOutcome outcome,
         ArticleId? articleId,
         string? fqdn = null,
-        int? vatpPort = null) : IArticleWorkRpcClient
+        int? listenerPort = null) : IArticleWorkRpcClient
     {
         public int LookupCount { get; private set; }
 
@@ -1266,7 +1600,7 @@ public sealed class ArticleRetrievalVatpCommandTests
                 mid,
                 Backbone: outcome == ArticleWorkOutcome.Success ? "Storage" : null,
                 Fqdn: fqdn,
-                VatpPort: vatpPort,
+                ListenerPort: listenerPort,
                 ArticleId: articleId,
                 Error: outcome == ArticleWorkOutcome.Success ? null : "missing",
                 SourceExchange: outcome == ArticleWorkOutcome.Success ? "cache.requests" : null));
@@ -1286,6 +1620,69 @@ public sealed class ArticleRetrievalVatpCommandTests
         {
             FetchCount++;
             return Task.FromResult(result);
+        }
+    }
+
+    private sealed class RecordingBackFillerNntpClient(BackFillerNntpFetchResult result) : IBackFillerNntpArticleClient
+    {
+        public int FetchCount { get; private set; }
+
+        public string? Fqdn { get; private set; }
+
+        public int ListenerPort { get; private set; }
+
+        public string? MessageId { get; private set; }
+
+        public ArticleId ExpectedArticleId { get; private set; }
+
+        public Task<BackFillerNntpFetchResult> FetchArticleAsync(
+            string fqdn,
+            int listenerPort,
+            ReadOnlyMemory<byte> messageId,
+            ArticleId expectedArticleId,
+            NntpArticleParser parser,
+            CancellationToken cancellationToken)
+        {
+            FetchCount++;
+            Fqdn = fqdn;
+            ListenerPort = listenerPort;
+            MessageId = Encoding.ASCII.GetString(messageId.Span);
+            ExpectedArticleId = expectedArticleId;
+            return Task.FromResult(result);
+        }
+    }
+
+    /// <summary>Blocks until released; on caller cancellation returns Cancelled as the production client does.</summary>
+    private sealed class GatedBackFillerNntpClient(Task release) : IBackFillerNntpArticleClient
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public bool SawCancellation { get; private set; }
+
+        /// <summary>The token the command passed in; set before <see cref="Entered"/> completes.</summary>
+        public CancellationToken Token { get; private set; }
+
+        public async Task<BackFillerNntpFetchResult> FetchArticleAsync(
+            string fqdn,
+            int listenerPort,
+            ReadOnlyMemory<byte> messageId,
+            ArticleId expectedArticleId,
+            NntpArticleParser parser,
+            CancellationToken cancellationToken)
+        {
+            Token = cancellationToken;
+            Entered.TrySetResult();
+            try
+            {
+                await release.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                SawCancellation = true;
+                return BackFillerNntpFetchResult.Cancelled();
+            }
+
+            return BackFillerNntpFetchResult.Temporary("unexpected");
         }
     }
 
@@ -1334,6 +1731,78 @@ public sealed class ArticleRetrievalVatpCommandTests
             VatpPort = vatpPort;
             RequestId = requestId;
             ArticleId = articleId;
+            return Task.FromResult(result);
+        }
+    }
+
+    private static ArticleWorkRpcResult SuccessLookup(ArticleId articleId) =>
+        new(
+            ArticleWorkOutcome.Success,
+            Guid.NewGuid(),
+            MessageId,
+            Backbone: "Giganews",
+            Fqdn: BackfillFqdn,
+            ListenerPort: BackfillPort,
+            ArticleId: articleId,
+            Error: null,
+            SourceExchange: "backfiller.giganews");
+
+    private static BackFillerNntpConnectionManager CreateBackFillerManager(ScriptedCacheListener listener) =>
+        new(
+            NullLogger<BackFillerNntpConnectionManager>.Instance,
+            new BackFillerNntpOptions(),
+            TimeProvider.System)
+        {
+            TestStreamFactory = listener.ConnectAsync,
+        };
+
+    /// <summary>
+    /// Waits for <see cref="Complete"/> or the caller's token, like the production client's reply wait; cancellation
+    /// propagates as <see cref="OperationCanceledException"/>.
+    /// </summary>
+    private sealed class GatedArticleWorkRpcClient : IArticleWorkRpcClient
+    {
+        private readonly TaskCompletionSource<ArticleWorkRpcResult> _result =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>The token the command passed in; set before <see cref="Entered"/> completes.</summary>
+        public CancellationToken Token { get; private set; }
+
+        public bool SawCancellation { get; private set; }
+
+        public void Complete(ArticleWorkRpcResult result) => _result.TrySetResult(result);
+
+        public async Task<ArticleWorkRpcResult> LookupByMessageIdAsync(
+            ReadOnlyMemory<byte> messageId,
+            CancellationToken cancellationToken)
+        {
+            Token = cancellationToken;
+            Entered.TrySetResult();
+            try
+            {
+                return await _result.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                SawCancellation = true;
+                throw;
+            }
+        }
+    }
+
+    /// <summary>Advances the clock by <paramref name="elapsed"/> and then returns <paramref name="result"/> regardless of the token.</summary>
+    private sealed class ClockAdvancingArticleWorkRpcClient(
+        FakeTimeProvider time,
+        TimeSpan elapsed,
+        ArticleWorkRpcResult result) : IArticleWorkRpcClient
+    {
+        public Task<ArticleWorkRpcResult> LookupByMessageIdAsync(
+            ReadOnlyMemory<byte> messageId,
+            CancellationToken cancellationToken)
+        {
+            time.Advance(elapsed);
             return Task.FromResult(result);
         }
     }
@@ -1710,7 +2179,9 @@ public sealed class ArticleRetrievalVatpCommandTests
             IVatpArticleClient? vatp = null,
             IArticleIngestionQueue? ingestion = null,
             IHistoryDb? historyDb = null,
-            IStorageArticleLookupClient? storageLookup = null)
+            IStorageArticleLookupClient? storageLookup = null,
+            IBackFillerNntpArticleClient? backFiller = null,
+            TimeProvider? time = null)
         {
             var connection = new PipeNntpConnection(
                 _clientToServer.Reader,
@@ -1719,11 +2190,13 @@ public sealed class ArticleRetrievalVatpCommandTests
             var session = new NntpSession(
                 connection,
                 NullLogger<NntpSession>.Instance,
+                timeProvider: time,
                 articleIngestion: ingestion,
                 historyDb: historyDb,
                 articleWorkRpc: articleWorkRpc,
                 vatpArticleClient: vatp,
-                storageArticleLookup: storageLookup);
+                storageArticleLookup: storageLookup,
+                backFillerNntpArticleClient: backFiller);
             session.SetAuthorization(Reader);
             return session;
         }

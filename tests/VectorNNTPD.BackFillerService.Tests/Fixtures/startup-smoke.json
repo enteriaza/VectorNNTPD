@@ -12,7 +12,7 @@
     "ArticleRetention": {
       "MaximumRetainedPayloadGigabytes": 1,
       "MaxOpenableRequestIdsPerArticle": 16,
-      "RetentionTtlSeconds": 10,
+      "RetentionTtlSeconds": 30,
       "SweepIntervalSeconds": 1
     },
     "BackFillerAccountRefreshIntervalSeconds": 60,

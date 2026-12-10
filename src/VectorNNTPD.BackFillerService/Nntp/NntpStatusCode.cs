@@ -43,12 +43,14 @@ namespace VectorNNTPD.BackFillerService.Nntp
         internal const int NoArticleWithMessageId = 430;
 
         /// <summary>
-        /// Provider ARTICLE response treated as a definitive miss for Article Work lookup.
+        /// Provider ARTICLE <c>451</c>: requested action aborted / local processing error (not RFC 3977 ARTICLE miss).
         /// </summary>
         /// <remarks>
-        /// Not an RFC 3977 ARTICLE success/failure code for Message-ID retrieval. Some upstream providers
-        /// return 451 when the article is unavailable; BackFiller maps that status to
-        /// <see cref="ArticleRetrievalKind.ArticleNotFound"/> (same settlement as 430), not provider failure.
+        /// Not an RFC 3977 ARTICLE-by-Message-ID response. Some upstream providers return 451 when the article
+        /// is unavailable. Article Work still maps the retrieval to <see cref="ArticleRetrievalKind.ArticleNotFound"/>
+        /// for lookup-terminal ACK settlement (same disposition as 430). Prometheus metrics treat 451 as
+        /// <c>error_category=protocol</c> and <c>status_class=other</c>; only RFC 430 increments
+        /// <c>backfiller_nntp_article_not_found_total</c>.
         /// </remarks>
         internal const int ArticleUnavailable = 451;
 

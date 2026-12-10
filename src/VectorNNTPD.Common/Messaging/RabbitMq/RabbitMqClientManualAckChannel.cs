@@ -526,7 +526,8 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
                 eventArgs.Exchange,
                 eventArgs.ConsumerTag,
                 Generation,
-                ReadDeliveryCount(eventArgs.BasicProperties.Headers));
+                ReadDeliveryCount(eventArgs.BasicProperties.Headers),
+                ReadTimestamp(eventArgs.BasicProperties));
             await handler(delivery).ConfigureAwait(false);
         }
 
@@ -577,6 +578,27 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
                 ulong ul when ul <= int.MaxValue => (int)ul,
                 _ => null,
             };
+        }
+
+        /// <summary>
+        /// Reads AMQP <c>timestamp</c> when present and non-zero.
+        /// </summary>
+        /// <param name="properties">Delivery properties. May be null.</param>
+        /// <returns>UTC instant, or <see langword="null"/> when absent/zero.</returns>
+        internal static DateTimeOffset? ReadTimestamp(IReadOnlyBasicProperties? properties)
+        {
+            if (properties is null || !properties.IsTimestampPresent())
+            {
+                return null;
+            }
+
+            var unixSeconds = properties.Timestamp.UnixTime;
+            if (unixSeconds <= 0)
+            {
+                return null;
+            }
+
+            return DateTimeOffset.FromUnixTimeSeconds(unixSeconds);
         }
 
         /// <summary>Copies <paramref name="arguments"/> into a new ordinal dictionary for RabbitMQ.Client.</summary>

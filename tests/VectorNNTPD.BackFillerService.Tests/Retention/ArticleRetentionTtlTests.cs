@@ -6,27 +6,31 @@ using VectorNNTPD.BackFillerService.Tests.TestDoubles;
 namespace VectorNNTPD.BackFillerService.Tests.Retention
 {
     /// <summary>
-    /// Default retention TTL is ten seconds. Expiry and delivery-claim semantics stay unchanged.
+    /// Production default retention TTL is thirty seconds (Reader absolute Found-collection budget).
+    /// Authority unit fixtures still use a ten-second TTL unless overridden.
     /// </summary>
     public sealed class ArticleRetentionTtlTests
     {
         /// <summary>UTC anchor for deterministic expiry.</summary>
         private static readonly DateTimeOffset Start = new(2026, 12, 9, 0, 0, 0, TimeSpan.Zero);
 
-        /// <summary>Production default projected by the options type.</summary>
-        private static readonly TimeSpan DefaultTtl = TimeSpan.FromSeconds(10);
+        /// <summary>TTL used by <see cref="ArticleRetentionAuthorityTests.Create"/> when callers omit an override.</summary>
+        private static readonly TimeSpan FixtureTtl = TimeSpan.FromSeconds(10);
 
-        /// <summary>Binder and options defaults are exactly ten seconds.</summary>
+        /// <summary>Production default projected by the options type.</summary>
+        private static readonly TimeSpan ProductionDefaultTtl = TimeSpan.FromSeconds(30);
+
+        /// <summary>Binder and options defaults are exactly thirty seconds.</summary>
         [Fact]
-        public void Options_default_retention_ttl_is_ten_seconds()
+        public void Options_default_retention_ttl_is_thirty_seconds()
         {
-            Assert.Equal(10, new BackFillerArticleRetentionOptions().RetentionTtlSeconds);
+            Assert.Equal(30, new BackFillerArticleRetentionOptions().RetentionTtlSeconds);
             var runtime = BackFillerRuntimeOptionsFactory.Create(
                 BackFillerTestOptions.CreateValid(),
                 BackFillerTestOptions.CreateValidNntpDb());
-            Assert.Equal(DefaultTtl, runtime.ArticleRetention.RetentionTtl);
+            Assert.Equal(ProductionDefaultTtl, runtime.ArticleRetention.RetentionTtl);
             // M5: pending budget = RetentionTtl + default PublishConfirmTimeout (10s).
-            Assert.Equal(TimeSpan.FromSeconds(20), runtime.ArticleRetention.PublicationPendingBudget);
+            Assert.Equal(TimeSpan.FromSeconds(40), runtime.ArticleRetention.PublicationPendingBudget);
         }
 
         /// <summary>An explicit operator TTL is projected and validated inside the existing 1–60 range.</summary>
@@ -81,7 +85,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
             var prepared = RetentionTestArticles.RetainPrepared(authority, "<immediate@example.test>");
             prepared.Record.ReleaseUnusedCanonicalBuffer();
 
-            time.Advance(DefaultTtl - TimeSpan.FromTicks(1));
+            time.Advance(FixtureTtl - TimeSpan.FromTicks(1));
             using var claim = ArticleRetentionAuthorityTests.Claim(
                 authority,
                 "<immediate@example.test>",
@@ -92,7 +96,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
         }
 
         /// <summary>
-        /// At the ten-second boundary the entry is gone: a delayed claim is NotFound and sweep finds nothing.
+        /// At the fixture ten-second boundary the entry is gone: a delayed claim is NotFound and sweep finds nothing.
         /// </summary>
         [Fact]
         public async Task Delayed_fetch_at_ten_second_boundary_is_not_found()
@@ -101,7 +105,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
             await using var authority = ArticleRetentionAuthorityTests.Create(time, maxBytes: 1024 * 1024);
             _ = RetentionTestArticles.RetainPrepared(authority, "<late@example.test>");
 
-            time.Advance(DefaultTtl);
+            time.Advance(FixtureTtl);
             ArticleRetentionAuthorityTests.AssertNotFound(authority, "<late@example.test>");
             Assert.Equal(0, authority.RetainedCount);
             Assert.Equal(0, authority.AccountedPayloadBytes);
@@ -126,7 +130,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
                 "<held@example.test>",
                 prepared.ArtData);
 
-            time.Advance(DefaultTtl);
+            time.Advance(FixtureTtl);
             Assert.Equal(capacity, authority.SweepExpired());
             Assert.Equal(0, authority.RetainedCount);
             Assert.Equal(0, authority.RetainedPayloadBytes);
@@ -156,7 +160,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
                 "<race@example.test>",
                 prepared.ArtData);
 
-            time.Advance(DefaultTtl);
+            time.Advance(FixtureTtl);
             using var start = new Barrier(2);
             long swept = -1;
             var sweep = Task.Factory.StartNew(

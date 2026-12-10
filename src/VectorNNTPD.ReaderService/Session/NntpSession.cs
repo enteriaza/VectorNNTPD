@@ -24,6 +24,7 @@ using VectorNNTPD.ReaderService.Newsgroups;
 using VectorNNTPD.ReaderService.Transit;
 using VectorNNTPD.ReaderService.RabbitMq.ArticleWork;
 using VectorNNTPD.ReaderService.Storage;
+using VectorNNTPD.ReaderService.Transport.BackFillerNntp;
 using VectorNNTPD.ReaderService.Transport.Vatp;
 using VectorNNTPD.ReaderService.SessionState.RateLimiting;
 using VectorNNTPD.Common.Networking.Proxy;
@@ -119,7 +120,8 @@ namespace VectorNNTPD.ReaderService.Session
             IPostFilterRejectionEvidenceQueue? postFilterEvidence = null,
             INewsLogWriter? newsLog = null,
             TransitOptions? transit = null,
-            NntpServerRole serverRole = NntpServerRole.Reader)
+            NntpServerRole serverRole = NntpServerRole.Reader,
+            IBackFillerNntpArticleClient? backFillerNntpArticleClient = null)
         {
             ArgumentNullException.ThrowIfNull(connection);
             ArgumentNullException.ThrowIfNull(logger);
@@ -189,6 +191,7 @@ namespace VectorNNTPD.ReaderService.Session
             AccountRates = accountRates ?? NullAccountRateAllocator.Instance;
             ArticleWorkRpc = articleWorkRpc;
             VatpArticleClient = vatpArticleClient;
+            BackFillerNntpArticleClient = backFillerNntpArticleClient;
             StorageArticleLookup = storageArticleLookup;
             PostFilter = postFilter ?? DisabledPostFilter.Instance;
             PostFilterMetrics = postFilterMetrics ?? new PostFilterMetrics();
@@ -216,10 +219,16 @@ namespace VectorNNTPD.ReaderService.Session
         internal IArticleWorkRpcClient? ArticleWorkRpc { get; }
 
         /// <summary>
-        /// Gets the VATP article client used after ArticleWork Success, or
+        /// Gets the VATP article client used for positive StorageServer fetches, or
         /// <see langword="null"/> when tests construct a session without VATP.
         /// </summary>
         internal IVatpArticleClient? VatpArticleClient { get; }
+
+        /// <summary>
+        /// Gets the BackFiller NNTP cache client used after ArticleWork Success, or
+        /// <see langword="null"/> when tests construct a session without it.
+        /// </summary>
+        internal IBackFillerNntpArticleClient? BackFillerNntpArticleClient { get; }
 
         /// <summary>
         /// Gets the StorageServer fleet lookup used after a definitive ArticleWork miss, or

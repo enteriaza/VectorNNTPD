@@ -281,7 +281,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// Reused status-line scratch. Not returned as an owned array.
         /// The first non-empty line allocates <see cref="LineScratchInitialBytes"/> or the caller's maximum when that maximum is smaller.
         /// Growth doubles until the line fits and stops at that call's maximum, so capacity stays bounded by the largest maximum this reader has been given.
-        /// <see cref="ConsumedLine"/> aliases this buffer and is valid only until the next <see cref="ReadLineAsync"/>.
+        /// <see cref="ConsumedLine"/> aliases this buffer and is valid only until the next <see cref="ReadLineAsync(int, TimeSpan, CancellationToken)"/>.
         /// </summary>
         private byte[] _lineScratch = [];
 
@@ -326,7 +326,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// A second call returns nothing. An in-progress payload read keeps the buffer until that read finishes.
         /// </summary>
         /// <remarks>
-        /// Session disposal drops the reader while a command may still be inside <see cref="ReadArticlePayloadAsync{T}"/>.
+        /// Session disposal drops the reader while a command may still be inside an article payload read.
         /// That command holds the only remaining reference. This method sets the release flag and returns the buffer
         /// immediately only when <see cref="_payloadUsers"/> is zero. The read returns it from its <c>finally</c> otherwise.
         /// The receive buffer and the status-line scratch are not pooled.
@@ -341,10 +341,10 @@ namespace VectorNNTPD.BackFillerService.Nntp
         internal int BufferedByteCount => _count;
 
         /// <summary>
-        /// Gets the line most recently completed by <see cref="ReadLineAsync"/>.
+        /// Gets the line most recently completed by <see cref="ReadLineAsync(int, TimeSpan, CancellationToken)"/>.
         /// </summary>
         /// <remarks>
-        /// The memory aliases <see cref="_lineScratch"/>. It remains valid only until the next <see cref="ReadLineAsync"/> on this reader.
+        /// The memory aliases <see cref="_lineScratch"/>. It remains valid only until the next <see cref="ReadLineAsync(int, TimeSpan, CancellationToken)"/> on this reader.
         /// Callers must finish with it before that call, and must not store it or await while still using it.
         /// An EOF result does not refresh this memory. A payload read does not overwrite it.
         /// One session reads lines one at a time; this buffer is not safe for concurrent reads.
@@ -379,16 +379,35 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// </remarks>
         internal async Task<int> ReadLineAsync(int maxBytes, TimeSpan timeout, CancellationToken cancellationToken)
         {
-            _lineCount = 0;
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(timeout);
+            try
+            {
+                return await ReadLineAsync(maxBytes, timeoutCts.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                // Disarm so a late timer cannot cancel unrelated work after this method returns.
+                timeoutCts.CancelAfter(Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        /// <summary>
+        /// Reads one line using a caller-owned cancellation token (no nested <c>CancelAfter</c>).
+        /// </summary>
+        /// <param name="maxBytes">Maximum accepted line length, excluding the delimiter.</param>
+        /// <param name="cancellationToken">Cancels the read; typically a phase deadline from <see cref="NntpIoDeadline"/>.</param>
+        /// <returns>The line length, or -1 when the stream ends before any byte of a new line.</returns>
+        internal async Task<int> ReadLineAsync(int maxBytes, CancellationToken cancellationToken)
+        {
+            _lineCount = 0;
 
             while (true)
             {
                 if (_count == 0)
                 {
                     _offset = 0;
-                    _count = await _stream.ReadAsync(_buffer.AsMemory(), timeoutCts.Token).ConfigureAwait(false);
+                    _count = await _stream.ReadAsync(_buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
                     if (_count == 0)
                     {
                         if (_lineCount == 0)
@@ -417,7 +436,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                         _count = 1;
                         try
                         {
-                            await ReadByteAfterPendingCarriageReturnAsync(timeoutCts.Token).ConfigureAwait(false);
+                            await ReadByteAfterPendingCarriageReturnAsync(cancellationToken).ConfigureAwait(false);
                         }
                         catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
                         {
@@ -491,6 +510,12 @@ namespace VectorNNTPD.BackFillerService.Nntp
             => ReadArticlePayloadAsync(maxBytes, timeout, _ => DetachExactPayload(), cancellationToken);
 
         /// <summary>
+        /// Reads a multiline ARTICLE payload using a caller-owned deadline token (no nested <c>CancelAfter</c>).
+        /// </summary>
+        internal Task<byte[]> ReadArticlePayloadAsync(int maxBytes, CancellationToken cancellationToken)
+            => ReadArticlePayloadAsync(maxBytes, _ => DetachExactPayload(), cancellationToken);
+
+        /// <summary>
         /// Reads a multiline ARTICLE payload and passes the destuffed scratch prefix to <paramref name="consume"/>.
         /// </summary>
         /// <typeparam name="T">Value returned by <paramref name="consume"/>.</typeparam>
@@ -523,12 +548,30 @@ namespace VectorNNTPD.BackFillerService.Nntp
             Func<ReadOnlyMemory<byte>, T> consume,
             CancellationToken cancellationToken)
         {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(timeout);
+            try
+            {
+                return await ReadArticlePayloadAsync(maxBytes, consume, timeoutCts.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                timeoutCts.CancelAfter(Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        /// <summary>
+        /// Reads a multiline ARTICLE payload using a caller-owned cancellation token (no nested <c>CancelAfter</c>).
+        /// </summary>
+        internal async Task<T> ReadArticlePayloadAsync<T>(
+            int maxBytes,
+            Func<ReadOnlyMemory<byte>, T> consume,
+            CancellationToken cancellationToken)
+        {
             ArgumentNullException.ThrowIfNull(consume);
             _payloadCount = 0;
             var atLineStart = true;
             var previousWasCr = false;
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(timeout);
             EnterPayload();
             try
             {
@@ -537,7 +580,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     if (_count == 0)
                     {
                         _offset = 0;
-                        _count = await _stream.ReadAsync(_buffer.AsMemory(), timeoutCts.Token).ConfigureAwait(false);
+                        _count = await _stream.ReadAsync(_buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
                         if (_count == 0)
                         {
                             throw new EndOfStreamException("NNTP article response ended before terminator line.");
@@ -594,7 +637,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     Consume(index);
                     if (needMore)
                     {
-                        await ReadMorePreservingLeftoverAsync(timeoutCts.Token).ConfigureAwait(false);
+                        await ReadMorePreservingLeftoverAsync(cancellationToken).ConfigureAwait(false);
                     }
                 }
             }
@@ -784,7 +827,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// Returns any rented payload scratch after an ARTICLE payload read finishes and <c>consume</c> has returned.
         /// </summary>
         /// <remarks>
-        /// Called from <see cref="ReadArticlePayloadAsync{T}"/> <c>finally</c> only when disposal has not taken ownership
+        /// Called from article payload read <c>finally</c> only when disposal has not taken ownership
         /// (<see cref="_payloadRelease"/> is still zero). Prefix length is already cleared. The exchange publishes an
         /// empty non-pooled array before <see cref="ArrayPool{T}.Return"/> so a later Dispose cannot return the same
         /// buffer twice. Called while <see cref="_payloadUsers"/> is still elevated; <see cref="ExitPayload"/> runs after.

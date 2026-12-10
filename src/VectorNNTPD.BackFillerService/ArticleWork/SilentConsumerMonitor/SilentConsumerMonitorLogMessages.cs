@@ -164,8 +164,9 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
         public static partial void ManagementUnavailable(ILogger logger, string instanceId, string reason);
 
         /// <summary>
-        /// Event 9124: Management fan-out hit the per-cycle budget; unfinished polls were cancelled without
-        /// ingesting <see cref="ManagementPollKind.Cancelled"/> as Unknown samples. Local cadence continues.
+        /// Event 9124: Management fan-out hit the per-cycle budget with at least one target still unfinished;
+        /// those polls were cancelled without ingesting <see cref="ManagementPollKind.Cancelled"/> as Unknown.
+        /// Local cadence continues. Not emitted when every target already produced an ingestible result.
         /// </summary>
         /// <param name="logger">Target logger.</param>
         /// <param name="instanceId">Instance identity.</param>

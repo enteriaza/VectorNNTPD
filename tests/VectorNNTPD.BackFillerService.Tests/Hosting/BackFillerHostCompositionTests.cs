@@ -10,6 +10,7 @@ using VectorNNTPD.BackFillerService.ArticleWork;
 using VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor;
 using VectorNNTPD.BackFillerService.Configuration;
 using VectorNNTPD.BackFillerService.Diagnostics;
+using VectorNNTPD.BackFillerService.Diagnostics.Prometheus;
 using VectorNNTPD.Common.Core;
 using VectorNNTPD.BackFillerService.Hosting;
 using VectorNNTPD.BackFillerService.Hosting.Systemd;
@@ -39,8 +40,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting
     public sealed class BackFillerHostCompositionTests
     {
         /// <summary>
-        /// Hosted service order (thirteen BackFiller-hosted services ending with
-        /// <see cref="SilentConsumerMonitorHostedService"/> after <see cref="ArticleWorkConsumerService"/>),
+        /// Hosted service order (fifteen BackFiller-hosted services ending with
+        /// <see cref="PrometheusPushExporterHostedService"/> after <see cref="SilentConsumerMonitorHostedService"/>),
         /// application-service triple (DNS, ACME, listener), and key singleton aliases match the current composition contract.
         /// </summary>
         [Fact]
@@ -52,23 +53,25 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting
             var hosted = host.Services.GetServices<IHostedService>()
                 .Where(static service => service.GetType().Assembly == typeof(BackFillerServiceCollectionExtensions).Assembly)
                 .ToArray();
-            Assert.Equal(13, hosted.Length);
+            Assert.Equal(15, hosted.Length);
             Assert.IsType<SystemdLifecycleNotifier>(hosted[0]);
             Assert.IsType<SystemdWatchdogService>(hosted[1]);
             Assert.IsType<NntpDbServiceHostedAdapter>(hosted[2]);
-            Assert.Same(host.Services.GetRequiredService<ProviderAccountConfigurationService>(), hosted[3]);
-            Assert.IsType<RabbitMqServiceHostedAdapter>(hosted[4]);
-            Assert.Same(host.Services.GetRequiredService<NntpProviderRegistry>(), hosted[5]);
-            Assert.IsType<BackFillerApplicationHostedService>(hosted[6]);
+            Assert.Same(host.Services.GetRequiredService<FirstChanceExceptionMetrics>(), hosted[3]);
+            Assert.Same(host.Services.GetRequiredService<ProviderAccountConfigurationService>(), hosted[4]);
+            Assert.IsType<RabbitMqServiceHostedAdapter>(hosted[5]);
+            Assert.Same(host.Services.GetRequiredService<NntpProviderRegistry>(), hosted[6]);
+            Assert.IsType<BackFillerApplicationHostedService>(hosted[7]);
             Assert.False(typeof(BackFillerApplicationHostedService).IsAssignableTo(typeof(IDisposable)));
             Assert.IsType<VectorNNTPD.BackFillerService.Core.ApplicationServiceManager>(
                 host.Services.GetRequiredService<VectorNNTPD.BackFillerService.Core.ApplicationServiceManager>());
-            Assert.Same(host.Services.GetRequiredService<ArticleRetentionSweepService>(), hosted[7]);
-            Assert.Same(host.Services.GetRequiredService<ArticleRetentionMetrics>(), hosted[8]);
-            Assert.Same(host.Services.GetRequiredService<ArticleWorkStageProfilingHostedService>(), hosted[9]);
-            Assert.Same(host.Services.GetRequiredService<ArticleWorkResponsePublisher>(), hosted[10]);
-            Assert.Same(host.Services.GetRequiredService<ArticleWorkConsumerService>(), hosted[11]);
-            Assert.IsType<SilentConsumerMonitorHostedService>(hosted[12]);
+            Assert.Same(host.Services.GetRequiredService<ArticleRetentionSweepService>(), hosted[8]);
+            Assert.Same(host.Services.GetRequiredService<ArticleRetentionMetrics>(), hosted[9]);
+            Assert.Same(host.Services.GetRequiredService<ArticleWorkStageProfilingHostedService>(), hosted[10]);
+            Assert.Same(host.Services.GetRequiredService<ArticleWorkResponsePublisher>(), hosted[11]);
+            Assert.Same(host.Services.GetRequiredService<ArticleWorkConsumerService>(), hosted[12]);
+            Assert.IsType<SilentConsumerMonitorHostedService>(hosted[13]);
+            Assert.Same(host.Services.GetRequiredService<PrometheusPushExporterHostedService>(), hosted[14]);
             Assert.Same(
                 host.Services.GetRequiredService<BackFillerApplicationHealth>(),
                 host.Services.GetRequiredService<IApplicationHealth>());

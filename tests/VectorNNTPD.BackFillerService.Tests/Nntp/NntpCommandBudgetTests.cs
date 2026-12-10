@@ -77,7 +77,10 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
             }
         }
 
-        /// <summary>A stalled status read is reported as TimeoutException with FormatReason text and retires the session.</summary>
+        /// <summary>
+        /// A stalled status read is a provider failure with an ARTICLE timeout reason and retires the session.
+        /// Timeouts are not re-wrapped as <see cref="TimeoutException"/> (Phase 12).
+        /// </summary>
         [Fact]
         public async Task Stalled_status_read_is_timeout_exception_and_not_reusable()
         {
@@ -95,8 +98,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
                 await statusCopied.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 using var result = await download.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Equal(ArticleRetrievalKind.ProviderFailure, result.Kind);
-                Assert.StartsWith(nameof(TimeoutException) + ":", result.Reason, StringComparison.Ordinal);
-                Assert.False(string.IsNullOrWhiteSpace(result.Reason[(nameof(TimeoutException) + ": ").Length..]));
+                Assert.Equal("ARTICLE timed out.", result.Reason);
                 Assert.False(result.SessionReusable);
             }
             finally

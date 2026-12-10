@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net.Sockets;
 using System.Runtime.ExceptionServices;
+using VectorNNTPD.BackFillerService.Diagnostics.Prometheus;
 using VectorNNTPD.BackFillerService.Logging;
 using VectorNNTPD.Common.Core;
 
@@ -707,7 +709,8 @@ namespace VectorNNTPD.BackFillerService.Nntp
             var attempts = new Task[missing];
             for (var i = 0; i < missing; i++)
             {
-                attempts[i] = TryCreateIdleSessionAsync(cancellationToken);
+                // Initial MaxSessions fill is establishment, not a reconnect after retirement.
+                attempts[i] = TryCreateIdleSessionAsync(cancellationToken, isReconnect: false);
             }
 
             await Task.WhenAll(attempts).ConfigureAwait(false);
@@ -739,11 +742,66 @@ namespace VectorNNTPD.BackFillerService.Nntp
         internal async Task<NntpSessionLease> AcquireAsync(CancellationToken cancellationToken)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
+            var acquireStarted = Stopwatch.GetTimestamp();
+            var waited = false;
+            NntpSessionLease CompleteAcquire(NntpSessionLease lease)
+            {
+                var metrics = BackFillerPrometheusMetrics.Current;
+                metrics.ObserveSessionAcquireSeconds(
+                    _provider.Backbone,
+                    Stopwatch.GetElapsedTime(acquireStarted).TotalSeconds);
+                if (waited)
+                {
+                    metrics.RecordSessionAcquireWait(_provider.Backbone);
+                }
+
+                return lease;
+            }
+
+            try
+            {
+                return await AcquireCoreAsync(CompleteAcquire, waitedFlag: () => waited = true, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Linked shutdown / establishment deadline ended the wait while the caller still wants the lease.
+                var metrics = BackFillerPrometheusMetrics.Current;
+                metrics.RecordSessionAcquireTimeout(_provider.Backbone);
+                if (waited)
+                {
+                    metrics.RecordSessionAcquireWait(_provider.Backbone);
+                }
+
+                throw;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Caller cancel during a genuine wait still observes contention once.
+                if (waited)
+                {
+                    BackFillerPrometheusMetrics.Current.RecordSessionAcquireWait(_provider.Backbone);
+                }
+
+                throw;
+            }
+        }
+
+        /// <summary>Permit wait and session issue loop for <see cref="AcquireAsync"/>.</summary>
+        /// <param name="completeAcquire">Completes a successful lease and records acquire metrics.</param>
+        /// <param name="waitedFlag">Invoked once when this acquire enters a blocking wait for availability.</param>
+        /// <param name="cancellationToken">Caller/shutdown linked cancel.</param>
+        private async Task<NntpSessionLease> AcquireCoreAsync(
+            Func<NntpSessionLease, NntpSessionLease> completeAcquire,
+            Action waitedFlag,
+            CancellationToken cancellationToken)
+        {
             using var linked = new PermitWaitLink();
             while (true)
             {
                 if (!TryTakeAvailablePermit())
                 {
+                    waitedFlag();
                     await AcquirePermitAsync(linked.Token(cancellationToken, _shutdown.Token)).ConfigureAwait(false);
                 }
 
@@ -760,13 +818,14 @@ namespace VectorNNTPD.BackFillerService.Nntp
                         CancelKeepAliveRegistration(keepalive);
                         if (idle.State == NntpSessionState.Busy)
                         {
+                            waitedFlag();
                             await WaitUntilNotBusyAsync(idle, linked.Token(cancellationToken, _shutdown.Token)).ConfigureAwait(false);
                         }
 
                         var issued = await TryIssueHeldSessionAsync(idle).ConfigureAwait(false);
                         if (issued.Lease is not null)
                         {
-                            return issued.Lease;
+                            return completeAcquire(issued.Lease);
                         }
 
                         if (issued.RejectedForCapacity)
@@ -800,7 +859,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                             var issued = await TryIssueHeldSessionAsync(idle).ConfigureAwait(false);
                             if (issued.Lease is not null)
                             {
-                                return issued.Lease;
+                                return completeAcquire(issued.Lease);
                             }
 
                             if (issued.RejectedForCapacity)
@@ -829,7 +888,10 @@ namespace VectorNNTPD.BackFillerService.Nntp
                             }
                             else
                             {
-                                var created = await CreateReadySessionAsync(linked.Token(cancellationToken, _shutdown.Token)).ConfigureAwait(false);
+                                var created = await CreateReadySessionAsync(
+                                        linked.Token(cancellationToken, _shutdown.Token),
+                                        isReconnect: Volatile.Read(ref _replenishStarted) != 0)
+                                    .ConfigureAwait(false);
                                 taken = created;
                                 if (_beforeCreatedSessionIssue is { } beforeIssue)
                                 {
@@ -839,7 +901,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                                 var issued = await TryIssueHeldSessionAsync(created).ConfigureAwait(false);
                                 if (issued.Lease is not null)
                                 {
-                                    return issued.Lease;
+                                    return completeAcquire(issued.Lease);
                                 }
 
                                 if (issued.RejectedForCapacity)
@@ -881,6 +943,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
 
                     if (waitForCapacity)
                     {
+                        waitedFlag();
                         await WaitForCapacityChangedAsync(linked.Token(cancellationToken, _shutdown.Token))
                             .ConfigureAwait(false);
                         continue;
@@ -1795,6 +1858,10 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <param name="cancellationToken">
         /// Cancels the establishment-gate wait and <see cref="NntpProviderSession.ConnectAsync"/>.
         /// </param>
+        /// <param name="isReconnect">
+        /// When <see langword="true"/>, a successful Ready connect also increments the reconnect counter
+        /// (replenish / post-start replacement). Initial pre-replenish fills pass <see langword="false"/>.
+        /// </param>
         /// <returns>The ready session. It is in <see cref="_live"/> and is not yet idle.</returns>
         /// <exception cref="InvalidOperationException">
         /// <see cref="_created"/> would exceed <see cref="BackFillerProviderDefinition.MaxSessions"/>, no connection number is free,
@@ -1823,7 +1890,9 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// logged and do not replace the original exception. Accounting is committed before those observers run, so a
         /// later observer failure cannot skip the release or apply it twice.
         /// </remarks>
-        private async Task<NntpProviderSession> CreateReadySessionAsync(CancellationToken cancellationToken)
+        private async Task<NntpProviderSession> CreateReadySessionAsync(
+            CancellationToken cancellationToken,
+            bool isReconnect = false)
         {
             // Fail fast without reserving capacity, waiting on the establishment gate, or dialing.
             ThrowIfConnectBackoffActive();
@@ -1872,11 +1941,19 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 ThrowIfConnectBackoffActive();
 
                 NntpLogMessages.SessionEstablishmentStarted(_logger, _provider.Backbone, connectionNumber);
+                var connectStarted = Stopwatch.GetTimestamp();
                 var failure = await session.ConnectAsync(_transport, cancellationToken).ConfigureAwait(false);
+                var connectSeconds = Stopwatch.GetElapsedTime(connectStarted).TotalSeconds;
                 if (failure is null && session.State == NntpSessionState.Ready)
                 {
                     reachedReady = true;
                     OnConnectAuthenticationSucceeded();
+                    BackFillerPrometheusMetrics.Current.ObserveSessionConnectSeconds(_provider.Backbone, connectSeconds);
+                    if (isReconnect)
+                    {
+                        BackFillerPrometheusMetrics.Current.RecordSessionReconnect(_provider.Backbone);
+                    }
+
                     NntpLogMessages.SessionEstablishmentCompleted(_logger, _provider.Backbone, connectionNumber);
                     NotifyActiveSessionCountChanged();
                     // State remains Ready on this thread; re-check live-set membership for concurrent retirement.
@@ -1894,6 +1971,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 }
                 else
                 {
+                    BackFillerPrometheusMetrics.Current.RecordSessionConnectFailure(_provider.Backbone);
                     var reason = failure?.Reason ?? "connect failed";
                     TryLogSessionEstablishmentFailed(connectionNumber, reason);
                     // Establishment deadline expiry is not upstream auth failure (BF-REL-03).
@@ -1922,6 +2000,11 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     }
                     else
                     {
+                        if (!reachedReady)
+                        {
+                            BackFillerPrometheusMetrics.Current.RecordSessionConnectFailure(_provider.Backbone);
+                        }
+
                         TryLogSessionEstablishmentFailed(connectionNumber, ex.GetType().Name);
                         // Do not re-arm backoff after Ready (auth succeeded). Caller/shutdown cancel is not upstream failure.
                         if (!reachedReady && ex is not OperationCanceledException)
@@ -2248,10 +2331,11 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     {
                         try
                         {
+                            // Delay without a cancel token: AwaitKeepAliveDelayAsync observes
+                            // registration cancel so acquire does not first-chance TaskCanceledException.
                             registration.ArmedDelay = Task.Delay(
                                 TimeSpan.FromSeconds(_provider.KeepAliveSeconds),
-                                _time,
-                                registration.Cts.Token);
+                                _time);
                         }
                         catch (Exception ex) when (!IsProcessIntegrityFailure(ex))
                         {
@@ -2383,17 +2467,20 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// </summary>
         /// <param name="registration">Published registration whose <see cref="KeepAliveRegistration.ArmedDelay"/> is consumed once.</param>
         /// <param name="interval">Configured idle interval used when <paramref name="registration"/> has no armed delay left.</param>
-        /// <param name="cancellationToken">Cancels a delay created here. The armed delay already carries the registration token.</param>
+        /// <param name="cancellationToken">Unused; retained for call-site clarity. Cancellation is handled by
+        /// <see cref="AwaitKeepAliveDelayAsync"/> so the delay task itself is not cancel-linked.</param>
         /// <returns>The delay the DATE loop waits on before the next DATE.</returns>
         /// <remarks>
         /// The first timer is created on the admission thread so a caller that advances a manual clock after admission observes that timer.
-        /// This method does not take <see cref="_idleGate"/>.
+        /// This method does not take <see cref="_idleGate"/>. Delays are not bound to the registration token;
+        /// binding would first-chance <see cref="TaskCanceledException"/> whenever an idle session is acquired.
         /// </remarks>
         private Task NextKeepAliveDelay(
             KeepAliveRegistration registration,
             TimeSpan interval,
             CancellationToken cancellationToken)
         {
+            _ = cancellationToken;
             var armed = registration.ArmedDelay;
             if (armed is not null)
             {
@@ -2401,7 +2488,54 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 return armed;
             }
 
-            return Task.Delay(interval, _time, cancellationToken);
+            return Task.Delay(interval, _time);
+        }
+
+        /// <summary>
+        /// Waits for a keep-alive delay or registration cancellation without throwing on cancel.
+        /// </summary>
+        /// <param name="delayTask">Timer task from <see cref="NextKeepAliveDelay"/> (not cancel-linked).</param>
+        /// <param name="cancellationToken">Registration token cancelled when the session leaves idle.</param>
+        /// <returns>A task that completes when the delay elapses or <paramref name="cancellationToken"/> is cancelled.</returns>
+        /// <remarks>
+        /// <see cref="Task.Delay(TimeSpan, TimeProvider, CancellationToken)"/> completes as canceled and surfaces
+        /// first-chance <see cref="TaskCanceledException"/> on await. Under overload every acquire cancels an idle
+        /// DATE loop, so that pattern dominates first-chance counts. This helper uses
+        /// <see cref="Task.WhenAny(Task, Task)"/> plus
+        /// <see cref="CancellationToken.Register(Action{object?}, object?)"/> so cancellation is an explicit result, not an exception.
+        /// </remarks>
+        private static async Task AwaitKeepAliveDelayAsync(Task delayTask, CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+
+            if (delayTask.IsCompleted)
+            {
+                await delayTask.ConfigureAwait(false);
+                return;
+            }
+
+            var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using (cancellationToken.Register(
+                             static state => ((TaskCompletionSource)state!).TrySetResult(),
+                             canceled)
+                         .ConfigureAwait(false))
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    canceled.TrySetResult();
+                }
+
+                var completed = await Task.WhenAny(delayTask, canceled.Task).ConfigureAwait(false);
+                if (ReferenceEquals(completed, canceled.Task))
+                {
+                    return;
+                }
+
+                await delayTask.ConfigureAwait(false);
+            }
         }
 
         /// <summary>
@@ -2414,7 +2548,8 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// A replacement published after this loop decided to retire is left running. A dequeue that already removed the session keeps it and retires it itself when it is not reusable.
         /// <see cref="NntpProviderSession.SendDateKeepAliveAsync"/> is called with <see cref="_shutdown"/> and without waiting for the busy lock, so an in-use session skips DATE and stays leased.
         /// Cancellation of <paramref name="registration"/> ends the loop without retirement. Any other exception retires the session.
-        /// A published loop logs that cancellation when its delay throws <see cref="OperationCanceledException"/> and when the loop observes the cancelled token before or between waits. An unpublished registration stays silent.
+        /// A published loop logs cancellation when it observes the cancelled token before or between waits
+        /// (delays no longer throw <see cref="OperationCanceledException"/> on registration cancel). An unpublished registration stays silent.
         /// <see cref="NntpProviderSession.SendDateKeepAliveAsync"/> catches cancellation itself. After DATE has been written that returns <see langword="false"/> and this loop retires the session instead of taking the cancellation log.
         /// The loop waits until <see cref="TryAdmitIdle"/> has decided publication. Its first wait is the timer armed on that admission thread. Publication resumes the loop asynchronously, so shutdown can cancel the token before that continuation runs.
         /// Exit removes <paramref name="registration"/> only when the dictionary still maps the session to that instance, and then disposes its source.
@@ -2447,7 +2582,8 @@ namespace VectorNNTPD.BackFillerService.Nntp
 
                     while (!token.IsCancellationRequested)
                     {
-                        await NextKeepAliveDelay(registration, interval, token).ConfigureAwait(false);
+                        await AwaitKeepAliveDelayAsync(NextKeepAliveDelay(registration, interval, token), token)
+                            .ConfigureAwait(false);
                         if (token.IsCancellationRequested)
                         {
                             break;
@@ -2700,6 +2836,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 return;
             }
 
+            BackFillerPrometheusMetrics.Current.RecordSessionRetirement(_provider.Backbone);
             CancelKeepAliveRegistration(keepalive);
             SignalSessionRetired(session, cause, reason);
             try
@@ -3015,6 +3152,10 @@ namespace VectorNNTPD.BackFillerService.Nntp
 
         /// <summary>Connects one session and queues it when it becomes ready.</summary>
         /// <param name="cancellationToken">Forwarded to <see cref="CreateReadySessionAsync"/>.</param>
+        /// <param name="isReconnect">
+        /// Forwarded to <see cref="CreateReadySessionAsync"/>. Initial <see cref="EnsureDesiredSessionsAsync"/> fill
+        /// passes <see langword="false"/>; replenish deficit fills pass <see langword="true"/>.
+        /// </param>
         /// <returns>
         /// <see langword="true"/> when an idle session was queued.
         /// <see langword="false"/> when connect failed, including a <see cref="SocketException"/> reported as <see cref="NntpProviderConnectException"/>, or the pool is already at its max.
@@ -3029,12 +3170,14 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <see cref="ReplenishInterval"/> before the next pass. <see cref="FillDeficitObservedAsync"/> logs the same
         /// exception for an unawaited fill.
         /// </remarks>
-        private async Task<bool> TryCreateIdleSessionAsync(CancellationToken cancellationToken)
+        private async Task<bool> TryCreateIdleSessionAsync(
+            CancellationToken cancellationToken,
+            bool isReconnect = true)
         {
             try
             {
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
-                var session = await CreateReadySessionAsync(cancellationToken).ConfigureAwait(false);
+                var session = await CreateReadySessionAsync(cancellationToken, isReconnect: isReconnect).ConfigureAwait(false);
                 if (TryAdmitIdle(session, enforceBound: false) != IdleAdmission.Admitted)
                 {
                     await RetireSessionAsync(

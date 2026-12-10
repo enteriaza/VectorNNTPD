@@ -1,0 +1,190 @@
+using Prometheus;
+
+namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
+{
+    /// <summary>
+    /// Records BackFiller operational metrics aggregated by canonical backbone (and process scope).
+    /// </summary>
+    /// <remarks>
+    /// Implementations must be safe on the Article Work hot path: no network I/O, no unbounded
+    /// allocation of label sets, and no global locks that serialize concurrent retrieval.
+    /// Export is owned separately by <see cref="PrometheusPushExporterHostedService"/>.
+    /// </remarks>
+    internal interface IBackFillerPrometheusMetrics
+    {
+        /// <summary>Collector registry that owns all BackFiller Prometheus series.</summary>
+        CollectorRegistry Registry { get; }
+
+        /// <summary>Stable instance identity label value (FQDN).</summary>
+        string Instance { get; }
+
+        /// <summary>Article Work delivery admitted for processing.</summary>
+        /// <param name="backbone">Canonical backbone label.</param>
+        void RecordArticleWorkReceived(string backbone);
+
+        /// <summary>Adjusts in-flight Article Work gauge (+1 begin / −1 end).</summary>
+        /// <param name="backbone">Canonical backbone label.</param>
+        /// <param name="delta">+1 or −1.</param>
+        void AdjustArticleWorkInFlight(string backbone, int delta);
+
+        /// <summary>
+        /// Records one terminal Article Work outcome. Call exactly once per admitted delivery that reaches a terminal classification.
+        /// </summary>
+        /// <param name="backbone">Canonical backbone label.</param>
+        /// <param name="outcome">One of <see cref="BackFillerPrometheusOutcomes"/>.</param>
+        void RecordArticleWorkOutcome(string backbone, string outcome);
+
+        /// <summary>Adjusts active upstream ARTICLE transactions (+1 begin / −1 end on every exit path).</summary>
+        /// <param name="backbone">Canonical backbone label.</param>
+        /// <param name="delta">+1 or −1.</param>
+        void AdjustActiveArticles(string backbone, int delta);
+
+        /// <summary>Records ARTICLE command-to-status latency in seconds.</summary>
+        void ObserveArticleCommandToStatusSeconds(string backbone, double seconds);
+
+        /// <summary>Records ARTICLE payload receive latency in seconds.</summary>
+        void ObserveArticlePayloadReceiveSeconds(string backbone, double seconds);
+
+        /// <summary>Records total NNTP download latency in seconds (command through payload complete).</summary>
+        void ObserveArticleDownloadSeconds(string backbone, double seconds);
+
+        /// <summary>Records payload size in bytes for a completed ARTICLE retrieve.</summary>
+        void ObserveArticlePayloadBytes(string backbone, long bytes);
+
+        /// <summary>Increments a bounded NNTP error category counter.</summary>
+        void RecordNntpError(string backbone, string errorCategory);
+
+        /// <summary>Records session acquisition wait in seconds.</summary>
+        void ObserveSessionAcquireSeconds(string backbone, double seconds);
+
+        /// <summary>Increments session acquisition timeout count.</summary>
+        void RecordSessionAcquireTimeout(string backbone);
+
+        /// <summary>Records connection establishment duration in seconds.</summary>
+        void ObserveSessionConnectSeconds(string backbone, double seconds);
+
+        /// <summary>Increments connection establishment failure count.</summary>
+        void RecordSessionConnectFailure(string backbone);
+
+        /// <summary>Increments session reconnect count.</summary>
+        void RecordSessionReconnect(string backbone);
+
+        /// <summary>Increments session retirement count.</summary>
+        void RecordSessionRetirement(string backbone);
+
+        /// <summary>
+        /// Sets session capacity gauges for one backbone (configured max, established, usable, busy, idle).
+        /// </summary>
+        void SetSessionCapacity(
+            string backbone,
+            int maxSessions,
+            int established,
+            int usable,
+            int busy,
+            int idle);
+
+        /// <summary>
+        /// Sets broker-observed queue gauges for one backbone (Ready, Unacked, consumers).
+        /// Values are Management API samples, not local ARTICLE concurrency.
+        /// </summary>
+        void SetBrokerQueueGauges(
+            string backbone,
+            long ready,
+            long unacked,
+            long consumers,
+            double? deliverGetRate,
+            double? ackRate);
+
+        /// <summary>Increments local consumer delivery observation.</summary>
+        void RecordConsumerDelivery(string backbone);
+
+        /// <summary>Increments local acknowledgement observation.</summary>
+        void RecordConsumerAck(string backbone);
+
+        /// <summary>Increments requeue / redelivery observation.</summary>
+        void RecordConsumerRequeue(string backbone);
+
+        /// <summary>Increments reply publish success.</summary>
+        void RecordReplyPublished(string backbone);
+
+        /// <summary>Increments reply publish failure.</summary>
+        void RecordReplyPublishFailure(string backbone);
+
+        /// <summary>Records reply confirm duration in seconds.</summary>
+        void ObserveReplyConfirmSeconds(string backbone, double seconds);
+
+        /// <summary>Sets process-scoped retention gauges (not attributed per backbone).</summary>
+        void SetRetentionGauges(long retainedCount, long retainedPayloadBytes, long claimHeldPayloadBytes);
+
+        /// <summary>Increments retention eviction count (process scope).</summary>
+        void RecordRetentionEviction(long count);
+
+        /// <summary>Increments retention expiry count (process scope).</summary>
+        void RecordRetentionExpiry(long count);
+
+        /// <summary>Records handler duration in seconds.</summary>
+        void ObserveHandlerSeconds(string backbone, double seconds);
+
+        /// <summary>
+        /// Records retention lifetime in seconds (admission clock until unindex: expiry, eviction, delivery commit, or dispose).
+        /// </summary>
+        void ObserveRetentionSeconds(string backbone, double seconds);
+
+        /// <summary>Updates process memory gauges.</summary>
+        void SetProcessMemoryGauges(
+            long workingSetBytes,
+            long privateMemoryBytes,
+            long managedHeapBytes,
+            long gen0,
+            long gen1,
+            long gen2);
+
+        /// <summary>Increments broker redelivery count (AMQP <c>redelivered</c> flag).</summary>
+        void RecordRabbitMqRedelivery(string backbone);
+
+        /// <summary>Increments successful consumer channel recovery (backbone-attributed).</summary>
+        void RecordRabbitMqChannelRecovery(string backbone);
+
+        /// <summary>Increments successful process-wide RabbitMQ connection recovery (instance scope).</summary>
+        void RecordRabbitMqConnectionRecovery();
+
+        /// <summary>Increments failed ACK/NACK settlement (Failed or Ambiguous).</summary>
+        void RecordRabbitMqSettlementFailure(string backbone);
+
+        /// <summary>Increments upstream ARTICLE not-found responses (RFC 430 only).</summary>
+        void RecordNntpArticleNotFound(string backbone);
+
+        /// <summary>Increments ARTICLE response class counter.</summary>
+        /// <param name="backbone">Canonical backbone label.</param>
+        /// <param name="statusClass">One of <see cref="BackFillerPrometheusArticleStatusClasses"/>.</param>
+        void RecordNntpArticleStatus(string backbone, string statusClass);
+
+        /// <summary>Increments ARTICLE transaction timeout (not caller/shutdown cancel).</summary>
+        void RecordNntpArticleTimeout(string backbone);
+
+        /// <summary>
+        /// Observes publication→delivery queue wait when a trustworthy AMQP timestamp is present.
+        /// </summary>
+        void ObserveArticleWorkQueueWaitSeconds(string backbone, double seconds);
+
+        /// <summary>
+        /// Increments processing failures (provider/unexpected/retention) once per delivery.
+        /// Distinct convenience counter; outcomes_total{outcome="failed"} remains authoritative for PromQL filters.
+        /// </summary>
+        void RecordArticleWorkProcessingFailure(string backbone);
+
+        /// <summary>Increments session acquisitions that waited for a permit/idle lease.</summary>
+        void RecordSessionAcquireWait(string backbone);
+
+        /// <summary>Increments a successful Pushgateway push (instance scope).</summary>
+        void RecordPrometheusPushSuccess();
+
+        /// <summary>Increments a failed Pushgateway push (instance scope).</summary>
+        void RecordPrometheusPushFailure();
+
+        /// <summary>
+        /// Sets Unix seconds of the last successful push. Initial value is 0 (never succeeded).
+        /// </summary>
+        void SetPrometheusLastSuccessTimestampSeconds(double unixSeconds);
+    }
+}

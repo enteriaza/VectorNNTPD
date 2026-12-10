@@ -161,7 +161,8 @@ public sealed class ArticleWorkRpcServiceTests
         await rabbit.StartAsync(CancellationToken.None);
         await rpc.StartAsync(CancellationToken.None);
         var first = factory.Connections[0];
-        var firstLookup = rpc.LookupByMessageIdAsync("<12345@example.invalid>"u8.ToArray(), CancellationToken.None);
+        using var firstDeadline = ArticleWorkRetrievalDeadline.Start(time, CancellationToken.None);
+        var firstLookup = rpc.LookupByMessageIdAsync("<12345@example.invalid>"u8.ToArray(), firstDeadline.Token);
         await WaitForAsync(() => first.RpcChannels[0].Publications.Count == 1);
         var firstPublication = Assert.Single(first.RpcChannels[0].Publications);
 
@@ -195,9 +196,10 @@ public sealed class ArticleWorkRpcServiceTests
         Assert.Equal(ArticleWorkOutcome.Success, result.Outcome);
         Assert.Equal(secondPublication.RequestId, result.RequestId.ToString("D"), StringComparer.Ordinal);
 
-        time.Advance(ArticleWorkRpcTiming.LookupDeadline);
-        var firstResult = await firstLookup;
-        Assert.Equal(ArticleWorkOutcome.ArticleNotFound, firstResult.Outcome);
+        time.Advance(ArticleWorkRetrievalDeadline.HardLimit);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await firstLookup);
+        Assert.True(firstDeadline.WasDeadlineTriggered);
+        Assert.Equal(0, rpc.OutstandingCorrelations);
         await rpc.StopAsync(CancellationToken.None);
     }
 
@@ -273,7 +275,7 @@ public sealed class ArticleWorkRpcServiceTests
     private static byte[] SuccessBody(string requestId)
     {
         return Encoding.UTF8.GetBytes(
-            $$"""{"version":1,"requestId":"{{requestId}}","messageId":"<12345@example.invalid>","backbone":"Storage","outcome":"Success","fqdn":"backfiller01.usenet.ninja","vatpPort":119,"articleId":"dcab316ba0e91c6abbad8d5759bff207932dbe9168c88954c6dd9240b4a6da14"}""");
+            $$"""{"version":1,"requestId":"{{requestId}}","messageId":"<12345@example.invalid>","backbone":"Storage","outcome":"Success","fqdn":"backfiller01.usenet.ninja","listenerPort":119,"articleId":"dcab316ba0e91c6abbad8d5759bff207932dbe9168c88954c6dd9240b4a6da14"}""");
     }
 
     private sealed class EmptyManagementInventory : IRabbitMqManagementQueueInventory
