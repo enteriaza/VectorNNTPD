@@ -272,10 +272,9 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
 
             var budgetTask = Task.Delay(budget, _time, cycleToken);
             var winner = await Task.WhenAny(pollTask, budgetTask).ConfigureAwait(false);
-            var deadlineExceeded = false;
-            if (winner == budgetTask && !pollTask.IsCompleted)
+            var budgetElapsedBeforeFanOutCompleted = winner == budgetTask && !pollTask.IsCompleted;
+            if (budgetElapsedBeforeFanOutCompleted)
             {
-                deadlineExceeded = true;
                 await cycleCts.CancelAsync().ConfigureAwait(false);
                 try
                 {
@@ -302,7 +301,10 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
                 }
             }
 
-            if (deadlineExceeded)
+            // Emit 9124 only when the budget cancelled work that had not yet produced an ingestible
+            // result. If every target already completed (fan-out task still settling) a TimeProvider
+            // Advance that completes the budget Delay must not look like a Management deadline miss.
+            if (budgetElapsedBeforeFanOutCompleted && completed.Count < targets.Count)
             {
                 SilentConsumerMonitorLogMessages.ManagementCycleDeadlineExceeded(
                     _logger,

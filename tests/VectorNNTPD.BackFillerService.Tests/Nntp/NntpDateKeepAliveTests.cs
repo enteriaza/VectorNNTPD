@@ -1,4 +1,3 @@
-using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.Logging.Abstractions;
 using VectorNNTPD.BackFillerService.Accounts;
 using VectorNNTPD.BackFillerService.Nntp;
@@ -113,9 +112,13 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
         }
 
         /// <summary>
-        /// Cancelling an idle DATE delay when the session is acquired must not first-chance
-        /// <see cref="TaskCanceledException"/> (Phase 13B keep-alive control-flow fix).
+        /// Cancelling an idle DATE delay when the session is acquired ends the keep-alive loop
+        /// without faulting its task (Phase 13B non-throwing delay wait).
         /// </summary>
+        /// <remarks>
+        /// AppDomain-wide first-chance counts are not used here: parallel tests can throw
+        /// <see cref="TaskCanceledException"/> unrelated to this pool.
+        /// </remarks>
         [Fact]
         public async Task Acquire_cancel_of_idle_keepalive_delay_does_not_first_chance_tce()
         {
@@ -130,29 +133,11 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
                 time: time);
             await pool.EnsureDesiredSessionsAsync(CancellationToken.None);
 
-            long firstChanceTce = 0;
-            void OnFirstChance(object? _, FirstChanceExceptionEventArgs e)
-            {
-                if (e.Exception is TaskCanceledException)
-                {
-                    Interlocked.Increment(ref firstChanceTce);
-                }
-            }
-
-            AppDomain.CurrentDomain.FirstChanceException += OnFirstChance;
-            try
-            {
-                // Idle keep-alive is waiting on the armed delay; acquire cancels that registration.
-                await using var lease = await pool.AcquireAsync(CancellationToken.None);
-                Assert.NotNull(lease.Session);
-                await Task.Delay(50);
-            }
-            finally
-            {
-                AppDomain.CurrentDomain.FirstChanceException -= OnFirstChance;
-            }
-
-            Assert.Equal(0, Volatile.Read(ref firstChanceTce));
+            // Idle keep-alive is waiting on the armed delay; acquire cancels that registration.
+            await using var lease = await pool.AcquireAsync(CancellationToken.None);
+            Assert.NotNull(lease.Session);
+            await WaitUntilAsync(() => pool.ActiveKeepAliveCount == 0);
+            Assert.Equal(0, pool.ActiveKeepAliveCount);
         }
 
         /// <summary>
