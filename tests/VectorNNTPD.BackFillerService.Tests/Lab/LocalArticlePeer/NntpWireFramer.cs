@@ -7,9 +7,14 @@ namespace VectorNNTPD.BackFillerService.Tests.Lab.LocalArticlePeer
     internal static class NntpWireFramer
     {
         /// <summary>
-        /// Adds one stuffing dot to lines that begin with <c>.</c> and appends the terminating <c>.CRLF</c>.
-        /// Does not alter logical article content beyond transport stuffing.
+        /// Adds one stuffing dot to lines that begin with <c>.</c>, normalizes each line to CRLF,
+        /// and appends the terminating <c>.CRLF</c>.
         /// </summary>
+        /// <remarks>
+        /// Lab corpus files may contain bare LF or CR. Production BackFiller retention requires
+        /// exclusive-CRLF <c>ArtData</c>; the peer therefore emits CRLF on the wire so retrieved
+        /// articles remain frameable without bypassing validation.
+        /// </remarks>
         internal static byte[] FrameLogicalArticle(ReadOnlySpan<byte> article)
         {
             using var buffer = new MemoryStream(article.Length + 64);
@@ -28,12 +33,14 @@ namespace VectorNNTPD.BackFillerService.Tests.Lab.LocalArticlePeer
                     buffer.WriteByte((byte)'.');
                 }
 
-                buffer.Write(article[offset..next]);
-                if (lineEnd < 0)
+                // Emit line payload without original EOL, then exclusive CRLF.
+                if (contentEnd > offset)
                 {
-                    buffer.WriteByte((byte)'\r');
-                    buffer.WriteByte((byte)'\n');
+                    buffer.Write(article[offset..contentEnd]);
                 }
+
+                buffer.WriteByte((byte)'\r');
+                buffer.WriteByte((byte)'\n');
 
                 offset = next;
             }

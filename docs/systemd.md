@@ -51,7 +51,7 @@ Detection limitations (both hosts):
 | Environment file | `EnvironmentFile=-/etc/vectornntp/backfiller.env` |
 | `ReadWritePaths` | `logs/`, `certs/` |
 | `UMask` | `0027` |
-| `TimeoutStartSec` / `TimeoutStopSec` | 180 / 60 (shipped) |
+| `TimeoutStartSec` / `TimeoutStopSec` | 180 / **630** (shipped) |
 
 Follow [../README.md](../README.md#linux-service) for the authoritative `install` sequence,
 environment-file permissions (`root:root` `0600`), and secret-handling rules. Do not
@@ -100,7 +100,11 @@ Confirm the loaded value with `systemctl show -p UMask vectornntp-backfiller.ser
 | `NotifyStoppingOnApplicationShutdown` | `true` | Send `STOPPING=1` when graceful shutdown begins |
 | `WatchdogIntervalFraction` | `0.5` | Heartbeat interval as a fraction of the systemd deadline (validated ~0.05–0.9) |
 
-Align `TimeoutStopSec` with `BackFiller:Shutdown:GracePeriodSeconds` (shipped grace 30; maximum 600).
+Align `TimeoutStopSec` with `BackFiller:Shutdown:GracePeriodSeconds` (shipped grace 30; validated maximum 600).
+The shipped unit uses `TimeoutStopSec=630` so a site that raises grace toward the maximum is not
+SIGKILLed mid-drain. Keep `TimeoutStopSec` at least `GracePeriodSeconds + 30`.
+
+First-production shutdown and recovery checklist: [backfiller-production.md](backfiller-production.md).
 
 ### Readiness and notify failure
 
@@ -227,7 +231,9 @@ Leave `WatchdogSec` unset until ready has been proven. Then confirm `EnableWatch
 
 ### Shutdown timeouts
 
-Raise `TimeoutStopSec` when raising BackFiller `GracePeriodSeconds` or Storage `GracefulShutdownTimeout`.
+BackFiller's shipped unit already sets `TimeoutStopSec=630` (covers the 600 s grace maximum plus margin).
+Raise Storage `TimeoutStopSec` when raising Storage `GracefulShutdownTimeout`. Never set either host's
+`TimeoutStopSec` below its configured grace plus a small exit margin.
 
 ### Permission problems
 

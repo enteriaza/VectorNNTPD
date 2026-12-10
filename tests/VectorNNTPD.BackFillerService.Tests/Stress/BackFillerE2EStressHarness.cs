@@ -19,6 +19,12 @@ namespace VectorNNTPD.BackFillerService.Tests.Stress
     /// </remarks>
     public sealed class BackFillerE2EStressHarness
     {
+        /// <summary>
+        /// Serializes appends to the shared <c>summary-table.txt</c> across concurrent harness runs
+        /// (DualSoak probes / measured pairs).
+        /// </summary>
+        private static readonly SemaphoreSlim SummaryTableGate = new(1, 1);
+
         /// <summary>Immutable harness configuration for this orchestrator instance.</summary>
         private readonly StressHarnessOptions _options;
 
@@ -652,11 +658,21 @@ namespace VectorNNTPD.BackFillerService.Tests.Stress
             var summary = metrics.BuildSummary(Process.GetCurrentProcess());
             var safeName = SanitizeFileName(runName);
             metrics.WriteJson(Path.Join(_options.ReportDirectory, safeName + ".json"), Process.GetCurrentProcess());
-            await File.AppendAllTextAsync(
-                    Path.Join(_options.ReportDirectory, "summary-table.txt"),
-                    summary.FormatTableRow() + Environment.NewLine,
-                    CancellationToken.None)
-                .ConfigureAwait(false);
+            // DualSoak (and other concurrent harness runs) append the shared summary table in parallel.
+            // Serialize writers so Windows does not throw IOException on the same path.
+            var summaryTablePath = Path.Join(_options.ReportDirectory, "summary-table.txt");
+            var summaryLine = summary.FormatTableRow() + Environment.NewLine;
+            await SummaryTableGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                await File.AppendAllTextAsync(summaryTablePath, summaryLine, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                SummaryTableGate.Release();
+            }
+
             return summary;
             }
             finally

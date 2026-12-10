@@ -733,5 +733,26 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             Level = LogLevel.Warning,
             Message = "Article Work coalescing reconcile worker faulted: {Reason}")]
         internal static partial void ConsumerCoalescingReconcileWorkerFaulted(ILogger logger, string Reason);
+
+        /// <summary>
+        /// Writes a Warning when Article Work declares classic topology (exactly one configured RabbitMQ host).
+        /// </summary>
+        /// <remarks>
+        /// Classic queues lack <c>x-delivery-limit</c> / <c>x-delivery-count</c>. Production must use
+        /// two or more unique <c>RabbitMQ:Hosts</c> (quorum). Classic is for lab/single-broker development only.
+        /// </remarks>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="backbone">Backbone whose classic queue was declared.</param>
+        /// <param name="queue">Provider queue name.</param>
+        /// <param name="configuredHostCount">Unique configured host count (1 for classic).</param>
+        [LoggerMessage(
+            EventId = 5341,
+            Level = LogLevel.Warning,
+            Message = "Article Work classic topology is not for production backbone={Backbone} queue={Queue} configuredHostCount={ConfiguredHostCount}. Use two or more RabbitMQ:Hosts (quorum with x-delivery-limit).")]
+        internal static partial void ClassicTopologyNotForProduction(
+            ILogger logger,
+            string backbone,
+            string queue,
+            int configuredHostCount);
     }
 }

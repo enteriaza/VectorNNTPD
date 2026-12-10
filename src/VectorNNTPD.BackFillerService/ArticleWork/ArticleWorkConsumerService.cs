@@ -1248,9 +1248,13 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                             queue,
                             topology.Kind.ToString(),
                             topology.ConfiguredHostCount);
-
                         if (!topology.RequiresQuorumHealth)
                         {
+                            ArticleWorkLogMessages.ClassicTopologyNotForProduction(
+                                _logger,
+                                backbone,
+                                queue,
+                                topology.ConfiguredHostCount);
                             ready.Add(backbone);
                             continue;
                         }

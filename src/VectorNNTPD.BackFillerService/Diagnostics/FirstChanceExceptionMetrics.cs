@@ -263,6 +263,14 @@ namespace VectorNNTPD.BackFillerService.Diagnostics
             {
                 var ex = e.Exception;
                 var typeName = ex.GetType().FullName ?? ex.GetType().Name;
+                // Bound distinct type keys the same way fingerprints are bounded (opt-in diagnostics only).
+                var maxTypes = Math.Max(1, _options.MaxFingerprints);
+                if (!_byType.ContainsKey(typeName) && _byType.Count >= maxTypes)
+                {
+                    Interlocked.Increment(ref _total);
+                    return;
+                }
+
                 var typeBox = _byType.GetOrAdd(typeName, static _ => new CounterBox());
                 Interlocked.Increment(ref typeBox.Count);
                 Interlocked.Increment(ref _total);

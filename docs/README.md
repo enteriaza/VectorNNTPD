@@ -15,6 +15,7 @@ Permanent documentation for the **VectorNNTPD** solution in `VectorNNTPD.slnx`:
 | [../README.md](../README.md) | Operators / developers | Build, test, publish, Linux install overview |
 | [nntpd-reader-transit.md](nntpd-reader-transit.md) | Operators / developers | Reader/Transit roles, packaging, CAPABILITIES vs HELP, deployment |
 | [architecture.md](architecture.md) | Developers | BackFiller host lifecycle, Article Work, byte-oriented data plane |
+| [backfiller-production.md](backfiller-production.md) | Operators | **BackFiller** first-production checklist: quorum, TTL/no-DLX, cache ACL, alerts, drills |
 | [configuration.md](configuration.md) | Operators / developers | **BackFiller** options, RabbitMQ, NntpDB, secrets |
 | [storage.md](storage.md) | Operators / developers | **StorageService** architecture, configuration, persistence, messaging |
 | [storage-nntp-feed.md](storage-nntp-feed.md) | Developers / integrators | Storage NNTP feed: ARTICLE / TAKETHIS / QUIT |

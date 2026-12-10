@@ -4,6 +4,8 @@ This document is the configuration contract for the standalone BackFiller host. 
 
 Startup registers options with `ValidateOnStart` in `BackFillerServiceCollectionExtensions`. Invalid mandatory configuration fails startup. Do not log a complete options object: ACME, Cloudflare, RabbitMQ, and NntpDB values include secrets.
 
+**First production install** (per-host JSON, quorum hosts, cache network isolation, TTL/no-DLX overload policy, systemd stop timeout, alerts): [backfiller-production.md](backfiller-production.md). The shipped `VectorNNTPD.BackFillerService.json` is site-specific; edit `ServerId` and `BindAddress` for each host before enable.
+
 ## Host physical memory
 
 ### Production recommendation

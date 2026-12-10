@@ -32,10 +32,14 @@ WorkingDirectory=/opt/vectornntp/backfiller
 ExecStart=/opt/vectornntp/backfiller/VectorNNTPD.BackFillerService
 
 # Host ShutdownTimeout follows BackFiller:Shutdown:GracePeriodSeconds.
-# The shipped value and the code default are 30; the valid maximum is 600.
-# TimeoutStopSec must stay above that setting or systemd SIGKILLs an in-progress drain.
+# The shipped JSON default is 30; the validated maximum is 600.
+# TimeoutStopSec must stay strictly above GracePeriodSeconds or systemd SIGKILLs
+# an in-progress Article Work drain. The shipped value covers the maximum grace
+# (600) plus a 30-second margin for process exit after the drain budget ends.
+# If you lower GracePeriodSeconds, you may lower TimeoutStopSec accordingly, but
+# never set TimeoutStopSec below GracePeriodSeconds + 30.
 TimeoutStartSec=180
-TimeoutStopSec=60
+TimeoutStopSec=630
 
 Restart=on-failure
 RestartSec=5

@@ -33,16 +33,17 @@ namespace VectorNNTPD.BackFillerService.Tests.Lab.LocalArticlePeer
         }
 
         /// <summary>
-        /// The lab peer preserves logical EOLs (stuffing only). A bare LF in the corpus remains on the wire,
-        /// so callers must supply exclusive-CRLF logical articles rather than relying on framing to normalize.
+        /// Bare LF in a logical corpus line is normalized to CRLF on the wire so BackFiller retention
+        /// can accept the article as frameable.
         /// </summary>
         [Fact]
-        public void Frame_preserves_bare_lf_in_logical_article()
+        public void Frame_normalizes_bare_lf_to_crlf()
         {
             var logical = "Message-ID: <a@b>\r\nPath: x\n\r\nbody\r\n"u8.ToArray();
             var framed = NntpWireFramer.FrameLogicalArticle(logical);
             Assert.Contains((byte)'\n', logical);
-            Assert.True(framed.AsSpan().IndexOf("Path: x\n\r\n"u8) >= 0);
+            Assert.True(framed.AsSpan().IndexOf("Path: x\r\n\r\n"u8) >= 0);
+            Assert.True(framed.AsSpan().IndexOf("Path: x\n\r\n"u8) < 0);
             Assert.True(framed.AsSpan().EndsWith(".\r\n"u8));
         }
 
