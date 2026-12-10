@@ -82,24 +82,36 @@ public sealed class NntpConnectionOutputReaderOwnershipTests
             await releaseWrite.Task.ConfigureAwait(false);
         };
 
-        await server.Output.WriteAsync(new byte[] { 0x11 });
-        await server.Output.FlushAsync();
+        try
+        {
+            await server.Output.WriteAsync(new byte[] { 0x11 });
+            await server.Output.FlushAsync();
 
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await enteredWrite.Task.WaitAsync(timeout.Token);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await enteredWrite.Task.WaitAsync(timeout.Token);
 
-        var first = server.CompleteAsync();
-        await WaitUntilAsync(static s => s.IsCompleted, server, timeout.Token);
+            var first = server.CompleteAsync();
+            await WaitUntilAsync(static s => s.IsCompleted, server, timeout.Token);
 
-        var second = server.CompleteAsync();
-        await second.WaitAsync(timeout.Token);
-        Assert.False(first.IsCompleted);
+            // Single-flight: concurrent callers share one completion task that stays incomplete
+            // until the blocked send pump is released. Awaiting that task before releaseWrite
+            // deadlocks CompleteAsync/DisposeAsync.
+            var second = server.CompleteAsync();
+            Assert.Same(first, second);
+            Assert.Same(first, server.CompletionTaskForTests);
+            Assert.False(first.IsCompleted);
 
-        releaseWrite.TrySetResult();
-        await first.WaitAsync(timeout.Token);
+            releaseWrite.TrySetResult();
+            await first.WaitAsync(timeout.Token);
+            await second.WaitAsync(timeout.Token);
 
-        AssertNoAdvanceToAfterReaderCompleted(server.SendPumpTaskForTests);
-        Assert.True(server.OutputReaderCompletedForTests);
+            AssertNoAdvanceToAfterReaderCompleted(server.SendPumpTaskForTests);
+            Assert.True(server.OutputReaderCompletedForTests);
+        }
+        finally
+        {
+            releaseWrite.TrySetResult();
+        }
     }
 
     private static void AssertNoAdvanceToAfterReaderCompleted(Task? send)
