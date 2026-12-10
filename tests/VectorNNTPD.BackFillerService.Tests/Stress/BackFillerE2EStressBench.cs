@@ -662,6 +662,14 @@ namespace VectorNNTPD.BackFillerService.Tests.Stress
             var file = Path.Join(options.WorkloadDirectory, "warmup-message-ids.txt");
             var concurrency = StressHarnessOptions.GetConcurrencyOrDefault(1);
             var durationSeconds = StressHarnessOptions.GetDurationSecondsOrDefault(20);
+
+            // Peer metrics JSON is snapshotted on a 2s timer. Capture a baseline before the run and
+            // assert deltas after waiting for the snapshot to catch up — absolute counters race a
+            // sub-second smoke and also include prior manual probes (e.g. NotFound).
+            var peerMetricsPath = Environment.GetEnvironmentVariable(
+                "VECTORNNTPD_LAB_LOCAL_ARTICLE_PEER_METRICS_JSON");
+            var peerBaseline = await TryReadPeerMetricsAsync(peerMetricsPath, CancellationToken.None);
+
             var summary = await harness.RunAsync(
                 "local-peer-smoke-c" + concurrency,
                 backbone,
@@ -673,36 +681,12 @@ namespace VectorNNTPD.BackFillerService.Tests.Stress
                 CancellationToken.None);
             Console.WriteLine(summary.FormatTableRow());
 
-            long? peerRequests = null;
-            long? peerSuccess = null;
-            long? peerMissing = null;
-            long? peerProtocol = null;
-            var peerMetricsPath = Environment.GetEnvironmentVariable(
-                "VECTORNNTPD_LAB_LOCAL_ARTICLE_PEER_METRICS_JSON");
-            if (!string.IsNullOrWhiteSpace(peerMetricsPath) && File.Exists(peerMetricsPath))
-            {
-                using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(peerMetricsPath));
-                var root = doc.RootElement;
-                if (root.TryGetProperty("ArticleRequests", out var ar))
-                {
-                    peerRequests = ar.GetInt64();
-                }
-
-                if (root.TryGetProperty("ArticleSuccess", out var asuc))
-                {
-                    peerSuccess = asuc.GetInt64();
-                }
-
-                if (root.TryGetProperty("ArticleMissing", out var am))
-                {
-                    peerMissing = am.GetInt64();
-                }
-
-                if (root.TryGetProperty("ProtocolErrors", out var pe))
-                {
-                    peerProtocol = pe.GetInt64();
-                }
-            }
+            var peerDelta = await WaitForPeerMetricsDeltaAsync(
+                peerMetricsPath,
+                peerBaseline,
+                minimumArticleSuccessDelta: summary.ArticlesDelivered,
+                timeout: TimeSpan.FromSeconds(8),
+                CancellationToken.None);
 
             LocalPeerSmokeAccounting.AssertSuccessfulSmokeOrThrow(
                 new LocalPeerSmokeAccounting.Evidence(
@@ -715,10 +699,10 @@ namespace VectorNNTPD.BackFillerService.Tests.Stress
                     summary.Timeouts,
                     summary.UnresolvedAtDispose,
                     summary.LateRepliesAfterTimeout,
-                    peerRequests,
-                    peerSuccess,
-                    peerMissing,
-                    peerProtocol));
+                    peerDelta?.ArticleRequests,
+                    peerDelta?.ArticleSuccess,
+                    peerDelta?.ArticleMissing,
+                    peerDelta?.ProtocolErrors));
         }
 
         /// <summary>
@@ -782,6 +766,87 @@ namespace VectorNNTPD.BackFillerService.Tests.Stress
                     break;
                 }
             }
+        }
+
+        /// <summary>Cumulative peer counters from the lab peer metrics JSON snapshot.</summary>
+        private readonly record struct PeerMetricsSnapshot(
+            long ArticleRequests,
+            long ArticleSuccess,
+            long ArticleMissing,
+            long ProtocolErrors);
+
+        /// <summary>
+        /// Reads peer metrics when the path is set and the file exists; otherwise returns null
+        /// so smoke accounting skips peer reconciliation.
+        /// </summary>
+        private static async Task<PeerMetricsSnapshot?> TryReadPeerMetricsAsync(
+            string? peerMetricsPath,
+            CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(peerMetricsPath) || !File.Exists(peerMetricsPath))
+            {
+                return null;
+            }
+
+            await using var stream = File.OpenRead(peerMetricsPath);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            var root = doc.RootElement;
+            return new PeerMetricsSnapshot(
+                root.TryGetProperty("ArticleRequests", out var ar) ? ar.GetInt64() : 0,
+                root.TryGetProperty("ArticleSuccess", out var asuc) ? asuc.GetInt64() : 0,
+                root.TryGetProperty("ArticleMissing", out var am) ? am.GetInt64() : 0,
+                root.TryGetProperty("ProtocolErrors", out var pe) ? pe.GetInt64() : 0);
+        }
+
+        /// <summary>
+        /// Waits until the peer metrics snapshot advances enough to cover delivered articles,
+        /// then returns counters relative to <paramref name="baseline"/>.
+        /// </summary>
+        private static async Task<PeerMetricsSnapshot?> WaitForPeerMetricsDeltaAsync(
+            string? peerMetricsPath,
+            PeerMetricsSnapshot? baseline,
+            long minimumArticleSuccessDelta,
+            TimeSpan timeout,
+            CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(peerMetricsPath) || baseline is null)
+            {
+                return null;
+            }
+
+            var deadline = DateTime.UtcNow + timeout;
+            PeerMetricsSnapshot? latest = null;
+            while (DateTime.UtcNow < deadline)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                latest = await TryReadPeerMetricsAsync(peerMetricsPath, cancellationToken)
+                    .ConfigureAwait(false);
+                if (latest is { } current
+                    && current.ArticleSuccess - baseline.Value.ArticleSuccess >= minimumArticleSuccessDelta)
+                {
+                    break;
+                }
+
+                await Task.Delay(250, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (latest is null)
+            {
+                return null;
+            }
+
+            var b = baseline.Value;
+            var delta = new PeerMetricsSnapshot(
+                Math.Max(0, latest.Value.ArticleRequests - b.ArticleRequests),
+                Math.Max(0, latest.Value.ArticleSuccess - b.ArticleSuccess),
+                Math.Max(0, latest.Value.ArticleMissing - b.ArticleMissing),
+                Math.Max(0, latest.Value.ProtocolErrors - b.ProtocolErrors));
+            Console.WriteLine(
+                $"LocalPeerSmoke peer metrics delta requests={delta.ArticleRequests} "
+                + $"success={delta.ArticleSuccess} missing={delta.ArticleMissing} "
+                + $"protocol={delta.ProtocolErrors} (waited for success>={minimumArticleSuccessDelta})");
+            return delta;
         }
     }
 }

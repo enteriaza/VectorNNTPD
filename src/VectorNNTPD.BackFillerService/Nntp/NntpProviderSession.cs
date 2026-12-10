@@ -476,7 +476,8 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// A closed or retiring session, or one whose reader or stream is missing, returns a non-reusable provider failure without taking the lock and without setting <see cref="_unhealthy"/>.
         /// After <see cref="_busy"/> is acquired, <see cref="IsReusable"/> is checked again before <see cref="State"/> becomes <see cref="NntpSessionState.Busy"/> and before ARTICLE is written.
         /// A DATE failure that marked the session unhealthy while this call waited returns that same non-reusable provider failure and does not write ARTICLE.
-        /// A status-line timeout becomes <see cref="TimeoutException"/> inside <see cref="ReadStatusLineAsync"/> and is then classified as provider failure whose reason is that exception's type name.
+        /// A status-line timeout surfaces as <see cref="OperationCanceledException"/> from the linked command timeout
+        /// (caller cancellation is distinguished by <paramref name="cancellationToken"/>) and is classified as provider failure.
         /// A payload timeout is classified as provider failure with the reason <c>ARTICLE timed out.</c>
         /// Disposal during the command clears the session fields and aborts the transport. It does not dispose <see cref="_busy"/>. The in-flight call keeps the reader it already captured and releases the gate after the attempt ends.
         /// </remarks>
@@ -526,6 +527,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
             ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.SessionBusyWait, busyWaitStarted);
             var previous = State;
             ExceptionDispatchInfo? consumerError = null;
+            var articleTxnOpen = false;
             try
             {
                 if (!IsReusable)
@@ -538,6 +540,11 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 }
 
                 AssignState(NntpSessionState.Busy);
+                ArticleWorkStageProfiler.Installed?.BeginArticle();
+                articleTxnOpen = true;
+                // One linked deadline for write → status → payload; CancelAfter is disarmed between phases
+                // so a late write/status timer cannot first-chance-cancel the next phase.
+                using var articleDeadline = new NntpIoDeadline(cancellationToken);
                 var commandLength = NntpProtocolIo.ArticlePrefix.Length + messageIdOctets.Length + NntpProtocolIo.Crlf.Length;
                 var command = ArrayPool<byte>.Shared.Rent(commandLength);
                 var commandStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
@@ -548,10 +555,12 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     NntpProtocolIo.Crlf.CopyTo(command.AsSpan(NntpProtocolIo.ArticlePrefix.Length + messageIdOctets.Length));
                     ArticleCommandStartedTimestamp = Stopwatch.GetTimestamp();
                     var wireCommand = FormatArticleDebugCommand(_logger, messageIdOctets.Span);
+                    articleDeadline.BeginPhase(_options.CommandTimeout);
                     await WriteCommandAsync(
                             wireCommand,
                             command.AsMemory(0, commandLength),
-                            cancellationToken)
+                            cancellationToken,
+                            articleDeadline.Token)
                         .ConfigureAwait(false);
                 }
                 finally
@@ -559,7 +568,9 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     ArrayPool<byte>.Shared.Return(command);
                 }
 
-                var statusLine = await ReadStatusLineAsync(cancellationToken).ConfigureAwait(false);
+                articleDeadline.BeginPhase(_options.CommandTimeout);
+                var statusLine = await ReadStatusLineAsync(cancellationToken, articleDeadline.Token)
+                    .ConfigureAwait(false);
                 ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ArticleCommandToStatus, commandStarted);
                 if (statusLine is null)
                 {
@@ -583,8 +594,9 @@ namespace VectorNNTPD.BackFillerService.Nntp
                         var payloadStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
                         try
                         {
+                            articleDeadline.BeginPhase(_options.ReceiveTimeout);
                             payload = await reader
-                                .ReadArticlePayloadAsync(maxArticleBytes, _options.ReceiveTimeout, cancellationToken)
+                                .ReadArticlePayloadAsync(maxArticleBytes, articleDeadline.Token)
                                 .ConfigureAwait(false);
                             NntpLogMessages.WireArticlePayloadComplete(_logger, _wireIdentity, payload.Length);
                             ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ArticlePayloadReceive, payloadStarted);
@@ -636,9 +648,9 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     var payloadStartedWithConsumer = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
                     try
                     {
+                        articleDeadline.BeginPhase(_options.ReceiveTimeout);
                         _ = await reader.ReadArticlePayloadAsync(
                                 maxArticleBytes,
-                                _options.ReceiveTimeout,
                                 memory =>
                                 {
                                     NntpLogMessages.WireArticlePayloadComplete(_logger, _wireIdentity, memory.Length);
@@ -659,13 +671,15 @@ namespace VectorNNTPD.BackFillerService.Nntp
                                             parseStarted);
                                         return created;
                                     }
-                                    catch (Exception ex) when (ex is not PayloadConsumerException)
+                                    catch (Exception ex)
                                     {
+                                        // Capture without throwing a control-flow wrapper: ReadArticlePayloadAsync
+                                        // completes normally, then the original exception is rethrown after _busy release.
                                         consumerError = ExceptionDispatchInfo.Capture(ex);
-                                        throw new PayloadConsumerException();
+                                        return default;
                                     }
                                 },
-                                cancellationToken)
+                                articleDeadline.Token)
                             .ConfigureAwait(false);
                         ArticleWorkStageProfiler.Installed?.Record(
                             ArticleWorkStageId.ArticlePayloadReceive,
@@ -695,6 +709,12 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     {
                         ArticleWorkStageProfiler.Installed?.RecordFailure(ArticleWorkStageId.ArticlePayloadReceive);
                         return MarkUnhealthy(ArticleRetrievalKind.InvalidArticle, code, "NNTP article exceeded MaxArticleBytes.");
+                    }
+
+                    if (consumerError is not null)
+                    {
+                        // Skip status mapping; post-finally rethrows the captured consumer exception.
+                        goto AfterStatusDispatch;
                     }
 
                     if (!accepted)
@@ -747,10 +767,8 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 }
 
                 return MarkUnhealthy(ArticleRetrievalKind.ProviderFailure, code, text);
-            }
-            catch (PayloadConsumerException) when (consumerError is not null)
-            {
-                _ = consumerError.SourceException;
+            AfterStatusDispatch:
+                ;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -766,6 +784,12 @@ namespace VectorNNTPD.BackFillerService.Nntp
             }
             finally
             {
+                if (articleTxnOpen)
+                {
+                    ArticleWorkStageProfiler.Installed?.EndArticle();
+                    articleTxnOpen = false;
+                }
+
                 if (State == NntpSessionState.Busy)
                 {
                     AssignState(previous);
@@ -1616,16 +1640,27 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// The reader whose <see cref="NntpStreamReader.ConsumedLine"/> holds the line, or <see langword="null"/> when
         /// <see cref="_reader"/> is missing or the peer closes before any byte.
         /// </returns>
-        /// <exception cref="TimeoutException">The command timeout elapses while <paramref name="cancellationToken"/> is not cancelled.</exception>
+        /// <exception cref="OperationCanceledException">
+        /// Caller cancellation, or the command timeout elapses (linked <c>CancelAfter</c> on the line read).
+        /// </exception>
         /// <remarks>
         /// <see cref="NntpStreamReader.ConsumedLine"/> is valid only until the next line read on the returned reader.
         /// Callers parse or classify it before awaiting another read. Debug logging copies the line before this method returns.
-        /// That copy is skipped when Debug is disabled. Caller cancellation propagates as <see cref="OperationCanceledException"/>.
+        /// That copy is skipped when Debug is disabled. Timeouts are not re-wrapped as <see cref="TimeoutException"/>.
         /// <see cref="EndOfStreamException"/> and an over-long line propagate to the caller.
         /// The line read has its own <see cref="NntpSessionOptions.CommandTimeout"/>, starting when the reader arms it.
-        /// It does not continue the write timeout from <see cref="WriteAsync"/>.
+        /// It does not continue the write timeout from the preceding command write.
         /// </remarks>
-        private async Task<NntpStreamReader?> ReadStatusLineAsync(CancellationToken cancellationToken)
+        private Task<NntpStreamReader?> ReadStatusLineAsync(CancellationToken cancellationToken) =>
+            ReadStatusLineAsync(cancellationToken, deadlineToken: null);
+
+        /// <summary>
+        /// Reads one status line. When <paramref name="deadlineToken"/> is set, uses that token without a nested
+        /// <c>CancelAfter</c> (ARTICLE shared-deadline path). Otherwise arms <see cref="NntpSessionOptions.CommandTimeout"/>.
+        /// </summary>
+        private async Task<NntpStreamReader?> ReadStatusLineAsync(
+            CancellationToken cancellationToken,
+            CancellationToken? deadlineToken)
         {
             var reader = _reader;
             if (reader is null)
@@ -1633,36 +1668,31 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 return null;
             }
 
-            try
-            {
-                var length = await reader
+            var length = deadlineToken is { } deadline
+                ? await reader.ReadLineAsync(_options.MaxStatusLineBytes, deadline).ConfigureAwait(false)
+                : await reader
                     .ReadLineAsync(_options.MaxStatusLineBytes, _options.CommandTimeout, cancellationToken)
                     .ConfigureAwait(false);
-                if (length < 0)
-                {
-                    return null;
-                }
-
-                if (_logger.IsEnabled(LogLevel.Debug))
-                {
-                    NntpLogMessages.WireRx(_logger, _wireIdentity, Encoding.ASCII.GetString(reader.ConsumedLine.Span));
-                }
-
-                return reader;
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            if (length < 0)
             {
-                throw new TimeoutException("NNTP status read timed out.");
+                return null;
             }
+
+            if (_logger.IsEnabled(LogLevel.Debug))
+            {
+                NntpLogMessages.WireRx(_logger, _wireIdentity, Encoding.ASCII.GetString(reader.ConsumedLine.Span));
+            }
+
+            return reader;
         }
 
         /// <summary>Writes <paramref name="prefix"/>, <paramref name="argument"/>, and CRLF, logging <paramref name="wireCommand"/> instead of the argument.</summary>
         /// <param name="prefix">Command prefix, such as <see cref="NntpProtocolIo.AuthInfoUserPrefix"/>.</param>
         /// <param name="argument">ASCII credential field. Copied into the rented command and not written to the log. The caller owns and clears it.</param>
         /// <param name="wireCommand">Debug TX text. Callers pass a redacted command for credentials.</param>
-        /// <param name="cancellationToken">Forwarded to <see cref="WriteCommandAsync"/>.</param>
+        /// <param name="cancellationToken">Forwarded to the command write.</param>
         /// <remarks>
-        /// The rented buffer stays alive until <see cref="WriteCommandAsync"/> completes, faults, or is cancelled.
+        /// The rented buffer stays alive until the command write completes, faults, or is cancelled.
         /// The populated prefix, argument, and CRLF are then cleared, and the whole rental is returned with clearing enabled.
         /// A pool that honors <c>clearArray</c> therefore cannot retain the credential in the slack past that prefix.
         /// </remarks>
@@ -1725,15 +1755,28 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <summary>Logs <paramref name="wireCommand"/> at Debug, then writes <paramref name="bytes"/> under <see cref="NntpSessionOptions.CommandTimeout"/>.</summary>
         /// <param name="wireCommand">Text passed to <see cref="NntpLogMessages.WireTx"/>.</param>
         /// <param name="bytes">Exact command bytes, including CRLF.</param>
-        /// <param name="cancellationToken">Linked with the command timeout.</param>
-        /// <returns>The write started by <see cref="WriteAsync"/>.</returns>
+        /// <param name="cancellationToken">Caller cancellation linked with <see cref="NntpSessionOptions.CommandTimeout"/>.</param>
+        /// <returns>The write task for the command bytes.</returns>
         private Task WriteCommandAsync(
             string wireCommand,
             ReadOnlyMemory<byte> bytes,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken) =>
+            WriteCommandAsync(wireCommand, bytes, cancellationToken, deadlineToken: null);
+
+        /// <summary>
+        /// Logs and writes a command. When <paramref name="deadlineToken"/> is set, uses that token without a nested
+        /// <c>CancelAfter</c> (ARTICLE shared-deadline path).
+        /// </summary>
+        private Task WriteCommandAsync(
+            string wireCommand,
+            ReadOnlyMemory<byte> bytes,
+            CancellationToken cancellationToken,
+            CancellationToken? deadlineToken)
         {
             NntpLogMessages.WireTx(_logger, _wireIdentity, wireCommand);
-            return WriteAsync(bytes, _options.CommandTimeout, cancellationToken);
+            return deadlineToken is { } deadline
+                ? WriteAsync(bytes, deadline)
+                : WriteAsync(bytes, _options.CommandTimeout, cancellationToken);
         }
 
         /// <summary>Writes and flushes <paramref name="bytes"/>, cancelling when <paramref name="timeout"/> elapses or <paramref name="cancellationToken"/> is cancelled.</summary>
@@ -1743,11 +1786,26 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <exception cref="InvalidOperationException"><see cref="_stream"/> is null.</exception>
         /// <remarks>
         /// Both the timeout and caller cancellation surface as <see cref="OperationCanceledException"/>.
-        /// The linked source covers the write and the flush together and is disposed after both complete.
-        /// A following status read creates its own source and its own <see cref="NntpSessionOptions.CommandTimeout"/>.
-        /// Reusing this source for that read would let a late timer from the write cancel the read, or would turn two budgets into one.
+        /// The linked source covers the write and the flush together. The timer is disarmed before dispose so a
+        /// late <c>CancelAfter</c> cannot cancel a subsequent status/payload phase that shares the caller token.
+        /// ARTICLE uses <see cref="NntpIoDeadline"/> across write/status/payload instead of nested sources.
         /// </remarks>
         private async Task WriteAsync(ReadOnlyMemory<byte> bytes, TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            using var deadline = new NntpIoDeadline(cancellationToken);
+            deadline.Arm(timeout);
+            try
+            {
+                await WriteAsync(bytes, deadline.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                deadline.DisarmTimer();
+            }
+        }
+
+        /// <summary>Writes and flushes using a caller-owned deadline token (no nested <c>CancelAfter</c>).</summary>
+        private async Task WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
         {
             var stream = _stream;
             if (stream is null)
@@ -1755,10 +1813,8 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 throw new InvalidOperationException("NNTP stream is not open.");
             }
 
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(timeout);
-            await stream.WriteAsync(bytes, timeoutCts.Token).ConfigureAwait(false);
-            await stream.FlushAsync(timeoutCts.Token).ConfigureAwait(false);
+            await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+            await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>Marks the session unhealthy and retiring, and returns a non-reusable failure.</summary>
@@ -1871,14 +1927,6 @@ namespace VectorNNTPD.BackFillerService.Nntp
             ArgumentNullException.ThrowIfNull(provider);
             var account = string.IsNullOrWhiteSpace(provider.Username) ? "-" : provider.Username.Trim();
             return $"{provider.Backbone}/{account}[{connectionNumber:000}/{provider.MaxSessions}]";
-        }
-
-        /// <summary>
-        /// Signals that the article callback failed after the payload was complete.
-        /// Caught so the session is not marked unhealthy. The original exception is rethrown after <c>_busy</c> is released.
-        /// </summary>
-        private sealed class PayloadConsumerException : Exception
-        {
         }
 
         /// <summary>Chooses which well-formed status codes need <see cref="NntpProtocolIo.DecodeStatusText"/>.</summary>

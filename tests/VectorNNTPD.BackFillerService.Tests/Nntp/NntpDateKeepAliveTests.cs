@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.Logging.Abstractions;
 using VectorNNTPD.BackFillerService.Accounts;
 using VectorNNTPD.BackFillerService.Nntp;
@@ -109,6 +110,49 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
                 pool.BeforeFirstKeepAliveDelay = null;
                 await pool.DisposeAsync();
             }
+        }
+
+        /// <summary>
+        /// Cancelling an idle DATE delay when the session is acquired must not first-chance
+        /// <see cref="TaskCanceledException"/> (Phase 13B keep-alive control-flow fix).
+        /// </summary>
+        [Fact]
+        public async Task Acquire_cancel_of_idle_keepalive_delay_does_not_first_chance_tce()
+        {
+            var time = new ManualTimeProvider(new DateTimeOffset(2026, 9, 26, 12, 0, 0, TimeSpan.Zero));
+            var factory = new ScriptedNntpTransportFactory();
+            factory.Enqueue(NntpSessionPoolTests.CreateDateAwareServer());
+            await using var pool = NntpSessionPoolTests.CreatePool(
+                factory,
+                max: 1,
+                min: 1,
+                keepAliveSeconds: 30,
+                time: time);
+            await pool.EnsureDesiredSessionsAsync(CancellationToken.None);
+
+            long firstChanceTce = 0;
+            void OnFirstChance(object? _, FirstChanceExceptionEventArgs e)
+            {
+                if (e.Exception is TaskCanceledException)
+                {
+                    Interlocked.Increment(ref firstChanceTce);
+                }
+            }
+
+            AppDomain.CurrentDomain.FirstChanceException += OnFirstChance;
+            try
+            {
+                // Idle keep-alive is waiting on the armed delay; acquire cancels that registration.
+                await using var lease = await pool.AcquireAsync(CancellationToken.None);
+                Assert.NotNull(lease.Session);
+                await Task.Delay(50);
+            }
+            finally
+            {
+                AppDomain.CurrentDomain.FirstChanceException -= OnFirstChance;
+            }
+
+            Assert.Equal(0, Volatile.Read(ref firstChanceTce));
         }
 
         /// <summary>

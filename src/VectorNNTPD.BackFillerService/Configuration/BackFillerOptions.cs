@@ -554,8 +554,12 @@ namespace VectorNNTPD.BackFillerService.Configuration
         /// so confirm wait cannot consume this window. TTL expiry removes the entry and clears remaining
         /// openable RequestIds.
         /// </summary>
-        /// <remarks>Default 10. Validation accepts 1–60. The snapshot stores a <see cref="TimeSpan"/>.</remarks>
-        public int RetentionTtlSeconds { get; set; } = 10;
+        /// <remarks>
+        /// Default 30 so the window covers Reader's absolute Article Work retrieval deadline after Found;
+        /// a shorter window can expire while Reader is waiting for a CacheListener pool hand-off.
+        /// Validation accepts 1–60. The snapshot stores a <see cref="TimeSpan"/>.
+        /// </remarks>
+        public int RetentionTtlSeconds { get; set; } = 30;
 
         /// <summary>
         /// Maximum concurrently openable Article Work RequestIds attached to one retained Message-ID.

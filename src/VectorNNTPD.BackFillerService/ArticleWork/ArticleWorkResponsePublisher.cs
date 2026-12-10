@@ -430,7 +430,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 {
                     using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _runCts.Token);
                     linked.CancelAfter(TimeSpan.FromSeconds(_runtime.RabbitMq.PublishConfirmTimeoutSeconds));
-
+                    try
+                    {
                     var gateWaitStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
                     await _publishGate.WaitAsync(linked.Token).ConfigureAwait(false);
                     ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ReplyPublishGateWait, gateWaitStarted);
@@ -523,6 +524,12 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                     {
                         ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ReplyPublishConfirm, confirmStarted);
                         _publishGate.Release();
+                    }
+                    }
+                    finally
+                    {
+                        // Disarm confirm timeout so a late CancelAfter cannot cancel unrelated work.
+                        linked.CancelAfter(Timeout.InfiniteTimeSpan);
                     }
                 }
                 finally

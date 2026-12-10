@@ -14,9 +14,15 @@ namespace VectorNNTPD.ReaderService.RabbitMq.ArticleWork
     /// from BackFiller is ACKed there and ends the logical lookup — NNTPD does not publish
     /// to another backbone. <c>InvalidArticle</c> / <c>InvalidRequest</c> remain
     /// attempt-terminal for the selected backbone and may advance to another eligible
-    /// backbone. In-flight attempts cannot be cancelled on the broker — an attempt wait
-    /// that expires without a definitive wire outcome ends the logical lookup without
-    /// starting another backbone.
+    /// backbone. In-flight attempts cannot be cancelled on the broker.
+    /// </para>
+    /// <para>
+    /// There is no local lookup deadline. Each attempt waits until a definitive wire outcome
+    /// arrives or the caller's token is cancelled; the caller owns the time budget
+    /// (<see cref="ArticleWorkRetrievalDeadline"/> for ARTICLE retrieval). Cancellation
+    /// propagates as <see cref="OperationCanceledException"/>, never as a not-found result, so
+    /// the caller can tell deadline expiry from customer disconnect or shutdown. The attempt's
+    /// correlations are unregistered on every exit, so a reply that arrives later is ignored.
     /// </para>
     /// </remarks>
     internal sealed class ArticleWorkRpcClient : IArticleWorkRpcClient
@@ -63,102 +69,64 @@ namespace VectorNNTPD.ReaderService.RabbitMq.ArticleWork
             var decoded = DecodeMessageId(messageId);
             var requestId = Guid.NewGuid();
             var attempted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var deadline = started + ArticleWorkRpcTiming.LookupDeadline;
 
-            using var deadlineCts = new CancellationTokenSource(ArticleWorkRpcTiming.LookupDeadline, _timeProvider);
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadlineCts.Token);
-            var lookupToken = linked.Token;
-
-            try
+            var attempt = 0;
+            while (true)
             {
-                var attempt = 0;
-                while (true)
+                cancellationToken.ThrowIfCancellationRequested();
+                var selected = SelectNext(attempted);
+                if (selected is null)
                 {
-                    lookupToken.ThrowIfCancellationRequested();
-                    var now = _timeProvider.GetUtcNow();
-                    if (now >= deadline)
-                    {
-                        var timedOut = ArticleWorkRpcResult.NotFound(
-                            requestId,
-                            decoded,
-                            "Article lookup deadline elapsed");
-                        LogCompleted(timedOut, started);
-                        return timedOut;
-                    }
-
-                    var selected = SelectNext(attempted);
-                    if (selected is null)
-                    {
-                        var exhausted = ArticleWorkRpcResult.NotFound(
-                            requestId,
-                            decoded,
-                            attempted.Count == 0
-                                ? "No BackFiller ArticleWork consumers are active"
-                                : "All eligible BackFiller backbones returned not-found");
-                        LogCompleted(exhausted, started);
-                        return exhausted;
-                    }
-
-                    attempted.Add(selected.Value.Backbone);
-                    attempt++;
-                    ArticleWorkRpcLogMessages.SchedulerAttempt(
-                        _logger,
+                    var exhausted = ArticleWorkRpcResult.NotFound(
                         requestId,
                         decoded,
-                        selected.Value.Backbone,
-                        selected.Value.ConsumerCount,
-                        attempt);
-
-                    var operation = new ArticleWorkLookupOperation(requestId, decoded);
-                    try
-                    {
-                        await PublishAsync(operation, selected.Value, lookupToken).ConfigureAwait(false);
-                        lookupToken.ThrowIfCancellationRequested();
-
-                        await WaitUntilAsync(operation, deadline, lookupToken).ConfigureAwait(false);
-
-                        if (!operation.TryGetResult(out var attemptResult))
-                        {
-                            // No definitive wire outcome before the remaining lookup deadline.
-                            // Do not start another backbone: in-flight work cannot be cancelled.
-                            var uncertain = ArticleWorkRpcResult.NotFound(
-                                requestId,
-                                decoded,
-                                "Article-work attempt timed out without a definitive response");
-                            LogCompleted(uncertain, started);
-                            return uncertain;
-                        }
-
-                        if (ArticleWorkAggregatePolicy.IsLookupSuccess(attemptResult.Outcome))
-                        {
-                            LogCompleted(attemptResult, started);
-                            return attemptResult;
-                        }
-
-                        if (!ArticleWorkAggregatePolicy.ShouldTryNextBackbone(attemptResult.Outcome))
-                        {
-                            // Includes definitive ArticleNotFound (430): lookup ends here.
-                            LogCompleted(attemptResult, started);
-                            return attemptResult;
-                        }
-
-                        // InvalidArticle / InvalidRequest for this backbone — try another eligible.
-                    }
-                    finally
-                    {
-                        _router.UnregisterAll(operation);
-                    }
+                        attempted.Count == 0
+                            ? "No BackFiller ArticleWork consumers are active"
+                            : "All eligible BackFiller backbones returned not-found");
+                    LogCompleted(exhausted, started);
+                    return exhausted;
                 }
-            }
-            catch (OperationCanceledException) when (deadlineCts.IsCancellationRequested
-                                                     && !cancellationToken.IsCancellationRequested)
-            {
-                var expired = ArticleWorkRpcResult.NotFound(
+
+                attempted.Add(selected.Value.Backbone);
+                attempt++;
+                ArticleWorkRpcLogMessages.SchedulerAttempt(
+                    _logger,
                     requestId,
                     decoded,
-                    "Article lookup deadline elapsed");
-                LogCompleted(expired, started);
-                return expired;
+                    selected.Value.Backbone,
+                    selected.Value.ConsumerCount,
+                    attempt);
+
+                var operation = new ArticleWorkLookupOperation(requestId, decoded);
+                ArticleWorkRpcResult attemptResult;
+                try
+                {
+                    await PublishAsync(operation, selected.Value, cancellationToken).ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    // Waits for a definitive wire outcome or the caller's budget; never a local timeout.
+                    attemptResult = await operation.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    // Late replies for this attempt are ignored once its correlations are unregistered.
+                    _router.UnregisterAll(operation);
+                }
+
+                if (ArticleWorkAggregatePolicy.IsLookupSuccess(attemptResult.Outcome))
+                {
+                    LogCompleted(attemptResult, started);
+                    return attemptResult;
+                }
+
+                if (!ArticleWorkAggregatePolicy.ShouldTryNextBackbone(attemptResult.Outcome))
+                {
+                    // Includes definitive ArticleNotFound (430): lookup ends here.
+                    LogCompleted(attemptResult, started);
+                    return attemptResult;
+                }
+
+                // InvalidArticle / InvalidRequest for this backbone — try another eligible.
             }
         }
 
@@ -247,31 +215,6 @@ namespace VectorNNTPD.ReaderService.RabbitMq.ArticleWork
                     destination.Exchange,
                     generation);
                 throw;
-            }
-        }
-
-        private async Task WaitUntilAsync(
-            ArticleWorkLookupOperation operation,
-            DateTimeOffset deadline,
-            CancellationToken cancellationToken)
-        {
-            var remaining = deadline - _timeProvider.GetUtcNow();
-            if (remaining <= TimeSpan.Zero || operation.IsCompleted)
-            {
-                return;
-            }
-
-            using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            var delay = Task.Delay(remaining, _timeProvider, delayCts.Token);
-            var completed = await Task.WhenAny(operation.Completion, delay).ConfigureAwait(false);
-            if (completed == operation.Completion)
-            {
-                await delayCts.CancelAsync().ConfigureAwait(false);
-                _ = await operation.Completion.ConfigureAwait(false);
-            }
-            else
-            {
-                await delay.ConfigureAwait(false);
             }
         }
 

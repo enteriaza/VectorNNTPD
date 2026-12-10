@@ -122,10 +122,28 @@ namespace VectorNNTPD.BackFillerService.Diagnostics
             }
         }
 
-        private Task WriteSnapshotAsync(CancellationToken cancellationToken)
+        private async Task WriteSnapshotAsync(CancellationToken cancellationToken)
         {
-            var path = Path.Join(_options.ExportDirectory!, "article-work-stage-profile.json");
-            return File.WriteAllTextAsync(path, _profiler.ToJson(), cancellationToken);
+            var dir = _options.ExportDirectory!;
+            var path = Path.Join(dir, "article-work-stage-profile.json");
+            var json = _profiler.ToJson();
+            await File.WriteAllTextAsync(path, json, cancellationToken).ConfigureAwait(false);
+
+            // Append a one-second-friendly concurrency series for Phase 14 active-ARTICLE measurement.
+            var seriesPath = Path.Join(dir, "stage-concurrency-series.csv");
+            if (!File.Exists(seriesPath))
+            {
+                await File.WriteAllTextAsync(
+                        seriesPath,
+                        "utc,pipeline_active,pipeline_peak,active_articles,peak_active_articles,completed,failed\n",
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            var snap = _profiler.CaptureSnapshot();
+            var line =
+                $"{snap.CapturedUtc:o},{snap.Active},{snap.PeakActive},{snap.ActiveArticles},{snap.PeakActiveArticles},{snap.Completed},{snap.Failed}\n";
+            await File.AppendAllTextAsync(seriesPath, line, cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>

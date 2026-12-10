@@ -1,34 +1,4 @@
 {
-  "Moderation": {
-    "Source": {
-      "InnUrl": "https://raw.githubusercontent.com/InterNetNews/inn/main/samples/moderators",
-      "RetrievedFrom": "InnUrl",
-      "Url": "https://github.com/InterNetNews/inn/blob/main/samples/moderators"
-    }
-  },
-  "Email": {
-    "Enabled": false,
-    "DefaultFrom": "noreply@usenet.ninja",
-    "EnvelopeSender": "noreply@usenet.ninja",
-    "Smtp": {
-      "Host": "",
-      "Port": 587,
-      "Security": "StartTls",
-      "Username": "",
-      "Password": "",
-      "RequireTlsForAuthentication": true,
-      "ConnectTimeout": "00:00:15",
-      "CommandTimeout": "00:00:30",
-      "MaxAttempts": 3,
-      "InitialRetryDelay": "00:00:02",
-      "MaximumRetryDelay": "00:01:00"
-    },
-    "Spool": {
-      "Directory": "spool/smtp",
-      "ShutdownTimeout": "00:00:15",
-      "ScanInterval": "00:00:01"
-    }
-  },
   "Control": {
     "PgpAuthorities": {
       "Authorities": [
@@ -2859,9 +2829,66 @@
       }
     }
   },
+  "Email": {
+    "DefaultFrom": "noreply@usenet.ninja",
+    "Enabled": false,
+    "EnvelopeSender": "noreply@usenet.ninja",
+    "Smtp": {
+      "CommandTimeout": "00:00:30",
+      "ConnectTimeout": "00:00:15",
+      "Host": "",
+      "InitialRetryDelay": "00:00:02",
+      "MaxAttempts": 3,
+      "MaximumRetryDelay": "00:01:00",
+      "Password": "",
+      "Port": 587,
+      "RequireTlsForAuthentication": true,
+      "Security": "StartTls",
+      "Username": ""
+    },
+    "Spool": {
+      "Directory": "spool/smtp",
+      "ScanInterval": "00:00:01",
+      "ShutdownTimeout": "00:00:15"
+    }
+  },
+  "Moderation": {
+    "Source": {
+      "InnUrl": "https://raw.githubusercontent.com/InterNetNews/inn/main/samples/moderators",
+      "RetrievedFrom": "InnUrl",
+      "Url": "https://github.com/InterNetNews/inn/blob/main/samples/moderators"
+    }
+  },
   "Nntpd": {
     "AcmeStateDir": "certs/",
     "AllowCleartextAuth": true,
+    "ArticleIngestion": {
+      "MaxArticleBytes": 4194304,
+      "MaxPublishConcurrency": 32,
+      "MaxWorkers": 32,
+      "MinWorkers": 2,
+      "OverviewDbMaxPublisherWorkers": 32,
+      "OverviewDbMinPublisherWorkers": 2,
+      "OverviewDbPublisherBatchSize": 100,
+      "OverviewDbPublisherShutdownSeconds": 2,
+      "OverviewDbWorkQueueMemoryLimit": 1073741824,
+      "ScaleDownConsecutiveIntervals": 3,
+      "ScaleDownPressureThreshold": 0.1,
+      "ScaleIntervalSeconds": 2,
+      "ScaleUpConsecutiveIntervals": 2,
+      "ScaleUpPressureThreshold": 0.4
+    },
+    "BackFillerNntp": {
+      "ArticleIoTimeoutSeconds": 60,
+      "ConnectTimeoutSeconds": 15,
+      "IdleTimeoutSeconds": 45,
+      "MaxConcurrentEstablishments": 8,
+      "MaxConnectionsPerEndpoint": 32,
+      "MaxConnectionsPerProcess": 256,
+      "MaxPendingPerEndpoint": 64,
+      "MinWarmConnectionsPerEndpoint": 0,
+      "TlsHandshakeTimeoutSeconds": 15
+    },
     "BindAddress": [
       "198.18.0.66",
       "2c0f:f030:1442:501:198:18:0:66"
@@ -2878,13 +2905,6 @@
     "ServerId": 1,
     "StartupTimeout": null,
     "StopHostOnUnexpectedServiceTermination": true,
-    "Top1000": [
-      "top1000@anthologeek.net",
-      "cknipe@opticnetworks.net"
-    ],
-    "Transit": {
-      "StreamOutstandingArticleDepth": 8
-    },
     "Systemd": {
       "EnableWatchdog": true,
       "NotifyReadyOnApplicationRunning": true,
@@ -2892,21 +2912,12 @@
       "ReportLifecycleStatus": true,
       "WatchdogIntervalFraction": 0.5
     },
-    "ArticleIngestion": {
-      "MaxArticleBytes": 4194304,
-      "MinWorkers": 2,
-      "MaxWorkers": 32,
-      "MaxPublishConcurrency": 32,
-      "OverviewDbWorkQueueMemoryLimit": 1073741824,
-      "OverviewDbMinPublisherWorkers": 2,
-      "OverviewDbMaxPublisherWorkers": 32,
-      "OverviewDbPublisherBatchSize": 100,
-      "OverviewDbPublisherShutdownSeconds": 2,
-      "ScaleIntervalSeconds": 2,
-      "ScaleUpPressureThreshold": 0.4,
-      "ScaleDownPressureThreshold": 0.1,
-      "ScaleUpConsecutiveIntervals": 2,
-      "ScaleDownConsecutiveIntervals": 3
+    "Top1000": [
+      "top1000@anthologeek.net",
+      "cknipe@opticnetworks.net"
+    ],
+    "Transit": {
+      "StreamOutstandingArticleDepth": 8
     },
     "TransitQueueMemoryLimit": 4294967296
   },
@@ -2919,6 +2930,17 @@
   },
   "Serilog": {
     "Enrich": [ "FromLogContext" ],
+    "Inpaths": {
+      "blockWhenFull": true,
+      "buffered": true,
+      "bufferSize": 50000,
+      "fileSizeLimitBytes": null,
+      "flushToDiskInterval": "00:00:01",
+      "path": "logs/inpaths-.log",
+      "retainedFileCountLimit": 1,
+      "rollingInterval": "Day",
+      "rollOnFileSizeLimit": false
+    },
     "MinimumLevel": {
       "Default": "Information",
       "Override": {
@@ -2927,6 +2949,17 @@
         "System": "Warning",
         "VectorNNTPD.ReaderService": "Debug"
       }
+    },
+    "News": {
+      "blockWhenFull": true,
+      "buffered": true,
+      "bufferSize": 50000,
+      "fileSizeLimitBytes": null,
+      "flushToDiskInterval": "00:00:01",
+      "path": "logs/news-.log",
+      "retainedFileCountLimit": 14,
+      "rollingInterval": "Day",
+      "rollOnFileSizeLimit": false
     },
     "Using": [ "Serilog.Sinks.Console", "Serilog.Sinks.File", "Serilog.Sinks.Async" ],
     "WriteTo": [
@@ -2945,14 +2978,14 @@
             {
               "Args": {
                 "buffered": true,
-                "flushToDiskInterval": "00:00:01",
                 "fileSizeLimitBytes": null,
+                "flushToDiskInterval": "00:00:01",
                 "outputTemplate": "{Timestamp:yyyy-MM-dd HH:mm:ss.fff} [{Level:u3}] {SourceContext}: {Message:lj}{NewLine}{Exception}",
                 "path": "logs/pending-.log",
                 "restrictedToMinimumLevel": "Debug",
                 "retainedFileCountLimit": 14,
-                "rollOnFileSizeLimit": false,
-                "rollingInterval": "Day"
+                "rollingInterval": "Day",
+                "rollOnFileSizeLimit": false
               },
               "Name": "File"
             }
@@ -2960,28 +2993,6 @@
         },
         "Name": "Async"
       }
-    ],
-    "News": {
-      "blockWhenFull": true,
-      "bufferSize": 50000,
-      "buffered": true,
-      "flushToDiskInterval": "00:00:01",
-      "fileSizeLimitBytes": null,
-      "path": "logs/news-.log",
-      "retainedFileCountLimit": 14,
-      "rollOnFileSizeLimit": false,
-      "rollingInterval": "Day"
-    },
-    "Inpaths": {
-      "blockWhenFull": true,
-      "bufferSize": 50000,
-      "buffered": true,
-      "flushToDiskInterval": "00:00:01",
-      "fileSizeLimitBytes": null,
-      "path": "logs/inpaths-.log",
-      "retainedFileCountLimit": 1,
-      "rollOnFileSizeLimit": false,
-      "rollingInterval": "Day"
-    }
+    ]
   }
 }

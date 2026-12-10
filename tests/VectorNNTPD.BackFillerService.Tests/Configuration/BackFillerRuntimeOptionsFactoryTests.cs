@@ -55,7 +55,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
             Assert.Equal("backfiller01.usenet.ninja", runtime.Fqdn);
             Assert.Equal(2048, runtime.RabbitMq.WorkRequestMaxPayloadBytes);
             Assert.Equal(4L * 1024 * 1024 * 1024, runtime.ArticleRetention.MaximumRetainedPayloadBytes);
-            Assert.Equal(TimeSpan.FromSeconds(10), runtime.ArticleRetention.RetentionTtl);
+            Assert.Equal(TimeSpan.FromSeconds(30), runtime.ArticleRetention.RetentionTtl);
             Assert.Equal(16, runtime.ArticleRetention.MaxOpenableRequestIdsPerArticle);
             Assert.Equal(TimeSpan.FromSeconds(60), runtime.AccountRefreshInterval);
             options.BackFillerAccountRefreshIntervalSeconds = 90;

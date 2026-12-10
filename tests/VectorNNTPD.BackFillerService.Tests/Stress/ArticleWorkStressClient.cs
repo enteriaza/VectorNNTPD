@@ -378,6 +378,22 @@ namespace VectorNNTPD.BackFillerService.Tests.Stress
             };
         }
 
+        /// <summary>
+        /// Waits until the broker-side correlation is settled by a reply (including late after caller timeout)
+        /// or the correlation is no longer tracked. Used by fixed-depth overload controllers so an observation
+        /// timeout does not free an outstanding slot while BackFiller may still be processing the request.
+        /// </summary>
+        public async Task WaitForBrokerSettlementAsync(string correlationId, CancellationToken cancellationToken)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(correlationId);
+            if (!_pending.TryGetValue(correlationId, out var pending))
+            {
+                return;
+            }
+
+            await pending.Settlement.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         /// <summary>Auto-ack reply handler: completes waiters or counts late/unknown correlations.</summary>
         private async Task OnReplyAsync(object sender, BasicDeliverEventArgs args)
         {
@@ -400,6 +416,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Stress
             }
 
             Interlocked.Decrement(ref _brokerOutstandingCount);
+            pending.Settlement.TrySetResult();
 
             try
             {
@@ -497,6 +514,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Stress
             }
 
             Interlocked.Decrement(ref _brokerOutstandingCount);
+            pending.Settlement.TrySetResult();
         }
 
         /// <summary>UTF-8 JSON body for version-1 Article Work request (no article bytes).</summary>
@@ -592,6 +610,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Stress
             foreach (var pending in _pending)
             {
                 pending.Value.Waiter.TrySetCanceled();
+                pending.Value.Settlement.TrySetResult();
             }
 
             _pending.Clear();
@@ -686,6 +705,13 @@ namespace VectorNNTPD.BackFillerService.Tests.Stress
         {
             /// <summary>Task completed when a reply arrives or parse fault is synthesized.</summary>
             public TaskCompletionSource<ArticleWorkReply> Waiter { get; } = waiter;
+
+            /// <summary>
+            /// Completes when the correlation is removed from broker-outstanding tracking
+            /// (reply, publish fault, or cancel cleanup) — independent of caller wait timeout.
+            /// </summary>
+            public TaskCompletionSource Settlement { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
 
             /// <summary>1 while a caller is awaiting <see cref="Waiter"/>; 0 after timeout or completion.</summary>
             public int Waiting = 1;

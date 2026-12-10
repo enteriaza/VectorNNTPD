@@ -19,6 +19,8 @@ namespace VectorNNTPD.BackFillerService.Diagnostics
         private readonly bool _enabled;
         private int _active;
         private int _peakActive;
+        private int _activeArticles;
+        private int _peakActiveArticles;
         private long _completed;
         private long _failed;
 
@@ -62,6 +64,15 @@ namespace VectorNNTPD.BackFillerService.Diagnostics
         /// <summary>Peak concurrent active operations since install/reset.</summary>
         internal int PeakActive => Volatile.Read(ref _peakActive);
 
+        /// <summary>
+        /// In-flight upstream ARTICLE transactions (command written through status/payload completion).
+        /// Distinct from <see cref="Active"/> (pipeline occupancy) and from Busy DATE keep-alives.
+        /// </summary>
+        internal int ActiveArticles => Volatile.Read(ref _activeArticles);
+
+        /// <summary>Peak concurrent ARTICLE transactions since install/reset.</summary>
+        internal int PeakActiveArticles => Volatile.Read(ref _peakActiveArticles);
+
         /// <summary>Completed pipeline operations (success or failure) that called <see cref="EndActive"/>.</summary>
         internal long Completed => Volatile.Read(ref _completed);
 
@@ -98,6 +109,29 @@ namespace VectorNNTPD.BackFillerService.Diagnostics
             {
                 Interlocked.Increment(ref _failed);
             }
+        }
+
+        /// <summary>Marks the start of one upstream ARTICLE transaction.</summary>
+        internal void BeginArticle()
+        {
+            if (!_enabled)
+            {
+                return;
+            }
+
+            var n = Interlocked.Increment(ref _activeArticles);
+            UpdatePeak(ref _peakActiveArticles, n);
+        }
+
+        /// <summary>Marks the end of one upstream ARTICLE transaction.</summary>
+        internal void EndArticle()
+        {
+            if (!_enabled)
+            {
+                return;
+            }
+
+            Interlocked.Decrement(ref _activeArticles);
         }
 
         /// <summary>Records elapsed time for <paramref name="stage"/> when enabled.</summary>
@@ -162,6 +196,8 @@ namespace VectorNNTPD.BackFillerService.Diagnostics
                 _enabled,
                 Active,
                 PeakActive,
+                ActiveArticles,
+                PeakActiveArticles,
                 Completed,
                 Failed,
                 stages);
@@ -211,8 +247,10 @@ namespace VectorNNTPD.BackFillerService.Diagnostics
     /// <summary>Point-in-time profiler export for lab evidence.</summary>
     /// <param name="CapturedUtc">Snapshot time.</param>
     /// <param name="Enabled">Whether recording was enabled.</param>
-    /// <param name="Active">Current in-flight active count.</param>
-    /// <param name="PeakActive">Peak in-flight active count.</param>
+    /// <param name="Active">Current in-flight pipeline active count.</param>
+    /// <param name="PeakActive">Peak in-flight pipeline active count.</param>
+    /// <param name="ActiveArticles">Current in-flight upstream ARTICLE transactions.</param>
+    /// <param name="PeakActiveArticles">Peak in-flight upstream ARTICLE transactions.</param>
     /// <param name="Completed">Completed active units.</param>
     /// <param name="Failed">Failed active units.</param>
     /// <param name="Stages">Per-stage histograms.</param>
@@ -221,6 +259,8 @@ namespace VectorNNTPD.BackFillerService.Diagnostics
         bool Enabled,
         int Active,
         int PeakActive,
+        int ActiveArticles,
+        int PeakActiveArticles,
         long Completed,
         long Failed,
         IReadOnlyList<ArticleWorkStageSnapshot> Stages);

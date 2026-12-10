@@ -12,7 +12,7 @@ namespace VectorNNTPD.ReaderService.RabbitMq.ArticleWork
         /// Documented BackFiller <em>response</em> AMQP <c>Expiration</c> (milliseconds).
         /// NNTPD work <em>requests</em> omit Expiration so RabbitMQ may buffer ready work while
         /// consumers are busy. A one-second request TTL silently discarded accepted lookups and
-        /// conflicted with the five-second <see cref="ArticleWorkRpcTiming.LookupDeadline"/>.
+        /// conflicted with the customer retrieval budget (<see cref="ArticleWorkRpcTiming.HardRetrievalDeadline"/>).
         /// Leftover replies on exclusive ReplyTo still use this value on the BackFiller publish path.
         /// NNTPD does not delete or purge queues.
         /// </summary>

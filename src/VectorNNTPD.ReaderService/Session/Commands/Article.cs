@@ -9,6 +9,7 @@ using VectorNNTPD.ReaderService.RabbitMq.ArticleWork;
 using VectorNNTPD.ReaderService.Session.CommandProcessor;
 using VectorNNTPD.ReaderService.Session.Framing;
 using VectorNNTPD.ReaderService.Storage;
+using VectorNNTPD.ReaderService.Transport.BackFillerNntp;
 using VectorNNTPD.ReaderService.Transport.Vatp;
 
 namespace VectorNNTPD.ReaderService.Session.Commands
@@ -21,7 +22,13 @@ namespace VectorNNTPD.ReaderService.Session.Commands
     /// Message-id form asks <see cref="IStorageArticleLookupClient"/> first. A positive
     /// StorageServer response is fetched with the existing VATP client
     /// (<see cref="IVatpArticleClient"/>). Only a completed lookup with no positive
-    /// response calls ArticleWork. When <see cref="IStorageServerRegistry"/> has no
+    /// response calls ArticleWork. An ArticleWork Success is fetched with <c>ARTICLE</c> from the
+    /// BackFiller TLS NNTP cache listener at its <c>fqdn</c>/<c>listenerPort</c>
+    /// (<see cref="IBackFillerNntpArticleClient"/>); VATP is not used on that path. A cache
+    /// <c>430</c> or identity mismatch is <c>430</c>; a cache <c>403</c> or any transport failure is
+    /// <c>400</c>. The Article Work lookup and the cache fetch share one fixed
+    /// <see cref="ArticleWorkRetrievalDeadline.HardLimit"/> budget; its expiry is <c>430</c>.
+    /// When <see cref="IStorageServerRegistry"/> has no
     /// entries, that client does not publish a StorageServer request and the same miss
     /// continues to ArticleWork. An empty registry is not an article-not-found result.
     /// Transport, malformed, and invalid StorageServer results stay on that path. A validated CanonicalV1
@@ -254,6 +261,16 @@ namespace VectorNNTPD.ReaderService.Session.Commands
             return await ResolveFromArticleWorkAsync(context, messageId, cancellationToken).ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// Article Work lookup followed by the BackFiller NNTP fetch, under one
+        /// <see cref="ArticleWorkRetrievalDeadline"/> started here.
+        /// </summary>
+        /// <remarks>
+        /// The budget covers the RPC wait, Success validation, pool acquire, TCP/TLS/greeting, <c>ARTICLE</c>, and
+        /// materialization. It does not reset between stages. Expiry before Article Work Success answers
+        /// <c>430</c>; expiry after Success answers <c>400</c> because upstream retrieval was already confirmed.
+        /// Customer or shutdown cancellation propagates as <see cref="OperationCanceledException"/>.
+        /// </remarks>
         private static async ValueTask<ResolveResult> ResolveFromArticleWorkAsync(
             NntpCommandContext context,
             ReadOnlyMemory<byte> messageId,
@@ -265,10 +282,15 @@ namespace VectorNNTPD.ReaderService.Session.Commands
                 return ResolveResult.NotFound();
             }
 
+            using var deadline = ArticleWorkRetrievalDeadline.Start(context.Session.Time, cancellationToken);
             ArticleWorkRpcResult lookup;
             try
             {
-                lookup = await rpc.LookupByMessageIdAsync(messageId, cancellationToken).ConfigureAwait(false);
+                lookup = await rpc.LookupByMessageIdAsync(messageId, deadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (deadline.WasDeadlineTriggered)
+            {
+                return RetrievalDeadlineExpired(deadline, "ArticleWorkLookup", messageId.Span, Guid.Empty);
             }
             catch (OperationCanceledException)
             {
@@ -292,8 +314,8 @@ namespace VectorNNTPD.ReaderService.Session.Commands
             if (lookup.Outcome != ArticleWorkOutcome.Success
                 || lookup.ArticleId is not { } expectedArtId
                 || !VatpEndpointFields.IsCanonicalFqdn(lookup.Fqdn)
-                || lookup.VatpPort is not int vatpPort
-                || !VatpEndpointFields.IsCanonicalPort(vatpPort))
+                || lookup.ListenerPort is not int listenerPort
+                || !VatpEndpointFields.IsCanonicalPort(listenerPort))
             {
                 ArticleRetrievalLogMessages.TransferUnavailable(
                     Logger,
@@ -302,25 +324,30 @@ namespace VectorNNTPD.ReaderService.Session.Commands
                 return ResolveResult.Temporary();
             }
 
-            var vatp = context.Session.VatpArticleClient;
-            if (vatp is null)
+            var backFiller = context.Session.BackFillerNntpArticleClient;
+            if (backFiller is null)
             {
                 ArticleRetrievalLogMessages.TransferUnavailable(
                     Logger,
-                    "VatpClientMissing",
-                    EndpointDetail(lookup.Fqdn, vatpPort));
+                    "BackFillerNntpClientMissing",
+                    EndpointDetail(lookup.Fqdn, listenerPort));
                 return ResolveResult.Temporary();
             }
 
-            VatpFetchResult fetch;
+            BackFillerNntpFetchResult fetch;
             try
             {
-                fetch = await vatp.FetchArticleAsync(
+                fetch = await backFiller.FetchArticleAsync(
                     lookup.Fqdn,
-                    vatpPort,
-                    lookup.RequestId,
+                    listenerPort,
+                    messageId,
                     expectedArtId,
-                    cancellationToken).ConfigureAwait(false);
+                    context.Session.ArticleParser,
+                    deadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (deadline.WasDeadlineTriggered)
+            {
+                return RetrievalDeadlineExpired(deadline, "BackFillerNntpFetch", messageId.Span, lookup.RequestId);
             }
             catch (OperationCanceledException)
             {
@@ -329,11 +356,112 @@ namespace VectorNNTPD.ReaderService.Session.Commands
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
             catch (Exception ex)
             {
-                ArticleRetrievalLogMessages.VatpFetchFailed(Logger, ex, lookup.Fqdn, vatpPort, lookup.RequestId);
+                ArticleRetrievalLogMessages.BackFillerNntpFetchFailed(Logger, ex, lookup.Fqdn, listenerPort, lookup.RequestId);
                 return ResolveResult.Temporary();
             }
 
-            return WithSource(MapFetch(fetch, messageId.Span, expectedArtId), RetrievalSource.BackFiller);
+            // Covers every fetch outcome, including a Success whose materialization finished after the budget: the
+            // customer is not served past the hard deadline.
+            if (deadline.WasDeadlineTriggered)
+            {
+                return RetrievalDeadlineExpired(deadline, "BackFillerNntpFetch", messageId.Span, lookup.RequestId);
+            }
+
+            return WithSource(MapBackFillerFetch(fetch, messageId.Span, expectedArtId, cancellationToken), RetrievalSource.BackFiller);
+        }
+
+        /// <summary>
+        /// Records hard-deadline expiry for a retrieval whose customer is still connected.
+        /// </summary>
+        /// <param name="deadline">The expired budget.</param>
+        /// <param name="stage">Stage that observed expiry: <c>ArticleWorkLookup</c> or <c>BackFillerNntpFetch</c>.</param>
+        /// <param name="messageId">Requested Message-ID octets; decoded only for the log.</param>
+        /// <param name="requestId">Article Work request id, or <see cref="Guid.Empty"/> before a Success.</param>
+        /// <remarks>
+        /// Before Success the customer sees <c>430</c> (existence unknown). After Success the customer sees
+        /// <c>400</c>: Article Work already confirmed upstream retrieval, so deadline expiry is temporary
+        /// collection failure, not NotFound.
+        /// </remarks>
+        private static ResolveResult RetrievalDeadlineExpired(
+            ArticleWorkRetrievalDeadline deadline,
+            string stage,
+            ReadOnlySpan<byte> messageId,
+            Guid requestId)
+        {
+            // Fetch stage is entered only after a validated Article Work Success.
+            var afterSuccess = stage == "BackFillerNntpFetch";
+            var customerStatus = afterSuccess ? "temporary" : "not-found";
+            var logger = Logger;
+            if (logger.IsEnabled(LogLevel.Warning))
+            {
+                ArticleRetrievalLogMessages.RetrievalDeadlineExpired(
+                    logger,
+                    stage,
+                    Encoding.ASCII.GetString(messageId),
+                    requestId,
+                    (long)deadline.Elapsed.TotalMilliseconds,
+                    (long)ArticleWorkRetrievalDeadline.HardLimit.TotalMilliseconds,
+                    customerStatus);
+            }
+
+            return afterSuccess ? ResolveResult.Temporary() : ResolveResult.NotFound();
+        }
+
+        /// <summary>
+        /// Maps a BackFiller NNTP cache result after a validated Article Work Success.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Cancellation becomes <see cref="OperationCanceledException"/>. Every unsuccessful collection outcome —
+        /// including CacheListener <c>430</c> and identity mismatch — maps to temporary: Success already
+        /// established that upstream retrieval retained the article, so a later collection miss does not prove
+        /// NotFound. Genuine upstream NotFound is handled from the Article Work outcome before this method runs.
+        /// </para>
+        /// <para>
+        /// The client already checked identity; the record is checked again here because this is the boundary that
+        /// serves and ingests it.
+        /// </para>
+        /// </remarks>
+        private static ResolveResult MapBackFillerFetch(
+            BackFillerNntpFetchResult fetch,
+            ReadOnlySpan<byte> requestedMessageId,
+            ArticleId expectedArtId,
+            CancellationToken cancellationToken)
+        {
+            switch (fetch.Kind)
+            {
+                case BackFillerNntpFetchKind.Success:
+                    {
+                        // Second-line identity check; production client already rejects mismatches as NotFound.
+                        var validated = ValidateFetchedRecord(
+                            fetch.Record,
+                            requestedMessageId,
+                            expectedArtId,
+                            fetch.Detail,
+                            null);
+                        if (validated.Kind == ResolveKind.NotFound)
+                        {
+                            ArticleRetrievalLogMessages.BackFillerNntpPostSuccessCollectionFailed(
+                                Logger,
+                                "IdentityMismatch",
+                                fetch.Detail ?? "BackFiller article identity does not match the Article Work Success.");
+                            return ResolveResult.Temporary();
+                        }
+
+                        return validated;
+                    }
+                case BackFillerNntpFetchKind.Cancelled:
+                    throw new OperationCanceledException(cancellationToken);
+                case BackFillerNntpFetchKind.NotFound:
+                    ArticleRetrievalLogMessages.BackFillerNntpPostSuccessCollectionFailed(
+                        Logger,
+                        fetch.Kind.ToString(),
+                        fetch.Detail);
+                    return ResolveResult.Temporary();
+                default:
+                    ArticleRetrievalLogMessages.BackFillerNntpFetchUnsuccessful(Logger, fetch.Kind.ToString(), fetch.Detail);
+                    return ResolveResult.Temporary();
+            }
         }
 
         /// <summary>
@@ -568,21 +696,39 @@ namespace VectorNNTPD.ReaderService.Session.Commands
                     return ResolveResult.Temporary();
             }
 
-            var record = fetch.Record;
+            return ValidateFetchedRecord(
+                fetch.Record,
+                requestedMessageId,
+                expectedArtId,
+                fetch.Error,
+                fetch.ErrorCode?.ToString());
+        }
+
+        /// <summary>
+        /// Requires a non-empty CanonicalV1 record (else temporary) whose ArticleId and Message-ID match the
+        /// request (else not-found).
+        /// </summary>
+        private static ResolveResult ValidateFetchedRecord(
+            ArticleRecord record,
+            ReadOnlySpan<byte> requestedMessageId,
+            ArticleId expectedArtId,
+            string? detail,
+            string? errorCode)
+        {
             if (record.ParseStatus != ArticleParseStatus.CanonicalV1 || record.ArtSize <= 0)
             {
                 ArticleRetrievalLogMessages.VatpFetchUnsuccessful(
                     Logger,
                     "IncompleteOrMalformedArticle",
-                    fetch.Error,
-                    fetch.ErrorCode?.ToString());
+                    detail,
+                    errorCode);
                 return ResolveResult.Temporary();
             }
 
             if (!record.ArtId.Equals(expectedArtId)
                 || !NntpArticleIdentity.MatchesRequest(record.MessageId, requestedMessageId))
             {
-                ArticleRetrievalLogMessages.IdentityMismatch(Logger, fetch.Error);
+                ArticleRetrievalLogMessages.IdentityMismatch(Logger, detail);
                 return ResolveResult.NotFound();
             }
 

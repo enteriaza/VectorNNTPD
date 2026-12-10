@@ -7,7 +7,7 @@ namespace VectorNNTPD.ReaderService.RabbitMq.ArticleWork
     /// <param name="Backbone">Request backbone when the responder could establish it.</param>
     /// <param name="Outcome">Terminal response outcome.</param>
     /// <param name="Fqdn">Success-only BackFiller FQDN. Absent for non-success outcomes.</param>
-    /// <param name="VatpPort">Success-only TLS VATP listen port. Absent for non-success outcomes.</param>
+    /// <param name="ListenerPort">Success-only BackFiller TLS NNTP cache listener port (JSON <c>listenerPort</c>). Absent for non-success outcomes.</param>
     /// <param name="ArticleId">Success-only CanonicalV1 ArtId. Absent for non-success outcomes.</param>
     /// <param name="Error">Terminal-failure detail. Absent for success.</param>
     internal sealed record ArticleWorkResponse(
@@ -17,7 +17,7 @@ namespace VectorNNTPD.ReaderService.RabbitMq.ArticleWork
         string? Backbone,
         ArticleWorkOutcome Outcome,
         string? Fqdn,
-        int? VatpPort,
+        int? ListenerPort,
         VectorNNTPD.Common.Articles.ArticleId? ArticleId,
         string? Error);
 }

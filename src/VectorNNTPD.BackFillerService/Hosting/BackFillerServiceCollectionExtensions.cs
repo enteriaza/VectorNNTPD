@@ -220,6 +220,16 @@ namespace VectorNNTPD.BackFillerService.Hosting
                 .ValidateOnStart();
             builder.Services.AddSingleton<IValidateOptions<LabStageProfilingOptions>, LabStageProfilingOptionsValidator>();
 
+            builder.Services
+                .AddOptions<FirstChanceExceptionOptions>()
+                .BindConfiguration(
+                    BackFillerOptions.SectionName
+                    + ":Diagnostics:"
+                    + FirstChanceExceptionOptions.SectionRelativeName);
+            builder.Services.AddSingleton<FirstChanceExceptionMetrics>();
+            builder.Services.AddHostedService(static provider =>
+                provider.GetRequiredService<FirstChanceExceptionMetrics>());
+
             // Concrete TCP factory is always registered; INntpTransportFactory wraps it with the lab
             // allowlist only when BackFiller:LabUpstreamIsolation:Enabled is true (default false).
             builder.Services.TryAddSingleton<TcpNntpTransportFactory>();

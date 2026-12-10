@@ -27,6 +27,66 @@ public sealed class NntpdOptionsValidatorTests
         new(assignee ?? new FakeLocalIpAddressAssignee(assignAll: true));
 
     [Fact]
+    public void Validate_Accepts_BackFillerNntpDefaults()
+    {
+        var options = TestHostFactory.CreateValidOptions();
+        var nntp = options.BackFillerNntp;
+        Assert.Equal(BackFillerNntpOptions.DefaultMaxConnectionsPerEndpoint, nntp.MaxConnectionsPerEndpoint);
+        Assert.Equal(BackFillerNntpOptions.DefaultMaxConnectionsPerProcess, nntp.MaxConnectionsPerProcess);
+        Assert.Equal(BackFillerNntpOptions.DefaultMaxPendingPerEndpoint, nntp.MaxPendingPerEndpoint);
+        Assert.Equal(0, nntp.MinWarmConnectionsPerEndpoint);
+        Assert.True(CreateValidator().Validate(null, options).Succeeded);
+    }
+
+    [Theory]
+    [InlineData(nameof(BackFillerNntpOptions.MaxConnectionsPerEndpoint), 0)]
+    [InlineData(nameof(BackFillerNntpOptions.MaxConnectionsPerProcess), 0)]
+    [InlineData(nameof(BackFillerNntpOptions.MaxPendingPerEndpoint), 0)]
+    [InlineData(nameof(BackFillerNntpOptions.MinWarmConnectionsPerEndpoint), 1)]
+    [InlineData(nameof(BackFillerNntpOptions.IdleTimeoutSeconds), 0)]
+    [InlineData(nameof(BackFillerNntpOptions.ConnectTimeoutSeconds), 301)]
+    [InlineData(nameof(BackFillerNntpOptions.TlsHandshakeTimeoutSeconds), 0)]
+    [InlineData(nameof(BackFillerNntpOptions.ArticleIoTimeoutSeconds), 3601)]
+    [InlineData(nameof(BackFillerNntpOptions.MaxConcurrentEstablishments), 0)]
+    public void Validate_Rejects_BackFillerNntpOutOfRange(string property, int value)
+    {
+        var options = TestHostFactory.CreateValidOptions();
+        typeof(BackFillerNntpOptions).GetProperty(property)!.SetValue(options.BackFillerNntp, value);
+        var result = CreateValidator().Validate(null, options);
+        Assert.False(result.Succeeded);
+        Assert.Contains("BackFillerNntp." + property, result.FailureMessage, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Validate_Rejects_BackFillerNntpEndpointLimitAboveProcessLimit()
+    {
+        var options = TestHostFactory.CreateValidOptions();
+        options.BackFillerNntp.MaxConnectionsPerEndpoint = 64;
+        options.BackFillerNntp.MaxConnectionsPerProcess = 32;
+        options.BackFillerNntp.MaxPendingPerEndpoint = 64;
+        var result = CreateValidator().Validate(null, options);
+        Assert.False(result.Succeeded);
+        Assert.Contains(
+            "BackFillerNntp.MaxConnectionsPerEndpoint must be less than or equal to MaxConnectionsPerProcess",
+            result.FailureMessage,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Validate_Rejects_BackFillerNntpPendingBelowEndpointLimit()
+    {
+        var options = TestHostFactory.CreateValidOptions();
+        options.BackFillerNntp.MaxConnectionsPerEndpoint = 16;
+        options.BackFillerNntp.MaxPendingPerEndpoint = 8;
+        var result = CreateValidator().Validate(null, options);
+        Assert.False(result.Succeeded);
+        Assert.Contains(
+            "BackFillerNntp.MaxPendingPerEndpoint must be greater than or equal to MaxConnectionsPerEndpoint",
+            result.FailureMessage,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Validate_Rejects_OutstandingStoreLimitOutsideOneOrTwo()
     {
         var options = TestHostFactory.CreateValidOptions();

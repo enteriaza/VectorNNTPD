@@ -21,12 +21,14 @@ Article bytes do not travel over RabbitMQ, JSON, XML, or protobuf.
 
 | Plane | Transport | Carries |
 |-------|-----------|---------|
-| Control | RabbitMQ ArticleWork RPC | RequestId, Message-ID, backbone, outcome, `fqdn`, `vatpPort`, `articleId` |
+| Control | RabbitMQ ArticleWork RPC | RequestId, Message-ID, backbone, outcome, `fqdn`, `listenerPort`, `articleId` |
 | Data | VATP over TLS TCP | META + ArtData (`ArticleRecord`) |
 
-Success JSON carries the BackFiller FQDN, the TLS VATP listen port, and the
+Success JSON carries the BackFiller FQDN, the TLS NNTP cache listener port (`listenerPort`), and the
 64-character lowercase hexadecimal `ArticleId`. Those fields are routing
-metadata. VATP OPEN uses **RequestId + ArticleId** together.
+metadata. ReaderService retrieves an ArticleWork Success with NNTP `ARTICLE` from that
+listener, not VATP (see [ReaderService BackFiller retrieval](#readerservice-backfiller-retrieval)).
+VATP remains the StorageServer retrieval data plane, where OPEN uses **RequestId + ArticleId** together.
 
 ## Byte order and header
 
@@ -88,8 +90,8 @@ Not on the wire: ArtId, ArtType, CanonicalUtc, ParseStatus, header/body split.
 
 - `ArticleId` = BLAKE3(Message-ID value bytes). Carried on OPEN; recomputed from ArtData.
 - `ArtHash` = XxHash3-64(ArtData). Carried on META; recomputed from ArtData.
-- Success `articleId` = lowercase hexadecimal `ArticleId`. Success `fqdn` and `vatpPort`
-  are the TLS dial target. None of those JSON fields is a VATP lookup key.
+- Success `articleId` = lowercase hexadecimal `ArticleId`. Success `fqdn` and `listenerPort`
+  are the BackFiller TLS NNTP cache listener dial target. None of those JSON fields is a VATP lookup key.
 
 ## Canonical transfer factory
 
@@ -206,6 +208,9 @@ described StorageServer ingestion no longer applies to this host.
 
 ## NNTP message-id retrieval (Phase 3B)
 
+This flow is TransitService's BackFiller path. ReaderService fetches ArticleWork Success over
+NNTP instead; see [ReaderService BackFiller retrieval](#readerservice-backfiller-retrieval).
+
 ```text
 ARTICLE|HEAD|BODY|STAT <message-id>
         ↓
@@ -268,7 +273,22 @@ TLS is mandatory (1.2/1.3). There is no plaintext fallback and no certificate
 bypass. Clients send WINDOW updates to replenish server send credit. CANCEL is
 sent for caller cancellation when the connection remains usable.
 
-ArticleWork Success must include `fqdn`, `vatpPort`, and `articleId` (validated on parse).
-A response that includes `uri` is rejected. Failure responses must not include
-`fqdn`, `vatpPort`, or `articleId`. Message-id ARTICLE/HEAD/BODY/STAT
-handlers consume `IVatpArticleClient` after ArticleWork Success.
+In ReaderService, `IVatpArticleClient` serves positive StorageServer lookups only.
+
+## ReaderService BackFiller retrieval
+
+ReaderService parses ArticleWork Success as `fqdn`, `listenerPort`, and `articleId`
+(validated on parse). A response that includes the retired `uri` or `vatpPort` is rejected;
+there is no fallback. Failure responses must not include `fqdn`, `listenerPort`, or `articleId`.
+
+After Success, `IBackFillerNntpArticleClient` leases a pooled TLS connection to
+`(fqdn, listenerPort)` (`Nntpd:BackFillerNntp` limits), reads the `201` greeting on a new
+connection, and sends one `ARTICLE <message-id>` at a time. A `220` multiline block is destuffed
+and rebuilt as CanonicalV1 without a Path hop; the lease is released before the customer
+response is written. CacheListener `430`, ArticleId/Message-ID mismatch, `403`, other
+single-line statuses, transport faults, timeouts, saturation, and absolute-deadline expiry
+after Success → customer `400` (Success already confirmed upstream retrieval; a later
+collection miss is temporary, not NotFound). Genuine ArticleWork not-found / invalid remain
+customer `430`. An incomplete, malformed, or cancelled response retires the connection.
+
+TransitService still parses `vatpPort` and fetches BackFiller articles with VATP.

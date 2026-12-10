@@ -14,7 +14,7 @@ public sealed class ArticleWorkRpcClientTests
     private static readonly byte[] MessageIdBytes = "<12345@example.invalid>"u8.ToArray();
     private const string MessageId = "<12345@example.invalid>";
     private const string SuccessFqdn = "backfiller01.usenet.ninja";
-    private const int SuccessVatpPort = 119;
+    private const int SuccessListenerPort = 119;
     private const string SuccessArticleIdHex = "dcab316ba0e91c6abbad8d5759bff207932dbe9168c88954c6dd9240b4a6da14";
 
     [Fact]
@@ -142,42 +142,63 @@ public sealed class ArticleWorkRpcClientTests
     }
 
     [Fact]
-    public async Task Attempt_timeout_without_response_does_not_start_another_backbone()
+    public async Task Caller_deadline_without_response_cancels_and_does_not_start_another_backbone()
     {
         await using var harness = CreateHarness(
             [Eligible("Giganews", 100), Eligible("Eweka", 50)],
             nextInt: static _ => 0);
-        var lookup = harness.Client.LookupByMessageIdAsync(MessageIdBytes, CancellationToken.None);
+        using var deadline = ArticleWorkRetrievalDeadline.Start(harness.Time, CancellationToken.None);
+        var lookup = harness.Client.LookupByMessageIdAsync(MessageIdBytes, deadline.Token);
         await harness.Publisher.WaitForPublicationAsync("backfiller.giganews");
-        harness.Time.Advance(ArticleWorkRpcTiming.LookupDeadline);
-        var result = await lookup;
-        Assert.Equal(ArticleWorkOutcome.ArticleNotFound, result.Outcome);
-        Assert.True(
-            result.Error is not null
-            && (result.Error.Contains("timed out", StringComparison.OrdinalIgnoreCase)
-                || result.Error.Contains("deadline elapsed", StringComparison.OrdinalIgnoreCase)),
-            result.Error);
+
+        harness.Time.Advance(ArticleWorkRetrievalDeadline.HardLimit);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await lookup);
+        Assert.True(deadline.WasDeadlineTriggered);
+        Assert.False(deadline.IsCallerCanceled);
         Assert.Single(harness.Publisher.Publications);
-        Assert.Equal(TimeSpan.FromSeconds(5), ArticleWorkRpcTiming.LookupDeadline);
+        Assert.Equal(0, harness.Router.OutstandingCount);
     }
 
     [Fact]
-    public async Task Lookup_completes_by_five_second_scheduler_deadline()
+    public async Task Lookup_has_no_local_deadline_and_waits_for_reply_within_caller_budget()
     {
-        Assert.Equal(TimeSpan.FromSeconds(5), ArticleWorkRpcTiming.LookupDeadline);
         await using var harness = CreateHarness(
             [Eligible("Giganews", 10), Eligible("Eweka", 10)],
             nextInt: static _ => 0);
-        var started = harness.Time.GetUtcNow();
-        var lookup = harness.Client.LookupByMessageIdAsync(MessageIdBytes, CancellationToken.None);
-        await harness.Publisher.WaitForPublicationAsync("backfiller.giganews");
+        using var deadline = ArticleWorkRetrievalDeadline.Start(harness.Time, CancellationToken.None);
+        var lookup = harness.Client.LookupByMessageIdAsync(MessageIdBytes, deadline.Token);
+        var publication = await harness.Publisher.WaitForPublicationAsync("backfiller.giganews");
+
+        // The removed five-second client deadline must not end the lookup.
         harness.Time.Advance(TimeSpan.FromSeconds(5));
+        Assert.False(lookup.IsCompleted);
+        harness.Time.Advance(TimeSpan.FromSeconds(24));
+        Assert.False(lookup.IsCompleted);
+
+        harness.DeliverSuccess(publication, "Giganews");
         var result = await lookup;
-        Assert.Equal(ArticleWorkOutcome.ArticleNotFound, result.Outcome);
-        Assert.True(harness.Time.GetUtcNow() - started <= ArticleWorkRpcTiming.LookupDeadline);
+        Assert.Equal(ArticleWorkOutcome.Success, result.Outcome);
         Assert.Single(harness.Publisher.Publications);
-        Assert.DoesNotContain("absolute", result.Error, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("60", result.Error, StringComparison.Ordinal);
+        Assert.False(deadline.IsExpired);
+        Assert.Equal(TimeSpan.FromSeconds(1), deadline.Remaining);
+    }
+
+    [Fact]
+    public async Task Late_success_after_caller_deadline_is_ignored_by_router()
+    {
+        await using var harness = CreateHarness(Eligible("Giganews", 10));
+        using var deadline = ArticleWorkRetrievalDeadline.Start(harness.Time, CancellationToken.None);
+        var lookup = harness.Client.LookupByMessageIdAsync(MessageIdBytes, deadline.Token);
+        var publication = await harness.Publisher.WaitForPublicationAsync("backfiller.giganews");
+        harness.Time.Advance(ArticleWorkRetrievalDeadline.HardLimit);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await lookup);
+        Assert.Equal(0, harness.Router.OutstandingCount);
+
+        harness.DeliverSuccess(publication, "Giganews");
+
+        Assert.Equal(0, harness.Router.OutstandingCount);
+        Assert.Single(harness.Publisher.Publications);
     }
 
     [Fact]
@@ -194,7 +215,7 @@ public sealed class ArticleWorkRpcClientTests
         var result = await lookup;
         Assert.Equal(ArticleWorkOutcome.ArticleNotFound, result.Outcome);
         Assert.Single(harness.Publisher.Publications);
-        Assert.True(harness.Time.GetUtcNow() - started < ArticleWorkRpcTiming.LookupDeadline);
+        Assert.True(harness.Time.GetUtcNow() - started < ArticleWorkRpcTiming.HardRetrievalDeadline);
     }
 
     [Fact]
@@ -213,7 +234,7 @@ public sealed class ArticleWorkRpcClientTests
         var result = await lookup;
         Assert.Equal(ArticleWorkOutcome.Success, result.Outcome);
         Assert.Equal(2, harness.Publisher.Publications.Count);
-        Assert.True(harness.Time.GetUtcNow() - started < ArticleWorkRpcTiming.LookupDeadline);
+        Assert.True(harness.Time.GetUtcNow() - started < ArticleWorkRpcTiming.HardRetrievalDeadline);
     }
 
     [Fact]
@@ -232,12 +253,14 @@ public sealed class ArticleWorkRpcClientTests
     }
 
     [Fact]
-    public void Lookup_deadline_is_five_seconds_with_no_separate_sixty_second_ceiling()
+    public void Hard_retrieval_deadline_is_thirty_seconds_and_client_lookup_deadline_is_gone()
     {
-        Assert.Equal(TimeSpan.FromSeconds(5), ArticleWorkRpcTiming.LookupDeadline);
-        Assert.Null(typeof(ArticleWorkRpcTiming).GetField(
-            "AbsoluteLifetime",
-            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic));
+        Assert.Equal(TimeSpan.FromSeconds(30), ArticleWorkRpcTiming.HardRetrievalDeadline);
+        Assert.Equal(ArticleWorkRetrievalDeadline.HardLimit, ArticleWorkRpcTiming.HardRetrievalDeadline);
+        const System.Reflection.BindingFlags Flags =
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        Assert.Null(typeof(ArticleWorkRpcTiming).GetField("LookupDeadline", Flags));
+        Assert.Null(typeof(ArticleWorkRpcTiming).GetField("AbsoluteLifetime", Flags));
     }
 
     [Fact]
@@ -382,8 +405,8 @@ public sealed class ArticleWorkRpcClientTests
         await using var harness = CreateHarness(
             [Eligible("Giganews", 10), Eligible("Eweka", 10), Eligible("Highwinds", 10)],
             CreateSequentialRolls(0, 0, 0));
-        var started = harness.Time.GetUtcNow();
-        var lookup = harness.Client.LookupByMessageIdAsync(MessageIdBytes, CancellationToken.None);
+        using var deadline = ArticleWorkRetrievalDeadline.Start(harness.Time, CancellationToken.None);
+        var lookup = harness.Client.LookupByMessageIdAsync(MessageIdBytes, deadline.Token);
 
         var first = await harness.Publisher.WaitForPublicationAsync("backfiller.giganews");
         harness.Time.Advance(TimeSpan.FromSeconds(1));
@@ -391,15 +414,19 @@ public sealed class ArticleWorkRpcClientTests
         harness.DeliverOutcome(first, ArticleWorkOutcome.InvalidArticle, "bad");
 
         await harness.Publisher.WaitForPublicationAsync("backfiller.eweka");
-        harness.Time.Advance(TimeSpan.FromSeconds(4));
-        var result = await lookup;
+        // The second attempt gets only the remaining 29 s, not a fresh budget.
+        harness.Time.Advance(TimeSpan.FromSeconds(29) - TimeSpan.FromTicks(1));
+        Assert.False(lookup.IsCompleted);
+        harness.Time.Advance(TimeSpan.FromTicks(1));
 
-        Assert.Equal(ArticleWorkOutcome.ArticleNotFound, result.Outcome);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await lookup);
+        Assert.True(deadline.WasDeadlineTriggered);
+        Assert.Equal(ArticleWorkRetrievalDeadline.HardLimit, deadline.Elapsed);
         Assert.Equal(2, harness.Publisher.Publications.Count);
         Assert.DoesNotContain(
             harness.Publisher.Publications,
             static p => p.Exchange == "backfiller.highwinds");
-        Assert.True(harness.Time.GetUtcNow() - started <= ArticleWorkRpcTiming.LookupDeadline);
+        Assert.Equal(0, harness.Router.OutstandingCount);
     }
 
     [Fact]
@@ -484,7 +511,7 @@ public sealed class ArticleWorkRpcClientTests
     private static byte[] SuccessBody(Guid requestId, string backbone)
     {
         return Encoding.UTF8.GetBytes(
-            $$"""{"version":1,"requestId":"{{requestId}}","messageId":"{{MessageId}}","backbone":"{{backbone}}","outcome":"Success","fqdn":"{{SuccessFqdn}}","vatpPort":{{SuccessVatpPort}},"articleId":"{{SuccessArticleIdHex}}"}""");
+            $$"""{"version":1,"requestId":"{{requestId}}","messageId":"{{MessageId}}","backbone":"{{backbone}}","outcome":"Success","fqdn":"{{SuccessFqdn}}","listenerPort":{{SuccessListenerPort}},"articleId":"{{SuccessArticleIdHex}}"}""");
     }
 
     private static byte[] FailureBody(Guid requestId, ArticleWorkOutcome outcome, string error, string backbone)

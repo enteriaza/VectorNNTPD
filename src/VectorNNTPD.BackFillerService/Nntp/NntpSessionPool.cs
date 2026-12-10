@@ -2248,10 +2248,11 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     {
                         try
                         {
+                            // Delay without a cancel token: AwaitKeepAliveDelayAsync observes
+                            // registration cancel so acquire does not first-chance TaskCanceledException.
                             registration.ArmedDelay = Task.Delay(
                                 TimeSpan.FromSeconds(_provider.KeepAliveSeconds),
-                                _time,
-                                registration.Cts.Token);
+                                _time);
                         }
                         catch (Exception ex) when (!IsProcessIntegrityFailure(ex))
                         {
@@ -2383,17 +2384,20 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// </summary>
         /// <param name="registration">Published registration whose <see cref="KeepAliveRegistration.ArmedDelay"/> is consumed once.</param>
         /// <param name="interval">Configured idle interval used when <paramref name="registration"/> has no armed delay left.</param>
-        /// <param name="cancellationToken">Cancels a delay created here. The armed delay already carries the registration token.</param>
+        /// <param name="cancellationToken">Unused; retained for call-site clarity. Cancellation is handled by
+        /// <see cref="AwaitKeepAliveDelayAsync"/> so the delay task itself is not cancel-linked.</param>
         /// <returns>The delay the DATE loop waits on before the next DATE.</returns>
         /// <remarks>
         /// The first timer is created on the admission thread so a caller that advances a manual clock after admission observes that timer.
-        /// This method does not take <see cref="_idleGate"/>.
+        /// This method does not take <see cref="_idleGate"/>. Delays are not bound to the registration token;
+        /// binding would first-chance <see cref="TaskCanceledException"/> whenever an idle session is acquired.
         /// </remarks>
         private Task NextKeepAliveDelay(
             KeepAliveRegistration registration,
             TimeSpan interval,
             CancellationToken cancellationToken)
         {
+            _ = cancellationToken;
             var armed = registration.ArmedDelay;
             if (armed is not null)
             {
@@ -2401,7 +2405,54 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 return armed;
             }
 
-            return Task.Delay(interval, _time, cancellationToken);
+            return Task.Delay(interval, _time);
+        }
+
+        /// <summary>
+        /// Waits for a keep-alive delay or registration cancellation without throwing on cancel.
+        /// </summary>
+        /// <param name="delayTask">Timer task from <see cref="NextKeepAliveDelay"/> (not cancel-linked).</param>
+        /// <param name="cancellationToken">Registration token cancelled when the session leaves idle.</param>
+        /// <returns>A task that completes when the delay elapses or <paramref name="cancellationToken"/> is cancelled.</returns>
+        /// <remarks>
+        /// <see cref="Task.Delay(TimeSpan, TimeProvider, CancellationToken)"/> completes as canceled and surfaces
+        /// first-chance <see cref="TaskCanceledException"/> on await. Under overload every acquire cancels an idle
+        /// DATE loop, so that pattern dominates first-chance counts. This helper uses
+        /// <see cref="Task.WhenAny(Task, Task)"/> plus
+        /// <see cref="CancellationToken.Register(Action{object?}, object?)"/> so cancellation is an explicit result, not an exception.
+        /// </remarks>
+        private static async Task AwaitKeepAliveDelayAsync(Task delayTask, CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+
+            if (delayTask.IsCompleted)
+            {
+                await delayTask.ConfigureAwait(false);
+                return;
+            }
+
+            var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using (cancellationToken.Register(
+                             static state => ((TaskCompletionSource)state!).TrySetResult(),
+                             canceled)
+                         .ConfigureAwait(false))
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    canceled.TrySetResult();
+                }
+
+                var completed = await Task.WhenAny(delayTask, canceled.Task).ConfigureAwait(false);
+                if (ReferenceEquals(completed, canceled.Task))
+                {
+                    return;
+                }
+
+                await delayTask.ConfigureAwait(false);
+            }
         }
 
         /// <summary>
@@ -2414,7 +2465,8 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// A replacement published after this loop decided to retire is left running. A dequeue that already removed the session keeps it and retires it itself when it is not reusable.
         /// <see cref="NntpProviderSession.SendDateKeepAliveAsync"/> is called with <see cref="_shutdown"/> and without waiting for the busy lock, so an in-use session skips DATE and stays leased.
         /// Cancellation of <paramref name="registration"/> ends the loop without retirement. Any other exception retires the session.
-        /// A published loop logs that cancellation when its delay throws <see cref="OperationCanceledException"/> and when the loop observes the cancelled token before or between waits. An unpublished registration stays silent.
+        /// A published loop logs cancellation when it observes the cancelled token before or between waits
+        /// (delays no longer throw <see cref="OperationCanceledException"/> on registration cancel). An unpublished registration stays silent.
         /// <see cref="NntpProviderSession.SendDateKeepAliveAsync"/> catches cancellation itself. After DATE has been written that returns <see langword="false"/> and this loop retires the session instead of taking the cancellation log.
         /// The loop waits until <see cref="TryAdmitIdle"/> has decided publication. Its first wait is the timer armed on that admission thread. Publication resumes the loop asynchronously, so shutdown can cancel the token before that continuation runs.
         /// Exit removes <paramref name="registration"/> only when the dictionary still maps the session to that instance, and then disposes its source.
@@ -2447,7 +2499,8 @@ namespace VectorNNTPD.BackFillerService.Nntp
 
                     while (!token.IsCancellationRequested)
                     {
-                        await NextKeepAliveDelay(registration, interval, token).ConfigureAwait(false);
+                        await AwaitKeepAliveDelayAsync(NextKeepAliveDelay(registration, interval, token), token)
+                            .ConfigureAwait(false);
                         if (token.IsCancellationRequested)
                         {
                             break;
