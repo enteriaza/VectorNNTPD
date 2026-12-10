@@ -72,7 +72,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting
             Assert.Contains("WorkingDirectory=/opt/vectornntp/backfiller", active);
             Assert.Contains("ExecStart=/opt/vectornntp/backfiller/VectorNNTPD.BackFillerService", active);
             Assert.Contains("TimeoutStartSec=180", active);
-            Assert.Contains("TimeoutStopSec=60", active);
+            // Covers BackFiller:Shutdown:GracePeriodSeconds maximum (600) plus exit margin.
+            Assert.Contains("TimeoutStopSec=630", active);
             Assert.Contains("Restart=on-failure", active);
             Assert.Contains("RestartSec=5", active);
             Assert.Contains("KillSignal=SIGTERM", active);
