@@ -1199,7 +1199,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
                 Guid requestId,
                 ArticleRecord record,
                 NntpArticleHeaderName selectedDateHeaderName,
-                string? endpointFqdn = null) =>
+                string? endpointFqdn = null, string? backbone = null) =>
                 throw new NotSupportedException("retention boom");
 
             /// <summary>Always throws to simulate delivery claim failure.</summary>

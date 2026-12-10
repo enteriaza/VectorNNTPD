@@ -3,6 +3,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using VectorNNTPD.BackFillerService.Configuration;
+using VectorNNTPD.BackFillerService.Diagnostics.Prometheus;
 using VectorNNTPD.BackFillerService.Nntp;
 using VectorNNTPD.Common.Core;
 using VectorNNTPD.Common.Messaging.RabbitMq;
@@ -317,7 +318,35 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
             foreach (var item in completed)
             {
                 _ = _engine.ObserveSharedQueue(item.QueueName, item.Poll, item.ExpectedActive);
+                if (item.Poll.Kind == ManagementPollKind.Success
+                    && item.Poll.Snapshot is { } snap
+                    && snap.HasRequiredGauges)
+                {
+                    var backbone = TryBackboneFromQueueName(item.QueueName);
+                    BackFillerPrometheusMetrics.Current.SetBrokerQueueGauges(
+                        backbone,
+                        snap.MessagesReady ?? 0,
+                        snap.MessagesUnacknowledged ?? 0,
+                        snap.Consumers ?? 0,
+                        snap.DeliverGetRate,
+                        snap.AckRate);
+                }
             }
+        }
+
+        /// <summary>Maps <c>backfiller.{backbone}</c> queue names onto the backbone label.</summary>
+        /// <param name="queueName">Management queue name.</param>
+        /// <returns>Canonical or raw backbone token; <c>unknown</c> when the prefix is absent.</returns>
+        private static string TryBackboneFromQueueName(string queueName)
+        {
+            const string prefix = "backfiller.";
+            if (string.IsNullOrWhiteSpace(queueName)
+                || !queueName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return "unknown";
+            }
+
+            return queueName[prefix.Length..];
         }
 
         /// <summary>

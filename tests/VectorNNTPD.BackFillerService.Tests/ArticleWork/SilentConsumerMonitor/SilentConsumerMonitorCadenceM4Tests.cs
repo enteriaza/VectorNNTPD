@@ -64,15 +64,18 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork.SilentConsumerMonitor
                     () => context.HostedLogger.Entries.Count(e => e.EventId.Id == 9124) >= 1,
                     TimeSpan.FromSeconds(5));
 
+                // A full budget consumes the local interval, so DelayUntilNext may return immediately and
+                // the next cycle's polls can start before this read. Capture after 9124, then require a
+                // further poll-start increase after one more PollInterval (not merely a second 9124).
                 var startsAfterFirstDeadline = Volatile.Read(ref pollStarts);
                 clock.Advance(TimeSpan.FromSeconds(SilentConsumerMonitorDefaults.PollIntervalSeconds));
                 await ArticleWorkTestDeliveries.WaitUntilAsync(
-                    () => context.HostedLogger.Entries.Count(e => e.EventId.Id == 9124) >= 2,
+                    () => Volatile.Read(ref pollStarts) > startsAfterFirstDeadline,
                     TimeSpan.FromSeconds(5));
 
                 Assert.True(
-                    Volatile.Read(ref pollStarts) > startsAfterFirstDeadline,
-                    "A second monitor cycle must start Management polls after one PollInterval.");
+                    context.HostedLogger.Entries.Count(e => e.EventId.Id == 9124) >= 2,
+                    "A second Management cycle budget must emit Event 9124 after one PollInterval.");
                 Assert.DoesNotContain(context.EngineLogger.Entries, e => e.EventId.Id == 9122);
             }
             finally

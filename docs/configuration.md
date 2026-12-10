@@ -110,6 +110,10 @@ ConnectionStrings__NntpDB
 
 That name has no `VECTOR__` prefix. Do not log the connection string. The same key is what NNTPD uses. That is shared-domain configuration, not an instruction to build the NNTPD solution.
 
+### `nntpsharedconfig.prometheusurl` (BackFiller metrics export)
+
+Common still stores `prometheusurl` without interpreting it. BackFiller alone treats a non-empty absolute `http`/`https` URI as a **Prometheus Pushgateway** destination and starts `PrometheusPushExporterHostedService` push export (job `vectornntpd_backfiller`, instance = BackFiller FQDN). Absent, empty, or non-absolute values disable export. There is no appsettings enable flag and no hardcoded endpoint. Export failures never stop Article Work. See `.artifacts/reports/backfiller-prometheus-metrics/` for the metric catalogue (local evidence).
+
 For the shipped TLS configuration, this is the only environment setting startup validation requires. `TlsOnlyAcmeCloudflareOptionsValidator` requires `BindPortTls` in the range 1–65535, and the shipped JSON already sets that port. ACME and Cloudflare credential validation is not enabled at startup (`validateSharedCredentials: false`).
 
 ## Linux environment file

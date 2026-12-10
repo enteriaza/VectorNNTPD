@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using VectorNNTPD.BackFillerService.Diagnostics.Prometheus;
 using VectorNNTPD.BackFillerService.Configuration;
 using VectorNNTPD.BackFillerService.Diagnostics;
 using VectorNNTPD.BackFillerService.Logging;
@@ -437,7 +438,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                     ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ReplyPublishGateWait, gateWaitStarted);
 
                     var generation = 0L;
-                    var confirmStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
+                    var confirmStarted = Stopwatch.GetTimestamp();
                     try
                     {
                         ThrowIfNotRunning();
@@ -482,6 +483,13 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                                 "RabbitMQ publish generation became invalid during confirmation.");
                         }
 
+                        var backbone = string.IsNullOrWhiteSpace(intent.Backbone) ? "unknown" : intent.Backbone;
+                        var metrics = BackFillerPrometheusMetrics.Current;
+                        metrics.RecordReplyPublished(backbone);
+                        metrics.ObserveReplyConfirmSeconds(
+                            backbone,
+                            Stopwatch.GetElapsedTime(confirmStarted).TotalSeconds);
+
                         if (_logger.IsEnabled(LogLevel.Debug))
                         {
                             var requestId = intent.RequestId?.ToString("D") ?? "(none)";
@@ -498,6 +506,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                     {
                         // Permanent missing ReplyTo: article may already be retrieved; RPC delivery failed.
                         // NACK without requeue discards the work message (no DLX). Log identity fields for recovery.
+                        BackFillerPrometheusMetrics.Current.RecordReplyPublishFailure(
+                            string.IsNullOrWhiteSpace(intent.Backbone) ? "unknown" : intent.Backbone);
                         ArticleWorkLogMessages.ReplyUnroutableTerminal(
                             _logger,
                             generation,
@@ -512,6 +522,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
+                        BackFillerPrometheusMetrics.Current.RecordReplyPublishFailure(
+                            string.IsNullOrWhiteSpace(intent.Backbone) ? "unknown" : intent.Backbone);
                         ArticleWorkLogMessages.PublicationFailed(
                             _logger,
                             generation,

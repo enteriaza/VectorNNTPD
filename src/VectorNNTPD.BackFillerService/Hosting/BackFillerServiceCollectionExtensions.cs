@@ -6,6 +6,7 @@ using VectorNNTPD.BackFillerService.ArticleWork;
 using VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor;
 using VectorNNTPD.BackFillerService.Configuration;
 using VectorNNTPD.BackFillerService.Diagnostics;
+using VectorNNTPD.BackFillerService.Diagnostics.Prometheus;
 using VectorNNTPD.Common.Core;
 using VectorNNTPD.BackFillerService.Hosting.Systemd;
 using VectorNNTPD.BackFillerService.Listener;
@@ -62,7 +63,8 @@ namespace VectorNNTPD.BackFillerService.Hosting
         /// <see cref="RabbitMqServiceHostedAdapter"/>, <see cref="NntpProviderRegistry"/>,
         /// <see cref="BackFillerApplicationHostedService"/>,
         /// <see cref="ArticleRetentionSweepService"/>, <see cref="ArticleWorkResponsePublisher"/>,
-        /// <see cref="ArticleWorkConsumerService"/>, then <see cref="SilentConsumerMonitorHostedService"/>.
+        /// <see cref="ArticleWorkConsumerService"/>, then <see cref="SilentConsumerMonitorHostedService"/>,
+        /// then <see cref="PrometheusPushExporterHostedService"/> (export only when MySQL prometheusurl is set).
         /// Silent-consumer registration also binds <see cref="SilentConsumerMonitorOptions"/>,
         /// registers <see cref="ManagementQueueClient"/> (also as <see cref="IManagementQueueClient"/>) with named HTTP client
         /// <see cref="ManagementQueueClient.HttpClientName"/>, and a singleton
@@ -374,6 +376,29 @@ namespace VectorNNTPD.BackFillerService.Hosting
                     provider.GetRequiredService<TimeProvider>());
             });
             builder.Services.AddHostedService<SilentConsumerMonitorHostedService>();
+
+            // Prometheus instruments are always registered; push export starts only when MySQL
+            // nntpsharedconfig.prometheusurl is a valid absolute http(s) URI.
+            builder.Services.AddSingleton<IBackFillerPrometheusMetrics>(static provider =>
+            {
+                var runtime = provider.GetRequiredService<BackFillerRuntimeOptions>();
+                var instance = string.IsNullOrWhiteSpace(runtime.Fqdn)
+                    ? $"backfiller{runtime.ServerId:00}"
+                    : runtime.Fqdn;
+                return new BackFillerPrometheusMetrics(instance);
+            });
+            builder.Services.AddSingleton(static provider =>
+                new PrometheusPushExporterHostedService(
+                    provider.GetRequiredService<INntpSharedConfigurationCatalogue>(),
+                    provider.GetRequiredService<IBackFillerPrometheusMetrics>(),
+                    provider.GetRequiredService<IArticleRetentionAuthority>(),
+                    provider.GetRequiredService<NntpProviderRegistry>(),
+                    provider.GetRequiredService<IBackFillerProviderCatalog>(),
+                    provider.GetRequiredService<IBackboneUsableCapacityProvider>(),
+                    provider.GetRequiredService<ILogger<PrometheusPushExporterHostedService>>(),
+                    provider.GetRequiredService<TimeProvider>()));
+            builder.Services.AddHostedService(static provider =>
+                provider.GetRequiredService<PrometheusPushExporterHostedService>());
 
             return builder;
         }

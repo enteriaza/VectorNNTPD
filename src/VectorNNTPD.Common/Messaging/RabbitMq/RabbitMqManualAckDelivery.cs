@@ -18,6 +18,10 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
     /// Quorum-queue <c>x-delivery-count</c> header when present. <see langword="null"/> on classic queues
     /// or the first delivery when the broker omits the header (treated as <c>0</c> by disposition planning).
     /// </param>
+    /// <param name="Timestamp">
+    /// AMQP <c>timestamp</c> property when the publisher set one (Unix seconds → UTC).
+    /// <see langword="null"/> when absent or zero; consumers must not invent a receipt-time substitute.
+    /// </param>
     internal readonly record struct RabbitMqManualAckDelivery(
         ulong DeliveryTag,
         ReadOnlyMemory<byte> Body,
@@ -30,5 +34,6 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
         string? Exchange,
         string? ConsumerTag,
         long Generation,
-        int? DeliveryCount = null);
+        int? DeliveryCount = null,
+        DateTimeOffset? Timestamp = null);
 }

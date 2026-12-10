@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using VectorNNTPD.BackFillerService.Configuration;
 using VectorNNTPD.BackFillerService.ArticleWork;
+using VectorNNTPD.BackFillerService.Diagnostics.Prometheus;
 using VectorNNTPD.Common.Articles;
 using CanonicalBufferLease = VectorNNTPD.Common.Articles.CanonicalArticleBuffer.CanonicalBufferLease;
 using VectorNNTPD.Common.Articles.Parsing;
@@ -363,6 +364,9 @@ namespace VectorNNTPD.BackFillerService.Retention
         /// <param name="endpointFqdn">
         /// FQDN captured with this article's shared snapshot. Null or white space uses the FQDN supplied at construction.
         /// </param>
+        /// <param name="backbone">
+        /// Canonical backbone for Prometheus retention-lifetime attribution. Null or white space becomes <c>unknown</c>.
+        /// </param>
         /// <returns>
         /// The admission kind, the identity when one was computed, the listener endpoint when the article
         /// remains available, the owned byte total, and bytes physically released during this attempt.
@@ -394,10 +398,12 @@ namespace VectorNNTPD.BackFillerService.Retention
             Guid requestId,
             ArticleRecord record,
             NntpArticleHeaderName selectedDateHeaderName,
-            string? endpointFqdn = null)
+            string? endpointFqdn = null,
+            string? backbone = null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
             var admittedFqdn = string.IsNullOrWhiteSpace(endpointFqdn) ? _fqdn() : endpointFqdn;
+            var admittedBackbone = string.IsNullOrWhiteSpace(backbone) ? "unknown" : backbone.Trim();
             // ThrowIfEqual changes both the message and ActualValue, so replacing the existing ArgumentOutOfRangeException would be a
             // behavioral change for no functional benefit
 #pragma warning disable CA1512 // Use ArgumentOutOfRangeException throw helper
@@ -524,7 +530,9 @@ namespace VectorNNTPD.BackFillerService.Retention
                         record,
                         bufferBytes,
                         selectedDateHeaderName,
-                        now + _publicationPendingBudget);
+                        now + _publicationPendingBudget,
+                        now,
+                        admittedBackbone);
                     entry.Node = _insertionOrder.AddLast(entry);
                     ThrowPublicationFault(PublicationFaultAfterLink);
                     _byMessageId.Add(messageId, entry);
@@ -819,6 +827,7 @@ namespace VectorNNTPD.BackFillerService.Retention
                 if (commit && !entry.IsLogicallyRemoved && !expired)
                 {
                     UnindexLocked(entry);
+                    ObserveRetentionEnded(entry, eviction: false, expiry: false);
                     _ = DetachAuthorityPayloadLocked(entry);
                 }
                 else if (expired)
@@ -947,6 +956,7 @@ namespace VectorNNTPD.BackFillerService.Retention
                 foreach (var entry in _byMessageId.Values.ToArray())
                 {
                     UnindexLocked(entry);
+                    ObserveRetentionEnded(entry, eviction: false, expiry: false);
                     _ = DetachAuthorityPayloadLocked(entry);
                 }
 
@@ -984,6 +994,7 @@ namespace VectorNNTPD.BackFillerService.Retention
                 }
 
                 UnindexLocked(candidate);
+                ObserveRetentionEnded(candidate, eviction: true, expiry: false);
                 if (DisposePhysicallyLocked(candidate))
                 {
                     released += candidate.BufferBytes;
@@ -1064,9 +1075,39 @@ namespace VectorNNTPD.BackFillerService.Retention
         private bool RemoveExpiredLocked(RetainedEntry entry)
         {
             UnindexLocked(entry);
+            ObserveRetentionEnded(entry, eviction: false, expiry: true);
             var detached = DetachAuthorityPayloadLocked(entry);
             entry.WasPhysicallyDisposedThisRemoval = detached;
             return true;
+        }
+
+        /// <summary>
+        /// Records retention lifetime (and optional eviction/expiry counters) once per unindexed entry.
+        /// </summary>
+        /// <param name="entry">Entry that has just left the indexes.</param>
+        /// <param name="eviction"><see langword="true"/> for FIFO capacity reclaim (not TTL).</param>
+        /// <param name="expiry"><see langword="true"/> for TTL expiry.</param>
+        private void ObserveRetentionEnded(RetainedEntry entry, bool eviction, bool expiry)
+        {
+            if (Interlocked.Exchange(ref entry.MetricsObserved, 1) != 0)
+            {
+                return;
+            }
+
+            var metrics = BackFillerPrometheusMetrics.Current;
+            var lifetimeSeconds = Math.Max(
+                0,
+                (_time.GetUtcNow() - entry.AdmittedUtc).TotalSeconds);
+            metrics.ObserveRetentionSeconds(entry.Backbone, lifetimeSeconds);
+            if (eviction)
+            {
+                metrics.RecordRetentionEviction(1);
+            }
+
+            if (expiry)
+            {
+                metrics.RecordRetentionExpiry(1);
+            }
         }
 
         /// <summary>Reports whether <paramref name="entry"/> is due at <paramref name="now"/>.</summary>
@@ -1617,6 +1658,8 @@ namespace VectorNNTPD.BackFillerService.Retention
             /// <param name="bufferBytes">Length of the array behind <see cref="ArticleRecord.ArtData"/>, including pool rounding.</param>
             /// <param name="selectedDateHeaderName">Date-family header name captured at admission.</param>
             /// <param name="expiresUtc">First instant at which the entry is expired.</param>
+            /// <param name="admittedUtc">Admission clock reading used for retention-lifetime metrics.</param>
+            /// <param name="backbone">Canonical backbone label for Prometheus lifetime attribution.</param>
             internal RetainedEntry(
                 ArticleIdentity identity,
                 string fqdn,
@@ -1624,7 +1667,9 @@ namespace VectorNNTPD.BackFillerService.Retention
                 ArticleRecord record,
                 int bufferBytes,
                 NntpArticleHeaderName selectedDateHeaderName,
-                DateTimeOffset expiresUtc)
+                DateTimeOffset expiresUtc,
+                DateTimeOffset admittedUtc,
+                string backbone)
             {
                 Identity = identity;
                 Fqdn = fqdn;
@@ -1633,6 +1678,8 @@ namespace VectorNNTPD.BackFillerService.Retention
                 _selectedDateHeaderName = selectedDateHeaderName;
                 BufferBytes = bufferBytes;
                 ExpiresUtc = expiresUtc;
+                AdmittedUtc = admittedUtc;
+                Backbone = backbone;
             }
 
             /// <summary>Message-ID and ArticleId hex. These are the index keys for the entry's lifetime.</summary>
@@ -1678,6 +1725,12 @@ namespace VectorNNTPD.BackFillerService.Retention
             /// Starts as the publication-pending deadline; replaced once by <see cref="ActivateClientAvailability"/>.
             /// </summary>
             internal DateTimeOffset ExpiresUtc { get; private set; }
+
+            /// <summary>Admission clock reading. Retention-lifetime histograms use now − this value at unindex.</summary>
+            internal DateTimeOffset AdmittedUtc { get; }
+
+            /// <summary>Canonical backbone for Prometheus attribution; <c>unknown</c> when the admitter omitted it.</summary>
+            internal string Backbone { get; }
 
             /// <summary>
             /// <see langword="true"/> after the first successful <see cref="ActivateClientAvailability"/>;
@@ -1751,6 +1804,12 @@ namespace VectorNNTPD.BackFillerService.Retention
             /// Sweep byte credit uses this flag because <see cref="RemoveExpiredLocked"/> itself always returns <see langword="true"/>.
             /// </summary>
             internal bool WasPhysicallyDisposedThisRemoval { get; set; }
+
+            /// <summary>
+            /// 0 until <see cref="ObserveRetentionEnded"/> records lifetime metrics; 1 afterward.
+            /// Prevents double-counting when unindex and expiry paths race.
+            /// </summary>
+            internal int MetricsObserved;
 
             /// <summary>
             /// Adds <paramref name="requestId"/> unless the set is already at <paramref name="maximum"/>.

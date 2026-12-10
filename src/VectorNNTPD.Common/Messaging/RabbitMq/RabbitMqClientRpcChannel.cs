@@ -74,6 +74,8 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
                 ReplyTo = replyTo,
                 ContentType = contentType,
                 Headers = CreateRequestIdHeaders(requestId),
+                // Publication-time stamp for BackFiller queue-wait histograms. Absent on older publishers.
+                Timestamp = new AmqpTimestamp(DateTimeOffset.UtcNow.ToUnixTimeSeconds()),
             };
             if (!string.IsNullOrWhiteSpace(expiration))
             {

@@ -8,6 +8,7 @@ using VectorNNTPD.Common.Articles;
 using System.Buffers;
 using System.Text;
 using VectorNNTPD.BackFillerService.Diagnostics;
+using VectorNNTPD.BackFillerService.Diagnostics.Prometheus;
 using VectorNNTPD.Common.Core;
 
 namespace VectorNNTPD.BackFillerService.Nntp
@@ -541,13 +542,14 @@ namespace VectorNNTPD.BackFillerService.Nntp
 
                 AssignState(NntpSessionState.Busy);
                 ArticleWorkStageProfiler.Installed?.BeginArticle();
+                BackFillerPrometheusMetrics.Current.AdjustActiveArticles(_provider.Backbone, 1);
                 articleTxnOpen = true;
                 // One linked deadline for write → status → payload; CancelAfter is disarmed between phases
                 // so a late write/status timer cannot first-chance-cancel the next phase.
                 using var articleDeadline = new NntpIoDeadline(cancellationToken);
                 var commandLength = NntpProtocolIo.ArticlePrefix.Length + messageIdOctets.Length + NntpProtocolIo.Crlf.Length;
                 var command = ArrayPool<byte>.Shared.Rent(commandLength);
-                var commandStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
+                var commandStarted = Stopwatch.GetTimestamp();
                 try
                 {
                     NntpProtocolIo.ArticlePrefix.CopyTo(command.AsSpan());
@@ -572,8 +574,15 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 var statusLine = await ReadStatusLineAsync(cancellationToken, articleDeadline.Token)
                     .ConfigureAwait(false);
                 ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ArticleCommandToStatus, commandStarted);
+                var commandToStatusSeconds = Stopwatch.GetElapsedTime(commandStarted).TotalSeconds;
+                BackFillerPrometheusMetrics.Current.ObserveArticleCommandToStatusSeconds(
+                    _provider.Backbone,
+                    commandToStatusSeconds);
                 if (statusLine is null)
                 {
+                    BackFillerPrometheusMetrics.Current.RecordNntpError(
+                        _provider.Backbone,
+                        BackFillerPrometheusErrorCategories.Protocol);
                     return MarkUnhealthy(ArticleRetrievalKind.ProviderFailure, null, "NNTP ARTICLE status was empty.");
                 }
 
@@ -585,6 +594,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
 
                 var code = status.Code;
                 var text = status.Text;
+                ObserveArticleStatusMetrics(code);
 
                 if (code == NntpStatusCode.ArticleFollows)
                 {
@@ -600,6 +610,9 @@ namespace VectorNNTPD.BackFillerService.Nntp
                                 .ConfigureAwait(false);
                             NntpLogMessages.WireArticlePayloadComplete(_logger, _wireIdentity, payload.Length);
                             ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ArticlePayloadReceive, payloadStarted);
+                            BackFillerPrometheusMetrics.Current.ObserveArticlePayloadReceiveSeconds(
+                                _provider.Backbone,
+                                Stopwatch.GetElapsedTime(payloadStarted).TotalSeconds);
                         }
                         catch (EndOfStreamException)
                         {
@@ -614,12 +627,16 @@ namespace VectorNNTPD.BackFillerService.Nntp
                         catch (OperationCanceledException)
                         {
                             ArticleWorkStageProfiler.Installed?.RecordTimeout(ArticleWorkStageId.ArticlePayloadReceive);
+                            RecordArticleTimeoutMetrics();
                             return MarkUnhealthy(ArticleRetrievalKind.ProviderFailure, code, "ARTICLE receive timed out.");
                         }
                         catch (NntpMultilineFramingException ex)
                         {
                             // Bare-LF or other malformed multiline terminator: stream may be desynchronised.
                             ArticleWorkStageProfiler.Installed?.RecordFailure(ArticleWorkStageId.ArticlePayloadReceive);
+                            BackFillerPrometheusMetrics.Current.RecordNntpError(
+                                _provider.Backbone,
+                                BackFillerPrometheusErrorCategories.Protocol);
                             return MarkUnhealthy(ArticleRetrievalKind.ProviderFailure, code, ex.Message);
                         }
                         catch (InvalidOperationException ex) when (ex.Message.Contains("MaxArticleBytes", StringComparison.Ordinal))
@@ -627,12 +644,18 @@ namespace VectorNNTPD.BackFillerService.Nntp
                             // Destuffed size exceeded the hard ceiling: permanently unusable for Article Work.
                             // Retire the session because the multiline response is no longer synchronized.
                             ArticleWorkStageProfiler.Installed?.RecordFailure(ArticleWorkStageId.ArticlePayloadReceive);
+                            BackFillerPrometheusMetrics.Current.RecordNntpError(
+                                _provider.Backbone,
+                                BackFillerPrometheusErrorCategories.Validation);
                             return MarkUnhealthy(ArticleRetrievalKind.InvalidArticle, code, "NNTP article exceeded MaxArticleBytes.");
                         }
 
                         if (payload.Length == 0 || !NntpProtocolIo.HasHeaderBodySeparator(payload))
                         {
                             AssignState(NntpSessionState.Ready);
+                            BackFillerPrometheusMetrics.Current.RecordNntpError(
+                                _provider.Backbone,
+                                BackFillerPrometheusErrorCategories.Validation);
                             return WithCommandTimestamp(ArticleRetrievalResult.Failed(
                                 ArticleRetrievalKind.InvalidArticle,
                                 code,
@@ -641,6 +664,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                         }
 
                         AssignState(NntpSessionState.Ready);
+                        ObserveArticleSuccessMetrics(commandStarted, payload.Length);
                         return WithCommandTimestamp(ArticleRetrievalResult.Retrieved(code, text, new RetrievedArticle(payload)));
                     }
 
@@ -684,10 +708,16 @@ namespace VectorNNTPD.BackFillerService.Nntp
                         ArticleWorkStageProfiler.Installed?.Record(
                             ArticleWorkStageId.ArticlePayloadReceive,
                             payloadStartedWithConsumer);
+                        BackFillerPrometheusMetrics.Current.ObserveArticlePayloadReceiveSeconds(
+                            _provider.Backbone,
+                            Stopwatch.GetElapsedTime(payloadStartedWithConsumer).TotalSeconds);
                     }
                     catch (EndOfStreamException)
                     {
                         ArticleWorkStageProfiler.Installed?.RecordFailure(ArticleWorkStageId.ArticlePayloadReceive);
+                        BackFillerPrometheusMetrics.Current.RecordNntpError(
+                            _provider.Backbone,
+                            BackFillerPrometheusErrorCategories.Disconnect);
                         return MarkUnhealthy(ArticleRetrievalKind.ProviderFailure, code, "NNTP article ended before terminator.");
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -698,16 +728,23 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     catch (OperationCanceledException)
                     {
                         ArticleWorkStageProfiler.Installed?.RecordTimeout(ArticleWorkStageId.ArticlePayloadReceive);
+                        RecordArticleTimeoutMetrics();
                         return MarkUnhealthy(ArticleRetrievalKind.ProviderFailure, code, "ARTICLE receive timed out.");
                     }
                     catch (NntpMultilineFramingException ex)
                     {
                         ArticleWorkStageProfiler.Installed?.RecordFailure(ArticleWorkStageId.ArticlePayloadReceive);
+                        BackFillerPrometheusMetrics.Current.RecordNntpError(
+                            _provider.Backbone,
+                            BackFillerPrometheusErrorCategories.Protocol);
                         return MarkUnhealthy(ArticleRetrievalKind.ProviderFailure, code, ex.Message);
                     }
                     catch (InvalidOperationException ex) when (ex.Message.Contains("MaxArticleBytes", StringComparison.Ordinal))
                     {
                         ArticleWorkStageProfiler.Installed?.RecordFailure(ArticleWorkStageId.ArticlePayloadReceive);
+                        BackFillerPrometheusMetrics.Current.RecordNntpError(
+                            _provider.Backbone,
+                            BackFillerPrometheusErrorCategories.Validation);
                         return MarkUnhealthy(ArticleRetrievalKind.InvalidArticle, code, "NNTP article exceeded MaxArticleBytes.");
                     }
 
@@ -728,12 +765,37 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     }
 
                     AssignState(NntpSessionState.Ready);
+                    ObserveArticleSuccessMetrics(commandStarted, payloadBytes: 0);
                     return WithCommandTimestamp(ArticleRetrievalResult.Retrieved(code, text));
                 }
 
-                if (code is NntpStatusCode.NoArticleWithMessageId or NntpStatusCode.ArticleUnavailable)
+                if (code is NntpStatusCode.NoArticleWithMessageId)
                 {
+                    // RFC 3977 ARTICLE by Message-ID miss. Metrics not-found is 430-only.
                     AssignState(NntpSessionState.Ready);
+                    BackFillerPrometheusMetrics.Current.RecordNntpArticleNotFound(_provider.Backbone);
+                    BackFillerPrometheusMetrics.Current.ObserveArticleDownloadSeconds(
+                        _provider.Backbone,
+                        Stopwatch.GetElapsedTime(commandStarted).TotalSeconds);
+                    return WithCommandTimestamp(ArticleRetrievalResult.Failed(
+                        ArticleRetrievalKind.ArticleNotFound,
+                        code,
+                        text,
+                        sessionReusable: true));
+                }
+
+                if (code is NntpStatusCode.ArticleUnavailable)
+                {
+                    // Provider 451: local processing abort / unavailable, not an RFC miss.
+                    // Article Work still settles as ArticleNotFound for lookup-terminal ACK semantics;
+                    // Prometheus treats 451 as protocol error + status_class=other (not not_found).
+                    AssignState(NntpSessionState.Ready);
+                    BackFillerPrometheusMetrics.Current.RecordNntpError(
+                        _provider.Backbone,
+                        BackFillerPrometheusErrorCategories.Protocol);
+                    BackFillerPrometheusMetrics.Current.ObserveArticleDownloadSeconds(
+                        _provider.Backbone,
+                        Stopwatch.GetElapsedTime(commandStarted).TotalSeconds);
                     return WithCommandTimestamp(ArticleRetrievalResult.Failed(
                         ArticleRetrievalKind.ArticleNotFound,
                         code,
@@ -776,10 +838,16 @@ namespace VectorNNTPD.BackFillerService.Nntp
             }
             catch (OperationCanceledException)
             {
+                RecordArticleTimeoutMetrics();
                 return MarkUnhealthy(ArticleRetrievalKind.ProviderFailure, null, "ARTICLE timed out.");
             }
             catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException or AuthenticationException or FormatException or InvalidDataException or TimeoutException)
             {
+                BackFillerPrometheusMetrics.Current.RecordNntpError(
+                    _provider.Backbone,
+                    ex is IOException or ObjectDisposedException
+                        ? BackFillerPrometheusErrorCategories.Transport
+                        : BackFillerPrometheusErrorCategories.Other);
                 return MarkUnhealthy(ArticleRetrievalKind.ProviderFailure, null, NntpExceptionDiagnostics.FormatReason(ex));
             }
             finally
@@ -787,6 +855,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 if (articleTxnOpen)
                 {
                     ArticleWorkStageProfiler.Installed?.EndArticle();
+                    BackFillerPrometheusMetrics.Current.AdjustActiveArticles(_provider.Backbone, -1);
                     articleTxnOpen = false;
                 }
 
@@ -1861,6 +1930,48 @@ namespace VectorNNTPD.BackFillerService.Nntp
             {
                 exception.Data[ArticleRetrievalResult.ConnectionIdKey] = ConnectionId;
             }
+        }
+
+        /// <summary>
+        /// Records Prometheus download duration and optional payload size for a completed ARTICLE.
+        /// </summary>
+        /// <param name="commandStarted"><see cref="Stopwatch.GetTimestamp"/> at ARTICLE command start.</param>
+        /// <param name="payloadBytes">Payload size when known; zero when the consumer path retained bytes elsewhere.</param>
+        private void ObserveArticleSuccessMetrics(long commandStarted, long payloadBytes)
+        {
+            var metrics = BackFillerPrometheusMetrics.Current;
+            metrics.ObserveArticleDownloadSeconds(
+                _provider.Backbone,
+                Stopwatch.GetElapsedTime(commandStarted).TotalSeconds);
+            if (payloadBytes > 0)
+            {
+                metrics.ObserveArticlePayloadBytes(_provider.Backbone, payloadBytes);
+            }
+        }
+
+        /// <summary>Records the bounded ARTICLE status_class once for a parsed status code.</summary>
+        /// <param name="code">Parsed NNTP status code.</param>
+        private void ObserveArticleStatusMetrics(int code)
+        {
+            var statusClass = code switch
+            {
+                NntpStatusCode.ArticleFollows => BackFillerPrometheusArticleStatusClasses.Follows,
+                NntpStatusCode.NoArticleWithMessageId => BackFillerPrometheusArticleStatusClasses.NotFound,
+                // 451 and all other parsed codes share the bounded "other" class (not an RFC miss).
+                _ => BackFillerPrometheusArticleStatusClasses.Other,
+            };
+            BackFillerPrometheusMetrics.Current.RecordNntpArticleStatus(_provider.Backbone, statusClass);
+        }
+
+        /// <summary>
+        /// Records ARTICLE timeout counters once (dedicated timeout series + bounded error category).
+        /// Caller/shutdown cancellation must not call this.
+        /// </summary>
+        private void RecordArticleTimeoutMetrics()
+        {
+            var metrics = BackFillerPrometheusMetrics.Current;
+            metrics.RecordNntpArticleTimeout(_provider.Backbone);
+            metrics.RecordNntpError(_provider.Backbone, BackFillerPrometheusErrorCategories.Timeout);
         }
 
         /// <summary>

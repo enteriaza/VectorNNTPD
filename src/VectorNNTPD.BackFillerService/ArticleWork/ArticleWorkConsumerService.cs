@@ -1,5 +1,6 @@
 using RabbitMQ.Client.Exceptions;
 using VectorNNTPD.BackFillerService.Configuration;
+using VectorNNTPD.BackFillerService.Diagnostics.Prometheus;
 using VectorNNTPD.BackFillerService.Logging;
 using VectorNNTPD.BackFillerService.Nntp;
 using VectorNNTPD.BackFillerService.RabbitMq;
@@ -1045,6 +1046,10 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 }
             }
 
+            var replacedBackbones = new HashSet<string>(
+                stale.Select(static session => session.Backbone),
+                StringComparer.OrdinalIgnoreCase);
+
             await RetireAndDisposeSessionsConcurrentlyAsync(
                     stale,
                     (session, token) => stalled.Contains(session)
@@ -1097,6 +1102,10 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                     };
                     await session.StartAsync(cancellationToken).ConfigureAwait(false);
                     started.Add(session);
+                    if (replacedBackbones.Contains(session.Backbone))
+                    {
+                        BackFillerPrometheusMetrics.Current.RecordRabbitMqChannelRecovery(session.Backbone);
+                    }
                 }
             }
             catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
@@ -1548,6 +1557,9 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 return;
             }
 
+            // Process-wide connection recovery: not attributable to a single backbone.
+            BackFillerPrometheusMetrics.Current.RecordRabbitMqConnectionRecovery();
+
             TaskCompletionSource? started = null;
             lock (_gate)
             {
@@ -1610,6 +1622,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 }
 
                 await ReconcileSessionsAsync(CancellationToken.None).ConfigureAwait(false);
+                AttributeHealthyChannelRecoveriesAfterConnectionReplacement();
             }
             // codeql[cs/catch-of-all-exceptions] A background reconcile or replacement failure must be logged without faulting an unobserved task.
             catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
@@ -1670,6 +1683,35 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             }
 
             await ReconcileSessionsAsync(CancellationToken.None).ConfigureAwait(false);
+            if (ReplacementStopped())
+            {
+                return;
+            }
+
+            AttributeHealthyChannelRecoveriesAfterConnectionReplacement();
+        }
+
+        /// <summary>
+        /// Records <c>backfiller_rabbitmq_channel_recoveries_total</c> for healthy sessions after a
+        /// connection-replacement rebuild. Channel-fault reconcile attributes via <c>replacedBackbones</c>
+        /// inside <see cref="ReconcileSessionsAsync"/>; the acquired replacement path clears sessions before
+        /// reconcile and would otherwise leave this counter unchanged.
+        /// </summary>
+        private void AttributeHealthyChannelRecoveriesAfterConnectionReplacement()
+        {
+            HashSet<string> recovered;
+            lock (_gate)
+            {
+                recovered = _sessions.Values
+                    .Where(IsHealthyRunningSession)
+                    .Select(static session => session.Backbone)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            }
+
+            foreach (var backbone in recovered)
+            {
+                BackFillerPrometheusMetrics.Current.RecordRabbitMqChannelRecovery(backbone);
+            }
         }
 
         /// <summary>Reads <see cref="_stopping"/> under <see cref="_gate"/>.</summary>

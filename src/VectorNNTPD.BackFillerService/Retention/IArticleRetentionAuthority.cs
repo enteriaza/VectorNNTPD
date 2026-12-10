@@ -51,6 +51,9 @@ namespace VectorNNTPD.BackFillerService.Retention
         /// <param name="endpointFqdn">
         /// FQDN captured with the rest of this article's shared snapshot. Null uses the authority's constructed FQDN.
         /// </param>
+        /// <param name="backbone">
+        /// Canonical backbone for Prometheus retention-lifetime attribution. Null or white space becomes <c>unknown</c>.
+        /// </param>
         /// <returns>
         /// Admission classification, identity when one was resolved, the listener endpoint when the article
         /// is available, and the payload-byte totals after the attempt.
@@ -70,7 +73,8 @@ namespace VectorNNTPD.BackFillerService.Retention
             Guid requestId,
             VectorNNTPD.Common.Articles.ArticleRecord record,
             VectorNNTPD.Common.Articles.Parsing.NntpArticleHeaderName selectedDateHeaderName,
-            string? endpointFqdn = null);
+            string? endpointFqdn = null,
+            string? backbone = null);
 
         /// <summary>
         /// Claims one retained article for an NNTP <c>ARTICLE</c> delivery.

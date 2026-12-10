@@ -704,11 +704,11 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
                 Guid requestId,
                 ArticleRecord record,
                 NntpArticleHeaderName selectedDateHeaderName,
-                string? endpointFqdn = null)
+                string? endpointFqdn = null, string? backbone = null)
             {
                 _entered.TrySetResult();
                 _release.Task.GetAwaiter().GetResult();
-                return _inner.RetainCanonical(messageId, requestId, record, selectedDateHeaderName, endpointFqdn);
+                return _inner.RetainCanonical(messageId, requestId, record, selectedDateHeaderName, endpointFqdn, backbone);
             }
 
             /// <inheritdoc />
