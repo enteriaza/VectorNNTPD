@@ -152,8 +152,8 @@ namespace VectorNNTPD.StorageService.NntpDb
                 return null;
             }
 
-            var raw = Convert.ToInt64(reader.GetValue(ordinal), CultureInfo.InvariantCulture);
-            return raw is >= 1 and <= 65535 ? (ushort)raw : null;
+            return NntpSharedConfigurationReader.ParseConsumerPrefetchCount(
+                Convert.ToInt64(reader.GetValue(ordinal), CultureInfo.InvariantCulture));
         }
     }
 }

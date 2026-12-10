@@ -405,15 +405,9 @@ namespace VectorNNTPD.Common.NntpDb
             var deliveryLimit = ReadRequiredInt();
             var queueMaxLength = ReadRequiredInt();
             var queueTtl = ReadRequiredInt();
-            ushort? prefetch = null;
-            if (!reader.IsDBNull(i))
-            {
-                var raw = Convert.ToInt64(reader.GetValue(i), CultureInfo.InvariantCulture);
-                if (raw is >= 1 and <= 65535)
-                {
-                    prefetch = (ushort)raw;
-                }
-            }
+            ushort? prefetch = reader.IsDBNull(i)
+                ? null
+                : ParseConsumerPrefetchCount(Convert.ToInt64(reader.GetValue(i), CultureInfo.InvariantCulture));
 
             i++;
             var diagnosticId = reader.IsDBNull(i) ? null : reader.GetString(i);
@@ -437,6 +431,29 @@ namespace VectorNNTPD.Common.NntpDb
                 ArticleWorkQueueMessageTtlMilliseconds: queueTtl,
                 ConsumerPrefetchCount: prefetch,
                 DiagnosticPayloadCorrelationId: diagnosticId);
+        }
+
+        /// <summary>
+        /// Parses <c>nntpsharedconfig.rabbitmqconsumerprefetchcount</c>.
+        /// </summary>
+        /// <param name="raw">Non-null column value. SQL <c>NULL</c> must stay <see langword="null"/> before calling.</param>
+        /// <returns>The prefetch count in the inclusive range 1–65535.</returns>
+        /// <exception cref="InvalidOperationException">
+        /// <paramref name="raw"/> is outside 1–65535. The numeric value is included; it is not a secret.
+        /// </exception>
+        /// <remarks>
+        /// SQL <c>NULL</c> means prefetch unset. A present out-of-range value must fail startup rather than
+        /// silently becoming unset.
+        /// </remarks>
+        internal static ushort ParseConsumerPrefetchCount(long raw)
+        {
+            if (raw is < 1 or > 65535)
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqconsumerprefetchcount must be between 1 and 65535 when set.");
+            }
+
+            return (ushort)raw;
         }
 
         /// <summary>Validates workload ranges using the same bounds as <c>RabbitMqOptionsValidator</c>.</summary>

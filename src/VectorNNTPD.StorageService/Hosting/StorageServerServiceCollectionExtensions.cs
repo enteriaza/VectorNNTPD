@@ -12,14 +12,9 @@ using VectorNNTPD.Common.NntpDb;
 using VectorNNTPD.StorageService.Acme;
 using VectorNNTPD.StorageService.Configuration;
 using VectorNNTPD.StorageService.Hosting.Systemd;
-using VectorNNTPD.StorageService.Ingress;
 using VectorNNTPD.StorageService.Listener;
 using VectorNNTPD.StorageService.NntpDb;
 using VectorNNTPD.StorageService.Storage;
-using VectorNNTPD.StorageService.Storage.ArticleIndex;
-using VectorNNTPD.StorageService.Storage.SegmentPools;
-using VectorNNTPD.StorageService.Storage.SpoolPersistence;
-using VectorNNTPD.StorageService.Storage.SpoolShards;
 using VectorNNTPD.Common.Configuration;
 
 namespace VectorNNTPD.StorageService.Hosting
@@ -35,9 +30,9 @@ namespace VectorNNTPD.StorageService.Hosting
         /// </summary>
         /// <remarks>
         /// Application service start order:
-        /// NntpDB → nntpsharedconfig → Cloudflare DNS → RabbitMQ (connectivity only) → ACME → segment-pool validation → spool shard initialization → article index → block-device monitor → accepted-article worker → NNTP feed listener → AdvertisementPublisher.
-        /// Shutdown is that order reversed, so advertisement stops before the listener, and the listener completes the queue before the worker stops.
-        /// Topology, queues, and consumers are not registered here. NntpDB does not migrate schema.
+        /// NntpDB → nntpsharedconfig → Cloudflare DNS → RabbitMQ (connectivity only) → ACME → NNTP feed listener → AdvertisementPublisher.
+        /// Shutdown is that order reversed.
+        /// The previous spool/index storage subsystem is not registered. Topology consumers are not registered here.
         /// </remarks>
         public static HostApplicationBuilder AddStorageServerHosting(this HostApplicationBuilder builder)
         {
@@ -63,8 +58,6 @@ namespace VectorNNTPD.StorageService.Hosting
                         }
                     }
                 })
-                .PostConfigure<IConfiguration>(static (options, configuration) =>
-                    SegmentPoolsOptions.ReplaceConfiguredDirectories(options, configuration))
                 .ValidateOnStart();
             builder.Services.AddSingleton<IValidateOptions<StorageServerOptions>, StorageServerOptionsValidator>();
 
@@ -116,19 +109,6 @@ namespace VectorNNTPD.StorageService.Hosting
                 });
 
             builder.Services.TryAddSingleton(TimeProvider.System);
-            builder.Services.TryAddSingleton<IAcceptedArticleQueue>(static provider =>
-                new AcceptedArticleQueue(
-                    provider.GetRequiredService<IOptions<StorageServerOptions>>().Value.SpoolPersistence.MaxQueuedBytes,
-                    provider.GetRequiredService<TimeProvider>()));
-            builder.Services.TryAddSingleton(static provider => new SpoolHealth(provider.GetRequiredService<TimeProvider>()));
-            builder.Services.TryAddSingleton<SpoolWriteGate>();
-            builder.Services.TryAddSingleton<SpoolArticleIdentityGate>();
-            builder.Services.TryAddSingleton<SpoolPersistenceCounters>();
-            builder.Services.TryAddSingleton<ISpoolFreeSpaceProbe, FilesystemSpoolFreeSpaceProbe>();
-            builder.Services.TryAddSingleton<ISpoolArticleFiles, FileSpoolArticleFiles>();
-            builder.Services.TryAddSingleton<SpoolArticlePublisher>();
-            builder.Services.TryAddSingleton<IAcceptedArticleProcessor, SpoolArticlePersistenceProcessor>();
-            builder.Services.TryAddSingleton<AcceptedArticleWorker>();
             builder.Services.TryAddSingleton<IRabbitMqConnectionNameProvider>(static sp =>
                 new DelegateRabbitMqConnectionNameProvider(() =>
                     RabbitMqRuntimeOptions.GetDefaultConnectionName(
@@ -138,25 +118,6 @@ namespace VectorNNTPD.StorageService.Hosting
 
             builder.Services.TryAddSingleton<IStorageCapacityReader, NoSpoolCapacityReader>();
             builder.Services.TryAddSingleton<StorageServerAdvertisementPublisherService>();
-            builder.Services.TryAddSingleton<SegmentPoolCatalog>();
-            builder.Services.TryAddSingleton<ISegmentPoolWriteProbe, FileSegmentPoolWriteProbe>();
-            builder.Services.TryAddSingleton<ILinuxSysfs, LinuxSysfsReader>();
-            builder.Services.TryAddSingleton<ISegmentPoolInspector, PlatformSegmentPoolInspector>();
-            builder.Services.TryAddSingleton<IBlockDeviceCounterSource, PlatformBlockDeviceCounterSource>();
-            builder.Services.TryAddSingleton<ISpoolShardDirectorySystem, FileSpoolShardDirectorySystem>();
-            builder.Services.TryAddSingleton<SegmentPoolValidationService>();
-            builder.Services.TryAddSingleton<SpoolShardInitializationService>();
-            builder.Services.TryAddSingleton<ArticleReadLeaseRegistry>();
-            builder.Services.TryAddSingleton<SpoolLfuEviction>();
-            builder.Services.TryAddSingleton<ArticleIndexService>();
-            builder.Services.TryAddSingleton<IArticleIndex>(static provider => provider.GetRequiredService<ArticleIndexService>());
-            builder.Services.TryAddSingleton<BlockDeviceMonitorService>();
-            builder.Services.TryAddSingleton<SpoolCapacityWaitSignal>();
-            builder.Services.TryAddSingleton(static provider =>
-                new SpoolPressure(provider.GetRequiredService<SpoolCapacityWaitSignal>()));
-            builder.Services.TryAddSingleton<SpoolCapacityRegistry>();
-            builder.Services.TryAddSingleton<SegmentPoolCapacityGate>();
-            builder.Services.TryAddSingleton<SpoolEvictionMonitorService>();
 
             builder.Services.TryAddSingleton<INntpDbConnectionFactory, MySqlNntpDbConnectionFactory>();
             builder.Services.TryAddSingleton<NntpDbService>();
@@ -164,11 +125,7 @@ namespace VectorNNTPD.StorageService.Hosting
             builder.Services.TryAddSingleton<INntpSharedConfigurationCatalogue>(static provider =>
                 provider.GetRequiredService<StorageServerSharedConfigurationService>());
 
-            // Startup order: NntpDB → nntpsharedconfig → Cloudflare → RabbitMQ → ACME →
-            // segment-pool validation → spool shard initialization → article index → block-device monitor →
-            // per-spool eviction monitors → accepted-article worker → Listener → AdvertisementPublisher.
-            // Validation and shard initialization throw before the worker, listener, or advertisement publisher start.
-            // ApplicationServiceManager stops in reverse, so advertisement stops first and the worker stops after the listener completes the queue.
+            // Startup order: NntpDB → nntpsharedconfig → Cloudflare → RabbitMQ → ACME → Listener → AdvertisementPublisher.
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, NntpDbService>(static provider =>
                     provider.GetRequiredService<NntpDbService>()));
@@ -182,100 +139,15 @@ namespace VectorNNTPD.StorageService.Hosting
                     sp.GetRequiredService<RabbitMqService>()));
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, AcmeCertificateApplicationService>());
-            builder.Services.TryAddEnumerable(
-                ServiceDescriptor.Singleton<IApplicationService, SegmentPoolValidationService>(static provider =>
-                    provider.GetRequiredService<SegmentPoolValidationService>()));
-            builder.Services.TryAddEnumerable(
-                ServiceDescriptor.Singleton<IApplicationService, SpoolShardInitializationService>(static provider =>
-                    provider.GetRequiredService<SpoolShardInitializationService>()));
-            builder.Services.TryAddEnumerable(
-                ServiceDescriptor.Singleton<IApplicationService, ArticleIndexService>(static provider =>
-                    provider.GetRequiredService<ArticleIndexService>()));
-            builder.Services.TryAddEnumerable(
-                ServiceDescriptor.Singleton<IApplicationService, BlockDeviceMonitorService>(static provider =>
-                    provider.GetRequiredService<BlockDeviceMonitorService>()));
-            builder.Services.TryAddEnumerable(
-                ServiceDescriptor.Singleton<IApplicationService, SpoolEvictionMonitorService>(static provider =>
-                    provider.GetRequiredService<SpoolEvictionMonitorService>()));
-            builder.Services.TryAddEnumerable(
-                ServiceDescriptor.Singleton<IApplicationService, AcceptedArticleWorker>(static provider =>
-                    provider.GetRequiredService<AcceptedArticleWorker>()));
             builder.Services.AddSingleton(static provider =>
             {
-                var listener = provider.GetRequiredService<IOptions<StorageServerOptions>>().Value.Listener;
                 var dns = provider.GetRequiredService<CloudflareDnsReconciliationService>();
-                var index = provider.GetService<IArticleIndex>();
-                var readLeases = provider.GetService<ArticleReadLeaseRegistry>();
-                Func<Common.Articles.ArticleId, IDisposable>? acquireArticleReadLease = readLeases is null
-                    ? null
-                    : readLeases.Acquire;
-                var time = provider.GetService<TimeProvider>() ?? TimeProvider.System;
-                Func<Common.Articles.ArticleId, bool>? articlePresent = index is null
-                    ? null
-                    : id =>
-                    {
-                        try
-                        {
-                            return index.IsReady && index.Contains(id);
-                        }
-                        catch (InvalidOperationException)
-                        {
-                            return false;
-                        }
-                    };
-                Func<Common.Articles.ArticleId, string?>? resolveRetrievableArticle = index is null
-                    ? null
-                    : id =>
-                    {
-                        try
-                        {
-                            if (!index.IsReady || !index.TryGetRetrievableArticle(id, out var path))
-                            {
-                                return null;
-                            }
-
-                            return path;
-                        }
-                        catch (InvalidOperationException)
-                        {
-                            return null;
-                        }
-                    };
-                Func<Common.Articles.ArticleId, CancellationToken, ValueTask>? afterArticleDelivered = index is null
-                    ? null
-                    : async (id, cancellationToken) =>
-                    {
-                        if (!index.TryGetIndexedRecord(id, out var record))
-                        {
-                            return;
-                        }
-
-                        await index.TouchAsync(
-                                id,
-                                record.SpoolDirectory,
-                                time.GetUtcNow().ToUnixTimeMilliseconds(),
-                                cancellationToken)
-                            .ConfigureAwait(false);
-                    };
-                var capacityGate = provider.GetRequiredService<SegmentPoolCapacityGate>();
                 return new StorageNntpListenerService(
                     provider.GetRequiredService<StorageServerRuntimeOptionsSource>(),
                     provider.GetRequiredService<Common.Networking.Certificates.ITlsCertificateContextProvider>(),
                     provider.GetRequiredService<IAcmeCertificateReadiness>(),
                     provider.GetRequiredService<ILogger<StorageNntpListenerService>>(),
-                    provider.GetRequiredService<IAcceptedArticleQueue>(),
-                    new StoreAssemblyAdmission(
-                        StoreAssemblyAdmission.LimitFor(
-                            listener.MaxActiveConnections,
-                            provider.GetRequiredService<IOptions<StorageServerOptions>>().Value.SpoolPersistence
-                                ?.MaxQueuedBytes
-                            ?? SpoolPersistenceOptions.DefaultMaxQueuedBytes)),
-                    allowsArticleAdmission: capacityGate.AllowsAdmission,
-                    articlePresent: articlePresent,
-                    publishAfterBind: dns.PublishAfterListenerBoundAsync,
-                    resolveRetrievableArticle: resolveRetrievableArticle,
-                    afterArticleDelivered: afterArticleDelivered,
-                    acquireArticleReadLease: acquireArticleReadLease);
+                    publishAfterBind: dns.PublishAfterListenerBoundAsync);
             });
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, StorageNntpListenerService>(static provider =>

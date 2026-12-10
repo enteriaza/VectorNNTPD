@@ -26,7 +26,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
     public sealed class StorageServerBindAddressPropagationTests
     {
         private const string ExplicitIpv4 = "198.18.0.66";
-        private const string ExplicitIpv6 = "2c0f:f030:1442:501:198:18:0:66";
+        private const string ExplicitIpv6 = "2c0f:f030:1442:502:198:18:0:66";
 
         [Fact]
         public void Production_appsettings_declares_explicit_bind_addresses()

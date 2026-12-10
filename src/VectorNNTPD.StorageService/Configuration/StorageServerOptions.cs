@@ -41,11 +41,6 @@ namespace VectorNNTPD.StorageService.Configuration
         /// <summary>Default application log directory.</summary>
         public const string DefaultLogDir = "/logs";
 
-        /// <summary>
-        /// Default directory for the SQLite article index, relative to the application binary directory.
-        /// </summary>
-        public const string DefaultDbDir = "db";
-
         /// <summary>Default relative certificate directory.</summary>
         public const string DefaultCertificateDirectory = "certs";
 
@@ -143,17 +138,6 @@ namespace VectorNNTPD.StorageService.Configuration
         public string LogDir { get; set; } = DefaultLogDir;
 
         /// <summary>
-        /// Gets or sets the directory that holds the SQLite article index and its WAL files.
-        /// </summary>
-        /// <remarks>
-        /// Default <see cref="DefaultDbDir"/> when omitted. Relative paths resolve with
-        /// <c>ApplicationLocalPath</c> against the application binary directory, not the process
-        /// working directory. Startup creates the directory. A missing or unwritable directory
-        /// fails startup. The path is not replaced with a spool directory.
-        /// </remarks>
-        public string DbDir { get; set; } = DefaultDbDir;
-
-        /// <summary>
         /// Gets or sets the directory used for ACME and TLS certificate artifacts.
         /// </summary>
         public string CertificateDirectory { get; set; } = DefaultCertificateDirectory;
@@ -182,18 +166,6 @@ namespace VectorNNTPD.StorageService.Configuration
         /// Gets or sets Listener resource-safety bounds.
         /// </summary>
         public StorageServerListenerOptions Listener { get; set; } = new();
-
-        /// <summary>
-        /// Gets or sets dedicated segment-pool directories and occupancy thresholds.
-        /// Low, high, and critical percents are reserved for a future eviction loop and do not gate writes.
-        /// </summary>
-        public SegmentPoolsOptions SegmentPools { get; set; } = new();
-
-        /// <summary>
-        /// Gets or sets queue budget and adaptive persistence-worker limits.
-        /// Omitted configuration uses <see cref="SpoolPersistenceOptions"/> defaults.
-        /// </summary>
-        public SpoolPersistenceOptions SpoolPersistence { get; set; } = new();
 
         /// <summary>
         /// Gets or sets Linux systemd notify/watchdog options.

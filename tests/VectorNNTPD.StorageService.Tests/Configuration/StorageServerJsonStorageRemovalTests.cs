@@ -4,7 +4,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
     public sealed class StorageServerJsonStorageRemovalTests
     {
         [Fact]
-        public void Shipped_configuration_has_segment_pools_and_no_journal()
+        public void Shipped_configuration_omits_removed_storage_and_keeps_listener_shell()
         {
             var directory = new DirectoryInfo(AppContext.BaseDirectory);
             while (directory is not null && !File.Exists(Path.Join(directory.FullName, "VectorNNTPD.slnx")))
@@ -16,7 +16,9 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             var path = Path.Join(directory!.FullName, "src", "VectorNNTPD.StorageService", "VectorNNTPD.StorageService.json");
             var json = File.ReadAllText(path);
             Assert.DoesNotContain("Journal", json, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("\"SegmentPools\"", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("SegmentPools", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("SpoolPersistence", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("\"DbDir\"", json, StringComparison.Ordinal);
             Assert.DoesNotContain("SegmentDir", json, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("SegmentPath", json, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("\"Storage\"", json, StringComparison.Ordinal);

@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Sockets;
-using System.Text;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -15,9 +14,6 @@ using VectorNNTPD.StorageService.Hosting;
 using VectorNNTPD.StorageService.Listener;
 using VectorNNTPD.StorageService.Logging;
 using VectorNNTPD.StorageService.Storage;
-using VectorNNTPD.StorageService.Storage.ArticleIndex;
-using VectorNNTPD.StorageService.Storage.SegmentPools;
-using VectorNNTPD.StorageService.Storage.SpoolShards;
 using VectorNNTPD.StorageService.Tests.Fixtures;
 using VectorNNTPD.StorageService.Tests.TestDoubles;
 using VectorNNTPD.Common.Configuration;
@@ -26,7 +22,7 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
 {
 
     /// <summary>
-    /// Proves the advertisement publisher follows the VATP listener in
+    /// Proves the advertisement publisher follows the NNTP listener in
     /// <see cref="ApplicationServiceManager"/> registration order.
     /// </summary>
     public sealed class StorageServerFleetLifecycleOrderTests
@@ -270,32 +266,14 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
 
             private static void AssertProductionOrder(IApplicationService[] ordered)
             {
-                var listenerIndex = Array.FindIndex(ordered, static service => service is StorageNntpListenerService);
-                var publisherIndex = Array.FindIndex(
-                    ordered,
-                    static service => service is StorageServerAdvertisementPublisherService);
-                var databaseIndex = Array.FindIndex(ordered, static service => service is NntpDbService);
-                var sharedIndex = Array.FindIndex(ordered, static service => service is VectorNNTPD.StorageService.NntpDb.StorageServerSharedConfigurationService);
-                var rabbitIndex = Array.FindIndex(ordered, static service => service is RabbitMqService);
-                var acmeIndex = Array.FindIndex(ordered, static service => service is ImmediateAcmeReadyApplicationService);
-                var validationIndex = Array.FindIndex(ordered, static service => service is SegmentPoolValidationService);
-                var shardIndex = Array.FindIndex(ordered, static service => service is SpoolShardInitializationService);
-                var indexIndex = Array.FindIndex(ordered, static service => service is ArticleIndexService);
-                var monitorIndex = Array.FindIndex(ordered, static service => service is BlockDeviceMonitorService);
-                var evictionIndex = Array.FindIndex(ordered, static service => service is SpoolEvictionMonitorService);
-                var workerIndex = Array.FindIndex(ordered, static service => service is VectorNNTPD.StorageService.Ingress.AcceptedArticleWorker);
-                Assert.True(databaseIndex >= 0 && databaseIndex < sharedIndex);
-                Assert.True(sharedIndex < rabbitIndex);
-                Assert.True(rabbitIndex < acmeIndex);
-                Assert.True(acmeIndex < validationIndex);
-                Assert.True(validationIndex < shardIndex);
-                Assert.True(shardIndex < indexIndex);
-                Assert.True(indexIndex < monitorIndex);
-                Assert.True(monitorIndex < evictionIndex);
-                Assert.True(evictionIndex < workerIndex);
-                Assert.True(workerIndex < listenerIndex);
-                Assert.Equal(1, ordered.Count(static service => service is VectorNNTPD.StorageService.Ingress.AcceptedArticleWorker));
-                Assert.True(listenerIndex < publisherIndex);
+                Assert.Equal(7, ordered.Length);
+                Assert.IsType<NntpDbService>(ordered[0]);
+                Assert.IsType<VectorNNTPD.StorageService.NntpDb.StorageServerSharedConfigurationService>(ordered[1]);
+                Assert.IsType<CloudflareDnsReconciliationApplicationService>(ordered[2]);
+                Assert.IsType<RabbitMqService>(ordered[3]);
+                Assert.IsType<ImmediateAcmeReadyApplicationService>(ordered[4]);
+                Assert.IsType<StorageNntpListenerService>(ordered[5]);
+                Assert.IsType<StorageServerAdvertisementPublisherService>(ordered[6]);
             }
 
             private static IHost CreateHost(int port, RecordingStorageServerRabbitMqConnectionFactory factory)
@@ -309,8 +287,6 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                 builder.ConfigureStorageServerLogging();
                 builder.ConfigureStorageServerPlatformHosting();
                 builder.AddStorageServerHosting();
-                SegmentPoolTestSupport.UsePermissiveInspector(builder.Services);
-                SegmentPoolTestSupport.UseMemoryShardDirectories(builder.Services);
                 builder.Services.AddSingleton<INntpDbConnectionFactory, FakeNntpDbConnectionFactory>();
                 builder.Services.AddSingleton<IRabbitMqConnectionFactory>(factory);
                 ReplaceAcme(builder.Services);

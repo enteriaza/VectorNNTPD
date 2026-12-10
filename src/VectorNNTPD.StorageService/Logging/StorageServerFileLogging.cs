@@ -1,7 +1,6 @@
 using Microsoft.Extensions.Configuration;
 using VectorNNTPD.Common.Configuration;
 using VectorNNTPD.StorageService.Configuration;
-using VectorNNTPD.StorageService.Storage;
 
 namespace VectorNNTPD.StorageService.Logging
 {
@@ -54,9 +53,18 @@ namespace VectorNNTPD.StorageService.Logging
         public static string RollingFilePath(string logDir, string applicationName)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(logDir);
+            ArgumentException.ThrowIfNullOrWhiteSpace(applicationName);
             // Validate the configured name before appending the rolling suffix so ".." cannot become "..-.log".
-            var name = StorageRelativePath.RequireSingleRelativeSegment(applicationName);
-            return StorageRelativePath.CombineUnder(logDir, name + RollingPathSuffix);
+            var fileName = applicationName.Trim() + RollingPathSuffix;
+            if (Path.IsPathRooted(fileName)
+                || fileName is "." or ".."
+                || fileName.Contains("..", StringComparison.Ordinal)
+                || fileName.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]) >= 0)
+            {
+                throw new ArgumentException("The log file name must stay inside the log directory.", nameof(applicationName));
+            }
+
+            return Path.Join(logDir, fileName);
         }
 
         /// <summary>

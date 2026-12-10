@@ -12,7 +12,6 @@
     "BindPort": 0,
     "BindPortTls": 1191,
     "CloudFlareZoneId": "0123456789abcdef0123456789abcdef",
-    "DbDir": "db",
     "DnsSuffix": "usenet.ninja",
     "GracefulShutdownTimeout": "00:00:30",
     "Listener": {
@@ -22,14 +21,6 @@
       "TlsHandshakeTimeoutSeconds": 30
     },
     "LogDir": "logs",
-    "SegmentPools": {
-      "CriticalPercent": 85,
-      "HighPercent": 79,
-      "LowPercent": 75,
-      "Directories": [
-        "spool/cache"
-      ]
-    },
     "ServerId": 1,
     "StopHostOnUnexpectedServiceTermination": true,
     "Systemd": {

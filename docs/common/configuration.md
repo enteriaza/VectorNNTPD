@@ -104,7 +104,7 @@ Two helpers deal with filesystem paths. They look related but are not interchang
 | Relative path | Fully qualified path under the application base, or rejected when lexical canonicalization leaves that base |
 | Rooted path | Stays rooted; not forced under the application base |
 
-Use it for host options such as `AcmeStateDir`, `LogDir`, and StorageServer `DbDir` / spool roots when the operator supplies a configured location. The process working directory and IDE content root are never implicit fallbacks. Containment is lexical (`Path.GetFullPath`); it does not follow symlinks, junctions, or other reparse points.
+Use it for host options such as `AcmeStateDir` and `LogDir` when the operator supplies a configured location. The process working directory and IDE content root are never implicit fallbacks. Containment is lexical (`Path.GetFullPath`); it does not follow symlinks, junctions, or other reparse points.
 
 ### `StorageRelativePath` (StorageService)
 

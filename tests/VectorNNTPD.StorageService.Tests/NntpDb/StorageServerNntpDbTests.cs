@@ -48,7 +48,25 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
             var source = new StorageServerRuntimeOptionsSource();
             var messages = new List<string>();
             using var loggerFactory = LoggerFactory.Create(builder => builder.AddProvider(new CollectingLoggerProvider(messages)));
-            var factory = new FakeNntpDbConnectionFactory(FakeNntpDbConnectionFactory.SharedRow(dnsSuffix: "db-config.example"));
+            var connectivity = NntpSharedRabbitMqConnectivity.Placeholder with
+            {
+                HostsCsv = "198.18.0.3,broker-b.example",
+                Port = 5671,
+                EnableSsl = true,
+                VirtualHost = "/storage",
+                ManagementBaseUrl = "https://mgmt.example:15671",
+                ManagementRequestTimeoutSeconds = 7,
+            };
+            var workload = NntpSharedRabbitMqWorkload.Placeholder with
+            {
+                ConsumerPrefetchCount = 42,
+            };
+            var factory = new FakeNntpDbConnectionFactory(FakeNntpDbConnectionFactory.SharedRow(
+                dnsSuffix: "db-config.example",
+                rabbitMqConnectivity: connectivity,
+                rabbitMqWorkload: workload,
+                rabbitMqUsername: "mysql-rmq-user",
+                rabbitMqPassword: "mysql-rmq-secret"));
             var database = new NntpDbService(
                 factory,
                 Options.Create(new NntpDbOptions { ConnectionString = FakeNntpDbConnectionFactory.ConnectionString }),
@@ -75,8 +93,16 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
                 Assert.Equal(storage.Fqdn, acme.Fqdn);
                 Assert.Equal(NntpSharedConfigurationColumns.PlaceholderCloudFlareApiKey, acme.CloudFlareApiKey);
                 Assert.Equal(NntpSharedConfigurationColumns.PlaceholderAcmeAccount, acme.AcmeEmail);
-                Assert.Equal(NntpSharedConfigurationColumns.PlaceholderRabbitMqUsername, rabbit.Username);
-                Assert.Equal(NntpSharedConfigurationColumns.PlaceholderRabbitMqPassword, rabbit.Password);
+                Assert.Equal("mysql-rmq-user", rabbit.Username);
+                Assert.Equal("mysql-rmq-secret", rabbit.Password);
+                Assert.NotNull(rabbit.Hosts);
+                Assert.Equal(["198.18.0.3", "broker-b.example"], rabbit.Hosts);
+                Assert.Equal(5671, rabbit.Port);
+                Assert.True(rabbit.EnableSsl);
+                Assert.Equal("/storage", rabbit.VirtualHost);
+                Assert.Equal("https://mgmt.example:15671", rabbit.Management.BaseUrl);
+                Assert.Equal(7, rabbit.Management.RequestTimeoutSeconds);
+                Assert.Equal((ushort)42, rabbit.ConsumerPrefetchCount);
                 Assert.True(source.IsPublished);
                 Assert.Equal(storage.Fqdn, source.Current.Fqdn);
                 Assert.DoesNotContain("news.usenet.ninja", source.Current.CertificateDomainNames);
@@ -89,6 +115,7 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
                 Assert.DoesNotContain("sitename", published, StringComparison.OrdinalIgnoreCase);
                 Assert.DoesNotContain("prometheus", published, StringComparison.OrdinalIgnoreCase);
                 Assert.DoesNotContain("unused.example", published, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("mysql-rmq-secret", published, StringComparison.Ordinal);
             }
             finally
             {
@@ -163,6 +190,68 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
             Assert.Contains("rabbitmqenablessl", sql, StringComparison.Ordinal);
             Assert.Contains("rabbitmqvirtualhost", sql, StringComparison.Ordinal);
             Assert.Contains("rabbitmqmanagementbaseurl", sql, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void Shared_configuration_query_selects_complete_ordered_rabbitmq_columns()
+        {
+            var expected = new[]
+            {
+                "rabbitmqpassword",
+                "rabbitmqusername",
+                "rabbitmqhosts",
+                "rabbitmqport",
+                "rabbitmqenablessl",
+                "rabbitmqvirtualhost",
+                "rabbitmqmanagementbaseurl",
+                "rabbitmqmanagementrequesttimeoutseconds",
+                "rabbitmqrequestedheartbeatseconds",
+                "rabbitmqsockettimeoutseconds",
+                "rabbitmqrpctimeoutseconds",
+                "rabbitmqconnectionblockedtimeoutseconds",
+                "rabbitmqnetworkrecoveryintervalseconds",
+                "rabbitmqpoolreconnectbasedelayms",
+                "rabbitmqpoolreconnectmaxdelayms",
+                "rabbitmqrequestedchannelmax",
+                "rabbitmqchannelleasetimeoutseconds",
+                "rabbitmqchannelpoolsize",
+                "rabbitmqminconnections",
+                "rabbitmqmaxconnections",
+                "rabbitmqmaxpendingleasewaiters",
+                "rabbitmqconnectionscaledownidleseconds",
+                "rabbitmqscaledowncooldownseconds",
+                "rabbitmqminimumconnectionlifetimeseconds",
+                "rabbitmqpublishconfirmtimeoutseconds",
+                "rabbitmqmaximumshutdowndraintimeoutseconds",
+                "rabbitmqdegradedthreshold",
+                "rabbitmqunhealthythreshold",
+                "rabbitmqworkrequestmaxpayloadbytes",
+                "rabbitmqarticleworkdeliverylimit",
+                "rabbitmqarticleworkqueuemaxlength",
+                "rabbitmqarticleworkqueuemessagettlmilliseconds",
+                "rabbitmqconsumerprefetchcount",
+                "rabbitmqdiagnosticpayloadcorrelationid",
+            };
+
+            var selectList = StorageServerSharedConfigurationReader.SelectSql;
+            var fromIndex = selectList.IndexOf(" FROM ", StringComparison.Ordinal);
+            Assert.True(fromIndex > 0);
+            var columns = selectList["SELECT ".Length..fromIndex]
+                .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+
+            Assert.Equal(7 + expected.Length, columns.Length);
+            Assert.Equal(expected, columns[7..]);
+        }
+
+        [Fact]
+        public void Accept_rejects_empty_rabbitmq_hosts_without_publishing_secrets()
+        {
+            var row = FakeNntpDbConnectionFactory.SharedRow(
+                rabbitMqConnectivity: NntpSharedRabbitMqConnectivity.Placeholder with { HostsCsv = " " },
+                rabbitMqPassword: "must-not-appear");
+            var ex = Assert.Throws<InvalidOperationException>(() => StorageServerSharedConfigurationReader.Accept([row]));
+            Assert.Contains("rabbitmqhosts", ex.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("must-not-appear", ex.Message, StringComparison.Ordinal);
         }
 
         [Fact]

@@ -1,40 +1,4 @@
 {
-  "StorageServer": {
-    "AcmeStateDir": "certs",
-    "BindAddress": [
-      "198.18.0.66",
-      "2c0f:f030:1442:501:198:18:0:66"
-    ],
-    "BindPort": 0,
-    "BindPortTls": 1191,
-    "GracefulShutdownTimeout": "00:00:30",
-    "Listener": {
-      "ArticleReceiveTimeoutSeconds": 300,
-      "IoProgressTimeoutSeconds": 60,
-      "MaxActiveConnections": 1024,
-      "ParserAccumulationMaxBytes": 262144,
-      "TlsHandshakeTimeoutSeconds": 30
-    },
-    "DbDir": "db",
-    "LogDir": "logs",
-    "SegmentPools": {
-      "CriticalPercent": 85,
-      "HighPercent": 79,
-      "LowPercent": 75,
-      "Directories": [
-        "spool/cache"
-      ]
-    },
-    "ServerId": 1,
-    "StopHostOnUnexpectedServiceTermination": true,
-    "Systemd": {
-      "EnableWatchdog": true,
-      "NotifyReadyOnApplicationRunning": true,
-      "NotifyStoppingOnApplicationShutdown": true,
-      "ReportLifecycleStatus": true,
-      "WatchdogIntervalFraction": 0.5
-    }
-  },
   "Serilog": {
     "Enrich": [ "FromLogContext" ],
     "MinimumLevel": {
@@ -63,14 +27,14 @@
             {
               "Args": {
                 "buffered": true,
-                "flushToDiskInterval": "00:00:01",
                 "fileSizeLimitBytes": null,
+                "flushToDiskInterval": "00:00:01",
                 "outputTemplate": "{Timestamp:yyyy-MM-dd HH:mm:ss.fff} [{Level:u3}] {SourceContext}: {Message:lj}{NewLine}{Exception}",
                 "path": "/logs/pending-.log",
                 "restrictedToMinimumLevel": "Debug",
                 "retainedFileCountLimit": 14,
-                "rollOnFileSizeLimit": false,
-                "rollingInterval": "Day"
+                "rollingInterval": "Day",
+                "rollOnFileSizeLimit": false
               },
               "Name": "File"
             }
@@ -79,5 +43,32 @@
         "Name": "Async"
       }
     ]
+  },
+  "StorageServer": {
+    "AcmeStateDir": "certs",
+    "BindAddress": [
+      "198.18.0.66",
+      "2c0f:f030:1442:502:198:18:0:66"
+    ],
+    "BindPort": 0,
+    "BindPortTls": 1191,
+    "GracefulShutdownTimeout": "00:00:30",
+    "Listener": {
+      "ArticleReceiveTimeoutSeconds": 300,
+      "IoProgressTimeoutSeconds": 60,
+      "MaxActiveConnections": 1024,
+      "ParserAccumulationMaxBytes": 262144,
+      "TlsHandshakeTimeoutSeconds": 30
+    },
+    "LogDir": "logs",
+    "ServerId": 1,
+    "StopHostOnUnexpectedServiceTermination": true,
+    "Systemd": {
+      "EnableWatchdog": true,
+      "NotifyReadyOnApplicationRunning": true,
+      "NotifyStoppingOnApplicationShutdown": true,
+      "ReportLifecycleStatus": true,
+      "WatchdogIntervalFraction": 0.5
+    }
   }
 }
