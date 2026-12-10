@@ -6,7 +6,6 @@ using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace VectorNNTPD.BackFillerService.Diagnostics
 {
@@ -27,12 +26,6 @@ namespace VectorNNTPD.BackFillerService.Diagnostics
 
         /// <summary>Counter instrument name (tagged by exception type).</summary>
         internal const string CountInstrumentName = "first_chance_exceptions";
-
-        private static readonly JsonSerializerOptions ExportJsonOptions = new()
-        {
-            WriteIndented = true,
-            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        };
 
         private readonly FirstChanceExceptionOptions _options;
         private readonly ILogger<FirstChanceExceptionMetrics> _logger;
@@ -198,6 +191,16 @@ namespace VectorNNTPD.BackFillerService.Diagnostics
             }
         }
 
+        /// <summary>
+        /// Serializes an export document with the AOT-safe source-generated context.
+        /// </summary>
+        /// <param name="document">Document to serialize.</param>
+        /// <returns>Indented JSON matching the historical export contract.</returns>
+        internal static string SerializeExportDocument(FirstChanceExportDocument document) =>
+            JsonSerializer.Serialize(
+                document,
+                FirstChanceExceptionJsonContext.Default.FirstChanceExportDocument);
+
         /// <summary>Writes the current snapshot to <see cref="FirstChanceExceptionOptions.ExportDirectory"/> when configured.</summary>
         internal async Task ExportAsync(CancellationToken cancellationToken)
         {
@@ -230,7 +233,7 @@ namespace VectorNNTPD.BackFillerService.Diagnostics
                     Fingerprints: SnapshotFingerprints());
                 await File.WriteAllTextAsync(
                         path,
-                        JsonSerializer.Serialize(payload, ExportJsonOptions),
+                        SerializeExportDocument(payload),
                         cancellationToken)
                     .ConfigureAwait(false);
                 FirstChanceExceptionLogMessages.Exported(_logger, path, payload.Total, payload.Fingerprints.Count);
