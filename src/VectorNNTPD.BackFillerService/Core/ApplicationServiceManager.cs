@@ -296,21 +296,30 @@ namespace VectorNNTPD.BackFillerService.Core
                 {
                     var service = toStop[i];
                     TryLogLifecycle(() => ApplicationServiceManagerLogMessages.StoppingService(_logger, service.Name));
-                    var stopTask = service.StopAsync(timeoutCts.Token);
+                    Task? stopTask = null;
                     try
                     {
+                        stopTask = service.StopAsync(timeoutCts.Token);
                         await stopTask.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
                         // Caller cancel takes precedence when both the budget timer and the caller fire together.
                         externallyCanceled = true;
-                        ObserveAbandonedStop(service, stopTask);
+                        if (stopTask is not null)
+                        {
+                            ObserveAbandonedStop(service, stopTask);
+                        }
+
                         TryLogLifecycle(() => ApplicationServiceManagerLogMessages.ServiceStopCanceled(_logger, service.Name));
                     }
                     catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested)
                     {
-                        ObserveAbandonedStop(service, stopTask);
+                        if (stopTask is not null)
+                        {
+                            ObserveAbandonedStop(service, stopTask);
+                        }
+
                         if (!budgetTimedOut)
                         {
                             budgetTimedOut = true;
@@ -388,15 +397,20 @@ namespace VectorNNTPD.BackFillerService.Core
             for (var i = toStop.Length - 1; i >= 0; i--)
             {
                 var service = toStop[i];
-                var stopTask = service.StopAsync(timeoutCts.Token);
+                Task? stopTask = null;
                 try
                 {
+                    stopTask = service.StopAsync(timeoutCts.Token);
                     await stopTask.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
                 }
                 // codeql[cs/catch-of-all-exceptions] A service start or stop failure must be recorded without abandoning the remaining services.
                 catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
                 {
-                    ObserveAbandonedStop(service, stopTask);
+                    if (stopTask is not null)
+                    {
+                        ObserveAbandonedStop(service, stopTask);
+                    }
+
                     TryLogLifecycle(() =>
                         ApplicationServiceManagerLogMessages.ServiceRollbackFailed(_logger, ex, service.Name));
                 }

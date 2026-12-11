@@ -160,6 +160,10 @@ namespace VectorNNTPD.StorageService.Configuration
         public TimeSpan? StartupTimeout { get; set; }
 
         /// <inheritdoc />
+        /// <remarks>
+        /// Retained for configuration compatibility. Storage always stops the Generic Host after an
+        /// unexpected supervised-service termination; setting this property to <see langword="false"/> has no effect.
+        /// </remarks>
         public bool StopHostOnUnexpectedServiceTermination { get; set; } = true;
 
         /// <summary>

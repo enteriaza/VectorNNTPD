@@ -66,7 +66,7 @@ namespace VectorNNTPD.Common.Core
         /// Completes when unexpected service termination is observed while
         /// <see cref="ApplicationState.Running"/>.
         /// </summary>
-        private readonly TaskCompletionSource _unexpectedTerminationTcs =
+        private readonly TaskCompletionSource<UnexpectedServiceTerminationEventArgs> _unexpectedTerminationTcs =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         /// <summary>Current state. Mutated only under <see cref="_stateSync"/>. Starts at <see cref="ApplicationState.Created"/>.</summary>
@@ -143,9 +143,9 @@ namespace VectorNNTPD.Common.Core
         internal bool ShutdownRequested => Volatile.Read(ref _shutdownRequested) != 0;
 
         /// <summary>
-        /// Gets a task that completes when an unexpected application-service termination is observed while running.
+        /// Gets a task that completes with the first unexpected application-service termination observed while running.
         /// </summary>
-        internal Task UnexpectedTermination => _unexpectedTerminationTcs.Task;
+        internal Task<UnexpectedServiceTerminationEventArgs> UnexpectedTermination => _unexpectedTerminationTcs.Task;
 
         /// <summary>
         /// Starts the application asynchronously.
@@ -568,7 +568,7 @@ namespace VectorNNTPD.Common.Core
                 e.ServiceName,
                 e.CompletedNormally);
 
-            _unexpectedTerminationTcs.TrySetResult();
+            _unexpectedTerminationTcs.TrySetResult(e);
         }
     }
 
