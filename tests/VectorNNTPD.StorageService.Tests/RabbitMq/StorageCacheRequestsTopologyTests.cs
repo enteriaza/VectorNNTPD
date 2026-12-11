@@ -5,7 +5,7 @@ using VectorNNTPD.StorageService.Tests.TestDoubles;
 
 namespace VectorNNTPD.StorageService.Tests.RabbitMq
 {
-    /// <summary>Regresses <c>cache.requests</c> topology declaration against BackFiller queue-option rules.</summary>
+    /// <summary>Regresses the shared <c>cache.{fqdn}</c> topology bound to both fanouts.</summary>
     public sealed class StorageCacheRequestsTopologyTests
     {
         [Fact]
@@ -17,6 +17,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.Equal(
                 CacheFleetTopology.BuildStorageServerRequestQueueName("cache02.usenet.ninja"),
                 StorageCacheRequestsTopology.BuildQueueName("cache02.usenet.ninja"));
+            Assert.DoesNotContain("fleet", StorageCacheRequestsTopology.BuildQueueName("cache01.usenet.ninja"), StringComparison.Ordinal);
         }
 
         [Fact]
@@ -49,7 +50,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
         }
 
         [Fact]
-        public async Task DeclareAsync_DeclaresFanoutExchange_Queue_AndBinding_InOrder()
+        public async Task DeclareAsync_DeclaresBothExchanges_OneQueue_AndBothBindings()
         {
             var channel = new RecordingManualAckChannel(generation: 1);
             var options = CreateOptions(hosts: ["127.0.0.1"]);
@@ -60,7 +61,10 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 CancellationToken.None);
 
             Assert.Equal(
-                [("cache.requests", "fanout", true, false)],
+                [
+                    ("cache.requests", "fanout", true, false),
+                    ("cache.broadcast", "fanout", true, false),
+                ],
                 channel.Exchanges);
             var queue = Assert.Single(channel.Queues);
             Assert.Equal("cache.cache01.usenet.ninja", queue.Name);
@@ -69,10 +73,24 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.False(queue.AutoDelete);
             Assert.NotNull(queue.Arguments);
             Assert.Equal("classic", queue.Arguments!["x-queue-type"]);
-            var binding = Assert.Single(channel.Bindings);
-            Assert.Equal("cache.cache01.usenet.ninja", binding.Queue);
-            Assert.Equal("cache.requests", binding.Exchange);
-            Assert.Equal(string.Empty, binding.RoutingKey);
+            Assert.Equal(2, channel.Bindings.Count);
+            Assert.Contains(
+                channel.Bindings,
+                static binding => binding is
+                {
+                    Queue: "cache.cache01.usenet.ninja",
+                    Exchange: "cache.requests",
+                    RoutingKey: "",
+                });
+            Assert.Contains(
+                channel.Bindings,
+                static binding => binding is
+                {
+                    Queue: "cache.cache01.usenet.ninja",
+                    Exchange: "cache.broadcast",
+                    RoutingKey: "",
+                });
+            Assert.DoesNotContain(channel.Queues, static q => q.Name.Contains("fleet", StringComparison.Ordinal));
         }
 
         [Fact]
@@ -91,10 +109,26 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 options,
                 CancellationToken.None);
 
-            Assert.Equal(2, channel.Exchanges.Count);
+            Assert.Equal(4, channel.Exchanges.Count);
             Assert.Equal(2, channel.Queues.Count);
-            Assert.Equal(2, channel.Bindings.Count);
+            Assert.Equal(4, channel.Bindings.Count);
             Assert.All(channel.Queues, static q => Assert.Equal("cache.cache01.usenet.ninja", q.Name));
+        }
+
+        [Fact]
+        public async Task MultipleHosts_DeclareQuorumSharedQueue()
+        {
+            var channel = new RecordingManualAckChannel(generation: 1);
+            var options = CreateOptions(hosts: ["rmq-a", "rmq-b"]);
+            await StorageCacheRequestsTopology.DeclareAsync(
+                channel,
+                "cache01.usenet.ninja",
+                options,
+                CancellationToken.None);
+
+            var queue = Assert.Single(channel.Queues);
+            Assert.Equal("quorum", queue.Arguments!["x-queue-type"]);
+            Assert.Equal(2L, queue.Arguments!["x-quorum-initial-group-size"]);
         }
 
         private static RabbitMqOptions CreateOptions(string[] hosts) =>

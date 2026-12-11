@@ -39,6 +39,11 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
             Directory.CreateDirectory(logDir);
             Directory.CreateDirectory(acmeDir);
 
+            var hotDir = Path.Join(Path.GetTempPath(), "vectornntp-storageserver-testhost-hot", Guid.NewGuid().ToString("N"));
+            var jbodDir = Path.Join(Path.GetTempPath(), "vectornntp-storageserver-testhost-jbod", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(hotDir);
+            Directory.CreateDirectory(jbodDir);
+
             return new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
             {
                 ["StorageServer:ServerId"] = "1",
@@ -49,6 +54,10 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
                 ["StorageServer:AcmeStateDir"] = acmeDir,
                 ["StorageServer:CertificateDirectory"] = acmeDir,
                 ["StorageServer:GracefulShutdownTimeout"] = "00:00:30",
+                ["StorageSpool:Hot:Directory"] = hotDir,
+                ["StorageSpool:Hot:MaxBytes"] = "1099511627776",
+                ["StorageSpool:Jbod:0:Path"] = jbodDir,
+                ["StorageSpool:MonitorInterval"] = "00:00:05",
                 ["ConnectionStrings:NntpDB"] = FakeNntpDbConnectionFactory.ConnectionString,
                 ["RabbitMQ:Hosts:0"] = "127.0.0.1",
                 ["RabbitMQ:Port"] = "5672",

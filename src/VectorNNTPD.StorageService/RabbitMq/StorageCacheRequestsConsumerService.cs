@@ -3,18 +3,20 @@ using VectorNNTPD.Common.Core;
 using VectorNNTPD.Common.Messaging.Cache;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 using VectorNNTPD.StorageService.Configuration;
+using VectorNNTPD.StorageService.Storage;
 
 namespace VectorNNTPD.StorageService.RabbitMq
 {
     /// <summary>
-    /// Declares <c>cache.requests</c> topology and runs configurable lookup consumer workers.
+    /// Declares shared cache topology and runs configurable workers on <c>cache.{fqdn}</c>.
     /// </summary>
     /// <remarks>
-    /// Startup: resolve runtime FQDN → declare exchange/queue/binding → start
-    /// <see cref="StorageServerOptions.CacheRequestsWorkerCount"/> workers on that one queue.
-    /// Each worker owns an independent consume channel (interim processing is consume-and-ACK
-    /// only; RPC response publication is a separate future responsibility). Connection replacement
-    /// redeclares topology and restarts workers. <see cref="Execution"/> faults when any worker
+    /// Startup: resolve runtime FQDN → declare <c>cache.requests</c> and <c>cache.broadcast</c>
+    /// fanouts → declare one durable queue → bind both exchanges → start
+    /// <see cref="StorageServerOptions.CacheRequestsWorkerCount"/> workers. Each worker owns an
+    /// independent consume channel and dispatches by AMQP exchange to request (ACK-only) or
+    /// advertisement processors. Connection replacement redeclares both exchanges, the queue, and
+    /// both bindings before restarting workers. <see cref="Execution"/> faults when any worker
     /// faults so the lifecycle manager can stop the host.
     /// </remarks>
     public sealed class StorageCacheRequestsConsumerService : IApplicationService
@@ -23,6 +25,8 @@ namespace VectorNNTPD.StorageService.RabbitMq
         private readonly StorageServerRuntimeOptionsSource? _runtimeSource;
         private readonly IOptions<RabbitMqOptions> _rabbitMqOptions;
         private readonly IOptions<StorageServerOptions> _storageOptions;
+        private readonly IStorageFleetRegistry _registry;
+        private readonly TimeProvider _timeProvider;
         private readonly ILogger<StorageCacheRequestsConsumerService> _logger;
         private StorageServerRuntimeOptions? _runtime;
         private readonly List<StorageCacheRequestsWorker> _workers = [];
@@ -39,18 +43,23 @@ namespace VectorNNTPD.StorageService.RabbitMq
             StorageServerRuntimeOptions runtime,
             IOptions<RabbitMqOptions> rabbitMqOptions,
             IOptions<StorageServerOptions> storageOptions,
-            ILogger<StorageCacheRequestsConsumerService> logger)
+            IStorageFleetRegistry registry,
+            ILogger<StorageCacheRequestsConsumerService> logger,
+            TimeProvider? timeProvider = null)
         {
             ArgumentNullException.ThrowIfNull(rabbitMq);
             ArgumentNullException.ThrowIfNull(runtime);
             ArgumentNullException.ThrowIfNull(rabbitMqOptions);
             ArgumentNullException.ThrowIfNull(storageOptions);
+            ArgumentNullException.ThrowIfNull(registry);
             ArgumentNullException.ThrowIfNull(logger);
             _rabbitMq = rabbitMq;
             _runtime = runtime;
             _rabbitMqOptions = rabbitMqOptions;
             _storageOptions = storageOptions;
+            _registry = registry;
             _logger = logger;
+            _timeProvider = timeProvider ?? TimeProvider.System;
         }
 
         /// <summary>Host constructor. Runtime options are read at <see cref="StartAsync"/>.</summary>
@@ -59,22 +68,27 @@ namespace VectorNNTPD.StorageService.RabbitMq
             StorageServerRuntimeOptionsSource runtimeSource,
             IOptions<RabbitMqOptions> rabbitMqOptions,
             IOptions<StorageServerOptions> storageOptions,
-            ILogger<StorageCacheRequestsConsumerService> logger)
+            IStorageFleetRegistry registry,
+            ILogger<StorageCacheRequestsConsumerService> logger,
+            TimeProvider? timeProvider = null)
         {
             ArgumentNullException.ThrowIfNull(rabbitMq);
             ArgumentNullException.ThrowIfNull(runtimeSource);
             ArgumentNullException.ThrowIfNull(rabbitMqOptions);
             ArgumentNullException.ThrowIfNull(storageOptions);
+            ArgumentNullException.ThrowIfNull(registry);
             ArgumentNullException.ThrowIfNull(logger);
             _rabbitMq = rabbitMq;
             _runtimeSource = runtimeSource;
             _rabbitMqOptions = rabbitMqOptions;
             _storageOptions = storageOptions;
+            _registry = registry;
             _logger = logger;
+            _timeProvider = timeProvider ?? TimeProvider.System;
         }
 
         /// <inheritdoc />
-        public string Name => "StorageCacheRequestsConsumer";
+        public string Name => "StorageCacheConsumer";
 
         /// <inheritdoc />
         public Task? Execution => _execution;
@@ -107,7 +121,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
             if (string.IsNullOrWhiteSpace(_runtime.Fqdn))
             {
                 throw new InvalidOperationException(
-                    "StorageServer FQDN is required before cache.requests consumers can start.");
+                    "StorageServer FQDN is required before cache shared-queue consumers can start.");
             }
 
             _queueName = StorageCacheRequestsTopology.BuildQueueName(_runtime.Fqdn);
@@ -175,7 +189,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
         {
             if (!_rabbitMq.TryGetCurrent(out var handle) || !handle.IsCurrent)
             {
-                throw new InvalidOperationException("RabbitMQ connection is not ready for cache.requests topology.");
+                throw new InvalidOperationException("RabbitMQ connection is not ready for cache shared-queue topology.");
             }
 
             var rabbitMq = _rabbitMqOptions.Value;
@@ -194,7 +208,11 @@ namespace VectorNNTPD.StorageService.RabbitMq
 
             StorageCacheRequestsLogMessages.ExchangeDeclared(
                 _logger,
-                StorageCacheRequestsTopology.ExchangeName,
+                StorageCacheRequestsTopology.RequestsExchangeName,
+                CacheFleetTopology.FanoutExchangeType);
+            StorageCacheRequestsLogMessages.ExchangeDeclared(
+                _logger,
+                StorageCacheRequestsTopology.BroadcastExchangeName,
                 CacheFleetTopology.FanoutExchangeType);
             StorageCacheRequestsLogMessages.QueueDeclared(
                 _logger,
@@ -206,7 +224,11 @@ namespace VectorNNTPD.StorageService.RabbitMq
             StorageCacheRequestsLogMessages.QueueBound(
                 _logger,
                 _queueName,
-                StorageCacheRequestsTopology.ExchangeName);
+                StorageCacheRequestsTopology.RequestsExchangeName);
+            StorageCacheRequestsLogMessages.QueueBound(
+                _logger,
+                _queueName,
+                StorageCacheRequestsTopology.BroadcastExchangeName);
 
             var workerCount = ResolveWorkerCount(_storageOptions.Value);
             var prefetch = ResolvePrefetch(rabbitMq);
@@ -219,13 +241,16 @@ namespace VectorNNTPD.StorageService.RabbitMq
                     if (!_rabbitMq.TryGetCurrent(out handle) || !handle.IsCurrent)
                     {
                         throw new InvalidOperationException(
-                            "RabbitMQ connection was replaced while starting cache.requests workers.");
+                            "RabbitMQ connection was replaced while starting cache shared-queue workers.");
                     }
 
                     var worker = new StorageCacheRequestsWorker(
                         index,
                         _queueName,
                         prefetch,
+                        _registry,
+                        () => _runtime!.Fqdn,
+                        _timeProvider,
                         _logger);
                     await worker.StartAsync(handle, cancellationToken).ConfigureAwait(false);
                     workers.Add(worker);

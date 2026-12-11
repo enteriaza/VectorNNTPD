@@ -391,7 +391,8 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             ReadOnlyMemory<byte> body,
             string correlationId,
             string replyTo,
-            string? contentType = StorageArticleLookupWireProtocol.JsonContentType)
+            string? contentType = StorageArticleLookupWireProtocol.JsonContentType,
+            string? exchange = null)
         {
             if (DeliveryHandler is null)
             {
@@ -407,7 +408,7 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
                 RequestIdHeader: null,
                 Redelivered: false,
                 RoutingKey: string.Empty,
-                Exchange: CacheFleetTopology.RequestsExchangeName,
+                Exchange: exchange ?? CacheFleetTopology.RequestsExchangeName,
                 ConsumerTag: "recording-manual-ack-consumer",
                 Generation));
         }

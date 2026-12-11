@@ -8,9 +8,11 @@ namespace VectorNNTPD.Common.Messaging.Cache
     /// messaging framework. Topology declaration and consume/publish ownership remain in each
     /// application.
     /// <para>
-    /// <c>cache.broadcast</c> — StorageServer → NNTPD fleet capacity advertisements.<br/>
+    /// <c>cache.broadcast</c> — StorageServer → NNTPD/Storage fleet capacity advertisements.<br/>
     /// <c>cache.requests</c> — NNTPD → StorageServer fleet article-presence query (fanout exchange
-    /// only; each StorageServer binds an ephemeral <c>cache.&lt;storage-fqdn&gt;</c> queue).
+    /// only). Each StorageService binds one durable <c>cache.&lt;storage-fqdn&gt;</c> queue to both
+    /// fanouts and dispatches by AMQP exchange. Reader/Transit use ephemeral per-instance queues
+    /// for broadcast consume.
     /// </para>
     /// </remarks>
     internal static class CacheFleetTopology
@@ -30,7 +32,7 @@ namespace VectorNNTPD.Common.Messaging.Cache
         /// <summary>Exchange type for <see cref="BroadcastExchangeName"/>.</summary>
         public const string BroadcastExchangeType = FanoutExchangeType;
 
-        /// <summary>Prefix for ephemeral per-instance queues (<c>cache.&lt;fqdn&gt;</c>).</summary>
+        /// <summary>Prefix for per-instance queues (<c>cache.&lt;fqdn&gt;</c>).</summary>
         public const string InstanceQueuePrefix = "cache.";
 
         /// <summary>Per-message AMQP expiration for advertisements (milliseconds, as a string).</summary>
@@ -76,7 +78,10 @@ namespace VectorNNTPD.Common.Messaging.Cache
         internal static string BuildNntpdBroadcastQueueName(string nntpdFqdn) =>
             BuildInstanceQueueName(nntpdFqdn);
 
-        /// <summary>Builds the ephemeral StorageServer <c>cache.requests</c> consumer queue name.</summary>
+        /// <summary>
+        /// Builds the StorageService shared consumer queue name <c>cache.{fqdn}</c>
+        /// (bound to both <c>cache.requests</c> and <c>cache.broadcast</c>).
+        /// </summary>
         internal static string BuildStorageServerRequestQueueName(string storageServerFqdn) =>
             BuildInstanceQueueName(storageServerFqdn);
     }

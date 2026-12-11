@@ -16,10 +16,12 @@ StorageService is a **TLS-only NNTP feed / cache host shell**:
 - Accepts inbound TLS NNTP sessions and speaks a small command set (`ARTICLE`, `TAKETHIS`, `QUIT`).
 - Recognizes `ARTICLE` and `TAKETHIS` but **does not store or retrieve articles**. Both commands
   respond with `500 Storage unavailable` (TAKETHIS still drains the multiline body). This is an
-  intentional temporary state after removal of the previous spool/index subsystem; a replacement
-  storage implementation is not part of this host yet.
-- Publishes capacity advertisements to RabbitMQ exchange `cache.broadcast`. Capacity fields are
-  placeholder zeros.
+  intentional temporary state after removal of the previous spool/index subsystem; article
+  placement, eviction, and retrieval are not implemented yet.
+- Measures configured hot and JBOD filesystem capacity and publishes Reader-compatible capacity
+  advertisements on RabbitMQ exchange `cache.broadcast`.
+- Consumes peer StorageService capacity advertisements from `cache.broadcast` into a local fleet
+  registry (for future placement/retrieval; no article routing yet).
 - Consumes Reader/Transit article-presence lookup requests from the `cache.requests` fanout
   (interim consume-and-ACK only; no RPC replies and no storage/article presence yet).
 - Loads ACME / Cloudflare / RabbitMQ credentials from MySQL `nntpsharedconfig` (selected columns).
@@ -27,19 +29,39 @@ StorageService is a **TLS-only NNTP feed / cache host shell**:
 It does **not** implement NNTPD Reader/Transit command sets, PostFilter, Redis quota, or
 BackFiller Article Work settlement. Upstream SQL under [schema/](schema/) is not applied by this host.
 
+## Hardware model (JBOD, not RAID)
+
+Initial production target is the Hetzner SX135 (eight independent 22 TB disks). The SX295 is a
+possible larger future platform, not an immediate deployment.
+
+Storage is deliberately **not** RAID / software-mirrored / parity-aggregated:
+
+- Each disk is an independent JBOD path.
+- Losing or replacing one disk must not require rebuilding the others.
+- Capacity is measured and aggregated only from independently configured, currently available
+  filesystems.
+- A separate **hot spool** holds incoming / frequently requested articles under a logical size
+  cap independent of the underlying disk size.
+
+Windows development uses a single JBOD path at `E:\` plus a configurable hot directory. Do not
+assume the SX135 eight-disk layout exists on the development machine.
+
 ## Architectural boundaries
 
 | Concern | Owner |
 |---------|--------|
-| Options bind / validate | `StorageServerOptions`, `StorageServerOptionsValidator` |
+| Options bind / validate | `StorageServerOptions`, `StorageSpoolOptions` (+ validators) |
 | Host entry / JSON | `Program.cs`, `ApplicationJsonConfiguration` |
 | Application service order | `StorageServerServiceCollectionExtensions.AddStorageServerHosting` |
 | Lifecycle / READY | Common `ApplicationLifecycle` + Storage `SystemdLifecycleNotifier` |
 | NNTP TLS listener | `StorageNntpListenerService` |
 | Per-connection session | `StorageNntpFeedSession` |
 | Shared MySQL row | `StorageServerSharedConfigurationService` |
-| `cache.requests` RPC consumers | `StorageCacheRequestsConsumerService` |
-| Capacity ads | `StorageServerAdvertisementPublisherService` → `cache.broadcast` |
+| Filesystem capacity probe | `IFileSystemCapacityProbe` / `DriveInfoFileSystemCapacityProbe` |
+| Capacity monitor | `StorageCapacityMonitorService` → `StorageCapacitySnapshotState` |
+| Shared cache consumer | `StorageCacheRequestsConsumerService` (one `cache.{fqdn}` queue; dispatch by exchange) |
+| `cache.broadcast` publish | `StorageServerAdvertisementPublisherService` |
+| Peer capacity registry | `IStorageFleetRegistry` / `StorageFleetRegistry` |
 
 ### Startup order (application services)
 
@@ -49,14 +71,14 @@ Documented in code remarks and registration order:
 2. `nntpsharedconfig`  
 3. Cloudflare DNS reconciliation  
 4. RabbitMQ (connectivity)  
-5. `cache.requests` topology + consumer workers  
-6. ACME certificates  
-7. NNTP feed listener  
-8. Advertisement publisher  
+5. Shared cache consumer (`cache.{fqdn}` bound to requests + broadcast)  
+6. Storage capacity monitor (initial measurement before advertisements)  
+7. ACME certificates  
+8. NNTP feed listener  
+9. Advertisement publisher  
 
-Shutdown is the reverse: advertisement stops first; the listener drains accepted connections;
-`cache.requests` consumers cancel before RabbitMQ connectivity tears down.
-NntpDB does not migrate schema.
+Shutdown is the reverse. An unavailable JBOD path does not fail host startup; it is excluded from
+the advertised aggregate and logged. NntpDB does not migrate schema.
 
 ## Configuration sources and precedence
 
@@ -64,8 +86,8 @@ Content root is `AppContext.BaseDirectory` (executable directory), not the proce
 
 | Source | Role |
 |--------|------|
-| `VectorNNTPD.StorageService.json` | Primary host JSON (`{entry assembly name}.json`) |
-| Optional `VectorNNTPD.StorageService.{Environment}.json` | Environment overlay when present |
+| `VectorNNTPD.StorageService.json` | Primary host JSON (`{entry assembly name}.json`). Does not define `StorageSpool`. |
+| Optional `VectorNNTPD.StorageService.{Environment}.json` | Environment overlay when present. Owns `StorageSpool` (`Development.json` / `Production.json`). |
 | _(none)_ | RabbitMQ settings come from MySQL `nntpsharedconfig` only |
 | Environment variables | Generic Host default environment source (for example `StorageServer__ServerId`, `ConnectionStrings__NntpDB`) plus `AddVectorEnvironmentVariables()` for the shared `VECTOR__` prefix (RabbitMQ/ACME/Cloudflare names documented in [common/configuration.md](common/configuration.md)). Later sources override earlier JSON for the same keys. Bound RabbitMQ user/password and shared ACME/Cloudflare secrets from env are still discarded/projected as described above. |
 | Command-line args | Generic Host args after env |
@@ -85,29 +107,164 @@ Local JSON still configures bind addresses, listener bounds, `LogDir`, `AcmeStat
 `1`–`64`), and systemd notify options. There is no `DbDir`, `SegmentPools`, or
 `SpoolPersistence` section: those belonged to the removed storage subsystem.
 
+## StorageSpool (section `StorageSpool`)
+
+Two independent storage classes. Configuration validity does **not** require paths to exist or be
+mounted, and validation does not create directories.
+
+### JSON ownership and precedence
+
+`Program` uses `ApplicationJsonConfiguration.UseEntryAssemblyJsonFiles` with content root
+`AppContext.BaseDirectory`. Effective provider order:
+
+1. `VectorNNTPD.StorageService.json` (base host settings; **no** `StorageSpool` section)
+2. `VectorNNTPD.StorageService.{Environment}.json` when present (owns `StorageSpool`)
+3. Environment variables
+4. Command-line arguments
+
+`DOTNET_ENVIRONMENT` / `ASPNETCORE_ENVIRONMENT` select the environment name (launch profile sets
+`Development`). Generic Host `appsettings*.json` sources are removed and are not a fallback.
+
+**Array merge warning:** configuration merges JSON array indices across providers. A shorter
+`StorageSpool:Jbod` overlay cannot remove longer indices from an earlier file. That is why
+`StorageSpool` lives only in environment-specific JSON (`Development.json` / `Production.json`),
+not in the base file. Development publish excludes `Development.json`
+(`CopyToPublishDirectory=Never`); `Production.json` is published with the base file.
+
+At startup the host logs the active environment, whether the environment JSON file is present on
+disk, registered JSON source names, and the effective hot/JBOD values once.
+
+### Hot spool
+
+| Key | Meaning |
+|-----|---------|
+| `Hot:Directory` | Hot spool root (Windows or Linux path) |
+| `Hot:MaxBytes` | Logical capacity cap (default `1099511627776` = 1 TiB). Not the physical disk size |
+| `MonitorInterval` | Filesystem probe interval (default `00:00:05`, max one hour) |
+
+Hot status tracks configured max, physical filesystem total/available when measurable, and
+`logicalAvailable = min(configuredMax, physicalAvailable)`. Logical used is not tracked until
+article placement exists. Hot capacity is **not** included in `cache.broadcast` fields (Reader has
+no hot-spool fields).
+
+### JBOD spools
+
+`Jbod` is an array of `{ "Path": "..." }` entries. There is no eight-disk maximum. Each path is
+validated, monitored, and measured independently. Duplicate paths (after normalization) and a hot
+path that matches a JBOD path are rejected. Windows (`E:\`) and Linux mount paths are both valid.
+
+### Development example (`VectorNNTPD.StorageService.Development.json`)
+
+```json
+{
+  "StorageSpool": {
+    "Hot": {
+      "Directory": "C:\\VectorNNTP\\hot",
+      "MaxBytes": 1099511627776
+    },
+    "Jbod": [
+      { "Path": "E:\\" }
+    ],
+    "MonitorInterval": "00:00:05"
+  }
+}
+```
+
+### Linux production-shaped example (`VectorNNTPD.StorageService.Production.json`)
+
+Replace every path for the real host; do not treat `/mnt/storageN` as authoritative production mounts.
+
+```json
+{
+  "StorageSpool": {
+    "Hot": {
+      "Directory": "/var/lib/vectornntp/storage/hot",
+      "MaxBytes": 1099511627776
+    },
+    "Jbod": [
+      { "Path": "/mnt/storage0" },
+      { "Path": "/mnt/storage1" }
+    ],
+    "MonitorInterval": "00:00:05"
+  }
+}
+```
+
+## Capacity measurement and advertisement fields
+
+Probe API: `DriveInfo` via `IFileSystemCapacityProbe` (no recursive directory scans).
+
+Per path when available: filesystem total, available, and used bytes (`used = total - available`),
+plus a volume key for double-count detection. Unavailable paths log a transition and are excluded
+from aggregation (they are not advertised as zero capacity without the unavailable state).
+
+**Advertised `StorageServerAdvertisement` fields (Reader contract, bytes):**
+
+| Field | Calculation |
+|-------|-------------|
+| `totalBytes` | Sum of JBOD filesystem totals for distinct available volume keys |
+| `usedBytes` | Sum of JBOD used bytes for those same volumes |
+| `availableBytes` | Sum of JBOD available bytes for those same volumes |
+| `serverId` / `fqdn` | Storage identity (`cache{id}.{DnsSuffix}`) |
+| `vatpPort` | `BindPortTls` |
+| `timestamp` | Strictly increasing UTC publish time from this process |
+
+Hot spool is measured and logged locally only. Aggregation uses checked arithmetic; overflow is
+clamped for advertisement publication after logging the failure path in the monitor.
+
 ## Messaging
 
 - Shared Common `RabbitMqService` connection; username and password come from `nntpsharedconfig`.
-- Storage registers connectivity, the `cache.requests` consumer, and the advertisement publisher.
-- `cache.broadcast` is a durable fanout declared by the publisher. Advertisements are sent every
-  `CacheFleetTopology.AdvertisementInterval` with AMQP expiration. Reader and Transit consume them.
-- Capacity fields are placeholder zeros (`NoSpoolCapacityReader`). Do not describe them as real capacity.
+- Storage registers connectivity, one shared cache consumer, capacity monitor, and the
+  advertisement publisher.
 
-### `cache.requests` RPC
+### Shared per-instance queue
+
+Each StorageService instance declares **one** durable queue:
+
+`cache.{normalized-fqdn}` via `CacheFleetTopology.BuildStorageServerRequestQueueName`
+(for example `cache.cache01.usenet.ninja`).
+
+That queue is bound to **both** durable fanout exchanges with empty routing keys:
+
+| Exchange | Purpose | Processor |
+|----------|---------|-----------|
+| `cache.requests` | Article-presence RPC requests from Reader/Transit | `StorageCacheRequestsProcessor` (ACK-only interim) |
+| `cache.broadcast` | Capacity advertisements / Draining | `StorageCacheBroadcastProcessor` → `IStorageFleetRegistry` |
+
+Workers dispatch by the AMQP delivery `Exchange` property (`StorageCacheDeliveryDispatcher`).
+Unexpected exchanges are logged and ACK-dropped (no DLX). There is no separate `cache.fleet.{fqdn}`
+queue.
 
 | Element | Contract |
 |---------|----------|
-| Exchange | Durable fanout `cache.requests` (`CacheFleetTopology.RequestsExchangeName`) |
-| Queue | One durable non-exclusive queue per Storage instance: `cache.{normalized-fqdn}` via `CacheFleetTopology.BuildStorageServerRequestQueueName` (for example `cache.cache01.usenet.ninja`) |
-| Binding | Queue bound to the fanout; routing key is empty |
 | Queue type | Same Hosts rule as BackFiller Article Work: one configured RabbitMQ host → classic; two or more → quorum (`x-quorum-initial-group-size` = unique host count) |
-| Queue arguments | Reuse shared `RabbitMqOptions` Article Work knobs: `x-max-length` (`ArticleWorkQueueMaxLength`, default `10000`), `x-message-ttl` (`ArticleWorkQueueMessageTtlMilliseconds`, default `60000`), quorum-only `x-delivery-limit` (`ArticleWorkDeliveryLimit`, default `5`). No dead-letter exchange or queue |
-| Workers | `StorageServer:CacheRequestsWorkerCount` concurrent consumers on the **same** instance queue (default `1`). Each worker owns an independent consume channel. Prefetch is `RabbitMQ:ConsumerPrefetchCount` (default `1`) |
+| Queue arguments | Shared by both flows: `x-max-length` (`ArticleWorkQueueMaxLength`, default `10000`), `x-message-ttl` (`ArticleWorkQueueMessageTtlMilliseconds`, default `60000`), quorum-only `x-delivery-limit` (`ArticleWorkDeliveryLimit`, default `5`). No dead-letter exchange or queue |
+| Workers | `StorageServer:CacheRequestsWorkerCount` concurrent consumers on the **same** instance queue (default `1`, range `1`–`64`). Each worker owns an independent consume channel. Prefetch is `RabbitMQ:ConsumerPrefetchCount` (default `1`) |
+| Fairness | Both message types share queue length/TTL and worker capacity; default prefetch `1` keeps per-worker in-flight bounded. Separate queues are not used for fairness |
+| Startup readiness | Both exchanges, the queue, both bindings, and workers start before this application service reports started |
+| Recovery | Connection replacement stops the previous worker generation, redeclares both exchanges/queue/bindings, then starts new workers |
+
+### `cache.broadcast` publish / consume semantics
+
+| Element | Contract |
+|---------|----------|
+| Exchange | Durable fanout `cache.broadcast` |
+| Publish interval | `CacheFleetTopology.AdvertisementInterval` (1 s) |
+| AMQP expiration | `CacheFleetTopology.AdvertisementExpirationMilliseconds` (`3000`) |
+| Wire | `StorageServerAdvertisement` / `StorageServerLifecycleAnnouncement` via Common wire protocols |
+| Reader freshness | `CacheFleetTopology.LivenessWindow` (3 s). Stale without Draining → inactive |
+| Storage publish | `StorageServerAdvertisementPublisherService` (after listener). Stop publishes transient Draining |
+| Storage consume | Same shared `cache.{fqdn}` queue; self FQDN ignored; malformed ACK-dropped |
+
+### `cache.requests` interim semantics
+
+| Element | Contract |
+|---------|----------|
+| Exchange | Durable fanout `cache.requests` |
 | Wire (inbound) | Reader/Transit publish RPC lookup requests (JSON body, `CorrelationId`, `ReplyTo`). Storage currently **does not** publish `StorageArticleLookupResponse` or any other RPC reply |
 | Settlement | Explicit manual ACK after the delivery is accepted by the interim processor (receive → log → ACK). No response publication is part of settlement. Cancellation before ACK leaves the delivery unsettled. At-least-once; not exactly-once |
-| Interim handler | Consume-and-ACK only. `ReplyTo` is ignored. CorrelationId is logged when present. Request consumption and RPC response publication are separate responsibilities; outcome-dependent replies require storage lookup and are not implemented yet |
-| Startup readiness | Topology declare (exchange → queue → bind) and worker start complete before this application service reports started; the host reaches Running only after all application services (including these consumers) are ready |
-| Recovery | Connection replacement redeclares topology and restarts workers. A worker/channel fault faults `Execution` so the lifecycle manager can stop the host |
+| Interim handler | Consume-and-ACK only. `ReplyTo` is ignored. CorrelationId is logged when present. Request consumption and RPC response publication are separate responsibilities |
 
 ## Temporary boundaries
 
@@ -116,9 +273,11 @@ Local JSON still configures bind addresses, listener bounds, `LogDir`, `AcmeStat
 | `ARTICLE` | `500 Storage unavailable` (does not imply the article is missing from a cache) |
 | `TAKETHIS` | Body drained, then `500 Storage unavailable` (never `239`) |
 | `QUIT` | Normal close |
+| Article placement / eviction / retrieval | **Not implemented** |
 | Spool / SQLite index / segment pools | **Removed** — not present in this host |
 
 ## Logging and systemd
 
 See [logging.md](logging.md) and [systemd.md](systemd.md). READY is sent once when
-`ApplicationLifecycle` reaches `Running`.
+`ApplicationLifecycle` reaches `Running`. Capacity and fleet consumer logs are structured and
+change-oriented (path availability transitions, capacity changes, material peer updates).

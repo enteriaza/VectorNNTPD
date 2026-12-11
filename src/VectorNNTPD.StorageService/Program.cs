@@ -1,7 +1,9 @@
+using Microsoft.Extensions.Logging;
 using Serilog;
 using Serilog.Debugging;
 using VectorNNTPD.Common.Configuration;
 using VectorNNTPD.Common.Core;
+using VectorNNTPD.StorageService.Configuration;
 using VectorNNTPD.StorageService.Hosting;
 using VectorNNTPD.Common.Logging;
 using VectorNNTPD.StorageService.Logging;
@@ -77,6 +79,11 @@ internal static class Program
                 host.Services,
                 builder.Environment.EnvironmentName,
                 builder.Environment.ContentRootPath);
+            StorageServerConfigurationBootstrap.LogEffectiveConfiguration(
+                host.Services.GetRequiredService<ILoggerFactory>()
+                    .CreateLogger("VectorNNTPD.StorageService.Configuration"),
+                builder.Environment,
+                builder.Configuration);
             if (startupSmoke)
             {
                 exitCode = StorageServerStartupSmoke.Complete(host, Console.Out);

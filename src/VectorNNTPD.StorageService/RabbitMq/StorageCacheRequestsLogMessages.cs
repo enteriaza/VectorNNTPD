@@ -6,37 +6,37 @@ namespace VectorNNTPD.StorageService.RabbitMq
         [LoggerMessage(
             EventId = 2950,
             Level = LogLevel.Information,
-            Message = "cache.requests exchange declared (exchange={Exchange} type={ExchangeType})")]
+            Message = "cache exchange declared (exchange={Exchange} type={ExchangeType})")]
         public static partial void ExchangeDeclared(ILogger logger, string Exchange, string ExchangeType);
 
         [LoggerMessage(
             EventId = 2951,
             Level = LogLevel.Information,
-            Message = "cache.requests queue declared (queue={Queue} queueType={QueueType} hostCount={HostCount})")]
+            Message = "cache shared queue declared (queue={Queue} queueType={QueueType} hostCount={HostCount})")]
         public static partial void QueueDeclared(ILogger logger, string Queue, string QueueType, int HostCount);
 
         [LoggerMessage(
             EventId = 2952,
             Level = LogLevel.Information,
-            Message = "cache.requests queue bound (queue={Queue} exchange={Exchange})")]
+            Message = "cache shared queue bound (queue={Queue} exchange={Exchange})")]
         public static partial void QueueBound(ILogger logger, string Queue, string Exchange);
 
         [LoggerMessage(
             EventId = 2953,
             Level = LogLevel.Information,
-            Message = "cache.requests consumer started (queue={Queue} workers={WorkerCount} prefetch={Prefetch})")]
+            Message = "cache shared-queue consumer started (queue={Queue} workers={WorkerCount} prefetch={Prefetch})")]
         public static partial void ConsumerStarted(ILogger logger, string Queue, int WorkerCount, int Prefetch);
 
         [LoggerMessage(
             EventId = 2954,
             Level = LogLevel.Information,
-            Message = "cache.requests consumer stopping (queue={Queue})")]
+            Message = "cache shared-queue consumer stopping (queue={Queue})")]
         public static partial void ConsumerStopping(ILogger logger, string Queue);
 
         [LoggerMessage(
             EventId = 2955,
             Level = LogLevel.Information,
-            Message = "cache.requests consumer stopped (queue={Queue})")]
+            Message = "cache shared-queue consumer stopped (queue={Queue})")]
         public static partial void ConsumerStopped(ILogger logger, string Queue);
 
         [LoggerMessage(
@@ -60,13 +60,19 @@ namespace VectorNNTPD.StorageService.RabbitMq
         [LoggerMessage(
             EventId = 2962,
             Level = LogLevel.Information,
-            Message = "cache.requests consumers reattached after connection replacement (generation={Generation} queue={Queue})")]
+            Message = "cache shared-queue consumers reattached after connection replacement (generation={Generation} queue={Queue})")]
         public static partial void ConsumersReattached(ILogger logger, long Generation, string Queue);
 
         [LoggerMessage(
             EventId = 2963,
             Level = LogLevel.Warning,
-            Message = "cache.requests consumer reattach failed (generation={Generation} queue={Queue})")]
+            Message = "cache shared-queue consumer reattach failed (generation={Generation} queue={Queue})")]
         public static partial void ConsumersReattachFailed(ILogger logger, Exception exception, long Generation, string Queue);
+
+        [LoggerMessage(
+            EventId = 2964,
+            Level = LogLevel.Warning,
+            Message = "cache shared-queue rejected delivery from unexpected exchange (exchange={Exchange} deliveryTag={DeliveryTag})")]
+        public static partial void UnknownExchangeRejected(ILogger logger, string Exchange, ulong DeliveryTag);
     }
 }

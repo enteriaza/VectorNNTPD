@@ -4,15 +4,17 @@ using VectorNNTPD.Common.Messaging.RabbitMq;
 namespace VectorNNTPD.StorageService.RabbitMq
 {
     /// <summary>
-    /// Declares the StorageService <c>cache.requests</c> fanout exchange, per-instance FQDN queue, and binding.
+    /// Declares both cache fanout exchanges, the single per-instance FQDN queue, and both bindings.
     /// </summary>
     /// <remarks>
     /// Queue naming follows Common <see cref="CacheFleetTopology.BuildStorageServerRequestQueueName"/>:
-    /// <c>cache.{normalized-fqdn}</c> (for example <c>cache.cache01.usenet.ninja</c>). Queue type and
-    /// arguments mirror BackFiller Article Work: classic for one configured RabbitMQ host, quorum for
-    /// two or more, with the same <c>x-max-length</c>, <c>x-message-ttl</c>, and quorum-only
-    /// <c>x-delivery-limit</c> / <c>x-quorum-initial-group-size</c> knobs from <see cref="RabbitMqOptions"/>.
-    /// Declaration is idempotent for compatible entities; inequivalent arguments fail closed.
+    /// <c>cache.{normalized-fqdn}</c> (for example <c>cache.cache01.usenet.ninja</c>). That one
+    /// durable queue is bound to both <c>cache.requests</c> and <c>cache.broadcast</c>. Queue type
+    /// and arguments mirror BackFiller Article Work: classic for one configured RabbitMQ host,
+    /// quorum for two or more, with the same <c>x-max-length</c>, <c>x-message-ttl</c>, and
+    /// quorum-only <c>x-delivery-limit</c> / <c>x-quorum-initial-group-size</c> knobs from
+    /// <see cref="RabbitMqOptions"/>. Both message flows therefore share queue-level length and TTL
+    /// limits. Declaration is idempotent for compatible entities; inequivalent arguments fail closed.
     /// </remarks>
     internal static class StorageCacheRequestsTopology
     {
@@ -38,14 +40,17 @@ namespace VectorNNTPD.StorageService.RabbitMq
         internal const string MessageTtlArgumentName = "x-message-ttl";
 
         /// <summary>Fanout exchange that carries fleet article-presence lookups.</summary>
-        internal const string ExchangeName = CacheFleetTopology.RequestsExchangeName;
+        internal const string RequestsExchangeName = CacheFleetTopology.RequestsExchangeName;
+
+        /// <summary>Fanout exchange that carries StorageService capacity advertisements.</summary>
+        internal const string BroadcastExchangeName = CacheFleetTopology.BroadcastExchangeName;
 
         /// <summary>Builds the durable per-instance queue name for <paramref name="storageServerFqdn"/>.</summary>
         internal static string BuildQueueName(string storageServerFqdn) =>
             CacheFleetTopology.BuildStorageServerRequestQueueName(storageServerFqdn);
 
         /// <summary>
-        /// Declares the durable fanout exchange, the per-instance queue, and the fanout binding.
+        /// Declares both durable fanout exchanges, the per-instance queue, and both empty-key bindings.
         /// </summary>
         /// <param name="channel">Caller-owned topology or manual-ack channel on the current connection.</param>
         /// <param name="storageServerFqdn">Generated StorageService FQDN (for example <c>cache01.usenet.ninja</c>).</param>
@@ -63,8 +68,17 @@ namespace VectorNNTPD.StorageService.RabbitMq
 
             var queueName = BuildQueueName(storageServerFqdn);
             await channel.ExchangeDeclareAsync(
-                    ExchangeName,
+                    RequestsExchangeName,
                     CacheFleetTopology.FanoutExchangeType,
+                    durable: true,
+                    autoDelete: false,
+                    arguments: null,
+                    cancellationToken)
+                .ConfigureAwait(false);
+
+            await channel.ExchangeDeclareAsync(
+                    BroadcastExchangeName,
+                    CacheFleetTopology.BroadcastExchangeType,
                     durable: true,
                     autoDelete: false,
                     arguments: null,
@@ -82,7 +96,15 @@ namespace VectorNNTPD.StorageService.RabbitMq
 
             await channel.QueueBindAsync(
                     queueName,
-                    ExchangeName,
+                    RequestsExchangeName,
+                    routingKey: string.Empty,
+                    arguments: null,
+                    cancellationToken)
+                .ConfigureAwait(false);
+
+            await channel.QueueBindAsync(
+                    queueName,
+                    BroadcastExchangeName,
                     routingKey: string.Empty,
                     arguments: null,
                     cancellationToken)

@@ -1,21 +1,25 @@
 using VectorNNTPD.Common.Messaging.RabbitMq;
+using VectorNNTPD.StorageService.Storage;
 
 namespace VectorNNTPD.StorageService.RabbitMq
 {
     /// <summary>
-    /// One <c>cache.requests</c> consumer: owns a manual-ack consume channel for the instance queue.
+    /// One shared-queue consumer: owns a manual-ack consume channel for <c>cache.{fqdn}</c>.
     /// </summary>
     /// <remarks>
     /// Channels are not shared across workers. Prefetch matches BackFiller
     /// (<see cref="RabbitMqOptions.ConsumerPrefetchCount"/> or <c>1</c>). Settlement exclusivity is
     /// per delivery via a single-flight gate so concurrent broker callbacks cannot double-settle.
-    /// This worker does not own a publish channel; interim processing is consume-and-ACK only.
+    /// Deliveries are dispatched by originating exchange to request or advertisement processors.
     /// </remarks>
     internal sealed class StorageCacheRequestsWorker : IAsyncDisposable
     {
         private readonly int _workerIndex;
         private readonly string _queueName;
         private readonly ushort _prefetch;
+        private readonly IStorageFleetRegistry _registry;
+        private readonly Func<string> _localFqdn;
+        private readonly TimeProvider _timeProvider;
         private readonly ILogger _logger;
         private readonly SemaphoreSlim _settlementGate = new(1, 1);
         private IRabbitMqManualAckChannel? _consumeChannel;
@@ -29,13 +33,22 @@ namespace VectorNNTPD.StorageService.RabbitMq
             int workerIndex,
             string queueName,
             ushort prefetch,
+            IStorageFleetRegistry registry,
+            Func<string> localFqdn,
+            TimeProvider timeProvider,
             ILogger logger)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(queueName);
+            ArgumentNullException.ThrowIfNull(registry);
+            ArgumentNullException.ThrowIfNull(localFqdn);
+            ArgumentNullException.ThrowIfNull(timeProvider);
             ArgumentNullException.ThrowIfNull(logger);
             _workerIndex = workerIndex;
             _queueName = queueName;
             _prefetch = prefetch;
+            _registry = registry;
+            _localFqdn = localFqdn;
+            _timeProvider = timeProvider;
             _logger = logger;
         }
 
@@ -137,9 +150,12 @@ namespace VectorNNTPD.StorageService.RabbitMq
                     return;
                 }
 
-                await StorageCacheRequestsProcessor.ProcessAsync(
+                await StorageCacheDeliveryDispatcher.DispatchAsync(
                         delivery,
                         consume,
+                        _registry,
+                        _localFqdn(),
+                        _timeProvider,
                         _logger,
                         shutdown)
                     .ConfigureAwait(false);
@@ -168,7 +184,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
         private void OnChannelFaulted(object? sender, RabbitMqChannelFaultedEventArgs e)
         {
             var fault = new InvalidOperationException(
-                $"cache.requests worker {_workerIndex} channel faulted ({e.Kind}): {e.Reason}");
+                $"cache shared-queue worker {_workerIndex} channel faulted ({e.Kind}): {e.Reason}");
             StorageCacheRequestsLogMessages.WorkerFailed(_logger, fault, _workerIndex, _queueName);
             _fault?.TrySetException(fault);
         }

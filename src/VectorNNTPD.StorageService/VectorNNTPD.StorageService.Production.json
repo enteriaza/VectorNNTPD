@@ -1,0 +1,19 @@
+{
+  "StorageSpool": {
+    "Hot": {
+      "Directory": "/var/lib/vectornntp/storage/hot",
+      "MaxBytes": 1099511627776
+    },
+    "Jbod": [
+      { "Path": "/mnt/storage0" },
+      { "Path": "/mnt/storage1" },
+      { "Path": "/mnt/storage2" },
+      { "Path": "/mnt/storage3" },
+      { "Path": "/mnt/storage4" },
+      { "Path": "/mnt/storage5" },
+      { "Path": "/mnt/storage6" },
+      { "Path": "/mnt/storage7" }
+    ],
+    "MonitorInterval": "00:00:05"
+  }
+}

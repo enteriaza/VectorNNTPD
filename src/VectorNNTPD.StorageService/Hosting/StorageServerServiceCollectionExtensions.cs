@@ -32,7 +32,8 @@ namespace VectorNNTPD.StorageService.Hosting
         /// <remarks>
         /// Application service start order:
         /// NntpDB → nntpsharedconfig → Cloudflare DNS → RabbitMQ (connectivity) →
-        /// <c>cache.requests</c> consumer → ACME → NNTP feed listener → AdvertisementPublisher.
+        /// shared cache consumer (<c>cache.{fqdn}</c> bound to requests+broadcast) →
+        /// StorageCapacityMonitor → ACME → NNTP feed listener → AdvertisementPublisher.
         /// Shutdown is that order reversed.
         /// The previous spool/index storage subsystem is not registered.
         /// </remarks>
@@ -62,6 +63,12 @@ namespace VectorNNTPD.StorageService.Hosting
                 })
                 .ValidateOnStart();
             builder.Services.AddSingleton<IValidateOptions<StorageServerOptions>, StorageServerOptionsValidator>();
+
+            builder.Services
+                .AddOptions<StorageSpoolOptions>()
+                .BindConfiguration(StorageSpoolOptions.SectionName)
+                .ValidateOnStart();
+            builder.Services.AddSingleton<IValidateOptions<StorageSpoolOptions>, StorageSpoolOptionsValidator>();
 
             VectorNNTPD.Common.Hosting.RabbitMqOptionsServiceCollectionExtensions
                 .AddMysqlExclusiveRabbitMqOptions(builder.Services);
@@ -118,7 +125,12 @@ namespace VectorNNTPD.StorageService.Hosting
                         sp.GetRequiredService<IOptions<StorageServerOptions>>().Value.Fqdn)));
             builder.Services.AddRabbitMqInfrastructure();
 
-            builder.Services.TryAddSingleton<IStorageCapacityReader, NoSpoolCapacityReader>();
+            builder.Services.TryAddSingleton<IFileSystemCapacityProbe, DriveInfoFileSystemCapacityProbe>();
+            builder.Services.TryAddSingleton<StorageCapacitySnapshotState>();
+            builder.Services.TryAddSingleton<IStorageCapacityReader>(static sp =>
+                sp.GetRequiredService<StorageCapacitySnapshotState>());
+            builder.Services.TryAddSingleton<IStorageFleetRegistry, StorageFleetRegistry>();
+            builder.Services.TryAddSingleton<StorageCapacityMonitorService>();
             builder.Services.TryAddSingleton<StorageServerAdvertisementPublisherService>();
             builder.Services.TryAddSingleton<StorageCacheRequestsConsumerService>();
 
@@ -128,8 +140,9 @@ namespace VectorNNTPD.StorageService.Hosting
             builder.Services.TryAddSingleton<INntpSharedConfigurationCatalogue>(static provider =>
                 provider.GetRequiredService<StorageServerSharedConfigurationService>());
 
-            // Startup order: NntpDB → nntpsharedconfig → Cloudflare → RabbitMQ → cache.requests →
-            // ACME → Listener → AdvertisementPublisher.
+            // Startup order: NntpDB → nntpsharedconfig → Cloudflare → RabbitMQ →
+            // shared cache consumer (requests+broadcast) → CapacityMonitor → ACME → Listener →
+            // AdvertisementPublisher.
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, NntpDbService>(static provider =>
                     provider.GetRequiredService<NntpDbService>()));
@@ -144,6 +157,9 @@ namespace VectorNNTPD.StorageService.Hosting
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, StorageCacheRequestsConsumerService>(static sp =>
                     sp.GetRequiredService<StorageCacheRequestsConsumerService>()));
+            builder.Services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<IApplicationService, StorageCapacityMonitorService>(static sp =>
+                    sp.GetRequiredService<StorageCapacityMonitorService>()));
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, AcmeCertificateApplicationService>());
             builder.Services.AddSingleton(static provider =>

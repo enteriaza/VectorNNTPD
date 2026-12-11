@@ -4,12 +4,13 @@ using VectorNNTPD.Common.Messaging.Cache;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 using VectorNNTPD.StorageService.Configuration;
 using VectorNNTPD.StorageService.RabbitMq;
+using VectorNNTPD.StorageService.Storage;
 using VectorNNTPD.StorageService.Tests.Fixtures;
 using VectorNNTPD.StorageService.Tests.TestDoubles;
 
 namespace VectorNNTPD.StorageService.Tests.RabbitMq
 {
-    /// <summary>Regresses <c>cache.requests</c> consumer orchestration and consume-and-ACK workers.</summary>
+    /// <summary>Regresses shared-queue consumer orchestration and consume-and-ACK workers.</summary>
     public sealed class StorageCacheRequestsConsumerServiceTests
     {
         [Fact]
@@ -21,14 +22,15 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
         }
 
         [Fact]
-        public async Task StartAsync_DeclaresTopology_ThenStartsConfiguredWorkers_OnSameQueue()
+        public async Task StartAsync_DeclaresBothExchanges_OneQueue_BothBindings_AndWorkers()
         {
             var factory = new RecordingStorageServerRabbitMqConnectionFactory();
             await using var rabbit = CreateRabbitMq(factory, hosts: ["127.0.0.1"]);
             var runtime = StorageServerRuntimeOptionsFactory.Create(StorageServerTestOptions.CreateValid());
             var storage = StorageServerTestOptions.CreateValid();
             storage.CacheRequestsWorkerCount = 3;
-            var consumer = CreateConsumer(rabbit, runtime, storage, CreateRabbitMqOptions(["127.0.0.1"]));
+            var registry = new StorageFleetRegistry();
+            var consumer = CreateConsumer(rabbit, runtime, storage, CreateRabbitMqOptions(["127.0.0.1"]), registry);
 
             await rabbit.StartAsync(CancellationToken.None);
             await consumer.StartAsync(CancellationToken.None);
@@ -43,14 +45,22 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 connection.ManualAckChannels,
                 static channel => channel.ConsumeCount == 0);
             Assert.Equal(
-                [("cache.requests", "fanout", true, false)],
+                [
+                    ("cache.requests", "fanout", true, false),
+                    ("cache.broadcast", "fanout", true, false),
+                ],
                 declareChannel.Exchanges);
             var queue = Assert.Single(declareChannel.Queues);
             Assert.Equal(consumer.QueueName, queue.Name);
             Assert.Equal("classic", queue.Arguments!["x-queue-type"]);
-            Assert.Equal(
-                (consumer.QueueName, "cache.requests", string.Empty),
-                Assert.Single(declareChannel.Bindings));
+            Assert.Equal(2, declareChannel.Bindings.Count);
+            Assert.Contains(
+                declareChannel.Bindings,
+                binding => binding == (consumer.QueueName, "cache.requests", string.Empty));
+            Assert.Contains(
+                declareChannel.Bindings,
+                binding => binding == (consumer.QueueName, "cache.broadcast", string.Empty));
+            Assert.DoesNotContain(declareChannel.Queues, static q => q.Name.Contains("fleet", StringComparison.Ordinal));
 
             var consumeChannels = connection.ManualAckChannels
                 .Where(static channel => channel.ConsumeCount > 0)
@@ -81,7 +91,8 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 rabbit,
                 runtime,
                 StorageServerTestOptions.CreateValid(),
-                CreateRabbitMqOptions(hosts));
+                CreateRabbitMqOptions(hosts),
+                new StorageFleetRegistry());
 
             await rabbit.StartAsync(CancellationToken.None);
             await consumer.StartAsync(CancellationToken.None);
@@ -98,16 +109,18 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
         }
 
         [Fact]
-        public async Task Delivery_Acks_WithoutPublishingResponse()
+        public async Task RequestDelivery_Acks_WithoutPublishingResponse()
         {
             var factory = new RecordingStorageServerRabbitMqConnectionFactory();
             await using var rabbit = CreateRabbitMq(factory, hosts: ["127.0.0.1"]);
             var runtime = StorageServerRuntimeOptionsFactory.Create(StorageServerTestOptions.CreateValid());
+            var registry = new StorageFleetRegistry();
             var consumer = CreateConsumer(
                 rabbit,
                 runtime,
                 StorageServerTestOptions.CreateValid(),
-                CreateRabbitMqOptions(["127.0.0.1"]));
+                CreateRabbitMqOptions(["127.0.0.1"]),
+                registry);
 
             await rabbit.StartAsync(CancellationToken.None);
             await consumer.StartAsync(CancellationToken.None);
@@ -120,11 +133,56 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 11,
                 "test-request"u8.ToArray(),
                 correlationId,
-                "nntpd.01.reply.cache.lookup");
+                "nntpd.01.reply.cache.lookup",
+                exchange: CacheFleetTopology.RequestsExchangeName);
 
             Assert.Equal([11UL], consume.Acks);
             Assert.Empty(consume.Rejects);
             Assert.Empty(connection.PublishChannels);
+            Assert.Empty(registry.Snapshot());
+
+            await consumer.StopAsync(CancellationToken.None);
+        }
+
+        [Fact]
+        public async Task BroadcastDelivery_UpdatesRegistry_OnSameQueue()
+        {
+            var factory = new RecordingStorageServerRabbitMqConnectionFactory();
+            await using var rabbit = CreateRabbitMq(factory, hosts: ["127.0.0.1"]);
+            var runtime = StorageServerRuntimeOptionsFactory.Create(StorageServerTestOptions.CreateValid());
+            var registry = new StorageFleetRegistry();
+            var consumer = CreateConsumer(
+                rabbit,
+                runtime,
+                StorageServerTestOptions.CreateValid(),
+                CreateRabbitMqOptions(["127.0.0.1"]),
+                registry);
+
+            await rabbit.StartAsync(CancellationToken.None);
+            await consumer.StartAsync(CancellationToken.None);
+
+            var consume = Assert.Single(factory.LastConnection!.ManualAckChannels, static c => c.ConsumeCount > 0);
+            var peer = new StorageServerAdvertisement(
+                1,
+                2,
+                "cache02.usenet.ninja",
+                9_000,
+                3_000,
+                6_000,
+                DateTimeOffset.UtcNow,
+                1191);
+            await consume.DeliverAsync(
+                21,
+                StorageServerAdvertisementWireProtocol.SerializeV1(peer),
+                correlationId: string.Empty,
+                replyTo: string.Empty,
+                contentType: StorageServerAdvertisementWireProtocol.JsonContentType,
+                exchange: CacheFleetTopology.BroadcastExchangeName);
+
+            Assert.Equal([21UL], consume.Acks);
+            Assert.True(registry.TryGet("cache02.usenet.ninja", out var entry));
+            Assert.Equal(9_000, entry.TotalBytes);
+            Assert.Empty(factory.LastConnection.PublishChannels);
 
             await consumer.StopAsync(CancellationToken.None);
         }
@@ -139,7 +197,8 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 rabbit,
                 runtime,
                 StorageServerTestOptions.CreateValid(),
-                CreateRabbitMqOptions(["127.0.0.1"]));
+                CreateRabbitMqOptions(["127.0.0.1"]),
+                new StorageFleetRegistry());
 
             await rabbit.StartAsync(CancellationToken.None);
             await consumer.StartAsync(CancellationToken.None);
@@ -163,12 +222,14 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             RabbitMqService rabbit,
             StorageServerRuntimeOptions runtime,
             StorageServerOptions storage,
-            RabbitMqOptions rabbitMq) =>
+            RabbitMqOptions rabbitMq,
+            IStorageFleetRegistry registry) =>
             new(
                 rabbit,
                 runtime,
                 Options.Create(rabbitMq),
                 Options.Create(storage),
+                registry,
                 NullLogger<StorageCacheRequestsConsumerService>.Instance);
 
         private static RabbitMqService CreateRabbitMq(

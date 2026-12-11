@@ -54,19 +54,21 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                 host.Services.GetRequiredService<IRabbitMqService>());
 
             var application = host.Services.GetServices<IApplicationService>().ToArray();
-            Assert.Equal(8, application.Length);
+            Assert.Equal(9, application.Length);
             Assert.IsType<NntpDbService>(application[0]);
             Assert.IsType<StorageServerSharedConfigurationService>(application[1]);
             Assert.IsType<CloudflareDnsReconciliationApplicationService>(application[2]);
             Assert.IsType<RabbitMqService>(application[3]);
             Assert.IsType<StorageCacheRequestsConsumerService>(application[4]);
-            Assert.IsType<AcmeCertificateApplicationService>(application[5]);
-            Assert.Same(host.Services.GetRequiredService<StorageNntpListenerService>(), application[6]);
-            Assert.IsType<StorageServerAdvertisementPublisherService>(application[7]);
+            Assert.IsType<StorageCapacityMonitorService>(application[5]);
+            Assert.IsType<AcmeCertificateApplicationService>(application[6]);
+            Assert.Same(host.Services.GetRequiredService<StorageNntpListenerService>(), application[7]);
+            Assert.IsType<StorageServerAdvertisementPublisherService>(application[8]);
             Assert.IsType<StorageNntpListenerService>(host.Services.GetRequiredService<StorageNntpListenerService>());
-            Assert.IsType<NoSpoolCapacityReader>(host.Services.GetRequiredService<IStorageCapacityReader>());
+            Assert.IsType<StorageCapacitySnapshotState>(host.Services.GetRequiredService<IStorageCapacityReader>());
             Assert.NotNull(host.Services.GetRequiredService<StorageServerAdvertisementPublisherService>());
             Assert.NotNull(host.Services.GetRequiredService<StorageCacheRequestsConsumerService>());
+            Assert.NotNull(host.Services.GetRequiredService<IStorageFleetRegistry>());
             Assert.DoesNotContain(
                 typeof(StorageServerServiceCollectionExtensions).Assembly.GetTypes(),
                 static type => type.Name.Contains("Journal", StringComparison.Ordinal)
@@ -76,7 +78,9 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                     || type.Name.Contains("ArticleIndex", StringComparison.Ordinal)
                     || type.Name.Contains("AcceptedArticle", StringComparison.Ordinal)
                     || type.Name.Contains("SpoolShard", StringComparison.Ordinal)
-                    || type.Name.Contains("SegmentPool", StringComparison.Ordinal));
+                    || type.Name.Contains("SegmentPool", StringComparison.Ordinal)
+                    || type.Name == "StorageCacheBroadcastConsumerService"
+                    || type.Name == "StorageCacheBroadcastTopology");
         }
 
         [Fact]
@@ -140,17 +144,18 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                     ApplicationState.Running,
                     host.Services.GetRequiredService<ApplicationLifecycle>().State);
                 var application = host.Services.GetServices<IApplicationService>().ToArray();
-                Assert.Equal(8, application.Length);
+                Assert.Equal(9, application.Length);
                 Assert.IsType<NntpDbService>(application[0]);
                 Assert.IsType<StorageServerSharedConfigurationService>(application[1]);
                 Assert.IsType<CloudflareDnsReconciliationApplicationService>(application[2]);
                 Assert.False(host.Services.GetRequiredService<IDnsPublicationLease>().PublishDuringStart);
                 Assert.IsType<RabbitMqService>(application[3]);
                 Assert.IsType<StorageCacheRequestsConsumerService>(application[4]);
-                Assert.IsType<ImmediateAcmeReadyApplicationService>(application[5]);
+                Assert.IsType<StorageCapacityMonitorService>(application[5]);
+                Assert.IsType<ImmediateAcmeReadyApplicationService>(application[6]);
                 var listener = host.Services.GetRequiredService<StorageNntpListenerService>();
-                Assert.Same(listener, application[6]);
-                Assert.IsType<StorageServerAdvertisementPublisherService>(application[7]);
+                Assert.Same(listener, application[7]);
+                Assert.IsType<StorageServerAdvertisementPublisherService>(application[8]);
                 Assert.Equal(StorageNntpListenerState.Running, listener.State);
                 Assert.True(host.Services.GetRequiredService<IRabbitMqService>().IsReady);
             }
@@ -193,6 +198,14 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                     "BroadcastExchangeName",
                     System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
                     ?.GetRawConstantValue());
+            Assert.Null(
+                cacheFleet.GetField(
+                    "StorageFleetQueuePrefix",
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static));
+            Assert.Null(
+                cacheFleet.GetMethod(
+                    "BuildStorageServerFleetQueueName",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static));
 
             // Scan remaining const strings for the excluded topology name. Some literal
             // metadata entries throw NotSupportedException from GetRawConstantValue on

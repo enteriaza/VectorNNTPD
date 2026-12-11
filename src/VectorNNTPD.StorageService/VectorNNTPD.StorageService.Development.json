@@ -1,2 +1,12 @@
 {
+  "StorageSpool": {
+    "Hot": {
+      "Directory": "C:\\VectorNNTP\\hot",
+      "MaxBytes": 1099511627776
+    },
+    "Jbod": [
+      { "Path": "E:\\" }
+    ],
+    "MonitorInterval": "00:00:05"
+  }
 }
