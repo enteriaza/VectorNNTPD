@@ -191,6 +191,19 @@ public sealed class DeflateUpgradeTransportTests
             }
         });
 
+        // Input writer completion can surface before CompleteAsync cancels ConnectionClosed.
+        if (!server.ConnectionClosed.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, server.ConnectionClosed)
+                    .WaitAsync(cts.Token);
+            }
+            catch (OperationCanceledException) when (server.ConnectionClosed.IsCancellationRequested)
+            {
+            }
+        }
+
         Assert.True(server.ConnectionClosed.IsCancellationRequested);
         Assert.True(server.IsCompressed);
     }

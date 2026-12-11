@@ -414,7 +414,9 @@ jobs:
           export VECTORNNTP_STORAGESERVICE_STARTUP_SMOKE=1
           export VECTORNNTP_STORAGESERVICE_STARTUP_SMOKE_CONFIG="$config"
           set +e
-          timeout 30 "$exe" >./.artifacts/linux-x64-storageservice-smoke-stdout.txt 2>./.artifacts/linux-x64-storageservice-smoke-stderr.txt
+          # --console matches the shipped systemd unit and enables Serilog console so
+          # host-starting / logging-initialized events appear on the captured stdout.
+          timeout 30 "$exe" --console >./.artifacts/linux-x64-storageservice-smoke-stdout.txt 2>./.artifacts/linux-x64-storageservice-smoke-stderr.txt
           code=$?
           set -e
           echo "linux-x64 StorageService startup smoke exit=$code"
@@ -684,6 +686,9 @@ jobs:
           $process.StartInfo.UseShellExecute = $false
           $process.StartInfo.RedirectStandardOutput = $true
           $process.StartInfo.RedirectStandardError = $true
+          # --console matches the shipped systemd unit and enables Serilog console so
+          # host-starting / logging-initialized events appear on the captured stdout.
+          $process.StartInfo.ArgumentList.Add('--console')
           $process.StartInfo.Environment['VECTORNNTP_STORAGESERVICE_STARTUP_SMOKE'] = '1'
           $process.StartInfo.Environment['VECTORNNTP_STORAGESERVICE_STARTUP_SMOKE_CONFIG'] = $config
           if (-not $process.Start()) { throw 'Failed to start the win-x64 StorageService startup smoke process.' }

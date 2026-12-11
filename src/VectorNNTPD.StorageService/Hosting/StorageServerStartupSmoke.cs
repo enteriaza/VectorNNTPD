@@ -19,7 +19,9 @@ namespace VectorNNTPD.StorageService.Hosting
     /// <para>
     /// Success writes one stdout line beginning with <see cref="CheckpointPrefix"/> and returns 0. That proves
     /// configuration binding and options validation for <see cref="StorageServerOptions"/> when its
-    /// <c>IOptions</c> value is resolved. It does not run hosted-service <c>ValidateOnStart</c>,
+    /// <c>IOptions</c> value is resolved. <see cref="Program"/> also enables the Serilog console sink for
+    /// smoke (same as <c>--console</c>) so host-starting and logging-initialized events appear on stdout
+    /// before the checkpoint. It does not run hosted-service <c>ValidateOnStart</c>,
     /// <c>IHost.StartAsync</c>, or graceful shutdown, and it does not prove a live broker, database,
     /// certificate issuance, or a bound listener. <see cref="StorageServerRuntimeOptions"/> is not required
     /// because that snapshot is published only after nntpsharedconfig startup.

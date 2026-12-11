@@ -40,7 +40,8 @@
       },
       "RabbitMQ": {
         "Enabled": false,
-        "Exchange": "logs"
+        "Exchange": "logs",
+        "RoutingKey": "storage"
       }
     }
   }
