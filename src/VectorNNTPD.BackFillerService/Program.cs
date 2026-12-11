@@ -60,6 +60,10 @@ internal class Program
             builder.ConfigureBackFillerLogging(commandLine: loggingCommandLine);
             builder.ConfigureBackFillerPlatformHosting();
             builder.AddBackFillerHosting();
+            if (LoggingLiveLabEmitter.IsRequested())
+            {
+                builder.Services.AddHostedService<LoggingLiveLabEmitter>();
+            }
 
             var host = builder.Build();
             BackFillerLoggingExtensions.WriteLoggingInitialized(

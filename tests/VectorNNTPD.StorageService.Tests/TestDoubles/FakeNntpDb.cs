@@ -32,7 +32,11 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         internal static NntpSharedConfigurationCandidate SharedRow(
             string dnsSuffix = "usenet.ninja",
             string zoneId = "0123456789abcdef0123456789abcdef",
-            string directoryUrl = "https://acme-staging-v02.api.letsencrypt.org/directory") =>
+            string directoryUrl = "https://acme-staging-v02.api.letsencrypt.org/directory",
+            NntpSharedRabbitMqConnectivity? rabbitMqConnectivity = null,
+            NntpSharedRabbitMqWorkload? rabbitMqWorkload = null,
+            string? rabbitMqUsername = null,
+            string? rabbitMqPassword = null) =>
             new(
                 MaxArticleBytes: 0,
                 SiteName: null,
@@ -44,8 +48,10 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
                 AcmeAccount: NntpSharedConfigurationColumns.PlaceholderAcmeAccount,
                 AcmeCertificatePassword: NntpSharedConfigurationColumns.PlaceholderAcmeCertificatePassword,
                 CloudFlareApiKey: NntpSharedConfigurationColumns.PlaceholderCloudFlareApiKey,
-                RabbitMqPassword: NntpSharedConfigurationColumns.PlaceholderRabbitMqPassword,
-                RabbitMqUsername: NntpSharedConfigurationColumns.PlaceholderRabbitMqUsername);
+                RabbitMqPassword: rabbitMqPassword ?? NntpSharedConfigurationColumns.PlaceholderRabbitMqPassword,
+                RabbitMqUsername: rabbitMqUsername ?? NntpSharedConfigurationColumns.PlaceholderRabbitMqUsername,
+                RabbitMqConnectivity: rabbitMqConnectivity,
+                RabbitMqWorkload: rabbitMqWorkload);
     }
 
     internal sealed class FakeNntpDbSession : INntpDbSession, INntpSharedConfigurationRowSource

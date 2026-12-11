@@ -1,12 +1,13 @@
 {
-  "$schema": "https://json.schemastore.org/launchsettings.json",
   "profiles": {
     "VectorNNTPD.StorageService": {
       "commandName": "Project",
-      "dotnetRunMessages": true,
+      "commandLineArgs": "--console --log-context",
       "environmentVariables": {
         "DOTNET_ENVIRONMENT": "Development"
-      }
+      },
+      "dotnetRunMessages": true
     }
-  }
+  },
+  "$schema": "https://json.schemastore.org/launchsettings.json"
 }

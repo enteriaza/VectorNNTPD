@@ -297,7 +297,7 @@ public sealed class ApplicationServiceManagerTests
     }
 
     [Fact]
-    public async Task GracefulShutdownTimeout_NonCooperativeStop_KeepsAwaitingUntilReturn_ThenTimesOut()
+    public async Task GracefulShutdownTimeout_NonCooperativeStop_IsAbandonedAndTimesOut()
     {
         var service = new FakeApplicationService("stubborn")
         {
@@ -314,15 +314,13 @@ public sealed class ApplicationServiceManagerTests
         var stop = manager.StopAsync(CancellationToken.None);
         await service.StopEntered.Task;
 
-        // Manager must not abandon the in-flight StopAsync when the budget elapses.
-        await Assert.ThrowsAsync<TimeoutException>(() => stop.WaitAsync(timeout + TimeSpan.FromMilliseconds(200)));
-        Assert.Single(manager.StartedServices);
-
-        service.StopGate.TrySetResult();
-
         await Assert.ThrowsAsync<TimeoutException>(() => stop);
         Assert.Empty(manager.StartedServices);
         Assert.Equal(1, service.StopAttemptCount);
+        Assert.Equal(0, service.StopCount);
+
+        service.StopGate.TrySetResult();
+        await service.Stopped.Task.WaitAsync(TimeSpan.FromSeconds(2));
         Assert.Equal(1, service.StopCount);
 
         // Repeated stop must not re-invoke a service already removed from tracking.

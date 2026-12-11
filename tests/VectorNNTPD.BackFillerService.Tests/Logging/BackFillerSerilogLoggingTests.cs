@@ -208,7 +208,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Logging
             Assert.Equal("logs", logging.GetProperty("File").GetProperty("LogDir").GetString());
             Assert.False(logging.GetProperty("RabbitMQ").GetProperty("Enabled").GetBoolean());
             Assert.Equal("logs", logging.GetProperty("RabbitMQ").GetProperty("Exchange").GetString());
-            Assert.Equal("backfiller", logging.GetProperty("RabbitMQ").GetProperty("RoutingKey").GetString());
+            Assert.Equal("VectorNNTP", logging.GetProperty("RabbitMQ").GetProperty("RoutingKey").GetString());
             Assert.False(logging.GetProperty("Syslog").GetProperty("Enabled").GetBoolean());
             Assert.Equal(514, logging.GetProperty("Syslog").GetProperty("Port").GetInt32());
             Assert.Equal("Udp", logging.GetProperty("Syslog").GetProperty("Protocol").GetString());
@@ -477,14 +477,21 @@ namespace VectorNNTPD.BackFillerService.Tests.Logging
                 .GetReferencedAssemblies()
                 .Select(static a => a.Name)
                 .ToHashSet(StringComparer.Ordinal);
-            Assert.Contains("Serilog.Sinks.Console", names);
-            Assert.Contains("Serilog.Sinks.File", names);
+            Assert.Contains("VectorNNTPD.Common", names);
             Assert.DoesNotContain("VectorNNTPD.BackFillerService", names);
             Assert.DoesNotContain("Serilog.Sinks.File.Archive", names);
-            Assert.Contains("Serilog.Sinks.Async", names);
-            Assert.Contains("Serilog.Sinks.Syslog", names);
             Assert.DoesNotContain("Serilog.Sinks.RabbitMQ", names);
             Assert.DoesNotContain("Serilog.Settings.Configuration", names);
+
+            // Sink assemblies are referenced from the shared Common host logging engine.
+            var commonNames = typeof(VectorNNTPD.Common.Logging.HostFileLogging).Assembly
+                .GetReferencedAssemblies()
+                .Select(static a => a.Name)
+                .ToHashSet(StringComparer.Ordinal);
+            Assert.Contains("Serilog.Sinks.Console", commonNames);
+            Assert.Contains("Serilog.Sinks.File", commonNames);
+            Assert.Contains("Serilog.Sinks.Async", commonNames);
+            Assert.Contains("Serilog.Sinks.Syslog", commonNames);
         }
         /// <summary>Host logging works without Serilog:WriteTo configuration keys.</summary>
 
@@ -694,3 +701,4 @@ namespace VectorNNTPD.BackFillerService.Tests.Logging
         }
     }
 }
+

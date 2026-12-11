@@ -5,6 +5,8 @@ using VectorNNTPD.Common.Messaging.RabbitMq;
 using VectorNNTPD.Common.Configuration;
 using VectorNNTPD.Common.Core;
 
+using VectorNNTPD.Common.Logging;
+
 namespace VectorNNTPD.BackFillerService.Configuration
 {
     /// <summary>
@@ -160,67 +162,16 @@ namespace VectorNNTPD.BackFillerService.Configuration
         /// <param name="failures">Failure list to append. Not cleared.</param>
         /// <remarks>
         /// Level must be a Serilog name accepted by <see cref="BackFillerLogLevelParser.TryParse"/>.
-        /// Retention must be inside <see cref="BackFillerLoggingOptions.MinimumLogRetentionDays"/>–<see cref="BackFillerLoggingOptions.MaximumLogRetentionDays"/>.
+        /// Retention must be inside <see cref="HostLoggingOptions.MinimumLogRetentionDays"/>–<see cref="HostLoggingOptions.MaximumLogRetentionDays"/>.
         /// An enabled file target requires a non-white-space directory. An enabled RabbitMQ target requires exchange and routing key.
         /// A disabled syslog target skips host, port, and protocol checks. An enabled one requires a host, a port in 1–65535, and protocol <c>Udp</c> or <c>Tcp</c> compared ordinal-ignore-case.
         /// </remarks>
         private static void ValidateLogging(BackFillerOptions options, List<string> failures)
         {
-            var logging = options.Logging;
-            if (!BackFillerLogLevelParser.TryParse(logging.LogLevel, out _))
-            {
-                failures.Add(
-                    "BackFiller:Logging:LogLevel must be one of Verbose, Debug, Information, Warning, Error, Fatal.");
-            }
-
-            if (logging.LogRetentionDays is < BackFillerLoggingOptions.MinimumLogRetentionDays
-                or > BackFillerLoggingOptions.MaximumLogRetentionDays)
-            {
-                failures.Add(
-                    $"BackFiller:Logging:LogRetentionDays must be an integer in the range {BackFillerLoggingOptions.MinimumLogRetentionDays}–{BackFillerLoggingOptions.MaximumLogRetentionDays}.");
-            }
-
-            var file = logging.File;
-            if (file.Enabled && string.IsNullOrWhiteSpace(file.LogDir))
-            {
-                failures.Add("BackFiller:Logging:File:LogDir is required when file logging is enabled (old key: DirLogs).");
-            }
-
-            var rabbit = logging.RabbitMq;
-            if (rabbit.Enabled)
-            {
-                if (string.IsNullOrWhiteSpace(rabbit.Exchange))
-                {
-                    failures.Add("BackFiller:Logging:RabbitMQ:Exchange is required when RabbitMQ logging is enabled.");
-                }
-
-                if (string.IsNullOrWhiteSpace(rabbit.RoutingKey))
-                {
-                    failures.Add("BackFiller:Logging:RabbitMQ:RoutingKey is required when RabbitMQ logging is enabled.");
-                }
-            }
-
-            var syslog = logging.Syslog;
-            if (!syslog.Enabled)
-            {
-                return;
-            }
-
-            if (string.IsNullOrWhiteSpace(syslog.Host))
-            {
-                failures.Add("BackFiller:Logging:Syslog:Host is required when syslog logging is enabled.");
-            }
-
-            if (syslog.Port is < 1 or > 65535)
-            {
-                failures.Add("BackFiller:Logging:Syslog:Port must be an integer in the range 1–65535.");
-            }
-
-            if (!string.Equals(syslog.Protocol?.Trim(), BackFillerSyslogLoggingTargetOptions.UdpProtocol, StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(syslog.Protocol?.Trim(), BackFillerSyslogLoggingTargetOptions.TcpProtocol, StringComparison.OrdinalIgnoreCase))
-            {
-                failures.Add("BackFiller:Logging:Syslog:Protocol must be Udp or Tcp.");
-            }
+            HostLoggingValidation.AppendFailures(
+                options.Logging ?? new HostLoggingOptions(),
+                "BackFiller:Logging",
+                failures);
         }
 
         /// <summary>Appends a failure when the shutdown grace period is outside 5–600 seconds.</summary>

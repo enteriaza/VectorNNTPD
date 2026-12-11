@@ -18,7 +18,7 @@ ReaderService and TransitService consume Common for ACME/Cloudflare/NntpDB/artic
 - Article content primitives: parser, `ArticleRecord`, `ArticleId`, classification, yEnc validation, and OverviewDB protobuf codec (`VectorNNTPD.Common.Articles`)
 - Vector Article Transfer Protocol framing (`VectorNNTPD.Common.Transport.ArticleTransfer`)
 - RabbitMQ connectivity: options, connection lifecycle, and channel adapters (`VectorNNTPD.Common.Messaging.RabbitMq`)
-- Rolling gzip file logging: `GzipRollingFileSink`, `GzipLogFileCompressor`, `ActiveLogFileWriter`, and `PeriodicFileFlushSink` (`VectorNNTPD.Common.Logging`). BackFiller keeps target selection, level, retention binding, syslog, and RabbitMQ log publishing.
+- Host logging engine and rolling gzip file logging: `HostFileLogging`, `HostLoggingOptions`, `GzipRollingFileSink`, `GzipLogFileCompressor`, `ActiveLogFileWriter`, and `PeriodicFileFlushSink` (`VectorNNTPD.Common.Logging`). BackFiller and StorageService select targets via `{Host}:Logging`; Reader/Transit still use their own Serilog JSON hosts.
 - StorageServer cache-fleet advertisement and lookup wire contracts (`VectorNNTPD.Common.Messaging.Cache`). BackFiller does not declare or consume those exchanges. Article Work checks listener FQDN and port with `VatpEndpointFields`.
 
 RabbitMQ exchange, queue, and binding declaration stays with the application. Article Work and Management HTTP stay with the application. Common does not declare them.

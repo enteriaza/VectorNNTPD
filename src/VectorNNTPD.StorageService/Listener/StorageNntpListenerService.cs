@@ -8,8 +8,6 @@ using VectorNNTPD.Common.Networking.Certificates;
 using VectorNNTPD.Common.Networking.Proxy;
 using VectorNNTPD.Common.Networking.Transport;
 using VectorNNTPD.StorageService.Configuration;
-using VectorNNTPD.Common.Articles;
-using VectorNNTPD.StorageService.Ingress;
 using VectorNNTPD.Common.Networking.Listeners;
 
 namespace VectorNNTPD.StorageService.Listener
@@ -25,13 +23,6 @@ namespace VectorNNTPD.StorageService.Listener
         private readonly ITlsCertificateContextProvider _certificates;
         private readonly IAcmeCertificateReadiness _readiness;
         private readonly ILogger<StorageNntpListenerService> _logger;
-        private readonly IAcceptedArticleQueue? _acceptedArticles;
-        private readonly StoreAssemblyAdmission? _assemblyAdmission;
-        private readonly Func<bool>? _allowsArticleAdmission;
-        private readonly Func<ArticleId, bool>? _articlePresent;
-        private readonly Func<ArticleId, string?>? _resolveRetrievableArticle;
-        private readonly Func<ArticleId, CancellationToken, ValueTask>? _afterArticleDelivered;
-        private readonly Func<ArticleId, IDisposable>? _acquireArticleReadLease;
 
         /// <summary>
         /// Publishes DNS after at least one socket is bound. Null skips publication.
@@ -59,26 +50,8 @@ namespace VectorNNTPD.StorageService.Listener
         public StorageNntpListenerService(
             StorageServerRuntimeOptions runtime,
             ITlsCertificateContextProvider certificates,
-            ILogger<StorageNntpListenerService> logger,
-            IAcceptedArticleQueue? acceptedArticles = null,
-            StoreAssemblyAdmission? assemblyAdmission = null,
-            Func<bool>? allowsArticleAdmission = null,
-            Func<ArticleId, bool>? articlePresent = null,
-            Func<ArticleId, string?>? resolveRetrievableArticle = null,
-            Func<ArticleId, CancellationToken, ValueTask>? afterArticleDelivered = null,
-            Func<ArticleId, IDisposable>? acquireArticleReadLease = null)
-            : this(
-                runtime,
-                certificates,
-                CreateReadyGate(),
-                logger,
-                acceptedArticles,
-                assemblyAdmission,
-                allowsArticleAdmission,
-                articlePresent,
-                resolveRetrievableArticle: resolveRetrievableArticle,
-                afterArticleDelivered: afterArticleDelivered,
-                acquireArticleReadLease: acquireArticleReadLease)
+            ILogger<StorageNntpListenerService> logger)
+            : this(runtime, certificates, CreateReadyGate(), logger)
         {
         }
 
@@ -88,14 +61,7 @@ namespace VectorNNTPD.StorageService.Listener
             ITlsCertificateContextProvider certificates,
             IAcmeCertificateReadiness readiness,
             ILogger<StorageNntpListenerService> logger,
-            IAcceptedArticleQueue? acceptedArticles = null,
-            StoreAssemblyAdmission? assemblyAdmission = null,
-            Func<bool>? allowsArticleAdmission = null,
-            Func<ArticleId, bool>? articlePresent = null,
-            Func<CancellationToken, Task>? publishAfterBind = null,
-            Func<ArticleId, string?>? resolveRetrievableArticle = null,
-            Func<ArticleId, CancellationToken, ValueTask>? afterArticleDelivered = null,
-            Func<ArticleId, IDisposable>? acquireArticleReadLease = null)
+            Func<CancellationToken, Task>? publishAfterBind = null)
         {
             ArgumentNullException.ThrowIfNull(runtime);
             ArgumentNullException.ThrowIfNull(certificates);
@@ -105,13 +71,6 @@ namespace VectorNNTPD.StorageService.Listener
             _certificates = certificates;
             _readiness = readiness;
             _logger = logger;
-            _acceptedArticles = acceptedArticles;
-            _assemblyAdmission = assemblyAdmission;
-            _allowsArticleAdmission = allowsArticleAdmission;
-            _articlePresent = articlePresent;
-            _resolveRetrievableArticle = resolveRetrievableArticle;
-            _afterArticleDelivered = afterArticleDelivered;
-            _acquireArticleReadLease = acquireArticleReadLease;
             _publishAfterBind = publishAfterBind;
         }
 
@@ -124,14 +83,7 @@ namespace VectorNNTPD.StorageService.Listener
             ITlsCertificateContextProvider certificates,
             IAcmeCertificateReadiness readiness,
             ILogger<StorageNntpListenerService> logger,
-            IAcceptedArticleQueue? acceptedArticles,
-            StoreAssemblyAdmission? assemblyAdmission,
-            Func<bool>? allowsArticleAdmission = null,
-            Func<ArticleId, bool>? articlePresent = null,
-            Func<CancellationToken, Task>? publishAfterBind = null,
-            Func<ArticleId, string?>? resolveRetrievableArticle = null,
-            Func<ArticleId, CancellationToken, ValueTask>? afterArticleDelivered = null,
-            Func<ArticleId, IDisposable>? acquireArticleReadLease = null)
+            Func<CancellationToken, Task>? publishAfterBind = null)
         {
             ArgumentNullException.ThrowIfNull(runtimeSource);
             ArgumentNullException.ThrowIfNull(certificates);
@@ -141,13 +93,6 @@ namespace VectorNNTPD.StorageService.Listener
             _certificates = certificates;
             _readiness = readiness;
             _logger = logger;
-            _acceptedArticles = acceptedArticles;
-            _assemblyAdmission = assemblyAdmission;
-            _allowsArticleAdmission = allowsArticleAdmission;
-            _articlePresent = articlePresent;
-            _resolveRetrievableArticle = resolveRetrievableArticle;
-            _afterArticleDelivered = afterArticleDelivered;
-            _acquireArticleReadLease = acquireArticleReadLease;
             _publishAfterBind = publishAfterBind;
         }
 
@@ -301,11 +246,8 @@ namespace VectorNNTPD.StorageService.Listener
                 }
             }
 
-            // Finish in-flight TAKETHIS (including TryCommit) before completing the queue so a
-            // reservation cannot race Complete. ApplicationServiceManager then stops the worker,
-            // which drains every accepted article before the article index stops.
+            // Drain in-flight sessions (including TAKETHIS body discard) before releasing listen resources.
             await DrainConnectionsAsync().ConfigureAwait(false);
-            _acceptedArticles?.Complete();
             await DisposeBoundResourcesAsync().ConfigureAwait(false);
             _runCts.Dispose();
             lock (_gate)
@@ -441,14 +383,7 @@ namespace VectorNNTPD.StorageService.Listener
                         transport,
                         Runtime.Listener,
                         _logger,
-                        Runtime.Fqdn,
-                        acceptedArticles: _acceptedArticles,
-                        assemblyAdmission: _assemblyAdmission,
-                        allowsArticleAdmission: _allowsArticleAdmission,
-                        articlePresent: _articlePresent,
-                        resolveRetrievableArticle: _resolveRetrievableArticle,
-                        afterArticleDelivered: _afterArticleDelivered,
-                        acquireArticleReadLease: _acquireArticleReadLease);
+                        Runtime.Fqdn);
                     var endReason = await session.RunAsync(cancellationToken).ConfigureAwait(false);
                     if (endReason == StorageNntpFeedSessionEndReason.PeerDisconnected)
                     {

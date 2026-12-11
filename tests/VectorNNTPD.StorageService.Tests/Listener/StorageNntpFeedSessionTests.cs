@@ -1,11 +1,8 @@
 using System.Text;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging.Abstractions;
-using VectorNNTPD.Common.Articles;
-using VectorNNTPD.Common.Articles.Parsing;
 using VectorNNTPD.Common.Core;
 using VectorNNTPD.StorageService.Configuration;
-using VectorNNTPD.StorageService.Ingress;
 using VectorNNTPD.StorageService.Listener;
 
 namespace VectorNNTPD.StorageService.Tests.Listener
@@ -16,222 +13,100 @@ namespace VectorNNTPD.StorageService.Tests.Listener
         private static readonly TimeSpan Safety = TimeSpan.FromSeconds(10);
 
         [Fact]
-        public async Task TakeThis_enqueues_article_and_returns_239()
+        public async Task Article_returns_storage_unavailable()
         {
-            var wire = BuildWireArticle("<take-ok@seg.test>", "body-line\r\n");
-            var queue = new AcceptedArticleQueue();
-            await using var harness = await Harness.StartAsync(queue);
-
-            var status = await harness.TakeThisAsync(wire.MessageId, wire.Stuffed).WaitAsync(Safety);
-            Assert.StartsWith("239 ", status, StringComparison.Ordinal);
-            Assert.Contains(wire.MessageId, status, StringComparison.Ordinal);
-
-            var delivery = await queue.DequeueAsync(CancellationToken.None).AsTask().WaitAsync(Safety);
-            Assert.True(delivery.HasArticle);
-            Assert.Equal(wire.ArtId, delivery.Article.ArtId);
-            Assert.True(delivery.Article.ArtData.Span.SequenceEqual(wire.Canonical.Span));
-            Assert.Equal(0, CountHop(Encoding.ASCII.GetString(delivery.Article.ArtData.Span), CacheFqdn));
+            await using var harness = await Harness.StartAsync();
+            var status = await harness.CommandAsync("ARTICLE <want@seg.test>\r\n").WaitAsync(Safety);
+            Assert.Equal("500 Storage unavailable", status);
         }
 
         [Fact]
-        public async Task TakeThis_239_is_sent_before_persistence_finishes()
+        public async Task TakeThis_returns_storage_unavailable_after_draining_body()
         {
-            var wire = BuildWireArticle("<take-before-persist@seg.test>", "body\r\n");
-            var queue = new AcceptedArticleQueue();
-            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var processor = new BlockingProcessor(release.Task);
-            var worker = new AcceptedArticleWorker(
-                queue,
-                processor,
-                NullLogger<AcceptedArticleWorker>.Instance,
-                new SpoolPersistenceOptions { MinWorkers = 1, MaxWorkers = 1 },
-                new VectorNNTPD.StorageService.Storage.SpoolPersistence.SpoolPressure(),
-                new VectorNNTPD.StorageService.Storage.SpoolPersistence.SpoolPersistenceCounters(),
-                TimeProvider.System);
-            await worker.StartAsync(CancellationToken.None);
-            try
-            {
-                await using var harness = await Harness.StartAsync(queue);
-                var status = await harness.TakeThisAsync(wire.MessageId, wire.Stuffed).WaitAsync(TimeSpan.FromSeconds(2));
-                Assert.StartsWith("239 ", status, StringComparison.Ordinal);
-                Assert.Equal(0, processor.Finished);
-            }
-            finally
-            {
-                release.TrySetResult();
-                await worker.StopAsync(CancellationToken.None);
-            }
+            await using var harness = await Harness.StartAsync();
+            var status = await harness.TakeThisAsync(
+                "<take-shell@seg.test>",
+                Encoding.ASCII.GetBytes("Subject: x\r\n\r\nbody\r\n.\r\n")).WaitAsync(Safety);
+            Assert.Equal("500 Storage unavailable", status);
         }
 
         [Fact]
-        public async Task TakeThis_message_id_mismatch_returns_439_and_does_not_enqueue()
+        public async Task TakeThis_drains_body_so_the_next_command_is_framed()
         {
-            var wire = BuildWireArticle("<take-real@seg.test>", "body\r\n");
-            var queue = new AcceptedArticleQueue();
-            await using var harness = await Harness.StartAsync(queue);
+            await using var harness = await Harness.StartAsync();
+            var takeStatus = await harness.TakeThisAsync(
+                "<take-drain@seg.test>",
+                Encoding.ASCII.GetBytes("line-one\r\nline-two\r\n.\r\n")).WaitAsync(Safety);
+            Assert.Equal("500 Storage unavailable", takeStatus);
 
-            var status = await harness.TakeThisAsync("<take-other@seg.test>", wire.Stuffed).WaitAsync(Safety);
-            Assert.StartsWith("439 ", status, StringComparison.Ordinal);
-            Assert.False(queue.TryDequeue(out _));
+            var quitStatus = await harness.CommandAsync("QUIT\r\n").WaitAsync(Safety);
+            Assert.Equal("205 Connection closing", quitStatus);
         }
 
         [Fact]
-        public async Task Disconnect_during_article_does_not_enqueue()
+        public async Task TakeThis_message_id_syntax_error_does_not_consume_following_bytes_as_body()
         {
-            var wire = BuildWireArticle("<take-cut@seg.test>", "body\r\n");
-            var queue = new AcceptedArticleQueue();
-            await using var harness = await Harness.StartAsync(queue);
+            await using var harness = await Harness.StartAsync();
+            // Missing Message-ID argument → 501; following ".\r\n" must not be required for framing.
+            var status = await harness.CommandAsync("TAKETHIS\r\n").WaitAsync(Safety);
+            Assert.Equal("501 Syntax error", status);
 
-            await harness.WriteClientAsync(Encoding.ASCII.GetBytes($"TAKETHIS {wire.MessageId}\r\n"));
-            await harness.WriteClientAsync(wire.Stuffed[..Math.Min(32, wire.Stuffed.Length)]);
+            var quitStatus = await harness.CommandAsync("QUIT\r\n").WaitAsync(Safety);
+            Assert.Equal("205 Connection closing", quitStatus);
+        }
+
+        [Fact]
+        public async Task Article_syntax_error_for_missing_message_id()
+        {
+            await using var harness = await Harness.StartAsync();
+            var status = await harness.CommandAsync("ARTICLE\r\n").WaitAsync(Safety);
+            Assert.Equal("501 Syntax error", status);
+        }
+
+        [Fact]
+        public async Task Unsupported_commands_return_500_and_quit_still_closes()
+        {
+            await using var harness = await Harness.StartAsync();
+            Assert.Equal(
+                "500 Unknown command",
+                await harness.CommandAsync("CAPABILITIES\r\n").WaitAsync(Safety));
+            Assert.Equal(
+                "500 Unknown command",
+                await harness.CommandAsync("MODE STREAM\r\n").WaitAsync(Safety));
+            Assert.Equal(
+                "500 Unknown command",
+                await harness.CommandAsync("CHECK <want@seg.test>\r\n").WaitAsync(Safety));
+            Assert.Equal(
+                "205 Connection closing",
+                await harness.CommandAsync("QUIT\r\n").WaitAsync(Safety));
+        }
+
+        [Fact]
+        public async Task Concurrent_sessions_each_get_storage_unavailable_for_take_this()
+        {
+            await using var a = await Harness.StartAsync();
+            await using var b = await Harness.StartAsync();
+
+            var leftTask = a.TakeThisAsync(
+                "<take-left@seg.test>",
+                Encoding.ASCII.GetBytes("left\r\n.\r\n"));
+            var rightTask = b.TakeThisAsync(
+                "<take-right@seg.test>",
+                Encoding.ASCII.GetBytes("right\r\n.\r\n"));
+            Assert.Equal("500 Storage unavailable", await leftTask.WaitAsync(Safety));
+            Assert.Equal("500 Storage unavailable", await rightTask.WaitAsync(Safety));
+        }
+
+        [Fact]
+        public async Task Disconnect_during_take_this_body_ends_without_status()
+        {
+            await using var harness = await Harness.StartAsync();
+            await harness.WriteClientAsync(Encoding.ASCII.GetBytes("TAKETHIS <take-cut@seg.test>\r\n"));
+            await harness.WriteClientAsync(Encoding.ASCII.GetBytes("partial-body\r\n"));
             await harness.DisposeTransportAsync();
 
-            await Task.Delay(50);
-            Assert.False(queue.TryDequeue(out _));
-        }
-
-        [Fact]
-        public async Task Concurrent_sessions_enqueue_without_cross_contamination()
-        {
-            var left = BuildWireArticle("<take-left@seg.test>", "left-body\r\n");
-            var right = BuildWireArticle("<take-right@seg.test>", "right-body\r\n");
-            var queue = new AcceptedArticleQueue();
-            await using var a = await Harness.StartAsync(queue);
-            await using var b = await Harness.StartAsync(queue);
-
-            var leftTask = a.TakeThisAsync(left.MessageId, left.Stuffed);
-            var rightTask = b.TakeThisAsync(right.MessageId, right.Stuffed);
-            var leftStatus = await leftTask.WaitAsync(Safety);
-            var rightStatus = await rightTask.WaitAsync(Safety);
-            Assert.StartsWith("239 ", leftStatus, StringComparison.Ordinal);
-            Assert.StartsWith("239 ", rightStatus, StringComparison.Ordinal);
-
-            var first = await queue.DequeueAsync(CancellationToken.None).AsTask().WaitAsync(Safety);
-            var second = await queue.DequeueAsync(CancellationToken.None).AsTask().WaitAsync(Safety);
-            Assert.True(first.HasArticle && second.HasArticle);
-            var ids = new HashSet<ArticleId> { first.Article.ArtId, second.Article.ArtId };
-            Assert.Contains(left.ArtId, ids);
-            Assert.Contains(right.ArtId, ids);
-        }
-
-        [Fact]
-        public async Task Unsupported_commands_return_500_without_mode_or_capabilities()
-        {
-            var queue = new AcceptedArticleQueue();
-            await using var harness = await Harness.StartAsync(queue);
-            Assert.StartsWith("500 ", await harness.CommandAsync("CAPABILITIES\r\n").WaitAsync(Safety), StringComparison.Ordinal);
-            Assert.StartsWith("500 ", await harness.CommandAsync("MODE STREAM\r\n").WaitAsync(Safety), StringComparison.Ordinal);
-            Assert.StartsWith("500 ", await harness.CommandAsync("CHECK <want@seg.test>\r\n").WaitAsync(Safety), StringComparison.Ordinal);
-            Assert.StartsWith("205 ", await harness.CommandAsync("QUIT\r\n").WaitAsync(Safety), StringComparison.Ordinal);
-        }
-
-        private static int CountHop(string article, string hop)
-        {
-            var marker = hop + "!";
-            var count = 0;
-            var index = 0;
-            while ((index = article.IndexOf(marker, index, StringComparison.Ordinal)) >= 0)
-            {
-                count++;
-                index += marker.Length;
-            }
-
-            return count;
-        }
-
-        private static BuiltWire BuildWireArticle(string messageId, string body, string ingressFqdn = "nntpd01.usenet.ninja")
-        {
-            var text =
-                $"Path: {ingressFqdn}!not-for-mail\r\n" +
-                $"From: demo@example.com\r\n" +
-                $"Newsgroups: misc.test\r\n" +
-                $"Subject: test\r\n" +
-                $"Date: Fri, 23 Oct 2026 12:00:00 +0000\r\n" +
-                $"Message-ID: {messageId}\r\n" +
-                "\r\n" +
-                body;
-            var destuffed = Encoding.ASCII.GetBytes(text);
-            var parser = new NntpArticleParser(CacheFqdn);
-            var created = ArticleRecordFactory.TryCreate(parser, destuffed, ArticlePathMode.Normalize);
-            Assert.True(created.IsAccepted);
-            var record = created.Record;
-            // Wire form for TAKETHIS: destuffed article with body lines dot-stuffed for transfer.
-            var stuffed = StuffForWire(destuffed);
-            return new BuiltWire(messageId, record.ArtId, record.ArtData, stuffed);
-        }
-
-        private static byte[] StuffForWire(ReadOnlySpan<byte> destuffed)
-        {
-            // Destuffed input already has CRLF lines; double leading dots in body for NNTP transfer.
-            var headerEnd = destuffed.IndexOf("\r\n\r\n"u8);
-            Assert.True(headerEnd >= 0);
-            var bodyStart = headerEnd + 4;
-            var output = new List<byte>(destuffed.Length + 16);
-            output.AddRange(destuffed[..bodyStart].ToArray());
-            var body = destuffed[bodyStart..];
-            var offset = 0;
-            while (offset < body.Length)
-            {
-                var lineEnd = body[offset..].IndexOf("\r\n"u8);
-                ReadOnlySpan<byte> line;
-                int advance;
-                if (lineEnd < 0)
-                {
-                    line = body[offset..];
-                    advance = line.Length;
-                }
-                else
-                {
-                    line = body.Slice(offset, lineEnd);
-                    advance = lineEnd + 2;
-                }
-
-                if (line.Length > 0 && line[0] == (byte)'.')
-                {
-                    output.Add((byte)'.');
-                }
-
-                output.AddRange(line.ToArray());
-                if (lineEnd >= 0)
-                {
-                    output.Add((byte)'\r');
-                    output.Add((byte)'\n');
-                }
-
-                offset += advance;
-            }
-
-            output.Add((byte)'.');
-            output.Add((byte)'\r');
-            output.Add((byte)'\n');
-            return output.ToArray();
-        }
-
-        private readonly record struct BuiltWire(
-            string MessageId,
-            ArticleId ArtId,
-            ReadOnlyMemory<byte> Canonical,
-            byte[] Stuffed);
-
-        private sealed class BlockingProcessor : IAcceptedArticleProcessor
-        {
-            private readonly Task _release;
-            public int Finished;
-
-            public BlockingProcessor(Task release) => _release = release;
-
-            public void EnsureReady()
-            {
-            }
-
-            public async ValueTask<AcceptedArticleProcessResult> ProcessAsync(
-                AcceptedArticle article,
-                CancellationToken cancellationToken)
-            {
-                await _release.WaitAsync(cancellationToken).ConfigureAwait(false);
-                Finished++;
-                return AcceptedArticleProcessResult.Completed;
-            }
+            // Session must observe peer disconnect while draining; no further protocol status is owed.
+            await harness.WaitForSessionEndAsync().WaitAsync(Safety);
         }
 
         private sealed class Harness : IAsyncDisposable
@@ -246,7 +121,7 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                 _run = session.RunAsync(_cts.Token);
             }
 
-            public static async Task<Harness> StartAsync(IAcceptedArticleQueue queue)
+            public static async Task<Harness> StartAsync()
             {
                 var transport = new PipeTransport();
                 var session = new StorageNntpFeedSession(
@@ -258,9 +133,7 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                         8,
                         TimeSpan.FromSeconds(300)),
                     NullLogger.Instance,
-                    CacheFqdn,
-                    acceptedArticles: queue,
-                    assemblyAdmission: new StoreAssemblyAdmission(8));
+                    CacheFqdn);
                 var harness = new Harness(transport, session);
                 var greeting = await harness.ReadLineAsync().WaitAsync(Safety);
                 Assert.StartsWith("200 ", greeting, StringComparison.Ordinal);
@@ -273,6 +146,8 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             {
                 await _transport.DisposeAsync();
             }
+
+            public Task WaitForSessionEndAsync() => _run;
 
             public async Task<string> CommandAsync(string command)
             {
@@ -301,41 +176,6 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                         {
                             var line = Encoding.ASCII.GetString(buffer.GetRange(0, i).ToArray());
                             buffer.RemoveRange(0, i + 2);
-                            // Capabilities multiline: keep reading until terminator line if 101.
-                            if (line.StartsWith("101 ", StringComparison.Ordinal))
-                            {
-                                while (true)
-                                {
-                                    while (buffer.Count < 2)
-                                    {
-                                        buffer.AddRange(await _transport.ReadServerAsync(timeout.Token));
-                                    }
-
-                                    var end = -1;
-                                    for (var j = 0; j < buffer.Count - 1; j++)
-                                    {
-                                        if (buffer[j] == (byte)'\r' && buffer[j + 1] == (byte)'\n')
-                                        {
-                                            end = j;
-                                            break;
-                                        }
-                                    }
-
-                                    if (end < 0)
-                                    {
-                                        buffer.AddRange(await _transport.ReadServerAsync(timeout.Token));
-                                        continue;
-                                    }
-
-                                    var next = Encoding.ASCII.GetString(buffer.GetRange(0, end).ToArray());
-                                    buffer.RemoveRange(0, end + 2);
-                                    if (next == ".")
-                                    {
-                                        return line;
-                                    }
-                                }
-                            }
-
                             return line;
                         }
                     }
@@ -374,8 +214,19 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             {
                 if (_pendingOffset >= _pending.Length)
                 {
-                    _pending = await _toServer.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-                    _pendingOffset = 0;
+                    while (await _toServer.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        if (_toServer.Reader.TryRead(out _pending!))
+                        {
+                            _pendingOffset = 0;
+                            break;
+                        }
+                    }
+
+                    if (_pendingOffset >= _pending.Length)
+                    {
+                        return 0;
+                    }
                 }
 
                 var count = Math.Min(buffer.Length, _pending.Length - _pendingOffset);

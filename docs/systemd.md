@@ -184,7 +184,7 @@ Align `TimeoutStopSec` with `StorageServer:GracefulShutdownTimeout` (shipped `00
 
 ### Logging under systemd
 
-Shipped `StorageServer:LogDir=logs`. Console sink enabled in shipped JSON → journald. See [logging.md](logging.md).
+Shipped `StorageServer:Logging:File:LogDir=logs`. Console Serilog sink is off unless `--console`. See [logging.md](logging.md).
 
 ```bash
 sudo journalctl -u vectornntp-storageservice.service -f

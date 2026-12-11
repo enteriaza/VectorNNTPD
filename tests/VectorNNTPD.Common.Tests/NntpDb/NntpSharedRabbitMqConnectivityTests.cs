@@ -105,6 +105,26 @@ namespace VectorNNTPD.Common.Tests.NntpDb
             Assert.Empty(options.Hosts!);
         }
 
+        /// <summary>Boundary values 1 and 65535 are accepted for <c>rabbitmqconsumerprefetchcount</c>.</summary>
+        [Theory]
+        [InlineData(1)]
+        [InlineData(65535)]
+        public void ParseConsumerPrefetchCount_accepts_bounds(long raw) =>
+            Assert.Equal((ushort)raw, NntpSharedConfigurationReader.ParseConsumerPrefetchCount(raw));
+
+        /// <summary>Out-of-range present values fail without mentioning credentials.</summary>
+        [Theory]
+        [InlineData(0)]
+        [InlineData(65536)]
+        [InlineData(-1)]
+        public void ParseConsumerPrefetchCount_rejects_out_of_range(long raw)
+        {
+            var ex = Assert.Throws<InvalidOperationException>(
+                () => NntpSharedConfigurationReader.ParseConsumerPrefetchCount(raw));
+            Assert.Contains("rabbitmqconsumerprefetchcount", ex.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("Password", ex.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
         /// <summary>Rejects an empty host CSV without echoing secrets.</summary>
         [Fact]
         public void Validate_rejects_empty_rabbitmq_hosts()

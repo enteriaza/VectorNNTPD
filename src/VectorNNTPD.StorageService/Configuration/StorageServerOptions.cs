@@ -2,6 +2,8 @@ using System.ComponentModel.DataAnnotations;
 using VectorNNTPD.Common.Core;
 using VectorNNTPD.Common.Configuration;
 
+using VectorNNTPD.Common.Logging;
+
 namespace VectorNNTPD.StorageService.Configuration
 {
 
@@ -40,11 +42,6 @@ namespace VectorNNTPD.StorageService.Configuration
 
         /// <summary>Default application log directory.</summary>
         public const string DefaultLogDir = "/logs";
-
-        /// <summary>
-        /// Default directory for the SQLite article index, relative to the application binary directory.
-        /// </summary>
-        public const string DefaultDbDir = "db";
 
         /// <summary>Default relative certificate directory.</summary>
         public const string DefaultCertificateDirectory = "certs";
@@ -138,20 +135,35 @@ namespace VectorNNTPD.StorageService.Configuration
         public string AcmeStateDir { get; set; } = DefaultAcmeStateDir;
 
         /// <summary>
-        /// Gets or sets the directory used for application log files.
-        /// </summary>
-        public string LogDir { get; set; } = DefaultLogDir;
-
-        /// <summary>
-        /// Gets or sets the directory that holds the SQLite article index and its WAL files.
+        /// Gets or sets logging targets under <c>StorageServer:Logging</c>.
         /// </summary>
         /// <remarks>
-        /// Default <see cref="DefaultDbDir"/> when omitted. Relative paths resolve with
-        /// <c>ApplicationLocalPath</c> against the application binary directory, not the process
-        /// working directory. Startup creates the directory. A missing or unwritable directory
-        /// fails startup. The path is not replaced with a spool directory.
+        /// This is the only Storage logging configuration surface. A <c>Serilog</c> section is not read.
+        /// File logs use <see cref="HostFileLoggingTargetOptions.LogDir"/>.
         /// </remarks>
-        public string DbDir { get; set; } = DefaultDbDir;
+        public HostLoggingOptions Logging { get; set; } = new();
+
+        /// <summary>
+        /// Gets the resolved file-log directory from <see cref="Logging"/> for runtime snapshots.
+        /// </summary>
+        /// <remarks>
+        /// Prefer <c>StorageServer:Logging:File:LogDir</c>. When the nested directory is blank, falls back to
+        /// <see cref="DefaultLogDir"/> only for snapshot construction; validation requires a directory when file logging is enabled.
+        /// </remarks>
+        public string LogDir
+        {
+            get
+            {
+                var file = Logging?.File;
+                return string.IsNullOrWhiteSpace(file?.LogDir) ? DefaultLogDir : file!.LogDir;
+            }
+            set
+            {
+                Logging ??= new HostLoggingOptions();
+                Logging.File ??= new HostFileLoggingTargetOptions();
+                Logging.File.LogDir = value;
+            }
+        }
 
         /// <summary>
         /// Gets or sets the directory used for ACME and TLS certificate artifacts.
@@ -176,24 +188,16 @@ namespace VectorNNTPD.StorageService.Configuration
         public TimeSpan? StartupTimeout { get; set; }
 
         /// <inheritdoc />
+        /// <remarks>
+        /// Retained for configuration compatibility. Storage always stops the Generic Host after an
+        /// unexpected supervised-service termination; setting this property to <see langword="false"/> has no effect.
+        /// </remarks>
         public bool StopHostOnUnexpectedServiceTermination { get; set; } = true;
 
         /// <summary>
         /// Gets or sets Listener resource-safety bounds.
         /// </summary>
         public StorageServerListenerOptions Listener { get; set; } = new();
-
-        /// <summary>
-        /// Gets or sets dedicated segment-pool directories and occupancy thresholds.
-        /// Low, high, and critical percents are reserved for a future eviction loop and do not gate writes.
-        /// </summary>
-        public SegmentPoolsOptions SegmentPools { get; set; } = new();
-
-        /// <summary>
-        /// Gets or sets queue budget and adaptive persistence-worker limits.
-        /// Omitted configuration uses <see cref="SpoolPersistenceOptions"/> defaults.
-        /// </summary>
-        public SpoolPersistenceOptions SpoolPersistence { get; set; } = new();
 
         /// <summary>
         /// Gets or sets Linux systemd notify/watchdog options.

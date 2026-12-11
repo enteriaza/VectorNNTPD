@@ -101,10 +101,10 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
                         _notify.NotifyWatchdog();
                         SystemdLogMessages.WatchdogKeepAliveSent(_logger);
                     }
-                    catch (Exception ex)
+                    // codeql[cs/catch-of-all-exceptions] A notify failure is logged and left for systemd's watchdog deadline.
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
                         SystemdLogMessages.WatchdogNotificationFailed(_logger, ex);
-                        throw;
                     }
                 }
             }

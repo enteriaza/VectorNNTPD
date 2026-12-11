@@ -6,6 +6,8 @@ using VectorNNTPD.Common.Messaging.RabbitMq;
 using VectorNNTPD.Common.Acme;
 using VectorNNTPD.Common.NntpDb;
 
+using VectorNNTPD.Common.Logging;
+
 namespace VectorNNTPD.BackFillerService.Configuration
 {
     /// <summary>
@@ -268,13 +270,13 @@ namespace VectorNNTPD.BackFillerService.Configuration
             };
 
         /// <summary>Resolves the file-log directory, or returns empty when that directory is blank.</summary>
-        /// <param name="options">Options whose logging file target is read. A null logging section or file target uses <see cref="BackFillerFileLoggingTargetOptions"/> defaults.</param>
+        /// <param name="options">Options whose logging file target is read. A null logging section or file target uses <see cref="HostFileLoggingTargetOptions"/> defaults.</param>
         /// <param name="contentRootPath">Base directory forwarded to <see cref="ApplicationLocalPath.ResolveApplicationLocalPath(string, string?)"/>.</param>
-        /// <returns>The resolved directory, or <see cref="string.Empty"/> when <see cref="BackFillerFileLoggingTargetOptions.LogDir"/> is white space.</returns>
+        /// <returns>The resolved directory, or <see cref="string.Empty"/> when <see cref="HostFileLoggingTargetOptions.LogDir"/> is white space.</returns>
         /// <remarks>The default file target directory is not treated as blank, so a missing logging section still resolves <c>logs</c>.</remarks>
         private static string ResolveFileLogDirectory(BackFillerOptions options, string? contentRootPath)
         {
-            var file = options.Logging?.File ?? new BackFillerFileLoggingTargetOptions();
+            var file = options.Logging?.File ?? new HostFileLoggingTargetOptions();
             if (string.IsNullOrWhiteSpace(file.LogDir))
             {
                 return string.Empty;

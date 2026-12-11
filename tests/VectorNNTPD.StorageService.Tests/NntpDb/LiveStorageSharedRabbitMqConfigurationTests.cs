@@ -30,8 +30,13 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
             var shared = await StorageServerSharedConfigurationReader.ReadAsync(session, CancellationToken.None);
 
             Assert.False(string.IsNullOrWhiteSpace(shared.RabbitMqUsername));
+            Assert.False(string.IsNullOrWhiteSpace(shared.RabbitMqPassword));
             Assert.False(string.IsNullOrWhiteSpace(shared.RabbitMqConnectivity.HostsCsv));
             Assert.InRange(shared.RabbitMqConnectivity.ParseHosts().Length, 1, 7);
+            Assert.False(string.IsNullOrWhiteSpace(shared.RabbitMqConnectivity.ManagementBaseUrl));
+            Assert.StartsWith("http", shared.RabbitMqConnectivity.ManagementBaseUrl, StringComparison.OrdinalIgnoreCase);
+            Assert.False(string.IsNullOrWhiteSpace(shared.RabbitMqConnectivity.VirtualHost));
+            Assert.InRange(shared.RabbitMqConnectivity.Port, 1, 65535);
             Assert.Equal(5, shared.RabbitMqWorkload.ArticleWorkDeliveryLimit);
         }
 

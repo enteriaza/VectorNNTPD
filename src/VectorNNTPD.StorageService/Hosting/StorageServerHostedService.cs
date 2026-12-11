@@ -132,7 +132,6 @@ namespace VectorNNTPD.StorageService.Hosting
             {
                 HostingLogMessages.UnexpectedApplicationServiceTermination(_logger, ex);
                 _hostShutdown.NotifyUnexpectedTermination();
-                throw;
             }
         }
 

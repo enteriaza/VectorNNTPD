@@ -62,18 +62,10 @@ namespace VectorNNTPD.StorageService.Hosting
         }
 
         /// <summary>
-        /// Stops the generic host after an unexpected application-service termination.
+        /// Stops the generic host after an unexpected application-service termination, regardless of the legacy option value.
         /// </summary>
         public void NotifyUnexpectedTermination()
         {
-            if (!_options.Value.StopHostOnUnexpectedServiceTermination)
-            {
-                HostingLogMessages.UnexpectedTerminationOptionDisabled(
-                    _logger,
-                    nameof(StorageServerOptions.StopHostOnUnexpectedServiceTermination));
-                return;
-            }
-
             HostingLogMessages.RequestingHostStop(_logger);
             _hostApplicationLifetime.StopApplication();
         }

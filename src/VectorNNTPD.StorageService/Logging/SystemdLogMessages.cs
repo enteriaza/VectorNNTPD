@@ -131,5 +131,11 @@ namespace VectorNNTPD.StorageService.Logging
             Level = LogLevel.Information,
             Message = "systemd watchdog stopping")]
         public static partial void WatchdogStopping(ILogger logger);
+
+        [LoggerMessage(
+            EventId = 1319,
+            Level = LogLevel.Warning,
+            Message = "Retrying systemd readiness notification after {RetryInterval}")]
+        public static partial void ReadinessRetryScheduled(ILogger logger, TimeSpan RetryInterval);
     }
 }

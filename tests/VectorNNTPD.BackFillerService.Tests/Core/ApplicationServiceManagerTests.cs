@@ -209,6 +209,28 @@ namespace VectorNNTPD.BackFillerService.Tests.Core
             Assert.Empty(manager.StartedServices);
         }
 
+        /// <summary>A synchronous StopAsync throw is collected and does not skip earlier reverse-order stops.</summary>
+        [Fact]
+        public async Task StopAsync_synchronous_throw_continues_reverse_order()
+        {
+            var order = new List<string>();
+            var earlier = new TrackingService("earlier", order);
+            var throwing = new SynchronousThrowingStopService("throwing", order);
+            var manager = CreateManager([earlier, throwing], TimeSpan.FromSeconds(30));
+            await manager.StartAsync(CancellationToken.None);
+
+            var aggregate = await Assert.ThrowsAsync<AggregateException>(
+                () => manager.StopAsync(CancellationToken.None));
+
+            Assert.Contains(
+                aggregate.InnerExceptions,
+                static ex => ex is InvalidOperationException { Message: "synchronous stop failure" });
+            Assert.Equal(
+                ["start:earlier", "start:throwing", "stop:throwing", "stop:earlier"],
+                order);
+            Assert.Empty(manager.StartedServices);
+        }
+
         /// <summary>
         /// After the budget expires on the first stopped service, later services are still stopped and only one timeout is reported.
         /// </summary>
@@ -709,6 +731,42 @@ namespace VectorNNTPD.BackFillerService.Tests.Core
 
             /// <inheritdoc />
             public Task StopAsync(CancellationToken cancellationToken) => Task.FromException(_stopException);
+        }
+
+        /// <summary>Throws synchronously from <see cref="StopAsync"/> after recording the attempted stop.</summary>
+        private sealed class SynchronousThrowingStopService : IApplicationService
+        {
+            /// <summary>Shared start/stop ordering list.</summary>
+            private readonly List<string> _order;
+
+            /// <summary>Creates a synchronous stop failure with ordering evidence.</summary>
+            /// <param name="name">Logical service name.</param>
+            /// <param name="order">Shared ordering list.</param>
+            internal SynchronousThrowingStopService(string name, List<string> order)
+            {
+                Name = name;
+                _order = order;
+            }
+
+            /// <inheritdoc />
+            public string Name { get; }
+
+            /// <inheritdoc />
+            public Task? Execution => null;
+
+            /// <inheritdoc />
+            public Task StartAsync(CancellationToken cancellationToken)
+            {
+                _order.Add("start:" + Name);
+                return Task.CompletedTask;
+            }
+
+            /// <inheritdoc />
+            public Task StopAsync(CancellationToken cancellationToken)
+            {
+                _order.Add("stop:" + Name);
+                throw new InvalidOperationException("synchronous stop failure");
+            }
         }
     }
 }

@@ -7,49 +7,68 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
 {
 
     /// <summary>
-    /// Publishes systemd readiness and status notifications from application lifecycle transitions.
+    /// Publishes systemd readiness and status notifications after both host and application startup complete.
     /// </summary>
     /// <remarks>
-    /// Readiness is reported at most once, and only after a successful transition to
-    /// <see cref="ApplicationState.Running"/>. Startup failure never reports ready.
+    /// Readiness is reported at most once, only after <see cref="IHostApplicationLifetime.ApplicationStarted"/>
+    /// and a successful transition to <see cref="ApplicationState.Running"/>. Transient notify failures are
+    /// retried until readiness succeeds or shutdown/disposal suppresses it.
     /// </remarks>
     public sealed class SystemdLifecycleNotifier : IHostedService, IDisposable
     {
+        /// <summary>Delay before the first readiness retry and between subsequent retries.</summary>
+        internal static readonly TimeSpan ReadyRetryInterval = TimeSpan.FromSeconds(1);
+
         private readonly ApplicationLifecycle _lifecycle;
+        private readonly IHostApplicationLifetime _hostLifetime;
+        private readonly IApplicationHealth _health;
         private readonly ISystemdNotifyBridge _notify;
         private readonly ISystemdRuntime _runtime;
         private readonly IOptions<StorageServerOptions> _options;
+        private readonly TimeProvider _time;
         private readonly ILogger<SystemdLifecycleNotifier> _logger;
         private readonly object _sync = new();
-        private int _readySent;
+        private CancellationTokenRegistration _startedRegistration;
+        private CancellationTokenRegistration _stoppingRegistration;
+        private ITimer? _readyRetryTimer;
+        private int _active;
+        private int _applicationStartedSeen;
+        private int _readyTerminal;
+        private int _readyAttempt;
+        private int _readyFailureLogged;
         private int _stoppingSent;
         private string? _lastStatus;
-        private bool _subscribed;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="SystemdLifecycleNotifier"/> class.
         /// </summary>
         public SystemdLifecycleNotifier(
             ApplicationLifecycle lifecycle,
+            IHostApplicationLifetime hostLifetime,
+            IApplicationHealth health,
             ISystemdNotifyBridge notify,
             ISystemdRuntime runtime,
             IOptions<StorageServerOptions> options,
-            ILogger<SystemdLifecycleNotifier> logger)
+            ILogger<SystemdLifecycleNotifier> logger,
+            TimeProvider time)
         {
             ArgumentNullException.ThrowIfNull(lifecycle);
+            ArgumentNullException.ThrowIfNull(hostLifetime);
+            ArgumentNullException.ThrowIfNull(health);
             ArgumentNullException.ThrowIfNull(notify);
             ArgumentNullException.ThrowIfNull(runtime);
             ArgumentNullException.ThrowIfNull(options);
             ArgumentNullException.ThrowIfNull(logger);
+            ArgumentNullException.ThrowIfNull(time);
 
             _lifecycle = lifecycle;
+            _hostLifetime = hostLifetime;
+            _health = health;
             _notify = notify;
             _runtime = runtime;
             _options = options;
             _logger = logger;
-
-            _lifecycle.StateChanged += OnStateChanged;
-            _subscribed = true;
+            _time = time;
         }
 
         /// <inheritdoc />
@@ -63,6 +82,15 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
                     _runtime.IsSystemdService);
             }
 
+            if (Interlocked.Exchange(ref _active, 1) != 0)
+            {
+                return Task.CompletedTask;
+            }
+
+            _lifecycle.StateChanged += OnStateChanged;
+            _startedRegistration = _hostLifetime.ApplicationStarted.Register(OnApplicationStarted);
+            _stoppingRegistration = _hostLifetime.ApplicationStopping.Register(OnApplicationStopping);
+
             var current = _lifecycle.State;
             OnStateChanged(_lifecycle, new ApplicationStateChangedEventArgs(current, current));
             return Task.CompletedTask;
@@ -71,6 +99,7 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
         /// <inheritdoc />
         public Task StopAsync(CancellationToken cancellationToken)
         {
+            OnApplicationStopping();
             Unsubscribe();
             return Task.CompletedTask;
         }
@@ -80,13 +109,32 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
 
         private void Unsubscribe()
         {
-            if (!_subscribed)
+            if (Interlocked.Exchange(ref _active, 0) == 0)
             {
                 return;
             }
 
+            SuppressReadiness();
             _lifecycle.StateChanged -= OnStateChanged;
-            _subscribed = false;
+            _startedRegistration.Dispose();
+            _stoppingRegistration.Dispose();
+        }
+
+        private void OnApplicationStarted()
+        {
+            if (Volatile.Read(ref _active) == 0)
+            {
+                return;
+            }
+
+            Interlocked.Exchange(ref _applicationStartedSeen, 1);
+            TryNotifyReady();
+        }
+
+        private void OnApplicationStopping()
+        {
+            TryNotifyStopping();
+            TryNotifyStatus("Stopping: graceful shutdown in progress");
         }
 
         private void OnStateChanged(object? sender, ApplicationStateChangedEventArgs e)
@@ -104,12 +152,11 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
                     break;
 
                 case ApplicationState.Stopping:
-                    TryNotifyStopping();
-                    TryNotifyStatus("Stopping: graceful shutdown in progress");
+                    OnApplicationStopping();
                     break;
 
                 case ApplicationState.Stopped:
-                    TryNotifyStopping();
+                    OnApplicationStopping();
                     TryNotifyStatus("Stopped");
                     break;
 
@@ -124,7 +171,9 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
 
         private void TryNotifyReady()
         {
-            if (!_options.Value.Systemd.NotifyReadyOnApplicationRunning)
+            if (Volatile.Read(ref _active) == 0
+                || Volatile.Read(ref _applicationStartedSeen) == 0
+                || !_options.Value.Systemd.NotifyReadyOnApplicationRunning)
             {
                 return;
             }
@@ -134,29 +183,71 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
                 return;
             }
 
-            if (_lifecycle.ShutdownRequested || _lifecycle.State != ApplicationState.Running)
+            if (Volatile.Read(ref _readyTerminal) != 0
+                || _lifecycle.ShutdownRequested
+                || _lifecycle.State != ApplicationState.Running
+                || !_health.IsHealthyForWatchdog)
             {
                 return;
             }
 
-            if (Interlocked.Exchange(ref _readySent, 1) != 0)
+            if (Interlocked.CompareExchange(ref _readyAttempt, 1, 0) != 0)
             {
                 return;
             }
 
-            _notify.NotifyReady();
-            SystemdLogMessages.ReadinessReported(_logger);
+            try
+            {
+                if (Volatile.Read(ref _active) == 0
+                    || Volatile.Read(ref _readyTerminal) != 0
+                    || _lifecycle.ShutdownRequested
+                    || _lifecycle.State != ApplicationState.Running
+                    || !_health.IsHealthyForWatchdog)
+                {
+                    return;
+                }
+
+                try
+                {
+                    _notify.NotifyReady();
+                    Interlocked.Exchange(ref _readyTerminal, 1);
+                    StopReadyRetries();
+                    SystemdLogMessages.ReadinessReported(_logger);
+                }
+                catch (Exception ex) when (ex is IOException
+                                           or ObjectDisposedException
+                                           or InvalidOperationException
+                                           or UnauthorizedAccessException)
+                {
+                    if (Interlocked.Exchange(ref _readyFailureLogged, 1) == 0)
+                    {
+                        SystemdLogMessages.NotificationFailed(_logger, ex, "READY=1");
+                    }
+                    else
+                    {
+                        SystemdLogMessages.ReadinessRetryScheduled(_logger, ReadyRetryInterval);
+                    }
+
+                    ScheduleReadyRetry();
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _readyAttempt, 0);
+            }
         }
 
         private void TryNotifyStopping()
         {
             if (!_options.Value.Systemd.NotifyStoppingOnApplicationShutdown)
             {
+                SuppressReadiness();
                 return;
             }
 
             if (!_notify.IsEnabled)
             {
+                SuppressReadiness();
                 return;
             }
 
@@ -165,10 +256,20 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
                 return;
             }
 
-            Interlocked.Exchange(ref _readySent, 1);
+            SuppressReadiness();
 
-            _notify.NotifyStopping();
-            SystemdLogMessages.StoppingReported(_logger);
+            try
+            {
+                _notify.NotifyStopping();
+                SystemdLogMessages.StoppingReported(_logger);
+            }
+            catch (Exception ex) when (ex is IOException
+                                       or ObjectDisposedException
+                                       or InvalidOperationException
+                                       or UnauthorizedAccessException)
+            {
+                SystemdLogMessages.NotificationFailed(_logger, ex, "STOPPING=1");
+            }
         }
 
         private void TryNotifyStatus(string status)
@@ -188,8 +289,60 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
                 _lastStatus = status;
             }
 
-            _notify.NotifyStatus(status);
-            SystemdLogMessages.StatusReported(_logger, status);
+            try
+            {
+                _notify.NotifyStatus(status);
+                SystemdLogMessages.StatusReported(_logger, status);
+            }
+            catch (Exception ex) when (ex is IOException
+                                       or ObjectDisposedException
+                                       or InvalidOperationException
+                                       or UnauthorizedAccessException)
+            {
+                SystemdLogMessages.NotificationFailed(_logger, ex, "STATUS");
+            }
+        }
+
+        private void ScheduleReadyRetry()
+        {
+            if (Volatile.Read(ref _active) == 0 || Volatile.Read(ref _readyTerminal) != 0)
+            {
+                return;
+            }
+
+            lock (_sync)
+            {
+                if (Volatile.Read(ref _active) == 0
+                    || Volatile.Read(ref _readyTerminal) != 0
+                    || _readyRetryTimer is not null)
+                {
+                    return;
+                }
+
+                _readyRetryTimer = _time.CreateTimer(
+                    static state => ((SystemdLifecycleNotifier)state!).TryNotifyReady(),
+                    this,
+                    ReadyRetryInterval,
+                    ReadyRetryInterval);
+            }
+        }
+
+        private void StopReadyRetries()
+        {
+            ITimer? timer;
+            lock (_sync)
+            {
+                timer = _readyRetryTimer;
+                _readyRetryTimer = null;
+            }
+
+            timer?.Dispose();
+        }
+
+        private void SuppressReadiness()
+        {
+            Interlocked.Exchange(ref _readyTerminal, 1);
+            StopReadyRetries();
         }
     }
 }

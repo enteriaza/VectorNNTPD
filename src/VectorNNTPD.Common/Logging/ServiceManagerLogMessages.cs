@@ -293,5 +293,29 @@ namespace VectorNNTPD.Common.Logging
             Level = LogLevel.Debug,
             Message = "Execution monitor completed with an exception during shutdown")]
         internal static partial void ExecutionMonitorExceptionDuringShutdown(ILogger logger, Exception exception);
+
+        /// <summary>
+        /// Emitted when the manager stops awaiting an in-flight service stop after the linked shutdown token cancels.
+        /// </summary>
+        /// <param name="logger">Service-manager logger.</param>
+        /// <param name="ServiceName">Name of the service whose stop remains in flight.</param>
+        [LoggerMessage(
+            EventId = 1124,
+            Level = LogLevel.Warning,
+            Message = "Application service {ServiceName} stop is still running after its shutdown deadline; continuing reverse-order shutdown")]
+        internal static partial void ServiceStopAbandonedAfterDeadline(ILogger logger, string ServiceName);
+
+        /// <summary>Emitted when an abandoned service stop later faults.</summary>
+        /// <param name="logger">Service-manager logger.</param>
+        /// <param name="exception">Late stop fault observed by the manager continuation.</param>
+        /// <param name="ServiceName">Name of the service whose abandoned stop faulted.</param>
+        [LoggerMessage(
+            EventId = 1125,
+            Level = LogLevel.Error,
+            Message = "Abandoned stop of application service {ServiceName} later failed")]
+        internal static partial void AbandonedServiceStopFailed(
+            ILogger logger,
+            Exception exception,
+            string ServiceName);
     }
 }

@@ -28,7 +28,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Logging
                 .GetProperty("RabbitMQ");
             Assert.False(rabbit.GetProperty("Enabled").GetBoolean());
             Assert.Equal("logs", rabbit.GetProperty("Exchange").GetString());
-            Assert.Equal("backfiller", rabbit.GetProperty("RoutingKey").GetString());
+            Assert.Equal("VectorNNTP", rabbit.GetProperty("RoutingKey").GetString());
             Assert.False(doc.RootElement.TryGetProperty("RabbitMQ", out _), "Broker RabbitMQ section must not return to host JSON.");
         }
 
@@ -178,3 +178,4 @@ namespace VectorNNTPD.BackFillerService.Tests.Logging
             RepositoryFiles.Under("src", "VectorNNTPD.BackFillerService", "VectorNNTPD.BackFillerService.json");
     }
 }
+

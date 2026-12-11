@@ -47,6 +47,8 @@ internal sealed class FakeApplicationService : IApplicationService
 
     public TaskCompletionSource StopEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    public TaskCompletionSource Stopped { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     public bool HoldStopUntilReleased { get; set; }
 
     /// <summary>
@@ -114,5 +116,6 @@ internal sealed class FakeApplicationService : IApplicationService
 
         Interlocked.Increment(ref _stopCount);
         SharedStopOrder.Add(Name);
+        Stopped.TrySetResult();
     }
 }
