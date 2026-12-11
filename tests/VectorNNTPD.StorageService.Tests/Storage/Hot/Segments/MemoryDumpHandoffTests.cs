@@ -170,12 +170,17 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 // Do not SealActive explicitly; Dispose must seal + drain.
                 await store.DisposeAsync();
 
-                var segments = Directory.GetFiles(
-                    SegmentPathLayout.GetPartitionDirectory(root, 0),
-                    "seg-*.hsg",
-                    SearchOption.TopDirectoryOnly);
+                var segments = SegmentPathLayout.EnumerateHotSegmentFiles(root).ToArray();
                 Assert.NotEmpty(segments);
+                var hotRoot = Path.GetFullPath(root);
+                Assert.All(
+                    segments,
+                    p => Assert.Equal(
+                        hotRoot,
+                        Path.GetFullPath(Path.GetDirectoryName(p)!),
+                        StringComparer.OrdinalIgnoreCase));
                 Assert.DoesNotContain(segments, static p => p.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase));
+                Assert.Empty(Directory.GetDirectories(root));
             }
             finally
             {
@@ -212,11 +217,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 allowDump.TrySetResult();
                 await disposeTask.WaitAsync(TimeSpan.FromSeconds(15));
 
-                var segments = Directory.GetFiles(
-                    SegmentPathLayout.GetPartitionDirectory(root, 0),
-                    "seg-*.hsg",
-                    SearchOption.TopDirectoryOnly);
+                var segments = SegmentPathLayout.EnumerateHotSegmentFiles(root).ToArray();
                 Assert.NotEmpty(segments);
+                Assert.Empty(Directory.GetDirectories(root));
             }
             finally
             {

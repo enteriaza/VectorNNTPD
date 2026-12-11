@@ -87,6 +87,12 @@ namespace VectorNNTPD.StorageService.Configuration
 
         /// <summary>Hot segment durability settings (flush-before-publish).</summary>
         public HotArticleStoreOptions ArticleStore { get; set; } = new();
+
+        /// <summary>
+        /// Mandatory NVMe→SATA sealed-segment migration settings.
+        /// Startup always validates distinct physical disks and destination usability per JBOD entry.
+        /// </summary>
+        public HotSegmentMigrationOptions Migration { get; set; } = new();
     }
 
     /// <summary>One independent JBOD filesystem path.</summary>

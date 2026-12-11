@@ -182,16 +182,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
         private static List<string> DiscoverSegmentFiles(string storeRoot)
         {
-            var root = SegmentPathLayout.GetSegmentsRoot(storeRoot);
-            if (!Directory.Exists(root))
-            {
-                return [];
-            }
-
-            // Ascending segment id so first-wins during rebuild is deterministic across partitions.
-            // Ignore incomplete dump temps (*.hsg.tmp) — they must never be treated as completed.
-            return Directory.EnumerateFiles(root, "seg-*.hsg", SearchOption.AllDirectories)
-                .Where(static path => !SegmentPathLayout.IsTempSegmentFileName(Path.GetFileName(path)))
+            // Flat hot layout: {storeRoot}/seg-*.hsg only. Ascending id keeps first-wins deterministic.
+            return SegmentPathLayout.EnumerateHotSegmentFiles(storeRoot)
                 .Select(static path =>
                 {
                     var name = Path.GetFileNameWithoutExtension(path);

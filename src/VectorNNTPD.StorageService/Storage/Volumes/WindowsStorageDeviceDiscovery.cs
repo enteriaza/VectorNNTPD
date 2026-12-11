@@ -8,10 +8,11 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
     /// Windows development discovery using volume roots and <c>GetVolumeInformation</c>.
     /// </summary>
     /// <remarks>
-    /// Durable WWN/SAS identity is not exposed here. Physical identity is reported as
-    /// <see cref="PhysicalIdentityAvailability.Unavailable"/>. Filesystem identity uses the
-    /// Windows volume serial number (hex). Nested non-root paths are not treated as safe mount
-    /// points (fallthrough risk).
+    /// Physical identity uses <see cref="WindowsPhysicalDiskIdentityProbe"/> (device number +
+    /// hardware serial from <c>\\.\PhysicalDriveN</c>). Volume serial numbers remain filesystem
+    /// identity only. Nested non-root paths are not treated as safe mount points (fallthrough risk).
+    /// Multipath/virtual disks without a hardware serial remain
+    /// <see cref="PhysicalIdentityAvailability.Unavailable"/>.
     /// </remarks>
     [SupportedOSPlatform("windows")]
     public sealed class WindowsStorageDeviceDiscovery : IStorageDeviceDiscovery
@@ -29,7 +30,7 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
         public string PlatformName => "windows";
 
         /// <inheritdoc />
-        public bool SupportsPhysicalIdentity => false;
+        public bool SupportsPhysicalIdentity => true;
 
         /// <inheritdoc />
         public StorageDeviceObservation Observe(
@@ -84,7 +85,19 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                 Available: true,
                 Error: null);
 
+            var full = Path.GetFullPath(path);
+            PhysicalDeviceIdentity physical;
+            if (WindowsPhysicalDiskIdentityProbe.TryResolveFromVolumePath(full, out var probe, out _))
+            {
+                physical = WindowsPhysicalDiskIdentityProbe.ToPhysicalIdentity(in probe);
+            }
+            else
+            {
+                physical = PhysicalDeviceIdentity.PlatformUnavailable(devicePath: path);
+            }
+
             var unexpected = false;
+            var detail = (string?)null;
             if (!string.IsNullOrWhiteSpace(expectedFilesystemUuid)
                 && !string.Equals(
                     fs.NormalizedUuid,
@@ -92,19 +105,24 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                     StringComparison.Ordinal))
             {
                 unexpected = true;
+                detail = "Filesystem UUID does not match inventory.";
             }
 
-            // WWN/serial expectations cannot be validated on this Windows implementation.
-            _ = expectedWwn;
-            _ = expectedSerial;
+            if (physical.HasDurableKey
+                && (expectedWwn is not null || expectedSerial is not null)
+                && !physical.MatchesExpected(expectedWwn, expectedSerial))
+            {
+                unexpected = true;
+                detail = "Physical identity does not match inventory.";
+            }
 
             return new StorageDeviceObservation(
                 path,
                 Present: true,
-                PhysicalDeviceIdentity.PlatformUnavailable(devicePath: path),
+                physical,
                 fs,
                 unexpected,
-                unexpected ? "Filesystem UUID does not match inventory." : null);
+                detail);
         }
     }
 

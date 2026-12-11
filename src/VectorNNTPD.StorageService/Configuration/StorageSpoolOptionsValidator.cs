@@ -137,6 +137,28 @@ namespace VectorNNTPD.StorageService.Configuration
                 }
             }
 
+            var migration = options.Hot?.Migration;
+            if (migration is not null)
+            {
+                if (migration.CopyBufferBytes < 64 * 1024 || migration.CopyBufferBytes > 64 * 1024 * 1024)
+                {
+                    failures.Add(
+                        $"{nameof(StorageSpoolOptions.Hot)}.{nameof(StorageHotSpoolOptions.Migration)}.{nameof(HotSegmentMigrationOptions.CopyBufferBytes)} must be between 64 KiB and 64 MiB.");
+                }
+
+                if (migration.PollInterval <= TimeSpan.Zero || migration.PollInterval > TimeSpan.FromHours(1))
+                {
+                    failures.Add(
+                        $"{nameof(StorageSpoolOptions.Hot)}.{nameof(StorageHotSpoolOptions.Migration)}.{nameof(HotSegmentMigrationOptions.PollInterval)} must be greater than zero and at most one hour.");
+                }
+
+                if (migration.RetryBackoff < TimeSpan.Zero || migration.RetryBackoff > TimeSpan.FromHours(1))
+                {
+                    failures.Add(
+                        $"{nameof(StorageSpoolOptions.Hot)}.{nameof(StorageHotSpoolOptions.Migration)}.{nameof(HotSegmentMigrationOptions.RetryBackoff)} must be between zero and one hour.");
+                }
+            }
+
             return failures.Count == 0
                 ? ValidateOptionsResult.Success
                 : ValidateOptionsResult.Fail(failures);

@@ -79,12 +79,20 @@ Documented in code remarks and registration order:
 7. SMART monitoring (native ATA/NVMe; optional; failures do not fail startup)  
 8. Storage capacity monitor (initial measurement before advertisements)  
 9. Hot article datastore (opens `MemoryDumpSegmentStore`; failure fails startup)  
-10. ACME certificates  
-11. NNTP feed listener  
-12. Advertisement publisher  
+10. Hot segment migration (mandatory; validates distinct physical disk identity and destination usability for every JBOD entry, recovers interrupted migrations, then starts one worker per entry; each worker gates new writes on fresh Healthy volume + SMART classifications from the existing monitors)  
+11. ACME certificates  
+12. NNTP feed listener  
+13. Advertisement publisher  
 
-Shutdown is the reverse. An unavailable JBOD volume does not fail host startup; it is excluded from
-the advertised aggregate and logged. Hot-path unavailability fails startup. NntpDB does not migrate schema.
+Shutdown is the reverse. Hot-path unavailability fails startup. Migration startup fails closed when a
+JBOD physical disk identity cannot be resolved, two entries share one physical disk, or a destination
+cannot be prepared for cold publication. After successful startup, a later JBOD volume outage does not
+stop the host: capacity advertising excludes the volume and the affected migration worker pauses (without
+tight retry) while other JBOD workers continue. Migration writes require `StorageVolumeState.Healthy`
+with a fresh successful SMART `Healthy` observation (stale/missing/disabled SMART, Recovering, Warning,
+Critical, and latched media failure are ineligible). Health is re-checked before claim, before write,
+during copy checkpoints, and before publish; degradation aborts without publishing and preserves the
+hot source. Existing cold segments are not deleted for SMART warnings. NntpDB does not migrate schema.
 
 ### NVMe hot article datastore (`StorageSpool:Hot`)
 
@@ -100,11 +108,16 @@ Transit owns article validity. Storage uses exactly two reusable segment buffers
 and one append gate. Record length is the supplied payload length (CRC32 integrity + BLAKE3 index
 identity only). Records larger than an empty reusable buffer publish via a temporary solo segment
 through the same dump worker. Sealed segments become durable after sequential chunked write
-(default 4 MiB) plus atomic rename to `segments/part00/seg-NNNNNNNN.hsg`.
+(default 4 MiB) plus atomic rename to `{Hot:Directory}/seg-NNNNNNNN.hsg`.
 `StorageSpool:Hot:MaxBytes` is a **retention target** (publish first, then evict oldest; temporary
 overage allowed). `FlushToDiskOnPublish=false` (default) skips forced device flush before rename.
-Duplicate identity is first-wins without content comparison. Feed `ARTICLE` serving is not wired
-yet (`500 Storage unavailable`).
+Mandatory `Hot:Migration` copies sealed hot `.hsg` files under each JBOD’s configured `Path` into a
+256-way hex shard layout `{Jbod:Path}/{00…ff}/seg-*.hsg` (shard = low 8 bits of segment id) with
+**one concurrent migration per JBOD entry** (concurrency equals the number of distinct physical JBOD
+disks), oldest-first claims coordinated with retention, and transparent cold-tier reads. There is no
+enable/disable switch: StorageService does not start without a valid migration subsystem and usable
+JBOD destinations. Duplicate article identity is first-wins without content comparison. Feed
+`ARTICLE` serving is not wired yet (`500 Storage unavailable`).
 
 ## Configuration sources and precedence
 
@@ -167,7 +180,16 @@ disk, registered JSON source names, and the effective hot/JBOD values once.
 | `Hot:Directory` | Hot spool root (Windows or Linux path); must be available/writable at hot-datastore startup |
 | `Hot:MaxBytes` | Retention target for aggregate retained hot segment files (default `1099511627776` = 1 TiB). Publish first, then evict oldest until usage converges (temporary overage allowed). Not the physical disk size |
 | `Hot:ArticleStore:FlushToDiskOnPublish` | When true, dump worker `Flush(true)` before atomic segment publish; default `false` (`NoForcedFlush`) |
+| `Hot:Migration:CopyBufferBytes` | Async migration copy buffer (default `4194304` = 4 MiB). Migration itself is always on |
+| `Hot:Migration:FlushDestinationBeforePublish` | When true, `Flush(true)` cold temp before rename; default `false` |
+| `Hot:Migration:PollInterval` | Idle poll when no eligible hot segment (default `00:00:05`) |
+| `Hot:Migration:RetryBackoff` | Delay after a failed migration attempt (default `00:00:15`) |
 | `MonitorInterval` | Filesystem probe interval (default `00:00:05`, max one hour) |
+
+Cold segment files for a JBOD entry live under `{Jbod[n]:Path}/{shard}/seg-NNNNNNNN.hsg` where
+`shard` is two lowercase hex digits (`00`…`ff`) from `SegmentPathLayout.GetColdShard(segmentId)`.
+Preparation, migration temps, atomic publish, recovery, and cold-tier reads share
+`SegmentPathLayout.GetColdSegmentPath` / `EnumerateColdSegmentFiles`.
 
 Hot capacity is **not** included in `cache.broadcast` fields (Reader has no hot-spool fields).
 
@@ -178,6 +200,25 @@ maximum. Paths are configuration hints for mount locations; they are **not** per
 identity. Authoritative identity lives in the server-local inventory under `InventoryDirectory`
 (default `volume-inventory` beside the application base directory; Production uses
 `/var/lib/vectornntp/storage/volume-inventory`).
+
+Mandatory hot-segment migration additionally resolves each JBOD path to a **physical disk**
+identity (Windows `IOCTL_STORAGE_GET_DEVICE_NUMBER` + hardware serial from
+`\\.\PhysicalDriveN` / Linux sysfs WWN or serial) at startup and requires a
+one-entry-to-one-physical-disk relationship. Drive letters, mount points, partitions, and volume
+labels alone are not sufficient. Duplicate physical disks or unresolvable identities fail startup.
+Migration health eligibility further requires that the startup-bound disk, the volume registry
+`PhysicalDeviceIdentity.DurableKey`, and the SMART observation durable key all refer to the **same**
+physical disk (shared durable-key namespace: WWN text or `serial:…`). Enumeration-only keys
+(`win-disk:` without serial, `linux-disk:`) cannot associate SMART and keep the worker paused.
+
+Each JBOD destination enforces an independent **80% cold fill ceiling**:
+`MaximumColdBytes = floor(FilesystemTotalBytes * 80 / 100)` from `IFileSystemCapacityProbe`
+(not a hardcoded 22 TB value). Accounted usage is the sum of published cold `.hsg` lengths
+(including pending-delete), observed `.mig.tmp` lengths, and in-flight reservations on that
+JBOD only. Before creating a migration temp, the worker reserves capacity (per-volume
+serialization) and evicts oldest-first cold segments on that same JBOD until the reservation
+fits or fails with `cold-capacity-exhausted` / `filesystem-space-exhausted` (hot source
+preserved). Sibling JBODs are not locked.
 
 Each logical volume has:
 
@@ -190,8 +231,9 @@ Each logical volume has:
 
 `StorageVolumeHealthMonitorService` discovers and validates volumes. A directory existing under an
 unmounted mount point is **not** sufficient for `Healthy`. Linux verifies `mountinfo` mount points
-and `/dev/disk/by-id` / `by-uuid` identities. Windows development binds filesystem volume serials;
-durable WWN/SAS identity is reported unavailable rather than invented.
+and `/dev/disk/by-id` / `by-uuid` identities. Windows resolves hardware serial via
+`PhysicalDriveN` when the driver returns it; otherwise physical identity is reported unavailable
+rather than inventing one from the volume serial.
 
 Capacity advertisements include only volumes in `Healthy`. Per-volume I/O gates
 (`StorageVolumeIoGate`) isolate admission for the future storage engine. Replacement requires
@@ -386,7 +428,7 @@ queue.
 | `ARTICLE` | `500 Storage unavailable` (does not imply the article is missing from a cache); feed read path not wired yet |
 | `TAKETHIS` | Hot datastore ingest: `239` after atomic publish (background durability default), `439` on reject/failure; see [storage-nntp-feed.md](storage-nntp-feed.md) |
 | `QUIT` | Normal close |
-| JBOD article placement / eviction / LFU | **Not implemented** |
+| JBOD cold capacity (80% fill) / oldest-first cold eviction | Enforced on the migration write path via `IColdJbodCapacityCoordinator` (per-JBOD; not LFU) |
 | Feed `ARTICLE` retrieval / CacheListener workflow | **Not implemented** (basic hot `OpenReadAsync` exists) |
 | Spool / SQLite index / segment pools | **Removed** — not present in this host |
 

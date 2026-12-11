@@ -1,0 +1,346 @@
+using System.Collections.Concurrent;
+using VectorNNTPD.StorageService.Storage;
+
+namespace VectorNNTPD.StorageService.Storage.Hot.Segments
+{
+    /// <summary>
+    /// Per-physical-JBOD cold capacity reservation and oldest-first eviction for migration writes.
+    /// Serializes capacity decisions per volume id without globally locking other JBODs.
+    /// </summary>
+    public interface IColdJbodCapacityCoordinator
+    {
+        /// <summary>
+        /// Evicts oldest cold segments on this JBOD as needed, then reserves
+        /// <paramref name="requiredBytes"/> under the 80% policy.
+        /// </summary>
+        ColdCapacityAcquireResult TryAcquire(
+            string volumeId,
+            string jbodPath,
+            long requiredBytes,
+            uint? excludeSegmentId = null);
+
+        /// <summary>Releases a reservation after a failed or aborted migration.</summary>
+        void Release(in ColdCapacityReservation reservation);
+
+        /// <summary>
+        /// Releases the reservation after successful publish (inventory already accounts for the file).
+        /// </summary>
+        void Complete(in ColdCapacityReservation reservation);
+
+        /// <summary>Current snapshot for diagnostics.</summary>
+        ColdJbodCapacitySnapshot GetSnapshot(string volumeId, string jbodPath);
+    }
+
+    /// <summary>Default per-JBOD cold capacity coordinator.</summary>
+    public sealed class ColdJbodCapacityCoordinator : IColdJbodCapacityCoordinator
+    {
+        private readonly MemoryDumpSegmentStore _store;
+        private readonly IFileSystemCapacityProbe _probe;
+        private readonly ILogger<ColdJbodCapacityCoordinator> _logger;
+        private readonly ConcurrentDictionary<string, VolumeGate> _gates =
+            new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Creates the coordinator.</summary>
+        public ColdJbodCapacityCoordinator(
+            MemoryDumpSegmentStore store,
+            IFileSystemCapacityProbe probe,
+            ILogger<ColdJbodCapacityCoordinator> logger)
+        {
+            ArgumentNullException.ThrowIfNull(store);
+            ArgumentNullException.ThrowIfNull(probe);
+            ArgumentNullException.ThrowIfNull(logger);
+            _store = store;
+            _probe = probe;
+            _logger = logger;
+        }
+
+        /// <inheritdoc />
+        public ColdCapacityAcquireResult TryAcquire(
+            string volumeId,
+            string jbodPath,
+            long requiredBytes,
+            uint? excludeSegmentId = null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(volumeId);
+            ArgumentException.ThrowIfNullOrWhiteSpace(jbodPath);
+            if (requiredBytes < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(requiredBytes));
+            }
+
+            var gate = _gates.GetOrAdd(volumeId, static _ => new VolumeGate());
+            gate.Mutex.Wait();
+            try
+            {
+                return AcquireLocked(gate, volumeId, jbodPath, requiredBytes, excludeSegmentId);
+            }
+            finally
+            {
+                gate.Mutex.Release();
+            }
+        }
+
+        /// <inheritdoc />
+        public void Release(in ColdCapacityReservation reservation)
+        {
+            var gate = _gates.GetOrAdd(reservation.VolumeId, static _ => new VolumeGate());
+            gate.Mutex.Wait();
+            try
+            {
+                gate.ReservedBytes = Math.Max(0, gate.ReservedBytes - reservation.ReservedBytes);
+            }
+            finally
+            {
+                gate.Mutex.Release();
+            }
+        }
+
+        /// <inheritdoc />
+        public void Complete(in ColdCapacityReservation reservation) => Release(in reservation);
+
+        /// <inheritdoc />
+        public ColdJbodCapacitySnapshot GetSnapshot(string volumeId, string jbodPath)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(volumeId);
+            ArgumentException.ThrowIfNullOrWhiteSpace(jbodPath);
+            var gate = _gates.GetOrAdd(volumeId, static _ => new VolumeGate());
+            gate.Mutex.Wait();
+            try
+            {
+                var probe = _probe.Probe(jbodPath);
+                return BuildSnapshot(gate, volumeId, jbodPath, probe);
+            }
+            finally
+            {
+                gate.Mutex.Release();
+            }
+        }
+
+        private ColdCapacityAcquireResult AcquireLocked(
+            VolumeGate gate,
+            string volumeId,
+            string jbodPath,
+            long requiredBytes,
+            uint? excludeSegmentId)
+        {
+            var probe = _probe.Probe(jbodPath);
+            if (!probe.Available || probe.TotalBytes <= 0)
+            {
+                var snap = BuildSnapshot(gate, volumeId, jbodPath, probe);
+                LogExhaustedOnce(
+                    gate,
+                    volumeId,
+                    "filesystem-capacity-unavailable",
+                    requiredBytes,
+                    snap,
+                    probe.Error ?? "Filesystem capacity probe unavailable.");
+                return new ColdCapacityAcquireResult(
+                    false,
+                    "filesystem-capacity-unavailable",
+                    probe.Error ?? "Filesystem capacity probe unavailable.",
+                    null,
+                    snap);
+            }
+
+            var maxCold = ColdJbodCapacityPolicy.MaximumColdBytes(probe.TotalBytes);
+            var usage = _store.MeasureColdUsage(volumeId, jbodPath);
+            var accounted = usage.ColdSegmentBytes + usage.TemporaryMigrationBytes + gate.ReservedBytes;
+            var evicted = 0;
+
+            while (ColdJbodCapacityPolicy.WouldExceed(probe.TotalBytes, accounted, requiredBytes))
+            {
+                if (!_store.TrySelectOldestColdVictim(volumeId, excludeSegmentId, out var victim))
+                {
+                    // One reconcile pass for external deletes / replacements, then retry selection.
+                    _store.ReconcileColdInventory(volumeId, jbodPath);
+                    usage = _store.MeasureColdUsage(volumeId, jbodPath);
+                    accounted = usage.ColdSegmentBytes + usage.TemporaryMigrationBytes + gate.ReservedBytes;
+                    if (!ColdJbodCapacityPolicy.WouldExceed(probe.TotalBytes, accounted, requiredBytes))
+                    {
+                        break;
+                    }
+
+                    if (!_store.TrySelectOldestColdVictim(volumeId, excludeSegmentId, out victim))
+                    {
+                        var snap = BuildSnapshot(gate, volumeId, jbodPath, probe);
+                        LogExhaustedOnce(
+                            gate,
+                            volumeId,
+                            "cold-capacity-exhausted",
+                            requiredBytes,
+                            snap,
+                            "No eligible cold victim remains under the 80% ceiling.");
+                        return new ColdCapacityAcquireResult(
+                            false,
+                            "cold-capacity-exhausted",
+                            "No eligible cold victim remains under the 80% ceiling.",
+                            null,
+                            snap);
+                    }
+                }
+
+                var deletedNow = _store.BeginColdEviction(victim, "cold-capacity");
+                if (deletedNow)
+                {
+                    evicted++;
+                    gate.EvictionCount++;
+                }
+
+                usage = _store.MeasureColdUsage(volumeId, jbodPath);
+                accounted = usage.ColdSegmentBytes + usage.TemporaryMigrationBytes + gate.ReservedBytes;
+
+                // Pending-delete without physical free: stop spinning if usage did not drop.
+                if (!deletedNow
+                    && ColdJbodCapacityPolicy.WouldExceed(probe.TotalBytes, accounted, requiredBytes)
+                    && !_store.TrySelectOldestColdVictim(volumeId, excludeSegmentId, out _))
+                {
+                    var snap = BuildSnapshot(gate, volumeId, jbodPath, probe);
+                    LogExhaustedOnce(
+                        gate,
+                        volumeId,
+                        "cold-capacity-blocked-leases",
+                        requiredBytes,
+                        snap,
+                        "Oldest cold segments are pending delete behind reader leases.");
+                    return new ColdCapacityAcquireResult(
+                        false,
+                        "cold-capacity-blocked-leases",
+                        "Oldest cold segments are pending delete behind reader leases.",
+                        null,
+                        snap);
+                }
+            }
+
+            // Re-probe free space after eviction; policy ceiling and FS free are distinct.
+            probe = _probe.Probe(jbodPath);
+            if (!probe.Available)
+            {
+                var snap = BuildSnapshot(gate, volumeId, jbodPath, probe);
+                return new ColdCapacityAcquireResult(
+                    false,
+                    "filesystem-capacity-unavailable",
+                    probe.Error ?? "Filesystem capacity probe unavailable after eviction.",
+                    null,
+                    snap);
+            }
+
+            maxCold = ColdJbodCapacityPolicy.MaximumColdBytes(probe.TotalBytes);
+            if (probe.AvailableBytes < requiredBytes)
+            {
+                var snap = BuildSnapshot(gate, volumeId, jbodPath, probe);
+                LogExhaustedOnce(
+                    gate,
+                    volumeId,
+                    "filesystem-space-exhausted",
+                    requiredBytes,
+                    snap,
+                    "Filesystem free space is below the required migration bytes.");
+                return new ColdCapacityAcquireResult(
+                    false,
+                    "filesystem-space-exhausted",
+                    "Filesystem free space is below the required migration bytes.",
+                    null,
+                    snap);
+            }
+
+            if (ColdJbodCapacityPolicy.WouldExceed(probe.TotalBytes, accounted, requiredBytes))
+            {
+                var snap = BuildSnapshot(gate, volumeId, jbodPath, probe);
+                LogExhaustedOnce(
+                    gate,
+                    volumeId,
+                    "cold-capacity-exhausted",
+                    requiredBytes,
+                    snap,
+                    "Accounted cold usage still exceeds the 80% ceiling.");
+                return new ColdCapacityAcquireResult(
+                    false,
+                    "cold-capacity-exhausted",
+                    "Accounted cold usage still exceeds the 80% ceiling.",
+                    null,
+                    snap);
+            }
+
+            gate.ReservedBytes = checked(gate.ReservedBytes + requiredBytes);
+            gate.LastExhaustedReason = null;
+            var reservation = new ColdCapacityReservation(
+                volumeId,
+                jbodPath,
+                requiredBytes,
+                probe.TotalBytes,
+                maxCold);
+            var successSnap = BuildSnapshot(gate, volumeId, jbodPath, probe);
+            ColdJbodCapacityLogMessages.CapacityReserved(
+                _logger,
+                volumeId,
+                requiredBytes,
+                maxCold,
+                accounted,
+                gate.ReservedBytes,
+                evicted);
+            return new ColdCapacityAcquireResult(true, "reserved", "ok", reservation, successSnap);
+        }
+
+        private ColdJbodCapacitySnapshot BuildSnapshot(
+            VolumeGate gate,
+            string volumeId,
+            string jbodPath,
+            FileSystemCapacity probe)
+        {
+            var usage = _store.MeasureColdUsage(volumeId, jbodPath);
+            var maxCold = probe.Available
+                ? ColdJbodCapacityPolicy.MaximumColdBytes(probe.TotalBytes)
+                : 0;
+            var accounted = usage.ColdSegmentBytes + usage.TemporaryMigrationBytes + gate.ReservedBytes;
+            return new ColdJbodCapacitySnapshot(
+                volumeId,
+                jbodPath,
+                probe.TotalBytes,
+                ColdJbodCapacityPolicy.MaxFillPercent,
+                maxCold,
+                usage.ColdSegmentBytes,
+                usage.TemporaryMigrationBytes,
+                usage.PendingDeleteBytes,
+                gate.ReservedBytes,
+                accounted,
+                probe.AvailableBytes,
+                usage.SegmentCount,
+                gate.EvictionCount + _store.ColdEvictionCount,
+                usage.OldestSegmentId,
+                maxCold > 0 && accounted >= maxCold);
+        }
+
+        private void LogExhaustedOnce(
+            VolumeGate gate,
+            string volumeId,
+            string reason,
+            long requiredBytes,
+            ColdJbodCapacitySnapshot snap,
+            string detail)
+        {
+            if (string.Equals(gate.LastExhaustedReason, reason, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            gate.LastExhaustedReason = reason;
+            ColdJbodCapacityLogMessages.CapacityExhausted(
+                _logger,
+                volumeId,
+                reason,
+                requiredBytes,
+                snap.MaximumColdBytes,
+                snap.AccountedBytes,
+                snap.FilesystemAvailableBytes,
+                detail);
+        }
+
+        private sealed class VolumeGate
+        {
+            public readonly SemaphoreSlim Mutex = new(1, 1);
+            public long ReservedBytes;
+            public long EvictionCount;
+            public string? LastExhaustedReason;
+        }
+    }
+}

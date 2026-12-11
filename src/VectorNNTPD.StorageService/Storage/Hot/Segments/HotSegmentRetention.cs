@@ -3,15 +3,18 @@ using System.Globalization;
 namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 {
     /// <summary>
-    /// In-memory inventory of published <c>.hsg</c> files for oldest-first retention toward
-    /// <see cref="MaxBytes"/>. Temporary overage is allowed; dumps are never rejected by this type.
-    /// Tombstoned / pending-delete segments still count until physical deletion succeeds.
+    /// In-memory inventory of published hot <c>.hsg</c> files for oldest-first retention toward
+    /// <see cref="MaxBytes"/> and coordinated migration claims.
+    /// Temporary overage is allowed; dumps are never rejected by this type.
+    /// Tombstoned / pending-delete and migrating segments still count until removed from inventory.
+    /// Cold-tier files are never accounted here.
     /// </summary>
     internal sealed class HotSegmentRetention
     {
         private readonly object _gate = new();
         private readonly SortedDictionary<uint, RetainedSegment> _segments = new();
         private readonly HashSet<uint> _pendingDelete = new();
+        private readonly HashSet<uint> _migrating = new();
         private readonly long _maxBytes;
         private long _retainedBytes;
 
@@ -25,7 +28,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>Configured retention target (<c>StorageSpool:Hot:MaxBytes</c>).</summary>
         public long MaxBytes => _maxBytes;
 
-        /// <summary>Sum of actual published <c>.hsg</c> lengths still on disk (includes pending delete).</summary>
+        /// <summary>Sum of actual published hot <c>.hsg</c> lengths still accounted (includes pending delete / migrating).</summary>
         public long RetainedBytes
         {
             get
@@ -37,7 +40,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
-        /// <summary>Number of published segment files still accounted (includes pending delete).</summary>
+        /// <summary>Number of hot segment files still accounted (includes pending delete / migrating).</summary>
         public int RetainedSegmentCount
         {
             get
@@ -61,7 +64,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
-        /// <summary>Rebuilds inventory from discovered completed segments.</summary>
+        /// <summary>Rebuilds inventory from discovered completed hot segments.</summary>
         public void ReplaceInventory(IEnumerable<(uint SegmentId, string Path, long Length)> segments)
         {
             ArgumentNullException.ThrowIfNull(segments);
@@ -69,6 +72,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             {
                 _segments.Clear();
                 _pendingDelete.Clear();
+                _migrating.Clear();
                 _retainedBytes = 0;
                 foreach (var (segmentId, path, length) in segments)
                 {
@@ -85,7 +89,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
-        /// <summary>Records a newly published segment after atomic rename.</summary>
+        /// <summary>Records a newly published hot segment after atomic rename.</summary>
         public void AddPublished(uint segmentId, string finalPath, long length)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(finalPath);
@@ -105,6 +109,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>
         /// Selects the next oldest segment eligible for eviction, or returns false when under target
         /// or only a single (possibly oversized) newest segment remains.
+        /// Skips pending-delete and migration-claimed segments.
         /// </summary>
         public bool TrySelectOldestVictim(out RetainedSegmentVictim victim)
         {
@@ -118,13 +123,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
                 foreach (var pair in _segments)
                 {
-                    if (_pendingDelete.Contains(pair.Key))
+                    if (_pendingDelete.Contains(pair.Key) || _migrating.Contains(pair.Key))
                     {
                         continue;
                     }
 
-                    // Never select the sole remaining non-pending segment when it is also the newest.
-                    // With Count > 1 we always have an older victim.
                     _pendingDelete.Add(pair.Key);
                     victim = new RetainedSegmentVictim(pair.Key, pair.Value.Path, pair.Value.Length);
                     return true;
@@ -136,12 +139,47 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         }
 
         /// <summary>
-        /// After successful physical delete, drops the segment from inventory and retained bytes.
+        /// Atomically claims the oldest hot segment eligible for migration (not pending-delete,
+        /// not already migrating). Returns false when none are available.
         /// </summary>
-        public void CompleteDeletion(RetainedSegmentVictim victim)
+        public bool TryClaimOldestForMigration(out RetainedSegmentVictim victim)
         {
             lock (_gate)
             {
+                foreach (var pair in _segments)
+                {
+                    if (_pendingDelete.Contains(pair.Key) || _migrating.Contains(pair.Key))
+                    {
+                        continue;
+                    }
+
+                    _migrating.Add(pair.Key);
+                    victim = new RetainedSegmentVictim(pair.Key, pair.Value.Path, pair.Value.Length);
+                    return true;
+                }
+
+                victim = default;
+                return false;
+            }
+        }
+
+        /// <summary>Releases a migration claim after failure so retention may select the segment again.</summary>
+        public void ReleaseMigrationClaim(uint segmentId)
+        {
+            lock (_gate)
+            {
+                _migrating.Remove(segmentId);
+            }
+        }
+
+        /// <summary>
+        /// After successful cold publish and hot source deletion, drops the segment from hot inventory.
+        /// </summary>
+        public void CompleteMigrationRemoval(RetainedSegmentVictim victim)
+        {
+            lock (_gate)
+            {
+                _migrating.Remove(victim.SegmentId);
                 _pendingDelete.Remove(victim.SegmentId);
                 if (_segments.Remove(victim.SegmentId))
                 {
@@ -150,9 +188,33 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
-        /// <summary>
-        /// Clears pending-delete marking so another sweep may retry (file still counted).
-        /// </summary>
+        /// <summary>Marks a segment migrating during restart recovery when both copies need coordination.</summary>
+        public void MarkMigratingForRecovery(uint segmentId)
+        {
+            lock (_gate)
+            {
+                if (_segments.ContainsKey(segmentId))
+                {
+                    _migrating.Add(segmentId);
+                }
+            }
+        }
+
+        /// <summary>After successful physical delete (retention eviction), drops the segment from inventory.</summary>
+        public void CompleteDeletion(RetainedSegmentVictim victim)
+        {
+            lock (_gate)
+            {
+                _pendingDelete.Remove(victim.SegmentId);
+                _migrating.Remove(victim.SegmentId);
+                if (_segments.Remove(victim.SegmentId))
+                {
+                    _retainedBytes = checked(_retainedBytes - victim.Length);
+                }
+            }
+        }
+
+        /// <summary>Clears pending-delete marking so another sweep may retry (file still counted).</summary>
         public void ClearPendingDelete(uint segmentId)
         {
             lock (_gate)
@@ -170,6 +232,15 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>True when <paramref name="segmentId"/> is claimed for migration.</summary>
+        public bool IsMigrating(uint segmentId)
+        {
+            lock (_gate)
+            {
+                return _migrating.Contains(segmentId);
+            }
+        }
+
         /// <summary>Snapshot of retained segment ids ascending (oldest first).</summary>
         public uint[] GetRetainedSegmentIdsAscending()
         {
@@ -182,9 +253,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         private readonly record struct RetainedSegment(string Path, long Length);
     }
 
-    /// <summary>Oldest retained segment selected for eviction.</summary>
+    /// <summary>Oldest retained segment selected for eviction or migration.</summary>
     /// <param name="SegmentId">Authoritative segment sequence id.</param>
-    /// <param name="Path">Absolute <c>.hsg</c> path at selection time.</param>
+    /// <param name="Path">Absolute hot <c>.hsg</c> path at selection time.</param>
     /// <param name="Length">Actual file length accounted in retention.</param>
     internal readonly record struct RetainedSegmentVictim(uint SegmentId, string Path, long Length);
 }

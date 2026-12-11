@@ -173,6 +173,11 @@ namespace VectorNNTPD.StorageService.Hosting
             builder.Services.TryAddSingleton<IHotArticleStore>(static sp =>
                 sp.GetRequiredService<MemoryDumpSegmentStore>());
             builder.Services.TryAddSingleton<HotArticleDatastoreService>();
+            builder.Services.TryAddSingleton<IJbodPhysicalDiskIdentityResolver, JbodPhysicalDiskIdentityResolver>();
+            builder.Services.TryAddSingleton<IJbodMigrationDestinationHealth, JbodMigrationDestinationHealth>();
+            builder.Services.TryAddSingleton<IColdJbodCapacityCoordinator, ColdJbodCapacityCoordinator>();
+            builder.Services.TryAddSingleton<HotSegmentMigrationMetrics>();
+            builder.Services.TryAddSingleton<HotSegmentMigrationService>();
             builder.Services.TryAddSingleton<StorageServerAdvertisementPublisherService>();
             builder.Services.TryAddSingleton<StorageCacheRequestsConsumerService>();
 
@@ -211,6 +216,9 @@ namespace VectorNNTPD.StorageService.Hosting
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, HotArticleDatastoreService>(static sp =>
                     sp.GetRequiredService<HotArticleDatastoreService>()));
+            builder.Services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<IApplicationService, HotSegmentMigrationService>(static sp =>
+                    sp.GetRequiredService<HotSegmentMigrationService>()));
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, AcmeCertificateApplicationService>());
             builder.Services.AddSingleton(static provider =>

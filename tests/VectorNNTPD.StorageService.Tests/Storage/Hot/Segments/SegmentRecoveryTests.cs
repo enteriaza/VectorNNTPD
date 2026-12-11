@@ -66,10 +66,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                     await store.PublishAsync(id, input, payload.Length, CancellationToken.None);
                     await store.SealActiveAsync();
                     await WaitForDumpAsync(store);
-                    segmentPath = Directory.EnumerateFiles(
-                        SegmentPathLayout.GetSegmentsRoot(root),
-                        "seg-*.hsg",
-                        SearchOption.AllDirectories).Single();
+                    segmentPath = SegmentPathLayout.EnumerateHotSegmentFiles(root).Single();
                 }
 
                 await using (var fs = new FileStream(segmentPath, FileMode.Append, FileAccess.Write, FileShare.Read))
@@ -114,10 +111,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                     await store.PublishAsync(id, input, payload.Length, CancellationToken.None);
                     await store.SealActiveAsync();
                     await WaitForDumpAsync(store);
-                    segmentPath = Directory.EnumerateFiles(
-                        SegmentPathLayout.GetSegmentsRoot(root),
-                        "seg-*.hsg",
-                        SearchOption.AllDirectories).Single();
+                    segmentPath = SegmentPathLayout.EnumerateHotSegmentFiles(root).Single();
                 }
 
                 var bytes = await File.ReadAllBytesAsync(segmentPath);
@@ -149,9 +143,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 var digest = HashedMessageId.FromMessageId("<seg-fw@example>"u8).ToByteArray();
                 var firstPayload = "AAAA"u8.ToArray();
                 var secondPayload = "BBBB"u8.ToArray();
-                var partDir = SegmentPathLayout.GetPartitionDirectory(root, 0);
-                Directory.CreateDirectory(partDir);
-                var path = SegmentPathLayout.GetSegmentPath(root, 0, 1);
+                SegmentPathLayout.EnsureHotDirectory(root);
+                var path = SegmentPathLayout.GetHotSegmentPath(root, 1);
                 await using (var fs = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
                 {
                     Span<byte> segHeader = stackalloc byte[SegmentRecordFormat.SegmentHeaderSize];

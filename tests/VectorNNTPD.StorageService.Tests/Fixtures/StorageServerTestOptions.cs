@@ -1,6 +1,8 @@
 using System.Net;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using VectorNNTPD.StorageService.Configuration;
+using VectorNNTPD.StorageService.Storage.Hot.Segments;
 using VectorNNTPD.StorageService.Tests.TestDoubles;
 using VectorNNTPD.Common.Configuration;
 
@@ -115,6 +117,24 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
                 System.Net.Sockets.ProtocolType.Tcp);
             socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
             return ((IPEndPoint)socket.LocalEndPoint!).Port;
+        }
+
+        /// <summary>
+        /// Replaces the production physical-disk resolver so mandatory migration startup
+        /// validation succeeds against temporary JBOD paths in host tests.
+        /// </summary>
+        internal static void UseTestJbodPhysicalDiskIdentity(IServiceCollection services)
+        {
+            ArgumentNullException.ThrowIfNull(services);
+            for (var i = services.Count - 1; i >= 0; i--)
+            {
+                if (services[i].ServiceType == typeof(IJbodPhysicalDiskIdentityResolver))
+                {
+                    services.RemoveAt(i);
+                }
+            }
+
+            services.AddSingleton<IJbodPhysicalDiskIdentityResolver, UniquePathJbodPhysicalDiskIdentityResolver>();
         }
     }
 

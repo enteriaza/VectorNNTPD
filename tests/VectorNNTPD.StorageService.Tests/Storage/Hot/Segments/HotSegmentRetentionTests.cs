@@ -231,6 +231,81 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         }
 
         [Fact]
+        public async Task DeferredDeletion_EventuallyReducesPhysicalHsgBytes()
+        {
+            // MaxBytes below one sealed segment: after next-oldest is evicted, the leased sole
+            // victim remains over target until the reader drains (Count<=1 stops further selection).
+            await using var h = await CreateAsync(maxBytes: 100 * 1024, capacity: 256 * 1024);
+            var firstId = await PublishAsync(h.Store, "phys-first-0", 24 * 1024);
+            for (var i = 1; i < 8; i++)
+            {
+                await PublishAsync(h.Store, "phys-first-" + i, 24 * 1024);
+            }
+
+            await h.Store.SealActiveAsync();
+            await h.Store.WaitForIdleDumpAsync();
+            Assert.True(h.Store.RetainedBytes > h.Store.RetentionMaxBytes);
+
+            var open = await h.Store.OpenReadAsync(firstId, CancellationToken.None);
+            Assert.Equal(HotArticleOpenStatus.Found, open.Status);
+            Assert.NotNull(open.Stream);
+
+            for (var i = 0; i < 8; i++)
+            {
+                await PublishAsync(h.Store, "phys-second-" + i, 24 * 1024);
+            }
+
+            await h.Store.SealActiveAsync();
+            await h.Store.WaitForIdleDumpAsync();
+            Assert.Equal(0, h.Store.Metrics.DumpFailures);
+
+            // Give the sweep time to evict the non-leased newer segment.
+            var deadline = DateTime.UtcNow.AddSeconds(2);
+            while (DateTime.UtcNow < deadline && h.Store.RetainedSegmentCount > 1)
+            {
+                await Task.Delay(5);
+            }
+
+            var heldDisk = SumHsgBytes(h.Root);
+            Assert.Equal(1, h.Store.RetainedSegmentCount);
+            Assert.True(
+                h.Store.RetainedBytes > h.Store.RetentionMaxBytes,
+                $"Leased sole segment must keep logical overage: retained={h.Store.RetainedBytes} max={h.Store.RetentionMaxBytes}");
+            Assert.Equal(h.Store.RetainedBytes, heldDisk);
+
+            await open.Stream!.DisposeAsync();
+            await h.Store.WaitForRetentionConvergenceAsync(TimeSpan.FromSeconds(5));
+
+            var diskAfter = SumHsgBytes(h.Root);
+            Assert.Equal(0, h.Store.RetainedSegmentCount);
+            Assert.Equal(0, h.Store.RetainedBytes);
+            Assert.Equal(0, diskAfter);
+            Assert.True(diskAfter < heldDisk, "Deferred deletion must remove the leased segment file after drain.");
+        }
+
+        [Fact]
+        public void PendingDelete_ClearedOnDeleteFailure_StillCountsUntilRetry()
+        {
+            var retention = new HotSegmentRetention(100);
+            retention.AddPublished(1, "/a", 80);
+            retention.AddPublished(2, "/b", 80);
+            Assert.True(retention.TrySelectOldestVictim(out var victim));
+            Assert.Equal(1u, victim.SegmentId);
+            Assert.True(retention.IsPendingDelete(1u));
+            Assert.Equal(160, retention.RetainedBytes);
+
+            // Simulate transient delete failure: clear pending so a later sweep can retry.
+            retention.ClearPendingDelete(1u);
+            Assert.False(retention.IsPendingDelete(1u));
+            Assert.Equal(160, retention.RetainedBytes);
+
+            Assert.True(retention.TrySelectOldestVictim(out var again));
+            Assert.Equal(1u, again.SegmentId);
+            retention.CompleteDeletion(again);
+            Assert.Equal(80, retention.RetainedBytes);
+        }
+
+        [Fact]
         public async Task PublishThenEvict_Order_IncomingVisibleBeforeOldestGone()
         {
             await using var h = await CreateAsync(maxBytes: 280 * 1024, capacity: 256 * 1024);
@@ -296,20 +371,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
 
         private static long SumHsgBytes(string root)
         {
-            var segments = SegmentPathLayout.GetSegmentsRoot(root);
-            if (!Directory.Exists(segments))
-            {
-                return 0;
-            }
-
             long total = 0;
-            foreach (var file in Directory.EnumerateFiles(segments, "seg-*.hsg", SearchOption.AllDirectories))
+            foreach (var file in SegmentPathLayout.EnumerateHotSegmentFiles(root))
             {
-                if (SegmentPathLayout.IsTempSegmentFileName(Path.GetFileName(file)))
-                {
-                    continue;
-                }
-
                 total += new FileInfo(file).Length;
             }
 

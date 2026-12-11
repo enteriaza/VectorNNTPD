@@ -38,9 +38,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         private readonly ILogger _logger;
         private readonly SegmentArticleIndex _index = new();
         private readonly ConcurrentDictionary<uint, string> _diskPaths = new();
+        private readonly ConcurrentDictionary<uint, string> _coldPaths = new();
+        private readonly ConcurrentDictionary<uint, ColdSegmentRegistration> _coldRegistry = new();
         private readonly ConcurrentDictionary<uint, MemorySegmentBuffer> _liveBuffers = new();
         private readonly DiskSegmentLeaseTracker _diskLeases = new();
         private readonly HotSegmentRetention _retention;
+        private HotSegmentMigrationIndex? _migrationIndex;
+        private long _coldEvictionCount;
         private readonly MemoryDumpMetrics _metrics = new();
         private readonly MemoryDumpAppendGateAttribution? _gateAttribution;
         private readonly SemaphoreSlim _appendGate = new(1, 1);
@@ -180,7 +184,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
             var root = Path.GetFullPath(_options.RootDirectory);
             _root = root;
-            Directory.CreateDirectory(SegmentPathLayout.GetPartitionDirectory(root, 0));
+            SegmentPathLayout.EnsureHotDirectory(root);
 
             DeleteOrphanTemporaryFiles(root);
 
@@ -193,6 +197,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
 
             RefreshDiskPaths(root);
+            _migrationIndex = new HotSegmentMigrationIndex(root);
+            _migrationIndex.Load();
             RebuildRetentionInventory(root);
             Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
 
@@ -295,10 +301,15 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
             var locator = SegmentPathLayout.FormatLocator(entry.SegmentId, entry.RecordOffset, entry.PayloadLength);
 
-            // Prefer disk once published so sealed memory can drain.
+            // Prefer authoritative cold, then hot disk, then live memory.
+            if (_coldPaths.TryGetValue(entry.SegmentId, out var coldPath))
+            {
+                return OpenDiskRead(entry, coldPath, locator, coldTier: true);
+            }
+
             if (_diskPaths.TryGetValue(entry.SegmentId, out var path))
             {
-                return OpenDiskRead(entry, path, locator);
+                return OpenDiskRead(entry, path, locator, coldTier: false);
             }
 
             if (_liveBuffers.TryGetValue(entry.SegmentId, out var mem) && mem.TryAddReaderRef())
@@ -322,9 +333,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
 
             // Race: became disk-backed while resolving.
+            if (_coldPaths.TryGetValue(entry.SegmentId, out coldPath))
+            {
+                return OpenDiskRead(entry, coldPath, locator, coldTier: true);
+            }
+
             if (_diskPaths.TryGetValue(entry.SegmentId, out path))
             {
-                return OpenDiskRead(entry, path, locator);
+                return OpenDiskRead(entry, path, locator, coldTier: false);
             }
 
             return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.NotFound, null, locator));
@@ -1417,8 +1433,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             var fill = job.Fill;
             var sealedUtcTicks = fill.SealedUtcTicks;
             var root = _root ?? throw new InvalidOperationException("Root not set.");
-            var tempPath = SegmentPathLayout.GetSegmentTempPath(root, 0, sealedBuf.SegmentId);
-            var finalPath = SegmentPathLayout.GetSegmentPath(root, 0, sealedBuf.SegmentId);
+            var tempPath = SegmentPathLayout.GetHotSegmentTempPath(root, sealedBuf.SegmentId);
+            var finalPath = SegmentPathLayout.GetHotSegmentPath(root, sealedBuf.SegmentId);
             var incomingBytes = (long)sealedBuf.Used;
             var totalStart = Stopwatch.GetTimestamp();
             var scheduleDelayTicks = Math.Max(0, totalStart - job.HandoffPublishedStopwatchTimestamp);
@@ -1755,7 +1771,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return (uint)next;
         }
 
-        private ValueTask<HotArticleOpenResult> OpenDiskRead(SegmentIndexEntry entry, string path, string locator)
+        private ValueTask<HotArticleOpenResult> OpenDiskRead(
+            SegmentIndexEntry entry,
+            string path,
+            string locator,
+            bool coldTier)
         {
             if (!_diskLeases.TryAcquire(entry.SegmentId))
             {
@@ -1801,7 +1821,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or IOException)
             {
                 _diskLeases.Release(entry.SegmentId);
-                return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.NotFound, null, locator));
+                // Cold-tier I/O failures (missing mount, medium errors) are not the same as "never published".
+                var status = coldTier ? HotArticleOpenStatus.Unavailable : HotArticleOpenStatus.NotFound;
+                return ValueTask.FromResult(new HotArticleOpenResult(status, null, locator));
             }
             catch
             {
@@ -1812,19 +1834,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
         private void RefreshDiskPaths(string root)
         {
-            var segmentsRoot = SegmentPathLayout.GetSegmentsRoot(root);
-            if (!Directory.Exists(segmentsRoot))
+            foreach (var file in SegmentPathLayout.EnumerateHotSegmentFiles(root))
             {
-                return;
-            }
-
-            foreach (var file in Directory.EnumerateFiles(segmentsRoot, "seg-*.hsg", SearchOption.AllDirectories))
-            {
-                if (SegmentPathLayout.IsTempSegmentFileName(Path.GetFileName(file)))
-                {
-                    continue;
-                }
-
                 var name = Path.GetFileNameWithoutExtension(file);
                 if (name.StartsWith("seg-", StringComparison.Ordinal)
                     && uint.TryParse(name.AsSpan(4), out var id))
@@ -1836,13 +1847,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
         private void DeleteOrphanTemporaryFiles(string root)
         {
-            var segmentsRoot = SegmentPathLayout.GetSegmentsRoot(root);
-            if (!Directory.Exists(segmentsRoot))
-            {
-                return;
-            }
-
-            foreach (var file in Directory.EnumerateFiles(segmentsRoot, "seg-*.hsg.tmp", SearchOption.AllDirectories))
+            foreach (var file in SegmentPathLayout.EnumerateHotSegmentTempFiles(root))
             {
                 long length = 0;
                 try
@@ -2024,6 +2029,581 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 Volatile.Write(ref _retentionSweepNeeded, 1);
                 return false;
             }
+        }
+
+        /// <summary>True when a segment has an authoritative cold path.</summary>
+        internal bool IsColdSegment(uint segmentId) => _coldPaths.ContainsKey(segmentId);
+
+        /// <summary>True when a segment still has a hot disk path.</summary>
+        internal bool IsHotDiskSegment(uint segmentId) => _diskPaths.ContainsKey(segmentId);
+
+        /// <summary>Current hot retention byte total (excludes cold-tier files).</summary>
+        internal long HotRetainedBytes => _retention.RetainedBytes;
+
+        /// <summary>Process-lifetime cold capacity eviction successes.</summary>
+        internal long ColdEvictionCount => Interlocked.Read(ref _coldEvictionCount);
+
+        /// <summary>
+        /// Measures cold usage on <paramref name="jbodPath"/> for <paramref name="volumeId"/>:
+        /// published cold lengths (including pending-delete) plus observed migration temps.
+        /// </summary>
+        internal ColdUsageMeasurement MeasureColdUsage(string volumeId, string jbodPath)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(volumeId);
+            ArgumentException.ThrowIfNullOrWhiteSpace(jbodPath);
+            long coldBytes = 0;
+            long pendingDeleteBytes = 0;
+            var count = 0;
+            uint? oldest = null;
+            foreach (var pair in _coldRegistry)
+            {
+                var reg = pair.Value;
+                if (!string.Equals(reg.VolumeId, volumeId, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                coldBytes = checked(coldBytes + reg.Length);
+                count++;
+                if (Volatile.Read(ref reg.PendingDelete) != 0)
+                {
+                    pendingDeleteBytes = checked(pendingDeleteBytes + reg.Length);
+                }
+
+                if (oldest is null || pair.Key < oldest.Value)
+                {
+                    oldest = pair.Key;
+                }
+            }
+
+            long tempBytes = 0;
+            try
+            {
+                foreach (var tmp in SegmentPathLayout.EnumerateColdMigrationTempFiles(jbodPath))
+                {
+                    try
+                    {
+                        tempBytes = checked(tempBytes + new FileInfo(tmp).Length);
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            return new ColdUsageMeasurement(coldBytes, tempBytes, pendingDeleteBytes, count, oldest);
+        }
+
+        /// <summary>
+        /// Selects the oldest published cold segment on <paramref name="volumeId"/> that is not
+        /// pending-delete and not excluded. Oldest = lowest segment id.
+        /// </summary>
+        internal bool TrySelectOldestColdVictim(
+            string volumeId,
+            uint? excludeSegmentId,
+            out ColdSegmentVictim victim)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(volumeId);
+            ColdSegmentVictim best = default;
+            var found = false;
+            foreach (var pair in _coldRegistry)
+            {
+                if (excludeSegmentId is { } ex && pair.Key == ex)
+                {
+                    continue;
+                }
+
+                var reg = pair.Value;
+                if (!string.Equals(reg.VolumeId, volumeId, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (Volatile.Read(ref reg.PendingDelete) != 0)
+                {
+                    continue;
+                }
+
+                if (!found || pair.Key < best.SegmentId)
+                {
+                    best = new ColdSegmentVictim(pair.Key, reg.Path, reg.Length, reg.VolumeId);
+                    found = true;
+                }
+            }
+
+            victim = best;
+            return found;
+        }
+
+        /// <summary>
+        /// Unindexes and tombstones a cold segment, then deletes when leases drain.
+        /// Pending-delete bytes remain accounted until physical delete succeeds.
+        /// </summary>
+        internal bool BeginColdEviction(ColdSegmentVictim victim, string reason)
+        {
+            if (!_coldRegistry.TryGetValue(victim.SegmentId, out var reg))
+            {
+                return false;
+            }
+
+            if (Interlocked.CompareExchange(ref reg.PendingDelete, 1, 0) != 0)
+            {
+                return false;
+            }
+
+            _coldPaths.TryRemove(victim.SegmentId, out _);
+            var removed = _index.RemoveAllForSegment(victim.SegmentId, out var payloadRemoved);
+            if (payloadRemoved > 0)
+            {
+                Interlocked.Add(ref _payloadBytes, -payloadRemoved);
+            }
+
+            _ = removed;
+            _migrationIndex?.Remove(victim.SegmentId);
+
+            var refs = _diskLeases.GetRefCount(victim.SegmentId);
+            if (refs > 0)
+            {
+                MemoryDumpRetentionLogMessages.EvictionReaderDrain(_logger, victim.SegmentId, refs);
+            }
+
+            var deletedNow = false;
+            _diskLeases.Tombstone(
+                victim.SegmentId,
+                onDrained: () =>
+                {
+                    if (TryDeleteColdVictim(victim, reason))
+                    {
+                        // Capacity coordinator remeasures on next acquire.
+                    }
+                });
+
+            if (!_coldRegistry.TryGetValue(victim.SegmentId, out _))
+            {
+                deletedNow = true;
+            }
+
+            return deletedNow;
+        }
+
+        /// <summary>Rebuilds cold registry entries that may have been altered outside the process.</summary>
+        internal void ReconcileColdInventory(string volumeId, string jbodPath)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(volumeId);
+            ArgumentException.ThrowIfNullOrWhiteSpace(jbodPath);
+            var seen = new HashSet<uint>();
+            foreach (var file in SegmentPathLayout.EnumerateColdSegmentFiles(jbodPath))
+            {
+                var name = Path.GetFileNameWithoutExtension(file);
+                if (!name.StartsWith("seg-", StringComparison.Ordinal)
+                    || !uint.TryParse(name.AsSpan(4), out var id))
+                {
+                    continue;
+                }
+
+                seen.Add(id);
+                long length;
+                try
+                {
+                    length = new FileInfo(file).Length;
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+
+                _coldPaths[id] = file;
+                _coldRegistry.AddOrUpdate(
+                    id,
+                    _ => new ColdSegmentRegistration(file, volumeId, length),
+                    (_, existing) =>
+                    {
+                        existing.Path = file;
+                        existing.VolumeId = volumeId;
+                        existing.Length = length;
+                        return existing;
+                    });
+            }
+
+            foreach (var pair in _coldRegistry)
+            {
+                if (!string.Equals(pair.Value.VolumeId, volumeId, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (seen.Contains(pair.Key))
+                {
+                    continue;
+                }
+
+                // File gone externally while still registered: drop inventory (no longer consumes space).
+                if (Volatile.Read(ref pair.Value.PendingDelete) == 0)
+                {
+                    _coldRegistry.TryRemove(pair.Key, out _);
+                    _coldPaths.TryRemove(pair.Key, out _);
+                }
+            }
+        }
+
+        private bool TryDeleteColdVictim(ColdSegmentVictim victim, string reason)
+        {
+            try
+            {
+                _readHandles?.Remove(victim.SegmentId);
+                if (File.Exists(victim.Path))
+                {
+                    File.Delete(victim.Path);
+                }
+
+                _coldRegistry.TryRemove(victim.SegmentId, out _);
+                _diskLeases.Remove(victim.SegmentId);
+                Interlocked.Increment(ref _coldEvictionCount);
+                long remainingCold = 0;
+                foreach (var pair in _coldRegistry)
+                {
+                    if (string.Equals(pair.Value.VolumeId, victim.VolumeId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        remainingCold = checked(remainingCold + pair.Value.Length);
+                    }
+                }
+
+                ColdJbodCapacityLogMessages.ColdSegmentEvicted(
+                    _logger,
+                    victim.SegmentId,
+                    victim.VolumeId,
+                    victim.Length,
+                    remainingCold);
+                _ = reason;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                ColdJbodCapacityLogMessages.ColdEvictionDeleteDeferred(
+                    _logger,
+                    victim.SegmentId,
+                    victim.VolumeId,
+                    ex.GetType().Name);
+                // Keep pending-delete so capacity still counts the file until a later retry.
+                return false;
+            }
+        }
+
+        private void RegisterColdSegment(uint segmentId, string coldPath, string volumeId, long length)
+        {
+            _coldPaths[segmentId] = coldPath;
+            _coldRegistry[segmentId] = new ColdSegmentRegistration(coldPath, volumeId, length);
+        }
+
+        /// <summary>Cold usage breakdown for one JBOD.</summary>
+        /// <param name="ColdSegmentBytes">Published cold lengths including pending-delete.</param>
+        /// <param name="TemporaryMigrationBytes">Observed <c>.mig.tmp</c> lengths.</param>
+        /// <param name="PendingDeleteBytes">Subset of cold bytes pending physical delete.</param>
+        /// <param name="SegmentCount">Published cold segment count.</param>
+        /// <param name="OldestSegmentId">Lowest segment id when any exist.</param>
+        internal readonly record struct ColdUsageMeasurement(
+            long ColdSegmentBytes,
+            long TemporaryMigrationBytes,
+            long PendingDeleteBytes,
+            int SegmentCount,
+            uint? OldestSegmentId);
+
+        private sealed class ColdSegmentRegistration
+        {
+            public ColdSegmentRegistration(string path, string volumeId, long length)
+            {
+                Path = path;
+                VolumeId = volumeId;
+                Length = length;
+            }
+
+            public string Path;
+            public string VolumeId;
+            public long Length;
+            public int PendingDelete;
+        }
+
+        /// <summary>
+        /// Claims the oldest eligible published hot segment for migration.
+        /// Excludes pending retention deletes, already-migrating, live buffers, and the dumping buffer.
+        /// </summary>
+        internal bool TryClaimOldestHotSegmentForMigration(out RetainedSegmentVictim victim)
+        {
+            while (_retention.TryClaimOldestForMigration(out victim))
+            {
+                if (_liveBuffers.ContainsKey(victim.SegmentId)
+                    || (_dumping is { } dumping && dumping.SegmentId == victim.SegmentId)
+                    || _coldPaths.ContainsKey(victim.SegmentId)
+                    || !_diskPaths.ContainsKey(victim.SegmentId))
+                {
+                    _retention.ReleaseMigrationClaim(victim.SegmentId);
+                    continue;
+                }
+
+                var index = _migrationIndex;
+                if (index is not null)
+                {
+                    index.Upsert(new HotSegmentMigrationRecord
+                    {
+                        SegmentId = victim.SegmentId,
+                        Tier = HotSegmentTier.Migrating,
+                        HotPath = victim.Path,
+                        Length = victim.Length,
+                    });
+                }
+
+                return true;
+            }
+
+            victim = default;
+            return false;
+        }
+
+        /// <summary>Releases a migration claim after failure (hot source preserved).</summary>
+        internal void ReleaseHotMigrationClaim(uint segmentId)
+        {
+            _retention.ReleaseMigrationClaim(segmentId);
+            var index = _migrationIndex;
+            if (index is not null && index.TryGet(segmentId, out var rec) && rec.Tier == HotSegmentTier.Migrating)
+            {
+                rec.Tier = HotSegmentTier.Hot;
+                rec.ColdPath = null;
+                index.Upsert(rec);
+            }
+        }
+
+        /// <summary>
+        /// Installs the published cold path as authoritative for new readers while hot leases drain.
+        /// </summary>
+        internal void PublishColdSegmentLocation(
+            RetainedSegmentVictim victim,
+            string coldPath,
+            string jbodVolumeId)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(coldPath);
+            ArgumentException.ThrowIfNullOrWhiteSpace(jbodVolumeId);
+            RegisterColdSegment(victim.SegmentId, coldPath, jbodVolumeId, victim.Length);
+            _diskPaths.TryRemove(victim.SegmentId, out _);
+            var index = _migrationIndex;
+            index?.Upsert(new HotSegmentMigrationRecord
+            {
+                SegmentId = victim.SegmentId,
+                Tier = HotSegmentTier.Cold,
+                HotPath = victim.Path,
+                ColdPath = coldPath,
+                JbodVolumeId = jbodVolumeId,
+                Length = victim.Length,
+            });
+        }
+
+        /// <summary>
+        /// Deletes the NVMe source after cold publish once hot reader leases drain, then drops hot retention bytes.
+        /// </summary>
+        internal async Task CompleteHotSourceDeletionAfterMigrationAsync(
+            RetainedSegmentVictim victim,
+            CancellationToken cancellationToken)
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(5);
+            while (_diskLeases.GetRefCount(victim.SegmentId) > 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (DateTime.UtcNow >= deadline)
+                {
+                    throw new TimeoutException(
+                        "Timed out waiting for hot reader leases before deleting migrated segment "
+                        + victim.SegmentId.ToString());
+                }
+
+                await Task.Delay(5, cancellationToken).ConfigureAwait(false);
+            }
+
+            _readHandles?.Remove(victim.SegmentId);
+            if (File.Exists(victim.Path))
+            {
+                File.Delete(victim.Path);
+            }
+
+            _retention.CompleteMigrationRemoval(victim);
+            Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
+            var index = _migrationIndex;
+            if (index is not null)
+            {
+                index.Upsert(new HotSegmentMigrationRecord
+                {
+                    SegmentId = victim.SegmentId,
+                    Tier = HotSegmentTier.Cold,
+                    HotPath = null,
+                    ColdPath = _coldPaths.TryGetValue(victim.SegmentId, out var cold) ? cold : null,
+                    Length = victim.Length,
+                });
+            }
+        }
+
+        /// <summary>
+        /// Startup recovery for migration: drop incomplete cold temps; reconcile hot/cold copies;
+        /// install cold paths; finish interrupted hot deletes.
+        /// Discovers only the sharded layout <c>{jbod}/{shard}/seg-*.hsg</c>.
+        /// </summary>
+        internal void RecoverMigrationState(IReadOnlyList<(string VolumeId, string JbodPath)> jbodDestinations)
+        {
+            ArgumentNullException.ThrowIfNull(jbodDestinations);
+            var index = _migrationIndex ?? throw new InvalidOperationException("Store is not open.");
+            index.Load();
+
+            foreach (var (_, jbodPath) in jbodDestinations)
+            {
+                foreach (var tmp in SegmentPathLayout.EnumerateColdMigrationTempFiles(jbodPath))
+                {
+                    try
+                    {
+                        File.Delete(tmp);
+                        MemoryDumpRetentionLogMessages.OrphanTempDeleted(_logger, tmp, 0);
+                    }
+                    catch (Exception ex)
+                    {
+                        MemoryDumpRetentionLogMessages.InventorySkipped(
+                            _logger,
+                            tmp,
+                            "mig-temp-delete-failed:" + ex.GetType().Name);
+                    }
+                }
+            }
+
+            foreach (var rec in index.Snapshot())
+            {
+                var hotExists = !string.IsNullOrWhiteSpace(rec.HotPath) && File.Exists(rec.HotPath);
+                var coldExists = !string.IsNullOrWhiteSpace(rec.ColdPath) && File.Exists(rec.ColdPath);
+
+                if (rec.Tier == HotSegmentTier.Migrating)
+                {
+                    if (coldExists)
+                    {
+                        RegisterColdSegment(
+                            rec.SegmentId,
+                            rec.ColdPath!,
+                            rec.JbodVolumeId ?? string.Empty,
+                            rec.Length > 0 ? rec.Length : new FileInfo(rec.ColdPath!).Length);
+                        _diskPaths.TryRemove(rec.SegmentId, out _);
+                        _retention.MarkMigratingForRecovery(rec.SegmentId);
+                        rec.Tier = HotSegmentTier.Cold;
+                        index.Upsert(rec);
+                        if (hotExists)
+                        {
+                            // Leave hot file for lease-safe deletion by a worker.
+                            _retention.MarkMigratingForRecovery(rec.SegmentId);
+                        }
+                        else
+                        {
+                            _retention.CompleteMigrationRemoval(
+                                new RetainedSegmentVictim(rec.SegmentId, rec.HotPath ?? string.Empty, rec.Length));
+                            Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
+                            rec.HotPath = null;
+                            index.Upsert(rec);
+                        }
+                    }
+                    else if (hotExists)
+                    {
+                        rec.Tier = HotSegmentTier.Hot;
+                        rec.ColdPath = null;
+                        index.Upsert(rec);
+                        _retention.ReleaseMigrationClaim(rec.SegmentId);
+                    }
+                    else
+                    {
+                        throw new InvalidOperationException(
+                            "Migration recovery found neither hot nor cold copy for segment "
+                            + rec.SegmentId.ToString()
+                            + ".");
+                    }
+                }
+                else if (rec.Tier == HotSegmentTier.Cold)
+                {
+                    if (coldExists)
+                    {
+                        RegisterColdSegment(
+                            rec.SegmentId,
+                            rec.ColdPath!,
+                            rec.JbodVolumeId ?? string.Empty,
+                            rec.Length > 0 ? rec.Length : new FileInfo(rec.ColdPath!).Length);
+                        _diskPaths.TryRemove(rec.SegmentId, out _);
+                        if (hotExists)
+                        {
+                            _retention.MarkMigratingForRecovery(rec.SegmentId);
+                        }
+                        else if (_retention.IsMigrating(rec.SegmentId)
+                                 || _retention.GetRetainedSegmentIdsAscending().Contains(rec.SegmentId))
+                        {
+                            _retention.CompleteMigrationRemoval(
+                                new RetainedSegmentVictim(rec.SegmentId, rec.HotPath ?? string.Empty, rec.Length));
+                            Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
+                        }
+                    }
+                    else if (hotExists)
+                    {
+                        rec.Tier = HotSegmentTier.Hot;
+                        rec.ColdPath = null;
+                        index.Upsert(rec);
+                        _coldPaths.TryRemove(rec.SegmentId, out _);
+                        _coldRegistry.TryRemove(rec.SegmentId, out _);
+                        if (!_diskPaths.ContainsKey(rec.SegmentId))
+                        {
+                            _diskPaths[rec.SegmentId] = rec.HotPath!;
+                        }
+                    }
+                    else
+                    {
+                        throw new InvalidOperationException(
+                            "Cold-tier record missing both copies for segment "
+                            + rec.SegmentId.ToString()
+                            + ".");
+                    }
+                }
+            }
+
+            // Discover cold files present on disk but not indexed (install paths; keep hot if still there).
+            foreach (var (volumeId, jbodPath) in jbodDestinations)
+            {
+                foreach (var file in SegmentPathLayout.EnumerateColdSegmentFiles(jbodPath))
+                {
+                    var name = Path.GetFileNameWithoutExtension(file);
+                    if (!name.StartsWith("seg-", StringComparison.Ordinal)
+                        || !uint.TryParse(name.AsSpan(4), out var id))
+                    {
+                        continue;
+                    }
+
+                    if (_coldPaths.ContainsKey(id))
+                    {
+                        continue;
+                    }
+
+                    var length = new FileInfo(file).Length;
+                    RegisterColdSegment(id, file, volumeId, length);
+                    _diskPaths.TryRemove(id, out var hotPath);
+                    index.Upsert(new HotSegmentMigrationRecord
+                    {
+                        SegmentId = id,
+                        Tier = HotSegmentTier.Cold,
+                        HotPath = hotPath,
+                        ColdPath = file,
+                        JbodVolumeId = volumeId,
+                        Length = length,
+                    });
+                    if (hotPath is not null)
+                    {
+                        _retention.MarkMigratingForRecovery(id);
+                    }
+                    else if (_retention.GetRetainedSegmentIdsAscending().Contains(id))
+                    {
+                        _retention.CompleteMigrationRemoval(new RetainedSegmentVictim(id, string.Empty, length));
+                    }
+                }
+            }
+
+            Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
         }
 
         /// <summary>Test helper: waits until retention is at/under target or timeout (readers may delay).</summary>

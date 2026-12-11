@@ -273,9 +273,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Directory.CreateDirectory(root);
             try
             {
-                var part = SegmentPathLayout.GetPartitionDirectory(root, 0);
-                Directory.CreateDirectory(part);
-                var tmp = Path.Combine(part, "seg-00000099.hsg.tmp");
+                SegmentPathLayout.EnsureHotDirectory(root);
+                var tmp = SegmentPathLayout.GetHotSegmentTempPath(root, 99);
                 await File.WriteAllBytesAsync(tmp, new byte[] { 1, 2, 3, 4 });
 
                 await using var store = new MemoryDumpSegmentStore(new MemoryDumpSegmentOptions
@@ -291,6 +290,47 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             {
                 try { Directory.Delete(root, true); } catch (Exception) { }
             }
+        }
+
+        [Fact]
+        public async Task PublishedSegments_LiveDirectlyUnderHotDirectory()
+        {
+            await using var h = await CreateAsync(capacity: 64 * 1024);
+            var payload = new byte[24 * 1024];
+            for (var i = 0; i < 8; i++)
+            {
+                var id = HashedMessageId.FromMessageId(
+                    System.Text.Encoding.ASCII.GetBytes("<flat-" + i + "@example>"));
+                await using var input = new MemoryStream(payload);
+                Assert.Equal(
+                    HotArticlePublishStatus.Published,
+                    (await h.Store.PublishAsync(id, input, payload.Length, CancellationToken.None)).Status);
+            }
+
+            await h.Store.SealActiveAsync();
+            await h.Store.WaitForIdleDumpAsync();
+
+            var files = SegmentPathLayout.EnumerateHotSegmentFiles(h.Root).ToArray();
+            Assert.NotEmpty(files);
+            var hotRoot = Path.GetFullPath(h.Root);
+            Assert.All(
+                files,
+                f =>
+                {
+                    Assert.Equal(hotRoot, Path.GetFullPath(Path.GetDirectoryName(f)!), StringComparer.OrdinalIgnoreCase);
+                    Assert.Equal(
+                        Path.GetDirectoryName(f),
+                        Path.GetDirectoryName(SegmentPathLayout.GetHotSegmentTempPath(h.Root, 1)));
+                });
+            Assert.Empty(Directory.GetDirectories(h.Root));
+            Assert.DoesNotContain(
+                Directory.EnumerateFileSystemEntries(h.Root),
+                static p => Path.GetFileName(p) is "segments" or "part00");
+
+            var firstId = HashedMessageId.FromMessageId("<flat-0@example>"u8);
+            var open = await h.Store.OpenReadAsync(firstId, CancellationToken.None);
+            Assert.Equal(HotArticleOpenStatus.Found, open.Status);
+            await open.Stream!.DisposeAsync();
         }
 
         private static async Task<Harness> CreateAsync(int capacity)
