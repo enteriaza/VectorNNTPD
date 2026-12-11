@@ -57,6 +57,64 @@ namespace VectorNNTPD.StorageService.Configuration
                 failures.Add($"{nameof(StorageSpoolOptions.MonitorInterval)} must be greater than zero and at most one hour.");
             }
 
+            if (string.IsNullOrWhiteSpace(options.InventoryDirectory))
+            {
+                failures.Add($"{nameof(StorageSpoolOptions.InventoryDirectory)} is required.");
+            }
+
+            if (options.VolumeIoMaxOutstanding < 1 || options.VolumeIoMaxOutstanding > 4096)
+            {
+                failures.Add($"{nameof(StorageSpoolOptions.VolumeIoMaxOutstanding)} must be between 1 and 4096.");
+            }
+
+            if (options.VolumeIoRecoveringMaxOutstanding < 1
+                || options.VolumeIoRecoveringMaxOutstanding > options.VolumeIoMaxOutstanding)
+            {
+                failures.Add(
+                    $"{nameof(StorageSpoolOptions.VolumeIoRecoveringMaxOutstanding)} must be between 1 and {nameof(StorageSpoolOptions.VolumeIoMaxOutstanding)}.");
+            }
+
+            if (options.VolumeTransientFailureThreshold < 1 || options.VolumeTransientFailureThreshold > 100)
+            {
+                failures.Add($"{nameof(StorageSpoolOptions.VolumeTransientFailureThreshold)} must be between 1 and 100.");
+            }
+
+            if (options.ControllerCorrelatedLossThreshold < 2 || options.ControllerCorrelatedLossThreshold > 64)
+            {
+                failures.Add($"{nameof(StorageSpoolOptions.ControllerCorrelatedLossThreshold)} must be between 2 and 64.");
+            }
+
+            if (options.VolumeRecoveryMaxConcurrency < 1 || options.VolumeRecoveryMaxConcurrency > 64)
+            {
+                failures.Add($"{nameof(StorageSpoolOptions.VolumeRecoveryMaxConcurrency)} must be between 1 and 64.");
+            }
+
+            if (options.Jbod is { Length: > 0 })
+            {
+                var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (var i = 0; i < options.Jbod.Length; i++)
+                {
+                    var entry = options.Jbod[i];
+                    if (entry is null || string.IsNullOrWhiteSpace(entry.VolumeId))
+                    {
+                        continue;
+                    }
+
+                    if (!Storage.Volumes.StorageVolumeId.TryParse(entry.VolumeId, out _))
+                    {
+                        failures.Add(
+                            $"{nameof(StorageSpoolOptions.Jbod)}[{i}].{nameof(StorageJbodSpoolOptions.VolumeId)} must match 'jbod-NNNN'.");
+                        continue;
+                    }
+
+                    if (!seenIds.Add(entry.VolumeId.Trim()))
+                    {
+                        failures.Add(
+                            $"{nameof(StorageSpoolOptions.Jbod)} contains duplicate VolumeId '{entry.VolumeId.Trim()}'.");
+                    }
+                }
+            }
+
             if (options.Hot is not null
                 && !string.IsNullOrWhiteSpace(options.Hot.Directory)
                 && options.Jbod is { Length: > 0 })

@@ -15,6 +15,7 @@ using VectorNNTPD.StorageService.Hosting.Systemd;
 using VectorNNTPD.StorageService.Listener;
 using VectorNNTPD.StorageService.NntpDb;
 using VectorNNTPD.StorageService.Storage;
+using VectorNNTPD.StorageService.Storage.Volumes;
 using VectorNNTPD.StorageService.RabbitMq;
 using VectorNNTPD.Common.Configuration;
 
@@ -33,7 +34,8 @@ namespace VectorNNTPD.StorageService.Hosting
         /// Application service start order:
         /// NntpDB → nntpsharedconfig → Cloudflare DNS → RabbitMQ (connectivity) →
         /// shared cache consumer (<c>cache.{fqdn}</c> bound to requests+broadcast) →
-        /// StorageCapacityMonitor → ACME → NNTP feed listener → AdvertisementPublisher.
+        /// StorageVolumeHealthMonitor → StorageCapacityMonitor → ACME → NNTP feed listener →
+        /// AdvertisementPublisher.
         /// Shutdown is that order reversed.
         /// The previous spool/index storage subsystem is not registered.
         /// </remarks>
@@ -126,6 +128,23 @@ namespace VectorNNTPD.StorageService.Hosting
             builder.Services.AddRabbitMqInfrastructure();
 
             builder.Services.TryAddSingleton<IFileSystemCapacityProbe, DriveInfoFileSystemCapacityProbe>();
+            builder.Services.TryAddSingleton<IStorageVolumeInventoryStore, FileStorageVolumeInventoryStore>();
+            builder.Services.TryAddSingleton<StorageVolumeRegistry>();
+            builder.Services.TryAddSingleton<IStorageVolumeRegistry>(static sp =>
+                sp.GetRequiredService<StorageVolumeRegistry>());
+            builder.Services.TryAddSingleton<IStorageDeviceDiscovery>(static sp =>
+                StorageDeviceDiscoveryFactory.Create(sp.GetRequiredService<IFileSystemCapacityProbe>()));
+            builder.Services.TryAddSingleton<IStorageMountInspector>(static _ =>
+                StorageDeviceDiscoveryFactory.CreateMountInspector());
+            builder.Services.TryAddSingleton(static sp =>
+                new StorageVolumeRecoveryCoordinator(
+                    sp.GetRequiredService<StorageVolumeRegistry>(),
+                    sp.GetRequiredService<IStorageDeviceDiscovery>(),
+                    sp.GetRequiredService<IOptions<StorageSpoolOptions>>().Value.VolumeRecoveryMaxConcurrency <= 0
+                        ? 2
+                        : sp.GetRequiredService<IOptions<StorageSpoolOptions>>().Value.VolumeRecoveryMaxConcurrency));
+            builder.Services.TryAddSingleton<StorageVolumeProvisioning>();
+            builder.Services.TryAddSingleton<StorageVolumeHealthMonitorService>();
             builder.Services.TryAddSingleton<StorageCapacitySnapshotState>();
             builder.Services.TryAddSingleton<IStorageCapacityReader>(static sp =>
                 sp.GetRequiredService<StorageCapacitySnapshotState>());
@@ -141,8 +160,8 @@ namespace VectorNNTPD.StorageService.Hosting
                 provider.GetRequiredService<StorageServerSharedConfigurationService>());
 
             // Startup order: NntpDB → nntpsharedconfig → Cloudflare → RabbitMQ →
-            // shared cache consumer (requests+broadcast) → CapacityMonitor → ACME → Listener →
-            // AdvertisementPublisher.
+            // shared cache consumer (requests+broadcast) → VolumeHealthMonitor → CapacityMonitor →
+            // ACME → Listener → AdvertisementPublisher.
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, NntpDbService>(static provider =>
                     provider.GetRequiredService<NntpDbService>()));
@@ -157,6 +176,9 @@ namespace VectorNNTPD.StorageService.Hosting
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, StorageCacheRequestsConsumerService>(static sp =>
                     sp.GetRequiredService<StorageCacheRequestsConsumerService>()));
+            builder.Services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<IApplicationService, StorageVolumeHealthMonitorService>(static sp =>
+                    sp.GetRequiredService<StorageVolumeHealthMonitorService>()));
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, StorageCapacityMonitorService>(static sp =>
                     sp.GetRequiredService<StorageCapacityMonitorService>()));

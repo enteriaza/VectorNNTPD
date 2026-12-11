@@ -31,6 +31,42 @@ namespace VectorNNTPD.StorageService.Configuration
 
         /// <summary>Gets or sets how often filesystem capacity is refreshed.</summary>
         public TimeSpan MonitorInterval { get; set; } = DefaultMonitorInterval;
+
+        /// <summary>
+        /// Gets or sets the server-local directory for the authoritative volume inventory
+        /// (not stored solely on JBOD disks). Relative paths resolve against
+        /// <see cref="AppContext.BaseDirectory"/>.
+        /// </summary>
+        public string InventoryDirectory { get; set; } = DefaultInventoryDirectory;
+
+        /// <summary>Default inventory directory name under the application base directory.</summary>
+        public const string DefaultInventoryDirectory = "volume-inventory";
+
+        /// <summary>Default per-volume outstanding I/O admission limit.</summary>
+        public const int DefaultVolumeIoMaxOutstanding = 32;
+
+        /// <summary>Default recovering-state outstanding I/O admission limit.</summary>
+        public const int DefaultVolumeIoRecoveringMaxOutstanding = 4;
+
+        /// <summary>Default transient failure count before Suspect → Missing.</summary>
+        public const int DefaultVolumeTransientFailureThreshold = 3;
+
+        /// <summary>Gets or sets the per-volume outstanding I/O admission limit.</summary>
+        public int VolumeIoMaxOutstanding { get; set; } = DefaultVolumeIoMaxOutstanding;
+
+        /// <summary>Gets or sets the recovering-state outstanding I/O admission limit.</summary>
+        public int VolumeIoRecoveringMaxOutstanding { get; set; } = DefaultVolumeIoRecoveringMaxOutstanding;
+
+        /// <summary>Gets or sets how many transient failures escalate Suspect to Missing.</summary>
+        public int VolumeTransientFailureThreshold { get; set; } = DefaultVolumeTransientFailureThreshold;
+
+        /// <summary>
+        /// Gets or sets how many simultaneously unhealthy members imply a controller reset.
+        /// </summary>
+        public int ControllerCorrelatedLossThreshold { get; set; } = 2;
+
+        /// <summary>Gets or sets max concurrent volume recoveries after a group failure.</summary>
+        public int VolumeRecoveryMaxConcurrency { get; set; } = 2;
     }
 
     /// <summary>Hot-spool directory and logical size cap.</summary>
@@ -54,5 +90,11 @@ namespace VectorNNTPD.StorageService.Configuration
         /// <summary>Gets or sets the JBOD root path (for example <c>E:\</c> or a Linux mount).</summary>
         [Required]
         public string Path { get; set; } = string.Empty;
+
+        /// <summary>
+        /// Optional permanent logical volume id (<c>jbod-NNNN</c>). When empty, the slot index
+        /// seeds <c>jbod-{index:0000}</c> on first inventory creation.
+        /// </summary>
+        public string? VolumeId { get; set; }
     }
 }

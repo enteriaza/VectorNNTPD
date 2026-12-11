@@ -1,24 +1,27 @@
 using Microsoft.Extensions.Options;
 using VectorNNTPD.Common.Core;
 using VectorNNTPD.StorageService.Configuration;
+using VectorNNTPD.StorageService.Storage.Volumes;
 
 namespace VectorNNTPD.StorageService.Storage
 {
     /// <summary>
-    /// Periodically measures hot and JBOD filesystems and publishes a Reader-compatible aggregate.
+    /// Periodically measures hot spool and publishes Reader-compatible JBOD capacity from the
+    /// authoritative volume registry.
     /// </summary>
     /// <remarks>
-    /// Advertised <see cref="StorageCapacitySnapshot"/> is the JBOD aggregate only (Reader contract
-    /// has no hot-spool fields). Hot status is retained locally. Unavailable JBOD paths are logged
-    /// and excluded from the aggregate; they do not fail host startup.
+    /// Advertised <see cref="StorageCapacitySnapshot"/> is the JBOD aggregate of volumes in
+    /// <see cref="StorageVolumeState.Healthy"/> only. Hot status is retained locally. Missing or
+    /// failed volumes are excluded and do not fail host startup.
     /// </remarks>
     public sealed class StorageCapacityMonitorService : IApplicationService
     {
         private readonly IOptions<StorageSpoolOptions> _options;
         private readonly IFileSystemCapacityProbe _probe;
+        private readonly IStorageVolumeRegistry _volumeRegistry;
         private readonly StorageCapacitySnapshotState _state;
         private readonly ILogger<StorageCapacityMonitorService> _logger;
-        private readonly Dictionary<string, bool> _pathAvailability = new(StringComparer.OrdinalIgnoreCase);
+        private bool? _hotPreviouslyAvailable;
         private CancellationTokenSource? _shutdownCts;
         private Task? _loop;
         private int _started;
@@ -28,15 +31,18 @@ namespace VectorNNTPD.StorageService.Storage
         public StorageCapacityMonitorService(
             IOptions<StorageSpoolOptions> options,
             IFileSystemCapacityProbe probe,
+            IStorageVolumeRegistry volumeRegistry,
             StorageCapacitySnapshotState state,
             ILogger<StorageCapacityMonitorService> logger)
         {
             ArgumentNullException.ThrowIfNull(options);
             ArgumentNullException.ThrowIfNull(probe);
+            ArgumentNullException.ThrowIfNull(volumeRegistry);
             ArgumentNullException.ThrowIfNull(state);
             ArgumentNullException.ThrowIfNull(logger);
             _options = options;
             _probe = probe;
+            _volumeRegistry = volumeRegistry;
             _state = state;
             _logger = logger;
         }
@@ -133,41 +139,21 @@ namespace VectorNNTPD.StorageService.Storage
         {
             var spool = _options.Value;
             var hotProbe = _probe.Probe(spool.Hot.Directory);
-            TrackAvailability(spool.Hot.Directory, "hot", hotProbe);
+            TrackHotAvailability(spool.Hot.Directory, hotProbe);
             var hot = StorageCapacityAggregator.BuildHotStatus(spool.Hot.Directory, spool.Hot.MaxBytes, hotProbe);
 
-            var jbodStatuses = new List<JbodSpoolCapacityStatus>(spool.Jbod.Length);
+            var jbodStatuses = _volumeRegistry.GetCapacityStatuses();
             var availableCount = 0;
             var unavailableCount = 0;
-            foreach (var entry in spool.Jbod)
+            foreach (var entry in jbodStatuses)
             {
-                var probe = _probe.Probe(entry.Path);
-                TrackAvailability(entry.Path, "jbod", probe);
-                if (probe.Available)
+                if (entry.IncludedInAggregate && entry.Available)
                 {
                     availableCount++;
-                    jbodStatuses.Add(new JbodSpoolCapacityStatus(
-                        entry.Path.Trim(),
-                        Available: true,
-                        probe.TotalBytes,
-                        probe.UsedBytes,
-                        probe.AvailableBytes,
-                        probe.VolumeKey,
-                        IncludedInAggregate: true,
-                        Error: null));
                 }
                 else
                 {
                     unavailableCount++;
-                    jbodStatuses.Add(new JbodSpoolCapacityStatus(
-                        entry.Path.Trim(),
-                        Available: false,
-                        0,
-                        0,
-                        0,
-                        probe.VolumeKey,
-                        IncludedInAggregate: false,
-                        probe.Error));
                 }
             }
 
@@ -203,32 +189,32 @@ namespace VectorNNTPD.StorageService.Storage
             return snapshot;
         }
 
-        private void TrackAvailability(string path, string role, FileSystemCapacity probe)
+        private void TrackHotAvailability(string path, FileSystemCapacity probe)
         {
             var key = path.Trim();
-            var known = _pathAvailability.TryGetValue(key, out var previouslyAvailable);
-            _pathAvailability[key] = probe.Available;
+            var previously = _hotPreviouslyAvailable;
+            _hotPreviouslyAvailable = probe.Available;
 
             if (!probe.Available)
             {
-                if (!known || previouslyAvailable)
+                if (previously is null or true)
                 {
                     StorageCapacityLogMessages.PathUnavailable(
                         _logger,
                         key,
-                        role,
+                        "hot",
                         probe.Error ?? "unavailable");
                 }
 
                 return;
             }
 
-            if (known && !previouslyAvailable)
+            if (previously == false)
             {
                 StorageCapacityLogMessages.PathAvailableAgain(
                     _logger,
                     key,
-                    role,
+                    "hot",
                     probe.TotalBytes,
                     probe.AvailableBytes);
             }

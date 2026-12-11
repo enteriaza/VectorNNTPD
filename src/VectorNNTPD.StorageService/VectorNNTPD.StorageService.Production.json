@@ -5,15 +5,16 @@
       "MaxBytes": 1099511627776
     },
     "Jbod": [
-      { "Path": "/mnt/storage0" },
-      { "Path": "/mnt/storage1" },
-      { "Path": "/mnt/storage2" },
-      { "Path": "/mnt/storage3" },
-      { "Path": "/mnt/storage4" },
-      { "Path": "/mnt/storage5" },
-      { "Path": "/mnt/storage6" },
-      { "Path": "/mnt/storage7" }
+      { "Path": "/mnt/storage0", "VolumeId": "jbod-0000" },
+      { "Path": "/mnt/storage1", "VolumeId": "jbod-0001" },
+      { "Path": "/mnt/storage2", "VolumeId": "jbod-0002" },
+      { "Path": "/mnt/storage3", "VolumeId": "jbod-0003" },
+      { "Path": "/mnt/storage4", "VolumeId": "jbod-0004" },
+      { "Path": "/mnt/storage5", "VolumeId": "jbod-0005" },
+      { "Path": "/mnt/storage6", "VolumeId": "jbod-0006" },
+      { "Path": "/mnt/storage7", "VolumeId": "jbod-0007" }
     ],
+    "InventoryDirectory": "/var/lib/vectornntp/storage/volume-inventory",
     "MonitorInterval": "00:00:05"
   }
 }

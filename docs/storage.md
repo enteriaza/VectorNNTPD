@@ -58,7 +58,8 @@ assume the SX135 eight-disk layout exists on the development machine.
 | Per-connection session | `StorageNntpFeedSession` |
 | Shared MySQL row | `StorageServerSharedConfigurationService` |
 | Filesystem capacity probe | `IFileSystemCapacityProbe` / `DriveInfoFileSystemCapacityProbe` |
-| Capacity monitor | `StorageCapacityMonitorService` → `StorageCapacitySnapshotState` |
+| JBOD volume registry | `StorageVolumeRegistry` + `StorageVolumeHealthMonitorService` (`Storage/Volumes/`) |
+| Capacity monitor | `StorageCapacityMonitorService` → `StorageCapacitySnapshotState` (JBOD from registry) |
 | Shared cache consumer | `StorageCacheRequestsConsumerService` (one `cache.{fqdn}` queue; dispatch by exchange) |
 | `cache.broadcast` publish | `StorageServerAdvertisementPublisherService` |
 | Peer capacity registry | `IStorageFleetRegistry` / `StorageFleetRegistry` |
@@ -72,12 +73,13 @@ Documented in code remarks and registration order:
 3. Cloudflare DNS reconciliation  
 4. RabbitMQ (connectivity)  
 5. Shared cache consumer (`cache.{fqdn}` bound to requests + broadcast)  
-6. Storage capacity monitor (initial measurement before advertisements)  
-7. ACME certificates  
-8. NNTP feed listener  
-9. Advertisement publisher  
+6. Volume health monitor (inventory + discovery/validation; missing disks do not fail startup)  
+7. Storage capacity monitor (initial measurement before advertisements)  
+8. ACME certificates  
+9. NNTP feed listener  
+10. Advertisement publisher  
 
-Shutdown is the reverse. An unavailable JBOD path does not fail host startup; it is excluded from
+Shutdown is the reverse. An unavailable JBOD volume does not fail host startup; it is excluded from
 the advertised aggregate and logged. NntpDB does not migrate schema.
 
 ## Configuration sources and precedence
@@ -147,11 +149,34 @@ Hot status tracks configured max, physical filesystem total/available when measu
 article placement exists. Hot capacity is **not** included in `cache.broadcast` fields (Reader has
 no hot-spool fields).
 
-### JBOD spools
+### JBOD spools and volume identity
 
-`Jbod` is an array of `{ "Path": "..." }` entries. There is no eight-disk maximum. Each path is
-validated, monitored, and measured independently. Duplicate paths (after normalization) and a hot
-path that matches a JBOD path are rejected. Windows (`E:\`) and Linux mount paths are both valid.
+`Jbod` is an array of `{ "Path": "...", "VolumeId": "jbod-NNNN" }` entries. There is no eight-disk
+maximum. Paths are configuration hints for mount locations; they are **not** permanent disk
+identity. Authoritative identity lives in the server-local inventory under `InventoryDirectory`
+(default `volume-inventory` beside the application base directory; Production uses
+`/var/lib/vectornntp/storage/volume-inventory`).
+
+Each logical volume has:
+
+- `VolumeId` (for example `jbod-0003`) — permanent logical slot  
+- `Generation` — increments on explicit replacement provisioning  
+- Expected physical identity (WWN/serial when the platform provides them)  
+- Expected filesystem UUID  
+- Explicit state machine (`Unconfigured` → … → `Healthy`, plus `Missing` / `Failed` /
+  `ReplacementPending` / …)
+
+`StorageVolumeHealthMonitorService` discovers and validates volumes. A directory existing under an
+unmounted mount point is **not** sufficient for `Healthy`. Linux verifies `mountinfo` mount points
+and `/dev/disk/by-id` / `by-uuid` identities. Windows development binds filesystem volume serials;
+durable WWN/SAS identity is reported unavailable rather than invented.
+
+Capacity advertisements include only volumes in `Healthy`. Per-volume I/O gates
+(`StorageVolumeIoGate`) isolate admission for the future storage engine. Replacement requires
+explicit `StorageVolumeProvisioning` confirmation and bumps generation. No automatic format, fsck,
+or adoption of unknown disks.
+
+Duplicate paths (after normalization) and a hot path that matches a JBOD path are rejected.
 
 ### Development example (`VectorNNTPD.StorageService.Development.json`)
 
@@ -163,8 +188,9 @@ path that matches a JBOD path are rejected. Windows (`E:\`) and Linux mount path
       "MaxBytes": 1099511627776
     },
     "Jbod": [
-      { "Path": "E:\\" }
+      { "Path": "E:\\", "VolumeId": "jbod-0000" }
     ],
+    "InventoryDirectory": "C:\\VectorNNTP\\volume-inventory",
     "MonitorInterval": "00:00:05"
   }
 }
@@ -182,9 +208,10 @@ Replace every path for the real host; do not treat `/mnt/storageN` as authoritat
       "MaxBytes": 1099511627776
     },
     "Jbod": [
-      { "Path": "/mnt/storage0" },
-      { "Path": "/mnt/storage1" }
+      { "Path": "/mnt/storage0", "VolumeId": "jbod-0000" },
+      { "Path": "/mnt/storage1", "VolumeId": "jbod-0001" }
     ],
+    "InventoryDirectory": "/var/lib/vectornntp/storage/volume-inventory",
     "MonitorInterval": "00:00:05"
   }
 }
@@ -202,9 +229,9 @@ from aggregation (they are not advertised as zero capacity without the unavailab
 
 | Field | Calculation |
 |-------|-------------|
-| `totalBytes` | Sum of JBOD filesystem totals for distinct available volume keys |
-| `usedBytes` | Sum of JBOD used bytes for those same volumes |
-| `availableBytes` | Sum of JBOD available bytes for those same volumes |
+| `totalBytes` | Sum of **Healthy** JBOD filesystem totals for distinct volume keys (UUID/WWN/`VolumeId`) |
+| `usedBytes` | Sum of used bytes for those same Healthy volumes |
+| `availableBytes` | Sum of available bytes for those same Healthy volumes |
 | `serverId` / `fqdn` | Storage identity (`cache{id}.{DnsSuffix}`) |
 | `vatpPort` | `BindPortTls` |
 | `timestamp` | Strictly increasing UTC publish time from this process |

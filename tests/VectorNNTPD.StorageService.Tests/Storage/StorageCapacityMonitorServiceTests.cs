@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using VectorNNTPD.StorageService.Configuration;
 using VectorNNTPD.StorageService.Storage;
+using VectorNNTPD.StorageService.Tests.TestDoubles;
 
 namespace VectorNNTPD.StorageService.Tests.Storage
 {
@@ -12,7 +13,17 @@ namespace VectorNNTPD.StorageService.Tests.Storage
         {
             var probe = new ScriptedProbe();
             probe.Set(@"C:\hot", available: true, total: 2_000, availableBytes: 1_500);
-            probe.Set(@"E:\", available: true, total: 10_000, availableBytes: 7_000);
+            var volumes = new ScriptedStorageVolumeRegistry();
+            volumes.SetStatuses(
+                new JbodSpoolCapacityStatus(
+                    @"E:\",
+                    Available: true,
+                    TotalBytes: 10_000,
+                    UsedBytes: 3_000,
+                    AvailableBytes: 7_000,
+                    VolumeKey: "vol-e",
+                    IncludedInAggregate: true,
+                    Error: null));
             var state = new StorageCapacitySnapshotState();
             var options = Options.Create(new StorageSpoolOptions
             {
@@ -23,6 +34,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             var monitor = new StorageCapacityMonitorService(
                 options,
                 probe,
+                volumes,
                 state,
                 NullLogger<StorageCapacityMonitorService>.Instance);
 
@@ -36,7 +48,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage
                 Assert.Equal(1_000, snapshot.Hot.ConfiguredMaxBytes);
                 Assert.Equal(1_000, snapshot.Hot.LogicalAvailableBytes);
                 Assert.Equal(state.Read(), snapshot.Advertised);
-                Assert.Equal(2, probe.ProbeCount);
+                Assert.Equal(1, probe.ProbeCount); // hot only; JBOD from registry
             }
             finally
             {
@@ -49,7 +61,17 @@ namespace VectorNNTPD.StorageService.Tests.Storage
         {
             var probe = new ScriptedProbe();
             probe.Set(@"C:\hot", available: true, total: 100, availableBytes: 50);
-            probe.Set(@"E:\", available: false, error: "not ready");
+            var volumes = new ScriptedStorageVolumeRegistry();
+            volumes.SetStatuses(
+                new JbodSpoolCapacityStatus(
+                    @"E:\",
+                    Available: false,
+                    0,
+                    0,
+                    0,
+                    VolumeKey: "vol-e",
+                    IncludedInAggregate: false,
+                    Error: "not ready"));
             var state = new StorageCapacitySnapshotState();
             var monitor = new StorageCapacityMonitorService(
                 Options.Create(new StorageSpoolOptions
@@ -59,6 +81,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage
                     MonitorInterval = TimeSpan.FromHours(1),
                 }),
                 probe,
+                volumes,
                 state,
                 NullLogger<StorageCapacityMonitorService>.Instance);
 
@@ -66,7 +89,16 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             Assert.Equal(0, first.Advertised.TotalBytes);
             Assert.False(first.Jbod[0].Available);
 
-            probe.Set(@"E:\", available: true, total: 8_000, availableBytes: 5_000);
+            volumes.SetStatuses(
+                new JbodSpoolCapacityStatus(
+                    @"E:\",
+                    Available: true,
+                    TotalBytes: 8_000,
+                    UsedBytes: 3_000,
+                    AvailableBytes: 5_000,
+                    VolumeKey: "vol-e",
+                    IncludedInAggregate: true,
+                    Error: null));
             var second = monitor.MeasureOnce();
             Assert.Equal(8_000, second.Advertised.TotalBytes);
             Assert.Equal(5_000, second.Advertised.AvailableBytes);
@@ -78,7 +110,17 @@ namespace VectorNNTPD.StorageService.Tests.Storage
         {
             var probe = new ScriptedProbe();
             probe.Set("hot", true, 100, 50);
-            probe.Set("jbod", true, 200, 100);
+            var volumes = new ScriptedStorageVolumeRegistry();
+            volumes.SetStatuses(
+                new JbodSpoolCapacityStatus(
+                    "jbod",
+                    Available: true,
+                    200,
+                    100,
+                    100,
+                    "jbod",
+                    IncludedInAggregate: true,
+                    Error: null));
             var monitor = new StorageCapacityMonitorService(
                 Options.Create(new StorageSpoolOptions
                 {
@@ -87,6 +129,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage
                     MonitorInterval = TimeSpan.FromHours(1),
                 }),
                 probe,
+                volumes,
                 new StorageCapacitySnapshotState(),
                 NullLogger<StorageCapacityMonitorService>.Instance);
 
@@ -119,7 +162,6 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             public FileSystemCapacity Probe(string path)
             {
                 ProbeCount++;
-                // Intentionally no Directory.Enumerate* — capacity comes from scripted DriveInfo substitute.
                 return _map.TryGetValue(path, out var value)
                     ? value
                     : new FileSystemCapacity(path, false, 0, 0, 0, string.Empty, "missing script");
