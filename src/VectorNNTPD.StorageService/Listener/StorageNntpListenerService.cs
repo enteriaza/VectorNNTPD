@@ -8,6 +8,7 @@ using VectorNNTPD.Common.Networking.Certificates;
 using VectorNNTPD.Common.Networking.Proxy;
 using VectorNNTPD.Common.Networking.Transport;
 using VectorNNTPD.StorageService.Configuration;
+using VectorNNTPD.StorageService.Storage.Hot;
 using VectorNNTPD.Common.Networking.Listeners;
 
 namespace VectorNNTPD.StorageService.Listener
@@ -22,6 +23,7 @@ namespace VectorNNTPD.StorageService.Listener
         private StorageServerRuntimeOptions? _runtime;
         private readonly ITlsCertificateContextProvider _certificates;
         private readonly IAcmeCertificateReadiness _readiness;
+        private readonly IHotArticleStore? _hotStore;
         private readonly ILogger<StorageNntpListenerService> _logger;
 
         /// <summary>
@@ -50,8 +52,9 @@ namespace VectorNNTPD.StorageService.Listener
         public StorageNntpListenerService(
             StorageServerRuntimeOptions runtime,
             ITlsCertificateContextProvider certificates,
-            ILogger<StorageNntpListenerService> logger)
-            : this(runtime, certificates, CreateReadyGate(), logger)
+            ILogger<StorageNntpListenerService> logger,
+            IHotArticleStore? hotStore = null)
+            : this(runtime, certificates, CreateReadyGate(), logger, publishAfterBind: null, hotStore)
         {
         }
 
@@ -61,7 +64,8 @@ namespace VectorNNTPD.StorageService.Listener
             ITlsCertificateContextProvider certificates,
             IAcmeCertificateReadiness readiness,
             ILogger<StorageNntpListenerService> logger,
-            Func<CancellationToken, Task>? publishAfterBind = null)
+            Func<CancellationToken, Task>? publishAfterBind = null,
+            IHotArticleStore? hotStore = null)
         {
             ArgumentNullException.ThrowIfNull(runtime);
             ArgumentNullException.ThrowIfNull(certificates);
@@ -72,6 +76,7 @@ namespace VectorNNTPD.StorageService.Listener
             _readiness = readiness;
             _logger = logger;
             _publishAfterBind = publishAfterBind;
+            _hotStore = hotStore;
         }
 
         /// <summary>
@@ -83,7 +88,8 @@ namespace VectorNNTPD.StorageService.Listener
             ITlsCertificateContextProvider certificates,
             IAcmeCertificateReadiness readiness,
             ILogger<StorageNntpListenerService> logger,
-            Func<CancellationToken, Task>? publishAfterBind = null)
+            Func<CancellationToken, Task>? publishAfterBind = null,
+            IHotArticleStore? hotStore = null)
         {
             ArgumentNullException.ThrowIfNull(runtimeSource);
             ArgumentNullException.ThrowIfNull(certificates);
@@ -94,6 +100,7 @@ namespace VectorNNTPD.StorageService.Listener
             _readiness = readiness;
             _logger = logger;
             _publishAfterBind = publishAfterBind;
+            _hotStore = hotStore;
         }
 
         private StorageServerRuntimeOptions Runtime =>
@@ -382,6 +389,7 @@ namespace VectorNNTPD.StorageService.Listener
                     await using var session = new StorageNntpFeedSession(
                         transport,
                         Runtime.Listener,
+                        _hotStore ?? UnavailableHotArticleStore.Instance,
                         _logger,
                         Runtime.Fqdn);
                     var endReason = await session.RunAsync(cancellationToken).ConfigureAwait(false);

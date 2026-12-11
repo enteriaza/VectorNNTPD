@@ -77,11 +77,16 @@ namespace VectorNNTPD.StorageService.Configuration
         public string Directory { get; set; } = string.Empty;
 
         /// <summary>
-        /// Gets or sets the logical hot-spool maximum in bytes (default 1 TiB).
-        /// This is not the physical disk size.
+        /// Gets or sets the retention target for aggregate retained hot segment files in bytes
+        /// (default 1 TiB). This is not the physical disk size. The memory-dump segment store
+        /// publishes first, then evicts oldest segments until usage converges to this target
+        /// (temporary overage is allowed).
         /// </summary>
         [Range(1, long.MaxValue)]
         public long MaxBytes { get; set; } = StorageSpoolOptions.DefaultHotSpoolMaxBytes;
+
+        /// <summary>Hot segment durability settings (flush-before-publish).</summary>
+        public HotArticleStoreOptions ArticleStore { get; set; } = new();
     }
 
     /// <summary>One independent JBOD filesystem path.</summary>

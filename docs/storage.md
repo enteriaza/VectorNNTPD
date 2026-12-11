@@ -11,13 +11,12 @@ Related docs (do not duplicate): [logging.md](logging.md), [systemd.md](systemd.
 
 ## Responsibilities
 
-StorageService is a **TLS-only NNTP feed / cache host shell**:
+StorageService is a **TLS-only NNTP feed / cache host**:
 
 - Accepts inbound TLS NNTP sessions and speaks a small command set (`ARTICLE`, `TAKETHIS`, `QUIT`).
-- Recognizes `ARTICLE` and `TAKETHIS` but **does not store or retrieve articles**. Both commands
-  respond with `500 Storage unavailable` (TAKETHIS still drains the multiline body). This is an
-  intentional temporary state after removal of the previous spool/index subsystem; article
-  placement, eviction, and retrieval are not implemented yet.
+- Streams `TAKETHIS` into the NVMe **hot** datastore (`Storage/Hot/`, BLAKE3-256 keys). Success is
+  `239` after atomic publish (background durability by default); failures use `439`. `ARTICLE` still returns
+  `500 Storage unavailable` until the feed read path is wired (not a cache-miss signal).
 - Measures configured hot and JBOD filesystem capacity and publishes Reader-compatible capacity
   advertisements on RabbitMQ exchange `cache.broadcast`.
 - Consumes peer StorageService capacity advertisements from `cache.broadcast` into a local fleet
@@ -61,6 +60,7 @@ assume the SX135 eight-disk layout exists on the development machine.
 | JBOD volume registry | `StorageVolumeRegistry` + `StorageVolumeHealthMonitorService` (`Storage/Volumes/`) |
 | Native SMART monitoring | `SmartMonitoringService` (`Storage/Smart/`, Linux SG_IO / Windows `DeviceIoControl`) |
 | Capacity monitor | `StorageCapacityMonitorService` → `StorageCapacitySnapshotState` (JBOD from registry) |
+| NVMe hot article datastore | `HotArticleDatastoreService` / `MemoryDumpSegmentStore` (`Storage/Hot/`, BLAKE3-256 keys) |
 | Shared cache consumer | `StorageCacheRequestsConsumerService` (one `cache.{fqdn}` queue; dispatch by exchange) |
 | `cache.broadcast` publish | `StorageServerAdvertisementPublisherService` |
 | Peer capacity registry | `IStorageFleetRegistry` / `StorageFleetRegistry` |
@@ -77,12 +77,31 @@ Documented in code remarks and registration order:
 6. Volume health monitor (inventory + discovery/validation; missing disks do not fail startup)  
 7. SMART monitoring (native ATA/NVMe; optional; failures do not fail startup)  
 8. Storage capacity monitor (initial measurement before advertisements)  
-9. ACME certificates  
-10. NNTP feed listener  
-11. Advertisement publisher  
+9. Hot article datastore (opens `MemoryDumpSegmentStore`; failure fails startup)  
+10. ACME certificates  
+11. NNTP feed listener  
+12. Advertisement publisher  
 
 Shutdown is the reverse. An unavailable JBOD volume does not fail host startup; it is excluded from
-the advertised aggregate and logged. NntpDB does not migrate schema.
+the advertised aggregate and logged. Hot-path unavailability fails startup. NntpDB does not migrate schema.
+
+### NVMe hot article datastore (`StorageSpool:Hot`)
+
+Production path: **wire payload → active in-memory segment → sealed segment → atomic `.hsg` disk
+publication → oldest-first retention**.
+
+`TAKETHIS` streams opaque NNTP **wire-stuffed** octets (terminating `.\r\n` omitted by framing only;
+content is not destuffed, restuffed, header-parsed, size-limited, or otherwise inspected) into
+`MemoryDumpSegmentStore`, keyed only by **BLAKE3-256** of the **command** Message-ID octets.
+Transit owns article validity. Storage uses exactly two reusable segment buffers, one dump worker,
+and one append gate. Record length is the supplied payload length (CRC32 integrity + BLAKE3 index
+identity only). Records larger than an empty reusable buffer publish via a temporary solo segment
+through the same dump worker. Sealed segments become durable after sequential chunked write
+(default 4 MiB) plus atomic rename to `segments/part00/seg-NNNNNNNN.hsg`.
+`StorageSpool:Hot:MaxBytes` is a **retention target** (publish first, then evict oldest; temporary
+overage allowed). `FlushToDiskOnPublish=false` (default) skips forced device flush before rename.
+Duplicate identity is first-wins without content comparison. Feed `ARTICLE` serving is not wired
+yet (`500 Storage unavailable`).
 
 ## Configuration sources and precedence
 
@@ -142,14 +161,12 @@ disk, registered JSON source names, and the effective hot/JBOD values once.
 
 | Key | Meaning |
 |-----|---------|
-| `Hot:Directory` | Hot spool root (Windows or Linux path) |
-| `Hot:MaxBytes` | Logical capacity cap (default `1099511627776` = 1 TiB). Not the physical disk size |
+| `Hot:Directory` | Hot spool root (Windows or Linux path); must be available/writable at hot-datastore startup |
+| `Hot:MaxBytes` | Retention target for aggregate retained hot segment files (default `1099511627776` = 1 TiB). Publish first, then evict oldest until usage converges (temporary overage allowed). Not the physical disk size |
+| `Hot:ArticleStore:FlushToDiskOnPublish` | When true, dump worker `Flush(true)` before atomic segment publish; default `false` (`NoForcedFlush`) |
 | `MonitorInterval` | Filesystem probe interval (default `00:00:05`, max one hour) |
 
-Hot status tracks configured max, physical filesystem total/available when measurable, and
-`logicalAvailable = min(configuredMax, physicalAvailable)`. Logical used is not tracked until
-article placement exists. Hot capacity is **not** included in `cache.broadcast` fields (Reader has
-no hot-spool fields).
+Hot capacity is **not** included in `cache.broadcast` fields (Reader has no hot-spool fields).
 
 ### JBOD spools and volume identity
 
@@ -363,10 +380,11 @@ queue.
 
 | Operation | Current behaviour |
 |-----------|-------------------|
-| `ARTICLE` | `500 Storage unavailable` (does not imply the article is missing from a cache) |
-| `TAKETHIS` | Body drained, then `500 Storage unavailable` (never `239`) |
+| `ARTICLE` | `500 Storage unavailable` (does not imply the article is missing from a cache); feed read path not wired yet |
+| `TAKETHIS` | Hot datastore ingest: `239` after atomic publish (background durability default), `439` on reject/failure; see [storage-nntp-feed.md](storage-nntp-feed.md) |
 | `QUIT` | Normal close |
-| Article placement / eviction / retrieval | **Not implemented** |
+| JBOD article placement / eviction / LFU | **Not implemented** |
+| Feed `ARTICLE` retrieval / CacheListener workflow | **Not implemented** (basic hot `OpenReadAsync` exists) |
 | Spool / SQLite index / segment pools | **Removed** — not present in this host |
 
 ## Logging and systemd

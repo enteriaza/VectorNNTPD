@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using VectorNNTPD.Common.Core;
 using VectorNNTPD.StorageService.Configuration;
 using VectorNNTPD.StorageService.Listener;
+using VectorNNTPD.StorageService.Storage.Hot;
 
 namespace VectorNNTPD.StorageService.Tests.Listener
 {
@@ -21,13 +22,13 @@ namespace VectorNNTPD.StorageService.Tests.Listener
         }
 
         [Fact]
-        public async Task TakeThis_returns_storage_unavailable_after_draining_body()
+        public async Task TakeThis_returns_439_when_hot_store_not_ready()
         {
             await using var harness = await Harness.StartAsync();
             var status = await harness.TakeThisAsync(
                 "<take-shell@seg.test>",
                 Encoding.ASCII.GetBytes("Subject: x\r\n\r\nbody\r\n.\r\n")).WaitAsync(Safety);
-            Assert.Equal("500 Storage unavailable", status);
+            Assert.Equal("439 <take-shell@seg.test>", status);
         }
 
         [Fact]
@@ -37,7 +38,7 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             var takeStatus = await harness.TakeThisAsync(
                 "<take-drain@seg.test>",
                 Encoding.ASCII.GetBytes("line-one\r\nline-two\r\n.\r\n")).WaitAsync(Safety);
-            Assert.Equal("500 Storage unavailable", takeStatus);
+            Assert.Equal("439 <take-drain@seg.test>", takeStatus);
 
             var quitStatus = await harness.CommandAsync("QUIT\r\n").WaitAsync(Safety);
             Assert.Equal("205 Connection closing", quitStatus);
@@ -82,7 +83,7 @@ namespace VectorNNTPD.StorageService.Tests.Listener
         }
 
         [Fact]
-        public async Task Concurrent_sessions_each_get_storage_unavailable_for_take_this()
+        public async Task Concurrent_sessions_each_get_439_when_hot_store_not_ready()
         {
             await using var a = await Harness.StartAsync();
             await using var b = await Harness.StartAsync();
@@ -93,8 +94,8 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             var rightTask = b.TakeThisAsync(
                 "<take-right@seg.test>",
                 Encoding.ASCII.GetBytes("right\r\n.\r\n"));
-            Assert.Equal("500 Storage unavailable", await leftTask.WaitAsync(Safety));
-            Assert.Equal("500 Storage unavailable", await rightTask.WaitAsync(Safety));
+            Assert.Equal("439 <take-left@seg.test>", await leftTask.WaitAsync(Safety));
+            Assert.Equal("439 <take-right@seg.test>", await rightTask.WaitAsync(Safety));
         }
 
         [Fact]
@@ -132,6 +133,7 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                         TimeSpan.FromSeconds(30),
                         8,
                         TimeSpan.FromSeconds(300)),
+                    UnavailableHotArticleStore.Instance,
                     NullLogger.Instance,
                     CacheFqdn);
                 var harness = new Harness(transport, session);

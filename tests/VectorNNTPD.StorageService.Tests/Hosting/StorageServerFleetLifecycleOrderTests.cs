@@ -269,7 +269,7 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
 
             private static void AssertProductionOrder(IApplicationService[] ordered)
             {
-                Assert.Equal(11, ordered.Length);
+                Assert.Equal(12, ordered.Length);
                 Assert.IsType<NntpDbService>(ordered[0]);
                 Assert.IsType<VectorNNTPD.StorageService.NntpDb.StorageServerSharedConfigurationService>(ordered[1]);
                 Assert.IsType<CloudflareDnsReconciliationApplicationService>(ordered[2]);
@@ -278,9 +278,10 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                 Assert.IsType<StorageVolumeHealthMonitorService>(ordered[5]);
                 Assert.IsType<SmartMonitoringService>(ordered[6]);
                 Assert.IsType<StorageCapacityMonitorService>(ordered[7]);
-                Assert.IsType<ImmediateAcmeReadyApplicationService>(ordered[8]);
-                Assert.IsType<StorageNntpListenerService>(ordered[9]);
-                Assert.IsType<StorageServerAdvertisementPublisherService>(ordered[10]);
+                Assert.IsType<VectorNNTPD.StorageService.Storage.Hot.HotArticleDatastoreService>(ordered[8]);
+                Assert.IsType<ImmediateAcmeReadyApplicationService>(ordered[9]);
+                Assert.IsType<StorageNntpListenerService>(ordered[10]);
+                Assert.IsType<StorageServerAdvertisementPublisherService>(ordered[11]);
             }
 
             private static IHost CreateHost(int port, RecordingStorageServerRabbitMqConnectionFactory factory)

@@ -1,5 +1,6 @@
 using VectorNNTPD.Common.Articles.Validation;
 using VectorNNTPD.StorageService.Configuration;
+using VectorNNTPD.StorageService.Storage.Hot;
 
 namespace VectorNNTPD.StorageService.Listener
 {
@@ -8,9 +9,11 @@ namespace VectorNNTPD.StorageService.Listener
     /// </summary>
     /// <remarks>
     /// Accepts <c>ARTICLE</c>, <c>TAKETHIS</c>, and <c>QUIT</c> only. Other verbs receive <c>500</c>.
-    /// The previous spool/index storage subsystem has been removed. Recognized <c>ARTICLE</c> and
-    /// <c>TAKETHIS</c> commands are answered with an explicit storage-unavailable status and never
-    /// report success. <c>TAKETHIS</c> still drains the multiline body so the next command stays framed.
+    /// <c>TAKETHIS</c> hashes the command Message-ID with BLAKE3-256 (trusted peer identity) and streams
+    /// opaque wire octets (terminator framing omitted; no article-content validation) into
+    /// <c>MemoryDumpSegmentStore</c> using shared <c>NntpDelimiterSearch</c> for body delimiting only.
+    /// Success is <c>239</c> after the record is indexed. Failures use <c>439</c>.
+    /// <c>ARTICLE</c> remains unavailable until the read path is wired to the feed.
     /// </remarks>
     public sealed partial class StorageNntpFeedSession : IAsyncDisposable
     {
@@ -21,6 +24,9 @@ namespace VectorNNTPD.StorageService.Listener
         private static readonly byte[] SyntaxError = "501 Syntax error\r\n"u8.ToArray();
         private static readonly byte[] UnknownCommand = "500 Unknown command\r\n"u8.ToArray();
         private static readonly byte[] StorageUnavailable = "500 Storage unavailable\r\n"u8.ToArray();
+        private static readonly byte[] TakeThisAcceptedPrefix = "239 "u8.ToArray();
+        private static readonly byte[] TakeThisRejectedPrefix = "439 "u8.ToArray();
+        private static readonly byte[] CrLf = "\r\n"u8.ToArray();
 
         private static readonly byte[] TakeThisKeyword = "TAKETHIS"u8.ToArray();
         private static readonly byte[] ArticleKeyword = "ARTICLE"u8.ToArray();
@@ -28,6 +34,7 @@ namespace VectorNNTPD.StorageService.Listener
 
         private readonly IStorageListenerTransport _transport;
         private readonly StorageServerListenerRuntimeOptions _listener;
+        private readonly IHotArticleStore _hotStore;
         private readonly ILogger _logger;
         private byte[] _pending;
         private readonly byte[] _readScratch;
@@ -38,15 +45,18 @@ namespace VectorNNTPD.StorageService.Listener
         public StorageNntpFeedSession(
             IStorageListenerTransport transport,
             StorageServerListenerRuntimeOptions listener,
+            IHotArticleStore hotStore,
             ILogger logger,
             string pathIdentity)
         {
             ArgumentNullException.ThrowIfNull(transport);
             ArgumentNullException.ThrowIfNull(listener);
+            ArgumentNullException.ThrowIfNull(hotStore);
             ArgumentNullException.ThrowIfNull(logger);
             ArgumentException.ThrowIfNullOrWhiteSpace(pathIdentity);
             _transport = transport;
             _listener = listener;
+            _hotStore = hotStore;
             _logger = logger;
             var capacity = Math.Max(listener.ParserAccumulationMaxBytes, MaximumCommandOctets);
             _pending = new byte[MaximumCommandOctets];
@@ -89,7 +99,7 @@ namespace VectorNNTPD.StorageService.Listener
                 if (TryMatchKeyword(line, TakeThisKeyword, out var takeRest))
                 {
                     var takeArg = SkipSpaces(takeRest).ToArray();
-                    await HandleTakeThisUnavailableAsync(takeArg, cancellationToken).ConfigureAwait(false);
+                    await HandleTakeThisAsync(takeArg, cancellationToken).ConfigureAwait(false);
                     continue;
                 }
 
@@ -129,33 +139,99 @@ namespace VectorNNTPD.StorageService.Listener
         }
 
         /// <summary>
-        /// Drains the <c>TAKETHIS</c> body, then rejects transfer because article storage has been removed.
-        /// Never writes <c>239</c>.
+        /// Accepts <c>TAKETHIS</c>: hash the command Message-ID, stream stuffed wire into the hot store
+        /// (shared <c>NntpDelimiterSearch</c>), write <c>239</c> after atomic publication.
         /// </summary>
-        private async Task HandleTakeThisUnavailableAsync(byte[] argument, CancellationToken cancellationToken)
+        private async Task HandleTakeThisAsync(byte[] argument, CancellationToken cancellationToken)
         {
-            if (!TryParseMessageIdArgument(argument, out _))
+            if (!TryParseMessageIdArgument(argument, out var messageId))
             {
                 await WriteFullyAsync(SyntaxError, cancellationToken).ConfigureAwait(false);
                 return;
             }
 
+            var messageIdBytes = messageId.ToArray();
+            var hashed = HashedMessageId.FromMessageId(messageIdBytes);
+
+            if (!_hotStore.IsReady)
+            {
+                try
+                {
+                    await DrainMultilineBodyAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (EndOfStreamException)
+                {
+                    return;
+                }
+
+                await WriteTakeThisStatusAsync(TakeThisRejectedPrefix, messageIdBytes, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            using var overall = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            overall.CancelAfter(_listener.ArticleReceiveTimeout);
+
+            HotArticlePublishResult publishResult;
             try
             {
-                await DrainMultilineBodyAsync(cancellationToken).ConfigureAwait(false);
+                // transport → shared terminator search → temp FileStream (stuffed, no header parse).
+                publishResult = await _hotStore.PublishAsync(
+                        hashed,
+                        async (output, ct) =>
+                        {
+                            await CopyWireArticleToAsync(output, ct).ConfigureAwait(false);
+                        },
+                        overall.Token)
+                    .ConfigureAwait(false);
             }
-            catch (InvalidOperationException)
+            catch (InvalidOperationException ex) when (ex.Message == "leftover-buffer-too-small")
             {
-                await WriteFullyAsync(SyntaxError, cancellationToken).ConfigureAwait(false);
+                await WriteTakeThisStatusAsync(TakeThisRejectedPrefix, messageIdBytes, cancellationToken)
+                    .ConfigureAwait(false);
                 return;
             }
             catch (EndOfStreamException)
             {
                 return;
             }
+            catch (OperationCanceledException) when (overall.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                throw new TimeoutException(
+                    $"NNTP TAKETHIS article receive exceeded overall timeout of {_listener.ArticleReceiveTimeout}.");
+            }
 
-            StorageNntpFeedSessionLogMessages.StorageUnavailable(_logger, "TAKETHIS");
-            await WriteFullyAsync(StorageUnavailable, cancellationToken).ConfigureAwait(false);
+            if (publishResult.Status is HotArticlePublishStatus.Published or HotArticlePublishStatus.AlreadyExists)
+            {
+                HotArticleDatastoreLogMessages.ArticlePublished(
+                    _logger,
+                    publishResult.ByteCount,
+                    publishResult.Status.ToString());
+                await WriteTakeThisStatusAsync(TakeThisAcceptedPrefix, messageIdBytes, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            await WriteTakeThisStatusAsync(TakeThisRejectedPrefix, messageIdBytes, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Streams stuffed payload (terminator omitted) using shared <see cref="VectorNNTPD.Common.Nntp.Framing.NntpDelimiterSearch"/>.
+        /// </summary>
+        private async Task CopyWireArticleToAsync(Stream destination, CancellationToken cancellationToken)
+        {
+            EnsurePendingCapacity(_listener.ParserAccumulationMaxBytes);
+            var pending = _pending.AsMemory(0, _pendingCount);
+            _pendingCount = 0;
+            _pendingCount = await NntpWireArticlePayloadWriter.WriteAsync(
+                    async (buffer, ct) => await _transport.ReadAsync(buffer, ct).ConfigureAwait(false),
+                    _readScratch,
+                    pending,
+                    destination,
+                    _pending,
+                    cancellationToken)
+                .ConfigureAwait(false);
         }
 
         /// <summary>Discards a framed TAKETHIS body without assembling article bytes.</summary>
@@ -163,80 +239,38 @@ namespace VectorNNTPD.StorageService.Listener
         {
             using var overall = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             overall.CancelAfter(_listener.ArticleReceiveTimeout);
-
-            var pending = _pending.AsMemory(0, _pendingCount);
-            _pendingCount = 0;
-            var seenCr = false;
-            var lineStart = true;
-
-            void Consume(ReadOnlySpan<byte> span)
-            {
-                for (var i = 0; i < span.Length; i++)
-                {
-                    var b = span[i];
-                    if (lineStart && b == (byte)'.')
-                    {
-                        if (i + 1 < span.Length && span[i + 1] == (byte)'\r'
-                            && i + 2 < span.Length && span[i + 2] == (byte)'\n')
-                        {
-                            var remaining = span[(i + 3)..];
-                            if (!remaining.IsEmpty)
-                            {
-                                EnsurePendingCapacity(remaining.Length);
-                                remaining.CopyTo(_pending);
-                                _pendingCount = remaining.Length;
-                            }
-
-                            throw new OperationCanceledException("terminator");
-                        }
-
-                        lineStart = false;
-                        continue;
-                    }
-
-                    if (seenCr && b == (byte)'\n')
-                    {
-                        lineStart = true;
-                        seenCr = false;
-                        continue;
-                    }
-
-                    seenCr = b == (byte)'\r';
-                    if (b != (byte)'\r')
-                    {
-                        lineStart = false;
-                    }
-                }
-            }
-
+            await using var discard = Stream.Null;
             try
             {
-                if (!pending.IsEmpty)
-                {
-                    Consume(pending.Span);
-                }
-
-                while (true)
-                {
-                    overall.Token.ThrowIfCancellationRequested();
-                    var read = await _transport.ReadAsync(_readScratch, overall.Token).ConfigureAwait(false);
-                    if (read == 0)
-                    {
-                        throw new EndOfStreamException("NNTP TAKETHIS ended before multiline terminator.");
-                    }
-
-                    Consume(_readScratch.AsSpan(0, read));
-                }
+                await CopyWireArticleToAsync(discard, overall.Token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException ex) when (ex.Message == "terminator")
+            catch (InvalidOperationException)
             {
-                // Body drained through ".\r\n".
+                // Oversized while draining unavailable path — body may still need framing; ignore here.
+            }
+            catch (EndOfStreamException)
+            {
+                // Peer disconnected mid-body while draining.
+                throw;
             }
             catch (OperationCanceledException) when (overall.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
             {
                 throw new TimeoutException(
                     $"NNTP TAKETHIS article receive exceeded overall timeout of {_listener.ArticleReceiveTimeout}.");
             }
+        }
+
+        private async Task WriteTakeThisStatusAsync(
+            ReadOnlyMemory<byte> prefix,
+            ReadOnlyMemory<byte> messageId,
+            CancellationToken cancellationToken)
+        {
+            var length = prefix.Length + messageId.Length + CrLf.Length;
+            var buffer = GC.AllocateUninitializedArray<byte>(length);
+            prefix.Span.CopyTo(buffer);
+            messageId.Span.CopyTo(buffer.AsSpan(prefix.Length));
+            CrLf.CopyTo(buffer.AsSpan(prefix.Length + messageId.Length));
+            await WriteFullyAsync(buffer, cancellationToken).ConfigureAwait(false);
         }
 
         private async Task<CommandRead> ReadCommandAsync(CancellationToken cancellationToken)

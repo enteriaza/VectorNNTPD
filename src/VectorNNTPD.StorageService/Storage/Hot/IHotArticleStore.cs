@@ -1,0 +1,43 @@
+namespace VectorNNTPD.StorageService.Storage.Hot
+{
+    /// <summary>
+    /// Production NVMe hot-tier article store keyed by <see cref="HashedMessageId"/>.
+    /// Implemented by <see cref="Segments.MemoryDumpSegmentStore"/>.
+    /// </summary>
+    public interface IHotArticleStore
+    {
+        /// <summary>Whether the store has completed startup initialization and is ready for I/O.</summary>
+        bool IsReady { get; }
+
+        /// <summary>
+        /// Publishes article bytes from <paramref name="content"/> under <paramref name="id"/>.
+        /// Streams content; does not require the full article buffered in memory by the caller.
+        /// </summary>
+        ValueTask<HotArticlePublishResult> PublishAsync(
+            HashedMessageId id,
+            Stream content,
+            long? knownLength,
+            CancellationToken cancellationToken);
+
+        /// <summary>
+        /// Publishes by writing article octets directly into the store's active segment buffer.
+        /// </summary>
+        /// <param name="id">BLAKE3-256 article identity.</param>
+        /// <param name="writeContent">
+        /// Writes the complete article payload (<see cref="HotArticlePayloadFormat.NntpWireStuffedV1"/>:
+        /// stuffed octets, terminator omitted) to the provided stream. The store owns the stream
+        /// lifetime; the callback must not dispose it. Byte count is observed via stream position.
+        /// </param>
+        /// <param name="cancellationToken">Cancels publish.</param>
+        ValueTask<HotArticlePublishResult> PublishAsync(
+            HashedMessageId id,
+            Func<Stream, CancellationToken, ValueTask> writeContent,
+            CancellationToken cancellationToken);
+
+        /// <summary>
+        /// Opens a published article for sequential asynchronous reading
+        /// (active memory, sealed memory, or published disk segment).
+        /// </summary>
+        ValueTask<HotArticleOpenResult> OpenReadAsync(HashedMessageId id, CancellationToken cancellationToken);
+    }
+}

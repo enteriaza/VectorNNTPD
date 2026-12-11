@@ -1,19 +1,22 @@
 {
+  "StorageSmart": {
+    "Enabled": true,
+    "HistoryDirectory": "C:\\VectorNNTP\\smart-history",
+    "MaxConcurrentCollections": 2,
+    "MonitoringInterval": "00:05:00"
+  },
   "StorageSpool": {
     "Hot": {
       "Directory": "C:\\VectorNNTP\\hot",
       "MaxBytes": 1099511627776
     },
-    "Jbod": [
-      { "Path": "E:\\", "VolumeId": "jbod-0000" }
-    ],
     "InventoryDirectory": "C:\\VectorNNTP\\volume-inventory",
+    "Jbod": [
+      {
+        "Path": "E:\\",
+        "VolumeId": "jbod-0000"
+      }
+    ],
     "MonitorInterval": "00:00:05"
-  },
-  "StorageSmart": {
-    "Enabled": true,
-    "MonitoringInterval": "00:05:00",
-    "HistoryDirectory": "C:\\VectorNNTP\\smart-history",
-    "MaxConcurrentCollections": 2
   }
 }

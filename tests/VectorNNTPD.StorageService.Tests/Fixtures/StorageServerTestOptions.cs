@@ -58,6 +58,7 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
                 ["StorageServer:GracefulShutdownTimeout"] = "00:00:30",
                 ["StorageSpool:Hot:Directory"] = hotDir,
                 ["StorageSpool:Hot:MaxBytes"] = "1099511627776",
+                ["StorageSpool:Hot:ArticleStore:FlushToDiskOnPublish"] = "false",
                 ["StorageSpool:Jbod:0:Path"] = jbodDir,
                 ["StorageSpool:InventoryDirectory"] = inventoryDir,
                 ["StorageSpool:MonitorInterval"] = "00:00:05",
