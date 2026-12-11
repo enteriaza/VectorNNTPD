@@ -27,6 +27,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                 new HotArticlePublishResult(HotArticlePublishStatus.Unavailable, null, 0, "hot-store-unavailable"));
 
         /// <inheritdoc />
+        public ValueTask<HotArticlePublishResult> PublishAsync(
+            HashedMessageId id,
+            ReadOnlyMemory<byte> stuffedPayload,
+            CancellationToken cancellationToken) =>
+            ValueTask.FromResult(
+                new HotArticlePublishResult(HotArticlePublishStatus.Unavailable, null, 0, "hot-store-unavailable"));
+
+        /// <inheritdoc />
         public ValueTask<HotArticleOpenResult> OpenReadAsync(
             HashedMessageId id,
             CancellationToken cancellationToken) =>

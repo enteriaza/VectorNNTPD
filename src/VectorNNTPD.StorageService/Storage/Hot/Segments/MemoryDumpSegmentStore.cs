@@ -272,10 +272,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return PublishAccumulatedAsync(id, writeContent, cancellationToken);
         }
 
-        /// <summary>
-        /// Publishes opaque <see cref="HotArticlePayloadFormat.NntpWireStuffedV1"/> payload octets
-        /// with known length via a single memcpy + CRC under the append gate.
-        /// </summary>
+        /// <inheritdoc />
         public ValueTask<HotArticlePublishResult> PublishAsync(
             HashedMessageId id,
             ReadOnlyMemory<byte> stuffedPayload,

@@ -381,11 +381,9 @@ namespace VectorNNTPD.StorageService.Listener
                 handshakeCompleted = true;
                 await using (connection)
                 {
-                    await using var stream = new NntpConnectionStream(connection, ownsConnection: false);
-                    await using var transport = new StreamStorageListenerTransport(
-                        stream,
-                        Runtime.Listener.IoProgressTimeout,
-                        leaveInnerStreamOpen: true);
+                    await using var transport = new NntpConnectionStorageListenerTransport(
+                        connection,
+                        ownsConnection: false);
                     await using var session = new StorageNntpFeedSession(
                         transport,
                         Runtime.Listener,

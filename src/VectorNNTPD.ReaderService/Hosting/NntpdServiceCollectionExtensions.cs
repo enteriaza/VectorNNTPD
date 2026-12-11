@@ -247,27 +247,19 @@ namespace VectorNNTPD.ReaderService.Hosting
                 .AddMysqlExclusiveRabbitMqOptions(services);
             services.AddSingleton<IValidateOptions<RabbitMqOptions>, NntpdRabbitMqOptionsValidator>();
 
-            services.AddHttpClient(RabbitMqManagementHttpClient.HttpClientName, static (sp, client) =>
+            // Do not pin HttpClient.BaseAddress here: options start as the exclusive MySQL Placeholder
+            // (Management http://127.0.0.1:15672) until NntpSharedConfigurationService publishes the
+            // nntpsharedconfig row. RabbitMqManagementHttpClient builds absolute URIs from live options
+            // on each call (same pattern as BackFiller ManagementQueueClient).
+            services.AddHttpClient(RabbitMqManagementHttpClient.HttpClientName, static client =>
                 {
-                    var options = sp.GetRequiredService<IOptions<RabbitMqOptions>>().Value;
-                    var baseUrl = options.Management?.BaseUrl?.Trim().TrimEnd('/');
-                    if (string.IsNullOrWhiteSpace(baseUrl))
-                    {
-                        throw new InvalidOperationException("RabbitMQ:Management:BaseUrl is required.");
-                    }
-
-                    client.BaseAddress = new Uri(baseUrl + "/", UriKind.Absolute);
                     // Stall protection comes from per-request CancelAfter on the Management client.
                     client.Timeout = Timeout.InfiniteTimeSpan;
                 });
             services.TryAddSingleton<IRabbitMqManagementQueueInventory>(static sp =>
-            {
-                var http = sp.GetRequiredService<IHttpClientFactory>()
-                    .CreateClient(RabbitMqManagementHttpClient.HttpClientName);
-                return new RabbitMqManagementHttpClient(
-                    http,
-                    sp.GetRequiredService<IOptions<RabbitMqOptions>>());
-            });
+                new RabbitMqManagementHttpClient(
+                    sp.GetRequiredService<IHttpClientFactory>(),
+                    sp.GetRequiredService<IOptions<RabbitMqOptions>>()));
 
             services
                 .AddOptions<TransitPeersOptions>()

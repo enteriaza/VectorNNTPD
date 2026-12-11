@@ -35,6 +35,17 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             CancellationToken cancellationToken);
 
         /// <summary>
+        /// Publishes an already-framed opaque stuffed payload (terminator omitted) under <paramref name="id"/>.
+        /// </summary>
+        /// <remarks>
+        /// Preferred TAKETHIS path after pipe framing has detached owned wire octets from the session RX task.
+        /// </remarks>
+        ValueTask<HotArticlePublishResult> PublishAsync(
+            HashedMessageId id,
+            ReadOnlyMemory<byte> stuffedPayload,
+            CancellationToken cancellationToken);
+
+        /// <summary>
         /// Opens a published article for sequential asynchronous reading
         /// (active memory, sealed memory, or published disk segment).
         /// </summary>

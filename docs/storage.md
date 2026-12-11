@@ -14,9 +14,10 @@ Related docs (do not duplicate): [logging.md](logging.md), [systemd.md](systemd.
 StorageService is a **TLS-only NNTP feed / cache host**:
 
 - Accepts inbound TLS NNTP sessions and speaks a small command set (`ARTICLE`, `TAKETHIS`, `QUIT`).
-- Streams `TAKETHIS` into the NVMe **hot** datastore (`Storage/Hot/`, BLAKE3-256 keys). Success is
-  `239` after atomic publish (background durability by default); failures use `439`. `ARTICLE` still returns
-  `500 Storage unavailable` until the feed read path is wired (not a cache-miss signal).
+- Accepts pipelined `TAKETHIS` over the connection pipes into the NVMe **hot** datastore
+  (`Storage/Hot/`, BLAKE3-256 keys). Success is `239` after atomic publish (background durability by
+  default); failures use `439`. `ARTICLE` still returns `500 Storage unavailable` until the feed
+  read path is wired (not a cache-miss signal).
 - Measures configured hot and JBOD filesystem capacity and publishes Reader-compatible capacity
   advertisements on RabbitMQ exchange `cache.broadcast`.
 - Consumes peer StorageService capacity advertisements from `cache.broadcast` into a local fleet
@@ -90,9 +91,11 @@ the advertised aggregate and logged. Hot-path unavailability fails startup. Nntp
 Production path: **wire payload → active in-memory segment → sealed segment → atomic `.hsg` disk
 publication → oldest-first retention**.
 
-`TAKETHIS` streams opaque NNTP **wire-stuffed** octets (terminating `.\r\n` omitted by framing only;
-content is not destuffed, restuffed, header-parsed, size-limited, or otherwise inspected) into
-`MemoryDumpSegmentStore`, keyed only by **BLAKE3-256** of the **command** Message-ID octets.
+`TAKETHIS` is framed from the session `PipeReader` as opaque NNTP **wire-stuffed** octets
+(terminating `.\r\n` omitted by framing only; content is not destuffed, restuffed, header-parsed,
+size-limited, or otherwise inspected) and published into `MemoryDumpSegmentStore` under a per-connection
+pipeline (depth 16; aggregate in-flight byte budget). Identity is **BLAKE3-256** of the **command**
+Message-ID octets only.
 Transit owns article validity. Storage uses exactly two reusable segment buffers, one dump worker,
 and one append gate. Record length is the supplied payload length (CRC32 integrity + BLAKE3 index
 identity only). Records larger than an empty reusable buffer publish via a temporary solo segment

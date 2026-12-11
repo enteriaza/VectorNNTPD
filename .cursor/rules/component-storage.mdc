@@ -28,8 +28,8 @@ Authoritative documents: `docs/storage.md` and `docs/storage-nntp-feed.md`. `doc
 
 - TLS 1.2/1.3 before the session. Greeting `200 VectorNNTP StorageServer ready`. Commands: `ARTICLE`, `TAKETHIS`, `QUIT`. No `CAPABILITIES`, `AUTHINFO`, `MODE STREAM`, `CHECK`, or STARTTLS.
 - Command lines are capped at 512 octets including CRLF.
-- `TAKETHIS` succeeds with `239` after opaque wire octets are appended/indexed in the hot segment store (command Message-ID is the trusted identity; Storage performs no article-content validation or size policy). Sealed segments dump to disk with atomic `.hsg` publish; default durability is `FlushToDiskOnPublish=false`. Failures use `439`. `ARTICLE` remains `500 Storage unavailable` for now.
-- Reject / not-ready TAKETHIS paths still drain the body before writing the status so the next command is not contaminated.
+- Session consumes `INntpConnection` `PipeReader`/`PipeWriter` directly (no stream adapter receive loop). `TAKETHIS` is pipelined (depth 16 + aggregate in-flight byte budget); RX frames with Common stuffed-article pipe helpers; publication and ordered `239`/`439` (command Message-ID) run off the RX stack. No article-content validation or size policy. Sealed segments dump to disk with atomic `.hsg` publish; default durability is `FlushToDiskOnPublish=false`. `ARTICLE` remains `500 Storage unavailable` for now.
+- Reject / not-ready TAKETHIS paths still drain/frame the body before writing the status so the next command is not contaminated.
 
 ## Messaging
 
