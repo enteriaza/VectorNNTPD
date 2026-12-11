@@ -1,6 +1,8 @@
 using Microsoft.Extensions.Options;
 using VectorNNTPD.Common.Configuration;
 
+using VectorNNTPD.Common.Logging;
+
 namespace VectorNNTPD.StorageService.Configuration
 {
 
@@ -41,6 +43,11 @@ namespace VectorNNTPD.StorageService.Configuration
             ArgumentNullException.ThrowIfNull(options);
 
             var failures = new List<string>();
+
+            HostLoggingValidation.AppendFailures(
+                options.Logging ?? new HostLoggingOptions(),
+                "StorageServer:Logging",
+                failures);
             ValidateIdentity(options, failures);
             ValidateBindPorts(options, failures);
             ValidateAcme(options, failures);

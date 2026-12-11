@@ -25,7 +25,7 @@ namespace VectorNNTPD.Common.Tests.Messaging.RabbitMq
         /// Asserts that two emits on a started service publish both formatter payloads through one connection and one channel, with distinct message ids and the sink's JSON metadata, and that the first publication's description omits the harness password and username.
         /// </summary>
         /// <remarks>
-        /// Both publications use exchange <c>logs</c>, routing key <c>backfiller</c>, and the UTF-8 body <c>formatted-payload</c>.
+        /// Both publications use exchange <c>logs</c>, routing key <c>VectorNNTP</c>, and the UTF-8 body <c>formatted-payload</c>.
         /// The first publication is persistent, not mandatory, has a blank expiration, app id <c>VectorNNTPD.Common.Tests</c>, content type <see cref="RabbitMqLogEventSink.JsonContentType"/>, content encoding <see cref="RabbitMqLogEventSink.Utf8ContentEncoding"/>, and the first event timestamp.
         /// <see cref="RabbitMqClientPublishChannel.CreateProperties(RabbitMqConfirmedPublication)"/> copies that message id, content type, content encoding, persistent delivery mode, app id, Unix-second timestamp, and blank expiration.
         /// </remarks>
@@ -46,7 +46,7 @@ namespace VectorNNTPD.Common.Tests.Messaging.RabbitMq
             var channel = Assert.Single(harness.Factory.LastConnection!.PublishChannels);
             Assert.Equal(2, channel.Publications.Count);
             Assert.Equal(["logs", "logs"], channel.Publications.Select(static publication => publication.Exchange));
-            Assert.Equal(["backfiller", "backfiller"], channel.Publications.Select(static publication => publication.RoutingKey));
+            Assert.Equal(["VectorNNTP", "VectorNNTP"], channel.Publications.Select(static publication => publication.RoutingKey));
             Assert.Equal(
                 ["formatted-payload", "formatted-payload"],
                 channel.Publications.Select(static publication => Encoding.UTF8.GetString(publication.Body.Span)));
@@ -465,7 +465,7 @@ namespace VectorNNTPD.Common.Tests.Messaging.RabbitMq
         }
 
         /// <summary>
-        /// Constructs a sink for <paramref name="service"/> using exchange <c>logs</c>, routing key <c>backfiller</c>, app id <c>VectorNNTPD.Common.Tests</c>, <paramref name="formatter"/>, and <see cref="RabbitMqLogEventSink.JsonContentType"/>.
+        /// Constructs a sink for <paramref name="service"/> using exchange <c>logs</c>, routing key <c>VectorNNTP</c>, app id <c>VectorNNTPD.Common.Tests</c>, <paramref name="formatter"/>, and <see cref="RabbitMqLogEventSink.JsonContentType"/>.
         /// </summary>
         /// <param name="service">Process connection owner passed to the sink.</param>
         /// <param name="formatter">Formatter the sink uses for each event payload.</param>
@@ -475,7 +475,7 @@ namespace VectorNNTPD.Common.Tests.Messaging.RabbitMq
             IRabbitMqService service,
             ITextFormatter formatter,
             int queueCapacity = RabbitMqLogEventSink.DefaultQueueCapacity) =>
-            new(service, "logs", "backfiller", "VectorNNTPD.Common.Tests", formatter, RabbitMqLogEventSink.JsonContentType, queueCapacity);
+            new(service, "logs", "VectorNNTP", "VectorNNTPD.Common.Tests", formatter, RabbitMqLogEventSink.JsonContentType, queueCapacity);
 
         /// <summary>
         /// Builds an information-level event at <paramref name="timestamp"/> with a null exception, message template <c>marker</c>, and no properties.
@@ -1079,3 +1079,4 @@ namespace VectorNNTPD.Common.Tests.Messaging.RabbitMq
         }
     }
 }
+

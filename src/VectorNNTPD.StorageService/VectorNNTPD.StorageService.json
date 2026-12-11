@@ -1,49 +1,4 @@
 {
-  "Serilog": {
-    "Enrich": [ "FromLogContext" ],
-    "MinimumLevel": {
-      "Default": "Information",
-      "Override": {
-        "Microsoft": "Warning",
-        "Microsoft.Hosting.Lifetime": "Information",
-        "System": "Warning",
-        "VectorNNTPD.StorageService": "Debug"
-      }
-    },
-    "Using": [ "Serilog.Sinks.Console", "Serilog.Sinks.File", "Serilog.Sinks.Async" ],
-    "WriteTo": [
-      {
-        "Args": {
-          "outputTemplate": "{Timestamp:yyyy-MM-dd HH:mm:ss.fff} [{Level:u3}] {SourceContext}: {Message:lj}{NewLine}{Exception}",
-          "restrictedToMinimumLevel": "Debug"
-        },
-        "Name": "Console"
-      },
-      {
-        "Args": {
-          "blockWhenFull": true,
-          "bufferSize": 50000,
-          "configure": [
-            {
-              "Args": {
-                "buffered": true,
-                "fileSizeLimitBytes": null,
-                "flushToDiskInterval": "00:00:01",
-                "outputTemplate": "{Timestamp:yyyy-MM-dd HH:mm:ss.fff} [{Level:u3}] {SourceContext}: {Message:lj}{NewLine}{Exception}",
-                "path": "/logs/pending-.log",
-                "restrictedToMinimumLevel": "Debug",
-                "retainedFileCountLimit": 14,
-                "rollingInterval": "Day",
-                "rollOnFileSizeLimit": false
-              },
-              "Name": "File"
-            }
-          ]
-        },
-        "Name": "Async"
-      }
-    ]
-  },
   "StorageServer": {
     "AcmeStateDir": "certs",
     "BindAddress": [
@@ -60,7 +15,6 @@
       "ParserAccumulationMaxBytes": 262144,
       "TlsHandshakeTimeoutSeconds": 30
     },
-    "LogDir": "logs",
     "ServerId": 1,
     "StopHostOnUnexpectedServiceTermination": true,
     "Systemd": {
@@ -69,6 +23,25 @@
       "NotifyStoppingOnApplicationShutdown": true,
       "ReportLifecycleStatus": true,
       "WatchdogIntervalFraction": 0.5
+    },
+    "Logging": {
+      "LogLevel": "Information",
+      "LogRetentionDays": 14,
+      "Json": false,
+      "File": {
+        "Enabled": true,
+        "LogDir": "logs"
+      },
+      "Syslog": {
+        "Enabled": false,
+        "Host": "",
+        "Port": 514,
+        "Protocol": "Udp"
+      },
+      "RabbitMQ": {
+        "Enabled": false,
+        "Exchange": "logs"
+      }
     }
   }
 }

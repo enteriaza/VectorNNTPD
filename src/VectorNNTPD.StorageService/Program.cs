@@ -3,6 +3,7 @@ using Serilog.Debugging;
 using VectorNNTPD.Common.Configuration;
 using VectorNNTPD.Common.Core;
 using VectorNNTPD.StorageService.Hosting;
+using VectorNNTPD.Common.Logging;
 using VectorNNTPD.StorageService.Logging;
 
 /// <summary>Process entry point. Builds the Generic Host from the entry-assembly directory and runs it.</summary>
@@ -23,8 +24,13 @@ internal static class Program
     /// </remarks>
     private static async Task<int> Main(string[] args)
     {
-        StorageServerLoggingExtensions.UseAutoFlushConsoleOutput();
-        Log.Logger = StorageServerLoggingExtensions.CreateBootstrapLogger();
+        var loggingCommandLine = HostLoggingCommandLine.FromArguments(args);
+        if (loggingCommandLine.Console)
+        {
+            StorageServerLoggingExtensions.UseAutoFlushConsoleOutput();
+        }
+
+        Log.Logger = StorageServerLoggingExtensions.CreateBootstrapLogger(loggingCommandLine);
 
         var exitCode = 0;
         try
@@ -48,9 +54,13 @@ internal static class Program
                 StorageServerStartupSmoke.UseIsolatedConfiguration(builder.Configuration);
             }
 
-            builder.ConfigureStorageServerLogging();
+            builder.ConfigureStorageServerLogging(commandLine: loggingCommandLine);
             builder.ConfigureStorageServerPlatformHosting();
             builder.AddStorageServerHosting();
+            if (LoggingLiveLabEmitter.IsRequested())
+            {
+                builder.Services.AddHostedService<LoggingLiveLabEmitter>();
+            }
 
             var host = builder.Build();
             StorageServerLoggingExtensions.WriteLoggingInitialized(
@@ -74,6 +84,7 @@ internal static class Program
         finally
         {
             exitCode = await StorageServerProcessBoundary.FinishAsync(exitCode).ConfigureAwait(false);
+            StorageServerLoggingExtensions.RestoreConsoleOutput();
         }
 
         return exitCode;

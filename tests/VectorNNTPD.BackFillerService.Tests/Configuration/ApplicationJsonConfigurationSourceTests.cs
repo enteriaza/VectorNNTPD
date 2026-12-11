@@ -140,10 +140,11 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
             var loggingRabbit = document.RootElement.GetProperty("BackFiller").GetProperty("Logging").GetProperty("RabbitMQ");
             Assert.False(loggingRabbit.GetProperty("Enabled").GetBoolean());
             Assert.Equal("logs", loggingRabbit.GetProperty("Exchange").GetString());
-            Assert.Equal("backfiller", loggingRabbit.GetProperty("RoutingKey").GetString());
+            Assert.Equal("VectorNNTP", loggingRabbit.GetProperty("RoutingKey").GetString());
         }
 
         private static IEnumerable<JsonConfigurationSource> FileSources(IConfigurationBuilder builder) =>
             builder.Sources.OfType<JsonConfigurationSource>();
     }
 }
+

@@ -29,7 +29,7 @@ namespace VectorNNTPD.BackFillerService.Tests.RabbitMq
                 using var sink = new RabbitMqLogEventSink(
                     service,
                     "logs",
-                    "backfiller",
+                    "VectorNNTP",
                     "VectorNNTPD.BackFillerService",
                     new ThrowingFormatter(),
                     RabbitMqLogEventSink.TextContentType);
@@ -65,7 +65,7 @@ namespace VectorNNTPD.BackFillerService.Tests.RabbitMq
                 using var sink = new RabbitMqLogEventSink(
                     service,
                     "logs",
-                    "backfiller",
+                    "VectorNNTP",
                     "VectorNNTPD.BackFillerService",
                     new MessageTemplateTextFormatter("{Message}"),
                     RabbitMqLogEventSink.TextContentType);
@@ -109,3 +109,4 @@ namespace VectorNNTPD.BackFillerService.Tests.RabbitMq
         }
     }
 }
+

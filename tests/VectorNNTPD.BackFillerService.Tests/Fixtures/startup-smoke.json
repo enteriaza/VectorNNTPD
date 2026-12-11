@@ -47,7 +47,7 @@
       "RabbitMQ": {
         "Enabled": false,
         "Exchange": "logs",
-        "RoutingKey": "backfiller"
+        "RoutingKey": "VectorNNTP"
       }
     },
     "ServerId": 1,
@@ -66,3 +66,4 @@
     "VirtualHost": "/"
   }
 }
+

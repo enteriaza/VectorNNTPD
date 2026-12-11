@@ -1,6 +1,8 @@
 using System.ComponentModel.DataAnnotations;
 using VectorNNTPD.Common.Configuration;
 
+using VectorNNTPD.Common.Logging;
+
 namespace VectorNNTPD.BackFillerService.Configuration
 {
     /// <summary>
@@ -170,8 +172,8 @@ namespace VectorNNTPD.BackFillerService.Configuration
         public string AcmeStateDir { get; set; } = DefaultAcmeStateDir;
 
         /// <summary>Gets or sets application-owned logging targets.</summary>
-        /// <remarks>A null section is replaced by <see cref="BackFillerLoggingOptions"/> defaults when the runtime snapshot resolves the file-log directory.</remarks>
-        public BackFillerLoggingOptions Logging { get; set; } = new();
+        /// <remarks>A null section is replaced by <see cref="HostLoggingOptions"/> defaults when the runtime snapshot resolves the file-log directory.</remarks>
+        public HostLoggingOptions Logging { get; set; } = new();
 
         /// <summary>
         /// Gets or sets the directory used for ACME and TLS certificate artefacts.

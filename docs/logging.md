@@ -8,10 +8,10 @@ This document describes **current** BackFiller and StorageService behaviour. It 
 document INN `news` / Path-survey (`inpaths`) streams; those belong to upstream
 `VectorNNTP.NNTPD` and are not hosts in `VectorNNTPD.slnx`.
 
-Shared rolling-file primitives live in `VectorNNTPD.Common.Logging`
-(`GzipRollingFileSink`, compressor, active-file writer, periodic flush). Prefer
-`LoggerMessageAttribute` + partial methods for application messages; keep structured
-property names and do not preformat them into the message string. See
+Shared host logging engine and rolling-file primitives live in `VectorNNTPD.Common.Logging`
+(`HostFileLogging`, `HostLoggingOptions`, `GzipRollingFileSink`, compressor, active-file writer,
+periodic flush). Prefer `LoggerMessageAttribute` + partial methods for application messages; keep
+structured property names and do not preformat them into the message string. See
 [architecture.md](architecture.md#source-generated-structured-logging).
 
 ## Abstractions vs implementation
@@ -20,7 +20,8 @@ property names and do not preformat them into the message string. See
 |-------|------|
 | `ILogger<T>` / `ILoggerFactory` | Application and framework logging API |
 | `SerilogLoggerFactory` | Exclusive MEL factory registered by `AddSerilog` |
-| Serilog sinks | Destinations (file, optional console / syslog / RabbitMQ depending on host) |
+| Common `HostFileLogging` | Code-owned sink graph (file / optional console / syslog / RabbitMQ) |
+| Serilog sinks | Destinations selected by each host’s `*:Logging` section |
 
 Do not re-add `AddConsole`, `AddDebug`, or `AddEventLog` as MEL providers. Both hosts clear
 MEL providers and remove the default `ILoggerFactory` before registering Serilog.
@@ -29,13 +30,10 @@ MEL providers and remove the default `ILoggerFactory` before registering Serilog
 formatter registration it may add is stripped afterward; Serilog owns console formatting when
 a console sink is enabled.
 
-## BackFillerService
+## Shared host logging engine
 
-### Configuration surface
-
-BackFiller does **not** read a `Serilog` JSON section. The only bindable surface is
-`BackFiller:Logging` in `VectorNNTPD.BackFillerService.json` (see
-[configuration.md](configuration.md)).
+Neither BackFiller nor StorageService reads a `Serilog` JSON section for sink construction.
+The bindable surface is `{Host}:Logging` (`BackFiller:Logging` or `StorageServer:Logging`).
 
 | Setting | Default | Meaning |
 |---------|---------|---------|
@@ -45,17 +43,17 @@ BackFiller does **not** read a `Serilog` JSON section. The only bindable surface
 | `File:Enabled` | `true` | Rolling gzip file sink |
 | `File:LogDir` | `logs` | Directory; required when File is enabled. Relative paths use Common `ApplicationLocalPath` against the application binary directory |
 | `Syslog:Enabled` | `false` | Optional UDP/TCP syslog |
-| `RabbitMQ:Enabled` | `false` | Optional publish via existing `IRabbitMqService` (`Exchange` / `RoutingKey`; broker credentials stay in `nntpsharedconfig` / RabbitMQ connectivity JSON) |
+| `RabbitMQ:Enabled` | `false` | Optional publish via existing `IRabbitMqService` (`Exchange` / `RoutingKey`; broker credentials stay in `nntpsharedconfig`) |
 
-Sink graph construction is code-owned (`BackFillerFileLogging`) for Native AOT / single-file safety.
+Sink graph construction is code-owned (`HostFileLogging`) for Native AOT / single-file safety.
 It does not call `ReadFrom.Configuration`.
 
 ### Console
 
-The console sink is **off** unless the process is started with `--console`. Under the shipped
-systemd unit, journald still receives stdout/stderr from the process, but Serilog does not
-write application events to the console sink by default. See the unit comments in
-`deploy/systemd/vectornntp-backfiller.service`.
+The console sink is **off** unless the process is started with `--console`. Ambient
+`SourceContext` enrichment and rendering require `--log-context`. Under the shipped systemd
+units, journald still receives stdout/stderr from the process, but Serilog does not write
+application events to the console sink by default.
 
 ### File sink behaviour
 
@@ -64,62 +62,55 @@ write application events to the console sink by default. See the unit comments i
 - Completed days are gzip-compressed (`CompressionLevel.Fastest`) via Common
   `GzipRollingFileSink`; the active file is never compressed or deleted.
 - Async wrapper: buffer size `50000`, **`blockWhenFull: false`** so a stalled file sink drops
-  excess events instead of blocking article-path loggers. Critical diagnostics may be lost under
-  sustained backpressure; prefer ops alerts on log-volume disk pressure.
+  excess events instead of blocking protocol-path loggers.
 - File sink is buffered with about a one-second flush interval.
 
-### Bootstrap
+### RabbitMQ logging
+
+When enabled, events publish through Common `RabbitMqLogEventSink` on the process
+`IRabbitMqService` connection (same Async buffer / drop policy as the file sink). Topology
+is not declared by the sink. Shipped routing keys: `VectorNNTP` (shared default / BackFiller) and `storage` (StorageService override).
+
+### Syslog
+
+Optional UDP or TCP (`useTls: false` for TCP). Application name is the entry assembly name.
+
+### Bootstrap and shutdown
 
 `Program` assigns a bootstrap logger before the host is built so configuration and construction
 failures are recorded, then flushes on shutdown (`Log.CloseAndFlushAsync`). After `host.Build()`,
 an Information “logging initialized” event proves the Serilog factory is live (no secrets).
+`--console` installs auto-flush stdout and restores it on exit.
+
+## BackFillerService
+
+Configuration section: `BackFiller:Logging` in `VectorNNTPD.BackFillerService.json`
+(see [configuration.md](configuration.md)). Thin facades
+(`BackFillerFileLogging`, `BackFillerLoggingExtensions`) call Common
+`HostFileLogging` / `HostLoggingExtensions` with registration
+`("BackFiller:Logging", "VectorNNTPD.BackFillerService")`.
 
 ## StorageService
 
 Host architecture and non-logging options: [storage.md](storage.md).
 
-### Configuration surface
+Configuration section: `StorageServer:Logging` in `VectorNNTPD.StorageService.json`
+(same keys and defaults as BackFiller). Facade
+`StorageServerLoggingExtensions` uses registration
+`("StorageServer:Logging", "VectorNNTPD.StorageService")`.
 
-StorageService uses a `Serilog` section in `VectorNNTPD.StorageService.json` for minimum levels,
-enrichment, and `WriteTo` arguments, plus `StorageServer:LogDir` for the directory.
-
-| Setting | Source of truth |
-|---------|-----------------|
-| Console / File / Async arguments | `Serilog:WriteTo` |
-| Log directory | `StorageServer:LogDir` (shipped `logs`; code default constant is `/logs` if the key is blank) |
-| Path rewrite | `StorageServerFileLogging.BindResolvedFilePath` creates the directory and overwrites the File `path` so the JSON placeholder is never the runtime path |
-
-Native AOT cannot rely on reflection discovery of sink extension methods for every `WriteTo`
-entry. Storage applies MinimumLevel / enrichment via `ReadFrom.Configuration` while registering
-Console / Async / File sinks explicitly (`StorageServerConfiguredSinks`).
-
-### Console and journald
-
-The shipped JSON enables the Console sink (Debug+ restricted level on that sink; global default
-Information with `VectorNNTPD.StorageService` overridden to Debug). Under systemd, Information+
-lines reach stdout and journald. See `deploy/systemd/vectornntp-storageservice.service`.
-
-### File sink behaviour
-
-- Same daily `{entry assembly name}-yyyyMMdd.log` naming and Common gzip rotation as BackFiller.
-- Shipped Async args: `bufferSize` 50000, **`blockWhenFull: true`** (logging calls block when the
-  async queue is full — deliberate difference from BackFiller).
-- `retainedFileCountLimit` 14 in the shipped JSON.
-- `buffered` true; `flushToDiskInterval` `00:00:01`.
-
-### Bootstrap
-
-Same pattern as BackFiller: bootstrap logger, `ConfigureStorageServerLogging`, then
-`WriteLoggingInitialized` after the host is built.
+`StorageServer:LogDir` remains a compatibility accessor over `Logging:File:LogDir` for runtime
+snapshots; prefer the nested key in new configuration.
 
 ## Host comparison
 
 | Topic | BackFiller | StorageService |
 |-------|------------|----------------|
-| Config keys | `BackFiller:Logging` only | `Serilog` + `StorageServer:LogDir` |
-| Console by default | Off (`--console` to enable) | On (shipped JSON) |
-| Async `blockWhenFull` | `false` (drop under backpressure) | `true` (block) |
-| Optional syslog / RabbitMQ log targets | Yes | No (not on this host’s logging options) |
+| Engine | Common `HostFileLogging` | Same |
+| Config keys | `BackFiller:Logging` | `StorageServer:Logging` |
+| Console by default | Off (`--console`) | Off (`--console`) |
+| Async `blockWhenFull` | `false` (drop) | `false` (drop) |
+| Optional syslog / RabbitMQ log targets | Yes | Yes |
 | Shared gzip file implementation | Common `GzipRollingFileSink` | Same |
 
 ## Under systemd
@@ -137,3 +128,4 @@ sudo journalctl -u vectornntp-storageservice.service -f
 - INN-compatible `news` disposition log and Path-survey `inpaths` files (upstream NNTPD).
 - Operator-configurable INN field order via `outputTemplate` for those streams.
 - Microsoft MEL console / debug / event-log providers alongside Serilog.
+

@@ -255,7 +255,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
                 StringComparison.Ordinal);
             Assert.Contains(
                 "ApplicationLocalPath.ResolveApplicationLocalPath",
-                File.ReadAllText(FindRepoFile(RelativePath.Under("src", "VectorNNTPD.BackFillerService", "Logging", "BackFillerFileLogging.cs"))),
+                File.ReadAllText(FindRepoFile(RelativePath.Under("src", "VectorNNTPD.Common", "Logging", "Host", "HostFileLogging.cs"))),
                 StringComparison.Ordinal);
         }
 

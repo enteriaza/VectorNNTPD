@@ -36,7 +36,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Logging
             Assert.Equal(BackFillerFileLoggingTargetOptions.DefaultLogDir, logging.File.LogDir);
             Assert.False(logging.RabbitMq.Enabled);
             Assert.Equal("logs", logging.RabbitMq.Exchange);
-            Assert.Equal("backfiller", logging.RabbitMq.RoutingKey);
+            Assert.Equal("VectorNNTP", logging.RabbitMq.RoutingKey);
             Assert.False(logging.Syslog.Enabled);
             Assert.Equal(514, logging.Syslog.Port);
             Assert.Equal("Udp", logging.Syslog.Protocol);
@@ -131,7 +131,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Logging
                 Assert.Equal(1, factory.ConnectCount);
                 var publication = Assert.Single(Assert.Single(connection.PublishChannels).Publications);
                 Assert.Equal("logs", publication.Exchange);
-                Assert.Equal("backfiller", publication.RoutingKey);
+                Assert.Equal("VectorNNTP", publication.RoutingKey);
                 Assert.Contains("rabbit-existing-connection", Encoding.UTF8.GetString(publication.Body.Span), StringComparison.Ordinal);
                 Assert.DoesNotContain(BackFillerTestOptions.SecretPassword, Encoding.UTF8.GetString(publication.Body.Span), StringComparison.Ordinal);
             }
@@ -836,3 +836,4 @@ namespace VectorNNTPD.BackFillerService.Tests.Logging
         }
     }
 }
+
