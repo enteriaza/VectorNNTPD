@@ -40,4 +40,10 @@
     <ProjectReference Include="..\..\src\VectorNNTPD.StorageService\VectorNNTPD.StorageService.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="Storage\Smart\Fixtures\*.bin">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
 </Project>

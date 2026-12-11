@@ -59,6 +59,7 @@ assume the SX135 eight-disk layout exists on the development machine.
 | Shared MySQL row | `StorageServerSharedConfigurationService` |
 | Filesystem capacity probe | `IFileSystemCapacityProbe` / `DriveInfoFileSystemCapacityProbe` |
 | JBOD volume registry | `StorageVolumeRegistry` + `StorageVolumeHealthMonitorService` (`Storage/Volumes/`) |
+| Native SMART monitoring | `SmartMonitoringService` (`Storage/Smart/`, Linux SG_IO / Windows `DeviceIoControl`) |
 | Capacity monitor | `StorageCapacityMonitorService` → `StorageCapacitySnapshotState` (JBOD from registry) |
 | Shared cache consumer | `StorageCacheRequestsConsumerService` (one `cache.{fqdn}` queue; dispatch by exchange) |
 | `cache.broadcast` publish | `StorageServerAdvertisementPublisherService` |
@@ -74,10 +75,11 @@ Documented in code remarks and registration order:
 4. RabbitMQ (connectivity)  
 5. Shared cache consumer (`cache.{fqdn}` bound to requests + broadcast)  
 6. Volume health monitor (inventory + discovery/validation; missing disks do not fail startup)  
-7. Storage capacity monitor (initial measurement before advertisements)  
-8. ACME certificates  
-9. NNTP feed listener  
-10. Advertisement publisher  
+7. SMART monitoring (native ATA/NVMe; optional; failures do not fail startup)  
+8. Storage capacity monitor (initial measurement before advertisements)  
+9. ACME certificates  
+10. NNTP feed listener  
+11. Advertisement publisher  
 
 Shutdown is the reverse. An unavailable JBOD volume does not fail host startup; it is excluded from
 the advertised aggregate and logged. NntpDB does not migrate schema.
@@ -175,6 +177,70 @@ Capacity advertisements include only volumes in `Healthy`. Per-volume I/O gates
 (`StorageVolumeIoGate`) isolate admission for the future storage engine. Replacement requires
 explicit `StorageVolumeProvisioning` confirmation and bumps generation. No automatic format, fsck,
 or adoption of unknown disks.
+
+### Native SMART monitoring (section `StorageSmart`)
+
+`Storage/Smart/` collects ATA SMART and NVMe Health Information through **native** OS interfaces
+only (no `smartctl`, PowerShell, or shell). Linux uses SG_IO ATA PASS-THROUGH and NVMe admin
+ioctl; Windows uses `DeviceIoControl` (`IOCTL_ATA_PASS_THROUGH` and storage property queries).
+Platform collectors are isolated behind `ISmartCommandTransport` / `ISmartDeviceDiscovery`.
+
+SMART health severity (`Healthy` / `Warning` / `Critical` / `Unavailable`) is distinct from the
+volume state machine and from **condition category**:
+
+| Category | Examples | Default volume action |
+|---|---|---|
+| Collection/transport | permission denied, timeout, unsupported pass-through, malformed response | No volume-state change; retain last successful observation |
+| Environmental | temperature, NVMe spare/wear thresholds, soft counter growth | `Degraded` (recoverable when SMART returns Healthy and no other failure reason remains) |
+| Media/reliability | ATA RETURN STATUS fail, pending/uncorrectable Critical, NVMe reliability/read-only/backup bits, increasing media integrity errors | `Failed` (latched; automatic SMART recovery cannot return to Healthy; cleared only by explicit generation bump / replacement) |
+
+SMART is an independent degradation reason (`SmartEnvironmental` / `SmartMediaFailure`). Clearing a
+SMART environmental condition does **not** clear unrelated volume failures. Capacity advertisements
+still include only `Healthy` volumes; one failed disk does not remove sibling Healthy JBOD capacity.
+Collection failure alone never removes an otherwise Healthy volume from ads.
+
+Temperature warning uses hysteresis so values oscillating around a single threshold do not flap
+volume health:
+
+| Condition | Rule (defaults) |
+|---|---|
+| Warning entry | temperature °C `>= StorageSmart:WarningTemperatureCelsius` (default 50) |
+| Warning recovery | temperature °C `<= WarningTemperatureCelsius - TemperatureWarningHysteresisCelsius` (default hysteresis 2 → recover at ≤ 48) |
+| Critical entry | temperature °C `>= CriticalTemperatureCelsius` (default 60); **never** delayed by hysteresis |
+| Leaving critical | temperature falls below the critical threshold; residual warning still requires the recovery rule |
+| Missing temperature | does **not** clear a prior temperature alert (not treated as healthy) |
+| Media counters / NVMe critical warning bits | **no** temperature hysteresis |
+
+Hysteresis state is carried by retained observation reasons/history for the physical identity key, not
+a separate persistence store.
+
+Per-device transport/collection failures use bounded exponential backoff keyed by the same physical
+history key as observation history (`DurableKey` when Strong/Partial; isolated keys otherwise).
+Defaults: initial `TransportFailureBackoffInitial` 30s, cap `TransportFailureBackoffMaximum` 15m
+(`initial × 2^(n-1)`, capped). Success resets the sequence. One device’s backoff never delays
+another. Backoff skips collection only; it does not suppress policy application of already-collected
+valid observations or invent healthy readings. Overlapping collection for the same history key remains
+forbidden.
+
+History is bounded JSON under `StorageSmart:HistoryDirectory` on the **system** volume (never on the
+monitored JBOD disk). Keys use durable WWN/serial when identity confidence is Strong/Partial;
+Ambiguous (duplicate serial/WWN) and Unavailable (path-only) identities use isolated keys so histories
+cannot merge. Every volume-associated observation records `VolumeId`+`Generation`. In-flight
+collections capture an immutable identity/generation epoch and revalidate before apply; late results
+after replacement cannot update the successor disk’s snapshot, health, or history lineage.
+
+Linux ioctl structures are sized for 64-bit (x64 and ARM64); NVMe admin ioctl uses portable
+`_IOWR` encoding from the marshaled `nvme_admin_cmd` size. Linux ATA SG_IO allocates a 64-byte
+sense buffer and parses only the driver-returned `sb_len_wr` length. Windows ATA uses an explicit x64
+`ATA_PASS_THROUGH_EX` layout (48 bytes) and opens physical disks with read+write desired access
+because `IOCTL_ATA_PASS_THROUGH` is declared with `FILE_READ_ACCESS | FILE_WRITE_ACCESS`
+(read-only `CreateFile` yields Win32 5). Windows ATA responses reject status `ERR`/`DRQ` and
+untouched/magic (`0xCF`) data-in buffers rather than treating DeviceIoControl success as valid SMART.
+Windows NVMe SMART remains `PassThroughUnsupported`
+(honest). Unsupported controllers/bridges report `PassThroughUnsupported` rather than inventing
+health. Elevated process rights are typically required to open `\\.\PhysicalDriveN`.
+Windows physical SATA ATA pass-through was verified live on a WDC WD60EFRX; SX135/Linux
+hardware validation remains outstanding.
 
 Duplicate paths (after normalization) and a hot path that matches a JBOD path are rejected.
 

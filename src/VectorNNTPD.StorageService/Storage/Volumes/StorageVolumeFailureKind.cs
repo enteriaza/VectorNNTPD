@@ -47,5 +47,11 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
 
         /// <summary>Filesystem UUID mismatch versus inventory.</summary>
         FilesystemIdentityMismatch = 14,
+
+        /// <summary>SMART-derived environmental or operational warning (recoverable).</summary>
+        SmartEnvironmental = 15,
+
+        /// <summary>SMART-confirmed media/reliability failure (latched until replacement).</summary>
+        SmartMediaFailure = 16,
     }
 }

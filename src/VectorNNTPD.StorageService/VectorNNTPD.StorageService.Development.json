@@ -9,5 +9,11 @@
     ],
     "InventoryDirectory": "C:\\VectorNNTP\\volume-inventory",
     "MonitorInterval": "00:00:05"
+  },
+  "StorageSmart": {
+    "Enabled": true,
+    "MonitoringInterval": "00:05:00",
+    "HistoryDirectory": "C:\\VectorNNTP\\smart-history",
+    "MaxConcurrentCollections": 2
   }
 }

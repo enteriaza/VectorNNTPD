@@ -21,7 +21,7 @@ Authoritative documents: `docs/storage.md` and `docs/storage-nntp-feed.md`. `doc
 ## Lifecycle
 
 - Uses the Common `ApplicationLifecycle` / `ApplicationServiceManager` stack via `StorageServerHostedService`. Service order is the registration order in `StorageServerServiceCollectionExtensions.AddStorageServerHosting` and is listed in `docs/storage.md` § Startup order.
-- Startup order: NntpDB → nntpsharedconfig → Cloudflare → RabbitMQ → shared cache consumer (`cache.{fqdn}` bound to requests+broadcast) → VolumeHealthMonitor → CapacityMonitor → ACME → NNTP listener → AdvertisementPublisher.
+- Startup order: NntpDB → nntpsharedconfig → Cloudflare → RabbitMQ → shared cache consumer (`cache.{fqdn}` bound to requests+broadcast) → VolumeHealthMonitor → SmartMonitoring → CapacityMonitor → ACME → NNTP listener → AdvertisementPublisher.
 - systemd READY is sent once when `ApplicationLifecycle` reaches `Running`. Notify failures rethrow. `GracefulShutdownTimeout` also drives the host `ShutdownTimeout`.
 
 ## Feed protocol
@@ -42,6 +42,7 @@ Authoritative documents: `docs/storage.md` and `docs/storage-nntp-feed.md`. `doc
 - Section `StorageServer`; RabbitMQ uses the top-level `RabbitMQ` section (MySQL-exclusive). `ServerId` 1-255 (missing is not `0`) and `BindPortTls` are required. `BindPort` is never listened on. FQDN is generated as `cache{ServerId:00}.{DnsSuffix}`.
 - Section `StorageSpool`: owned by `VectorNNTPD.StorageService.{Environment}.json` (not the base JSON) because configuration merges array indices across providers. Hot directory + logical `MaxBytes`, independent JBOD path array with optional `VolumeId`, `InventoryDirectory` for authoritative volume inventory (not on JBOD disks), monitor interval. Paths need not exist at bind time; validation does not create directories. `Development.json` is output-only (`CopyToPublishDirectory=Never`).
 - JBOD volume identity/state lives under `Storage/Volumes/` (`VolumeId` + `Generation`, crash-safe inventory, discovery, mount validation, per-volume I/O gates, recovery, explicit provisioning). A path existing is not Health. No automatic format/fsck/unknown-disk adoption.
+- Native SMART under `Storage/Smart/` (no smartctl/shell). Section `StorageSmart`. Correlates by durable physical identity to `VolumeId`+`Generation`. Collection failure ≠ healthy. Warning/Critical may degrade/fail volumes per explicit policy without bypassing I/O gates.
 - `DnsSuffix`, `CloudFlareZoneId`, ACME settings, and RabbitMQ credentials are published from `nntpsharedconfig`, not trusted from JSON after projection.
 - There is no `DbDir`, `SegmentPools`, or `SpoolPersistence` configuration.
 

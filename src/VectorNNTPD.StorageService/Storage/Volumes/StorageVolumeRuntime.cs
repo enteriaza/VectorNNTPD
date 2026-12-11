@@ -13,6 +13,8 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
         private DateTimeOffset _lastStateChangeUtc;
         private DateTimeOffset _lastValidatedUtc;
         private DateTimeOffset _lastDiscoveryUtc;
+        private bool _smartDerivedDegradation;
+        private bool _smartMediaFailureLatched;
 
         /// <summary>Creates a runtime entry from an inventory record.</summary>
         public StorageVolumeRuntime(StorageVolumeInventoryRecord record, DateTimeOffset utcNow)
@@ -135,6 +137,36 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             }
         }
 
+        /// <summary>
+        /// True when the current Degraded state (or pending clear) was contributed by SMART
+        /// environmental policy. Independent of other subsystem failure kinds.
+        /// </summary>
+        public bool SmartDerivedDegradation
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _smartDerivedDegradation;
+                }
+            }
+        }
+
+        /// <summary>
+        /// True after a confirmed SMART media/reliability Critical. Blocks automatic return to
+        /// Healthy until an explicit generation bump (replacement).
+        /// </summary>
+        public bool SmartMediaFailureLatched
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _smartMediaFailureLatched;
+                }
+            }
+        }
+
         /// <summary>UTC of last state change.</summary>
         public DateTimeOffset LastStateChangeUtc
         {
@@ -164,6 +196,12 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
         {
             lock (_sync)
             {
+                // Confirmed media failure cannot return to Healthy without replacement (generation bump).
+                if (to == StorageVolumeState.Healthy && _smartMediaFailureLatched)
+                {
+                    return false;
+                }
+
                 if (!StorageVolumeStateMachine.CanTransition(_state, to))
                 {
                     return false;
@@ -195,6 +233,13 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             {
                 _failureKind = kind;
                 _failureDetail = detail;
+                if (kind is not StorageVolumeFailureKind.SmartEnvironmental
+                    and not StorageVolumeFailureKind.SmartMediaFailure)
+                {
+                    // Another subsystem owns the failure reason; drop SMART environmental ownership.
+                    _smartDerivedDegradation = false;
+                }
+
                 if (transient)
                 {
                     _consecutiveTransientFailures++;
@@ -206,6 +251,11 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
 
                 if (targetState is { } to && StorageVolumeStateMachine.CanTransition(_state, to))
                 {
+                    if (to == StorageVolumeState.Healthy && _smartMediaFailureLatched)
+                    {
+                        return;
+                    }
+
                     _state = to;
                     _lastStateChangeUtc = utcNow;
                 }
@@ -218,9 +268,73 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             lock (_sync)
             {
                 _consecutiveTransientFailures = 0;
+                _lastValidatedUtc = utcNow;
+                if (_smartMediaFailureLatched)
+                {
+                    _failureKind = StorageVolumeFailureKind.SmartMediaFailure;
+                    return;
+                }
+
+                if (_smartDerivedDegradation)
+                {
+                    _failureKind = StorageVolumeFailureKind.SmartEnvironmental;
+                    return;
+                }
+
                 _failureKind = StorageVolumeFailureKind.None;
                 _failureDetail = null;
-                _lastValidatedUtc = utcNow;
+            }
+        }
+
+        /// <summary>Records SMART environmental degradation ownership.</summary>
+        public void SetSmartEnvironmentalDegradation(DateTimeOffset utcNow, string detail)
+        {
+            lock (_sync)
+            {
+                _smartDerivedDegradation = true;
+                _failureKind = StorageVolumeFailureKind.SmartEnvironmental;
+                _failureDetail = detail;
+                _ = utcNow;
+            }
+        }
+
+        /// <summary>Latches confirmed SMART media failure (cleared only by generation bump).</summary>
+        public void LatchSmartMediaFailure(DateTimeOffset utcNow, string detail)
+        {
+            lock (_sync)
+            {
+                _smartMediaFailureLatched = true;
+                _smartDerivedDegradation = false;
+                _failureKind = StorageVolumeFailureKind.SmartMediaFailure;
+                _failureDetail = detail;
+                _ = utcNow;
+            }
+        }
+
+        /// <summary>Clears SMART environmental ownership after recovery.</summary>
+        public void ClearSmartEnvironmentalDegradation(DateTimeOffset utcNow)
+        {
+            lock (_sync)
+            {
+                _smartDerivedDegradation = false;
+                if (_failureKind == StorageVolumeFailureKind.SmartEnvironmental)
+                {
+                    _failureKind = StorageVolumeFailureKind.None;
+                    _failureDetail = null;
+                }
+
+                _ = utcNow;
+            }
+        }
+
+        /// <summary>
+        /// Drops the SMART environmental flag without changing volume state (unrelated failure remains).
+        /// </summary>
+        public void ClearSmartEnvironmentalFlagOnly()
+        {
+            lock (_sync)
+            {
+                _smartDerivedDegradation = false;
             }
         }
 
@@ -278,6 +392,14 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                 _physical = PhysicalDeviceIdentity.Unknown;
                 _filesystem = null;
                 _consecutiveTransientFailures = 0;
+                _smartDerivedDegradation = false;
+                _smartMediaFailureLatched = false;
+                if (_failureKind is StorageVolumeFailureKind.SmartEnvironmental
+                    or StorageVolumeFailureKind.SmartMediaFailure)
+                {
+                    _failureKind = StorageVolumeFailureKind.None;
+                    _failureDetail = null;
+                }
             }
         }
 

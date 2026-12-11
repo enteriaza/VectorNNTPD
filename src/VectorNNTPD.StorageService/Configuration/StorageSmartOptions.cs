@@ -1,0 +1,117 @@
+namespace VectorNNTPD.StorageService.Configuration
+{
+    /// <summary>
+    /// Native SMART monitoring options under section <see cref="SectionName"/>.
+    /// </summary>
+    public sealed class StorageSmartOptions
+    {
+        /// <summary>Configuration section name.</summary>
+        public const string SectionName = "StorageSmart";
+
+        /// <summary>Default monitoring interval.</summary>
+        public static readonly TimeSpan DefaultMonitoringInterval = TimeSpan.FromMinutes(5);
+
+        /// <summary>Default per-device collection timeout.</summary>
+        public static readonly TimeSpan DefaultDeviceCollectionTimeout = TimeSpan.FromSeconds(15);
+
+        /// <summary>When false, the SMART service starts but performs no collections.</summary>
+        public bool Enabled { get; set; } = true;
+
+        /// <summary>How often devices are polled.</summary>
+        public TimeSpan MonitoringInterval { get; set; } = DefaultMonitoringInterval;
+
+        /// <summary>Per-device collection timeout.</summary>
+        public TimeSpan DeviceCollectionTimeout { get; set; } = DefaultDeviceCollectionTimeout;
+
+        /// <summary>Maximum concurrent device collections.</summary>
+        public int MaxConcurrentCollections { get; set; } = 2;
+
+        /// <summary>Maximum retained observations per physical durable key.</summary>
+        public int ObservationRetention { get; set; } = 64;
+
+        /// <summary>
+        /// Directory for SMART observation history (system volume; not a JBOD disk).
+        /// Relative paths resolve against <see cref="AppContext.BaseDirectory"/>.
+        /// </summary>
+        public string HistoryDirectory { get; set; } = "smart-history";
+
+        /// <summary>Temperature warning threshold (°C).</summary>
+        public int WarningTemperatureCelsius { get; set; } = 50;
+
+        /// <summary>
+        /// Hysteresis margin (°C) below <see cref="WarningTemperatureCelsius"/> required before a
+        /// temperature warning clears. Entry remains at the warning threshold; critical entry is
+        /// never delayed by hysteresis.
+        /// </summary>
+        public int TemperatureWarningHysteresisCelsius { get; set; } = 2;
+
+        /// <summary>Temperature critical threshold (°C).</summary>
+        public int CriticalTemperatureCelsius { get; set; } = 60;
+
+        /// <summary>Initial per-device delay after the first transport/collection failure.</summary>
+        public static readonly TimeSpan DefaultTransportFailureBackoffInitial = TimeSpan.FromSeconds(30);
+
+        /// <summary>Maximum per-device transport/collection failure backoff.</summary>
+        public static readonly TimeSpan DefaultTransportFailureBackoffMaximum = TimeSpan.FromMinutes(15);
+
+        /// <summary>
+        /// Initial backoff after a transport/collection failure for one physical-device history key.
+        /// Doubles on consecutive failures up to <see cref="TransportFailureBackoffMaximum"/>.
+        /// </summary>
+        public TimeSpan TransportFailureBackoffInitial { get; set; } = DefaultTransportFailureBackoffInitial;
+
+        /// <summary>Cap for per-device transport/collection failure backoff.</summary>
+        public TimeSpan TransportFailureBackoffMaximum { get; set; } = DefaultTransportFailureBackoffMaximum;
+
+        /// <summary>NVMe percentage-used warning threshold.</summary>
+        public int NvmePercentageUsedWarning { get; set; } = 80;
+
+        /// <summary>NVMe percentage-used critical threshold.</summary>
+        public int NvmePercentageUsedCritical { get; set; } = 95;
+
+        /// <summary>ATA reallocated-sector warning threshold (raw count).</summary>
+        public ulong ReallocatedSectorWarningThreshold { get; set; } = 1;
+
+        /// <summary>ATA pending-sector warning threshold.</summary>
+        public ulong PendingSectorWarningThreshold { get; set; } = 1;
+
+        /// <summary>ATA pending-sector critical threshold.</summary>
+        public ulong PendingSectorCriticalThreshold { get; set; } = 1;
+
+        /// <summary>ATA offline-uncorrectable warning threshold.</summary>
+        public ulong OfflineUncorrectableWarningThreshold { get; set; } = 1;
+
+        /// <summary>
+        /// When true, SMART Warning (environmental/reliability soft indicators) may transition a
+        /// Healthy volume to Degraded.
+        /// </summary>
+        public bool ApplyWarningToVolumeDegraded { get; set; } = true;
+
+        /// <summary>
+        /// When true, SMART Critical environmental conditions (temperature, wear thresholds) may
+        /// transition Healthy/Recovering to Degraded. They never map to Failed.
+        /// </summary>
+        public bool ApplyEnvironmentalCriticalToVolumeDegraded { get; set; } = true;
+
+        /// <summary>
+        /// When true, confirmed SMART media/reliability Critical may transition a volume to Failed
+        /// (excludes capacity ads). Failed is latched against automatic SMART recovery.
+        /// </summary>
+        public bool ApplyMediaCriticalToVolumeFailed { get; set; } = true;
+
+        /// <summary>
+        /// Legacy alias for <see cref="ApplyMediaCriticalToVolumeFailed"/>. Prefer the media-specific name.
+        /// </summary>
+        public bool ApplyCriticalToVolumeFailed
+        {
+            get => ApplyMediaCriticalToVolumeFailed;
+            set => ApplyMediaCriticalToVolumeFailed = value;
+        }
+
+        /// <summary>
+        /// When true, clearing a SMART-derived environmental degradation may restore Healthy when
+        /// no other failure reason remains and media failure is not latched.
+        /// </summary>
+        public bool AllowSmartEnvironmentalRecovery { get; set; } = true;
+    }
+}

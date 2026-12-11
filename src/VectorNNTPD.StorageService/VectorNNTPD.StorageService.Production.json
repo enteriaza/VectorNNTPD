@@ -16,5 +16,11 @@
     ],
     "InventoryDirectory": "/var/lib/vectornntp/storage/volume-inventory",
     "MonitorInterval": "00:00:05"
+  },
+  "StorageSmart": {
+    "Enabled": true,
+    "MonitoringInterval": "00:05:00",
+    "HistoryDirectory": "/var/lib/vectornntp/storage/smart-history",
+    "MaxConcurrentCollections": 2
   }
 }

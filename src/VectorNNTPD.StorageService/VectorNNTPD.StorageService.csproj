@@ -17,6 +17,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="VectorNNTPD.StorageService.Tests" />
     <InternalsVisibleTo Include="StorageCacheRequestsLiveVerify" />
+    <InternalsVisibleTo Include="SmartWindowsLiveVerify" />
   </ItemGroup>
 
   <ItemGroup>
