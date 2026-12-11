@@ -27,7 +27,9 @@ Group=vectornntp
 # Relative logs (logs/), ACME state (certs/), article index (db/), and spool
 # roots also resolve there.
 WorkingDirectory=/opt/vectornntp/storageservice
-ExecStart=/opt/vectornntp/storageservice/VectorNNTPD.StorageService
+# --console enables the Serilog console sink so Information+ lines reach stdout
+# and the journal. File logging remains the shipped primary destination.
+ExecStart=/opt/vectornntp/storageservice/VectorNNTPD.StorageService --console
 
 # Host GracefulShutdownTimeout follows StorageServer:GracefulShutdownTimeout.
 # The shipped value is 00:00:30. TimeoutStopSec must stay above that setting
@@ -56,9 +58,8 @@ Environment=DOTNET_ENVIRONMENT=Production
 # WatchdogSec=30
 # Restart=on-watchdog
 
-# File logging is the shipped destination (StorageServer:LogDir=logs).
-# The shipped VectorNNTPD.StorageService.json also enables the Console sink, so
-# Serilog Information+ lines reach stdout and the journal under this unit.
+# File logging is the shipped destination (StorageServer:Logging:File:LogDir=logs).
+# ExecStart includes --console so Serilog Information+ lines reach stdout/journal.
 # Hardening. StorageService binds TLS and opens outbound RabbitMQ, MySQL, and Cloudflare.
 # ProtectSystem=strict mounts the filesystem read-only. ReadWritePaths re-opens only
 # logs/, certs/, db/, and spool/. It does not grant Unix ownership; those directories

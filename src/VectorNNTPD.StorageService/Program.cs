@@ -24,7 +24,19 @@ internal static class Program
     /// </remarks>
     private static async Task<int> Main(string[] args)
     {
+        // Startup smoke captures stdout for logging-initialized and host-starting events. Enable the
+        // Serilog console sink (and auto-flush) the same way production does with --console under systemd,
+        // before the bootstrap logger is created.
+        var startupSmoke = StorageServerStartupSmoke.IsRequested(
+            Environment.GetEnvironmentVariable(StorageServerStartupSmoke.EnvironmentVariable));
         var loggingCommandLine = HostLoggingCommandLine.FromArguments(args);
+        if (startupSmoke)
+        {
+            loggingCommandLine = new HostLoggingCommandLine(
+                Console: true,
+                EnrichFromLogContext: loggingCommandLine.EnrichFromLogContext);
+        }
+
         if (loggingCommandLine.Console)
         {
             StorageServerLoggingExtensions.UseAutoFlushConsoleOutput();
@@ -47,8 +59,6 @@ internal static class Program
                 builder.Configuration,
                 builder.Environment.EnvironmentName);
 
-            var startupSmoke = StorageServerStartupSmoke.IsRequested(
-                Environment.GetEnvironmentVariable(StorageServerStartupSmoke.EnvironmentVariable));
             if (startupSmoke)
             {
                 StorageServerStartupSmoke.UseIsolatedConfiguration(builder.Configuration);
