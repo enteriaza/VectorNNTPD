@@ -28,6 +28,7 @@
     <InternalsVisibleTo Include="H3WslShutdownHarness" />
     <InternalsVisibleTo Include="VectorNNTPD.StorageService" />
     <InternalsVisibleTo Include="VectorNNTPD.StorageService.Tests" />
+    <InternalsVisibleTo Include="StorageCacheRequestsLiveVerify" />
     <InternalsVisibleTo Include="VectorNNTP.StorageServer.PersistenceBench" />
     <InternalsVisibleTo Include="VectorNNTP.StorageQualification" />
     <!-- Storage smoke builds a pre-ingestion record with internal TryCreate(..., ArticlePathMode.Normalize).

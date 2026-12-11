@@ -18,8 +18,10 @@ StorageService is a **TLS-only NNTP feed / cache host shell**:
   respond with `500 Storage unavailable` (TAKETHIS still drains the multiline body). This is an
   intentional temporary state after removal of the previous spool/index subsystem; a replacement
   storage implementation is not part of this host yet.
-- Publishes capacity advertisements to RabbitMQ exchange `cache.broadcast` (connectivity only;
-  this host does not register Article Work consumers). Capacity fields are placeholder zeros.
+- Publishes capacity advertisements to RabbitMQ exchange `cache.broadcast`. Capacity fields are
+  placeholder zeros.
+- Consumes Reader/Transit article-presence lookup requests from the `cache.requests` fanout
+  (interim consume-and-ACK only; no RPC replies and no storage/article presence yet).
 - Loads ACME / Cloudflare / RabbitMQ credentials from MySQL `nntpsharedconfig` (selected columns).
 
 It does **not** implement NNTPD Reader/Transit command sets, PostFilter, Redis quota, or
@@ -36,6 +38,7 @@ BackFiller Article Work settlement. Upstream SQL under [schema/](schema/) is not
 | NNTP TLS listener | `StorageNntpListenerService` |
 | Per-connection session | `StorageNntpFeedSession` |
 | Shared MySQL row | `StorageServerSharedConfigurationService` |
+| `cache.requests` RPC consumers | `StorageCacheRequestsConsumerService` |
 | Capacity ads | `StorageServerAdvertisementPublisherService` → `cache.broadcast` |
 
 ### Startup order (application services)
@@ -46,11 +49,13 @@ Documented in code remarks and registration order:
 2. `nntpsharedconfig`  
 3. Cloudflare DNS reconciliation  
 4. RabbitMQ (connectivity)  
-5. ACME certificates  
-6. NNTP feed listener  
-7. Advertisement publisher  
+5. `cache.requests` topology + consumer workers  
+6. ACME certificates  
+7. NNTP feed listener  
+8. Advertisement publisher  
 
-Shutdown is the reverse: advertisement stops first; the listener drains accepted connections.
+Shutdown is the reverse: advertisement stops first; the listener drains accepted connections;
+`cache.requests` consumers cancel before RabbitMQ connectivity tears down.
 NntpDB does not migrate schema.
 
 ## Configuration sources and precedence
@@ -76,16 +81,33 @@ Required: `ServerId` (1–255), `BindPortTls` (1–65535). `BindPort` defaults t
 FQDN is generated as `cache{ServerId:00}.{DnsSuffix}` after `nntpsharedconfig` projection.
 
 Local JSON still configures bind addresses, listener bounds, `LogDir`, `AcmeStateDir` /
-`CertificateDirectory`, graceful shutdown, and systemd notify options. There is no `DbDir`,
-`SegmentPools`, or `SpoolPersistence` section: those belonged to the removed storage subsystem.
+`CertificateDirectory`, graceful shutdown, `CacheRequestsWorkerCount` (default `1`, range
+`1`–`64`), and systemd notify options. There is no `DbDir`, `SegmentPools`, or
+`SpoolPersistence` section: those belonged to the removed storage subsystem.
 
 ## Messaging
 
 - Shared Common `RabbitMqService` connection; username and password come from `nntpsharedconfig`.
-- Storage registers connectivity and the advertisement publisher only.
+- Storage registers connectivity, the `cache.requests` consumer, and the advertisement publisher.
 - `cache.broadcast` is a durable fanout declared by the publisher. Advertisements are sent every
   `CacheFleetTopology.AdvertisementInterval` with AMQP expiration. Reader and Transit consume them.
 - Capacity fields are placeholder zeros (`NoSpoolCapacityReader`). Do not describe them as real capacity.
+
+### `cache.requests` RPC
+
+| Element | Contract |
+|---------|----------|
+| Exchange | Durable fanout `cache.requests` (`CacheFleetTopology.RequestsExchangeName`) |
+| Queue | One durable non-exclusive queue per Storage instance: `cache.{normalized-fqdn}` via `CacheFleetTopology.BuildStorageServerRequestQueueName` (for example `cache.cache01.usenet.ninja`) |
+| Binding | Queue bound to the fanout; routing key is empty |
+| Queue type | Same Hosts rule as BackFiller Article Work: one configured RabbitMQ host → classic; two or more → quorum (`x-quorum-initial-group-size` = unique host count) |
+| Queue arguments | Reuse shared `RabbitMqOptions` Article Work knobs: `x-max-length` (`ArticleWorkQueueMaxLength`, default `10000`), `x-message-ttl` (`ArticleWorkQueueMessageTtlMilliseconds`, default `60000`), quorum-only `x-delivery-limit` (`ArticleWorkDeliveryLimit`, default `5`). No dead-letter exchange or queue |
+| Workers | `StorageServer:CacheRequestsWorkerCount` concurrent consumers on the **same** instance queue (default `1`). Each worker owns an independent consume channel. Prefetch is `RabbitMQ:ConsumerPrefetchCount` (default `1`) |
+| Wire (inbound) | Reader/Transit publish RPC lookup requests (JSON body, `CorrelationId`, `ReplyTo`). Storage currently **does not** publish `StorageArticleLookupResponse` or any other RPC reply |
+| Settlement | Explicit manual ACK after the delivery is accepted by the interim processor (receive → log → ACK). No response publication is part of settlement. Cancellation before ACK leaves the delivery unsettled. At-least-once; not exactly-once |
+| Interim handler | Consume-and-ACK only. `ReplyTo` is ignored. CorrelationId is logged when present. Request consumption and RPC response publication are separate responsibilities; outcome-dependent replies require storage lookup and are not implemented yet |
+| Startup readiness | Topology declare (exchange → queue → bind) and worker start complete before this application service reports started; the host reaches Running only after all application services (including these consumers) are ready |
+| Recovery | Connection replacement redeclares topology and restarts workers. A worker/channel fault faults `Execution` so the lifecycle manager can stop the host |
 
 ## Temporary boundaries
 

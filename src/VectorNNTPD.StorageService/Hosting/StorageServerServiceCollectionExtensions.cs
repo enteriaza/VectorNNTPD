@@ -15,6 +15,7 @@ using VectorNNTPD.StorageService.Hosting.Systemd;
 using VectorNNTPD.StorageService.Listener;
 using VectorNNTPD.StorageService.NntpDb;
 using VectorNNTPD.StorageService.Storage;
+using VectorNNTPD.StorageService.RabbitMq;
 using VectorNNTPD.Common.Configuration;
 
 namespace VectorNNTPD.StorageService.Hosting
@@ -30,9 +31,10 @@ namespace VectorNNTPD.StorageService.Hosting
         /// </summary>
         /// <remarks>
         /// Application service start order:
-        /// NntpDB → nntpsharedconfig → Cloudflare DNS → RabbitMQ (connectivity only) → ACME → NNTP feed listener → AdvertisementPublisher.
+        /// NntpDB → nntpsharedconfig → Cloudflare DNS → RabbitMQ (connectivity) →
+        /// <c>cache.requests</c> consumer → ACME → NNTP feed listener → AdvertisementPublisher.
         /// Shutdown is that order reversed.
-        /// The previous spool/index storage subsystem is not registered. Topology consumers are not registered here.
+        /// The previous spool/index storage subsystem is not registered.
         /// </remarks>
         public static HostApplicationBuilder AddStorageServerHosting(this HostApplicationBuilder builder)
         {
@@ -118,6 +120,7 @@ namespace VectorNNTPD.StorageService.Hosting
 
             builder.Services.TryAddSingleton<IStorageCapacityReader, NoSpoolCapacityReader>();
             builder.Services.TryAddSingleton<StorageServerAdvertisementPublisherService>();
+            builder.Services.TryAddSingleton<StorageCacheRequestsConsumerService>();
 
             builder.Services.TryAddSingleton<INntpDbConnectionFactory, MySqlNntpDbConnectionFactory>();
             builder.Services.TryAddSingleton<NntpDbService>();
@@ -125,7 +128,8 @@ namespace VectorNNTPD.StorageService.Hosting
             builder.Services.TryAddSingleton<INntpSharedConfigurationCatalogue>(static provider =>
                 provider.GetRequiredService<StorageServerSharedConfigurationService>());
 
-            // Startup order: NntpDB → nntpsharedconfig → Cloudflare → RabbitMQ → ACME → Listener → AdvertisementPublisher.
+            // Startup order: NntpDB → nntpsharedconfig → Cloudflare → RabbitMQ → cache.requests →
+            // ACME → Listener → AdvertisementPublisher.
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, NntpDbService>(static provider =>
                     provider.GetRequiredService<NntpDbService>()));
@@ -137,6 +141,9 @@ namespace VectorNNTPD.StorageService.Hosting
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, RabbitMqService>(static sp =>
                     sp.GetRequiredService<RabbitMqService>()));
+            builder.Services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<IApplicationService, StorageCacheRequestsConsumerService>(static sp =>
+                    sp.GetRequiredService<StorageCacheRequestsConsumerService>()));
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, AcmeCertificateApplicationService>());
             builder.Services.AddSingleton(static provider =>

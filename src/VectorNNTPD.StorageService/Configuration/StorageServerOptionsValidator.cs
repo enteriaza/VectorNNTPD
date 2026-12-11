@@ -201,6 +201,13 @@ namespace VectorNNTPD.StorageService.Configuration
                     failures.Add($"{nameof(StorageServerOptions.StartupTimeout)} must not exceed 1 hour when set.");
                 }
             }
+
+            if (options.CacheRequestsWorkerCount is < StorageServerOptions.MinimumCacheRequestsWorkerCount
+                or > StorageServerOptions.MaximumCacheRequestsWorkerCount)
+            {
+                failures.Add(
+                    $"{nameof(StorageServerOptions.CacheRequestsWorkerCount)} must be between {StorageServerOptions.MinimumCacheRequestsWorkerCount} and {StorageServerOptions.MaximumCacheRequestsWorkerCount}.");
+            }
         }
 
         private static void ValidateListener(StorageServerOptions options, List<string> failures)
