@@ -477,6 +477,32 @@ namespace VectorNNTPD.StorageService.Listener
             }
         }
 
+        /// <summary>
+        /// Abandons every occupied slot that has not yet emitted a TAKETHIS status, without writing
+        /// <c>239</c>/<c>439</c>. Used when shutdown cannot wait for outstanding articles: the session
+        /// may then emit a connection-level <c>400</c> (RFC 4644 §2.5.2) or force-close.
+        /// </summary>
+        /// <remarks>
+        /// Slots that already set <see cref="Slot.ResponseEmitted"/> are left for the emit path to
+        /// release so wire order of completed statuses is preserved. Does not dispose the pipeline.
+        /// </remarks>
+        public void AbandonOutstandingForShutdown()
+        {
+            lock (_gate)
+            {
+                for (var i = 0; i < Depth; i++)
+                {
+                    if (_slots[i] is { ResponseEmitted: false } slot)
+                    {
+                        slot.Cancelled = true;
+                    }
+                }
+
+                ReleaseCancelledPrefixNoLock();
+                SignalProgressNoLock();
+            }
+        }
+
         /// <inheritdoc />
         public async ValueTask DisposeAsync()
         {
@@ -675,7 +701,9 @@ namespace VectorNNTPD.StorageService.Listener
                         return;
                     }
 
-                    if (Volatile.Read(ref _shutDown) == 1 || Volatile.Read(ref _connectionFailed) == 1)
+                    if (Volatile.Read(ref _shutDown) == 1
+                        || Volatile.Read(ref _connectionFailed) == 1
+                        || slot.Cancelled)
                     {
                         slot.Cancelled = true;
                         ReleaseCancelledPrefixNoLock();
@@ -892,9 +920,41 @@ namespace VectorNNTPD.StorageService.Listener
                         continue;
                     }
 
+                    // Shutdown abandonment may cancel a slot after it became ready; never write 239/439.
+                    if (slot.Cancelled)
+                    {
+                        lock (_gate)
+                        {
+                            ReleaseCancelledPrefixNoLock();
+                            SignalProgressNoLock();
+                            if (!HeadIsReadyNoLock())
+                            {
+                                return;
+                            }
+                        }
+
+                        continue;
+                    }
+
                     if (BeforeEnqueueProbe is { } beforeEnqueue)
                     {
                         await beforeEnqueue().ConfigureAwait(false);
+                    }
+
+                    // Re-check after probe awaits: shutdown may have abandoned this slot.
+                    if (slot.Cancelled)
+                    {
+                        lock (_gate)
+                        {
+                            ReleaseCancelledPrefixNoLock();
+                            SignalProgressNoLock();
+                            if (!HeadIsReadyNoLock())
+                            {
+                                return;
+                            }
+                        }
+
+                        continue;
                     }
 
                     var prefix = slot.Accepted ? TakeThisAcceptedPrefix : TakeThisRejectedPrefix;

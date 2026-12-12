@@ -1,8 +1,6 @@
-using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
-using System.Reflection;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.Logging;
@@ -260,31 +258,16 @@ namespace VectorNNTPD.StorageService.Tests.Listener
 
             await service.StartAsync(CancellationToken.None);
 
-            var connections = GetConnectionMap(service);
             var completed = Task.CompletedTask;
             var faulted = Task.FromException(new InvalidOperationException("injected-drain-fault"));
-            Assert.True(connections.TryAdd(completed, 0));
-            Assert.True(connections.TryAdd(faulted, 0));
+            Assert.True(service.TryAddTrackedConnectionForTests(completed));
+            Assert.True(service.TryAddTrackedConnectionForTests(faulted));
 
             await service.StopAsync(CancellationToken.None);
 
             Assert.Equal(StorageNntpListenerState.Stopped, service.State);
             Assert.Contains("unexpected task failure", logger.Text, StringComparison.Ordinal);
             Assert.Contains("injected-drain-fault", logger.Text, StringComparison.Ordinal);
-        }
-
-        /// <summary>Reflects the private connection-task map used during drain.</summary>
-        /// <param name="service">Listener under test.</param>
-        /// <returns>Live <c>_connections</c> dictionary.</returns>
-        private static ConcurrentDictionary<Task, byte> GetConnectionMap(StorageNntpListenerService service)
-        {
-            var field = typeof(StorageNntpListenerService).GetField(
-                "_connections",
-                BindingFlags.Instance | BindingFlags.NonPublic);
-            Assert.NotNull(field);
-            var map = field.GetValue(service) as ConcurrentDictionary<Task, byte>;
-            Assert.NotNull(map);
-            return map;
         }
 
         /// <summary>Polls <paramref name="condition"/> until true or <see cref="Safety"/> elapses.</summary>
