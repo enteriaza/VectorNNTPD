@@ -124,6 +124,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// Under the volume mutex: evict oldest cold victims until <paramref name="requiredBytes"/>
         /// fits under the policy ceiling, then reserve those bytes.
         /// </summary>
+        /// <remarks>
+        /// When <see cref="MemoryDumpSegmentStore.BeginColdEviction"/> does not free accounted bytes
+        /// immediately (outstanding reader leases or deferred physical delete), the chain stops and
+        /// returns <c>cold-capacity-blocked-leases</c>. Pending-delete bytes remain accounted; the
+        /// coordinator must not unindex further victims merely because <see cref="ColdJbodCapacityPolicy.WouldExceed"/>
+        /// is still true. Per-volume <see cref="VolumeGate.Mutex"/> serializes concurrent acquisitions
+        /// so two callers cannot independently walk the same JBOD while the first eviction is blocked.
+        /// </remarks>
         private ColdCapacityAcquireResult AcquireLocked(
             VolumeGate gate,
             string volumeId,
@@ -157,6 +165,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
             while (ColdJbodCapacityPolicy.WouldExceed(probe.TotalBytes, accounted, requiredBytes))
             {
+                // Outstanding pending-delete bytes are still accounted. Do not start another
+                // BeginColdEviction (this call or a later concurrent acquire) until those bytes
+                // are actually released — otherwise a lease-blocked victim cascades into peers.
+                if (usage.PendingDeleteBytes > 0)
+                {
+                    return BlockedByPendingDeletes(gate, volumeId, jbodPath, requiredBytes, probe);
+                }
+
                 if (!_store.TrySelectOldestColdVictim(volumeId, excludeSegmentId, out var victim))
                 {
                     // One reconcile pass for external deletes / replacements, then retry selection.
@@ -166,6 +182,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     if (!ColdJbodCapacityPolicy.WouldExceed(probe.TotalBytes, accounted, requiredBytes))
                     {
                         break;
+                    }
+
+                    if (usage.PendingDeleteBytes > 0)
+                    {
+                        return BlockedByPendingDeletes(gate, volumeId, jbodPath, requiredBytes, probe);
                     }
 
                     if (!_store.TrySelectOldestColdVictim(volumeId, excludeSegmentId, out victim))
@@ -187,35 +208,24 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     }
                 }
 
+                var accountedBefore = accounted;
                 var deletedNow = _store.BeginColdEviction(victim, "cold-capacity");
+                usage = _store.MeasureColdUsage(volumeId, jbodPath);
+                accounted = usage.ColdSegmentBytes + usage.TemporaryMigrationBytes + gate.ReservedBytes;
+
                 if (deletedNow)
                 {
                     evicted++;
                     gate.EvictionCount++;
+                    continue;
                 }
 
-                usage = _store.MeasureColdUsage(volumeId, jbodPath);
-                accounted = usage.ColdSegmentBytes + usage.TemporaryMigrationBytes + gate.ReservedBytes;
-
-                // Pending-delete without physical free: stop spinning if usage did not drop.
-                if (!deletedNow
-                    && ColdJbodCapacityPolicy.WouldExceed(probe.TotalBytes, accounted, requiredBytes)
-                    && !_store.TrySelectOldestColdVictim(volumeId, excludeSegmentId, out _))
+                // Lease-blocked or physical delete deferred/failed: accounted bytes were not freed.
+                // Stop this chain; pending-delete accounting causes later acquires to wait as well.
+                if (accounted >= accountedBefore
+                    && ColdJbodCapacityPolicy.WouldExceed(probe.TotalBytes, accounted, requiredBytes))
                 {
-                    var snap = BuildSnapshot(gate, volumeId, jbodPath, probe);
-                    LogExhaustedOnce(
-                        gate,
-                        volumeId,
-                        "cold-capacity-blocked-leases",
-                        requiredBytes,
-                        snap,
-                        "Oldest cold segments are pending delete behind reader leases.");
-                    return new ColdCapacityAcquireResult(
-                        false,
-                        "cold-capacity-blocked-leases",
-                        "Oldest cold segments are pending delete behind reader leases.",
-                        null,
-                        snap);
+                    return BlockedByPendingDeletes(gate, volumeId, jbodPath, requiredBytes, probe);
                 }
             }
 
@@ -287,6 +297,33 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 gate.ReservedBytes,
                 evicted);
             return new ColdCapacityAcquireResult(true, "reserved", "ok", reservation, successSnap);
+        }
+
+        /// <summary>
+        /// Returns <c>cold-capacity-blocked-leases</c> when eviction cannot free accounted bytes yet
+        /// (outstanding reader leases or deferred physical delete).
+        /// </summary>
+        private ColdCapacityAcquireResult BlockedByPendingDeletes(
+            VolumeGate gate,
+            string volumeId,
+            string jbodPath,
+            long requiredBytes,
+            FileSystemCapacity probe)
+        {
+            var snap = BuildSnapshot(gate, volumeId, jbodPath, probe);
+            LogExhaustedOnce(
+                gate,
+                volumeId,
+                "cold-capacity-blocked-leases",
+                requiredBytes,
+                snap,
+                "Cold eviction did not free accounted bytes (pending delete behind reader leases or deferred I/O).");
+            return new ColdCapacityAcquireResult(
+                false,
+                "cold-capacity-blocked-leases",
+                "Cold eviction did not free accounted bytes (pending delete behind reader leases or deferred I/O).",
+                null,
+                snap);
         }
 
         /// <summary>Builds a diagnostic snapshot from probe + store measurement + gate reservation.</summary>

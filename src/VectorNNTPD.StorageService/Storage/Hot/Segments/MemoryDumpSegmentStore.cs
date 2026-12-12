@@ -2580,6 +2580,21 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         internal Action<string>? HotSourceDeleteOverrideForTests { get; set; }
 
         /// <summary>
+        /// Test seam: when set, replaces <see cref="File.Delete(string)"/> for cold-segment eviction
+        /// so physical delete failures can be injected without OS-specific file locks.
+        /// </summary>
+        internal Action<string>? ColdSourceDeleteOverrideForTests { get; set; }
+
+        /// <summary>
+        /// True when the cold registry still accounts <paramref name="segmentId"/> as pending-delete
+        /// (tombstoned/unindexed, physical delete not yet completed).
+        /// </summary>
+        /// <param name="segmentId">Cold segment id.</param>
+        /// <returns><see langword="true"/> when pending-delete accounting still holds the bytes.</returns>
+        internal bool IsColdPendingDelete(uint segmentId) =>
+            _coldRegistry.TryGetValue(segmentId, out var reg) && Volatile.Read(ref reg.PendingDelete) != 0;
+
+        /// <summary>
         /// Test seam: attempts ordinary hot retention victim selection (respects migration protection).
         /// </summary>
         /// <param name="victim">Selected victim when true.</param>
@@ -2818,7 +2833,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             try
             {
                 _readHandles?.Remove(victim.SegmentId);
-                if (File.Exists(victim.Path))
+                if (ColdSourceDeleteOverrideForTests is { } deleteOverride)
+                {
+                    deleteOverride(victim.Path);
+                }
+                else if (File.Exists(victim.Path))
                 {
                     File.Delete(victim.Path);
                 }
