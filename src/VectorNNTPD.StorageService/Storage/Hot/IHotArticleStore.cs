@@ -18,7 +18,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
 
         /// <summary>
         /// Returns <see langword="true"/> when <paramref name="id"/> is present in the in-memory
-        /// published article index. Lock-free; never queries SQLite or the filesystem.
+        /// published article index. Lock-free; never queries SQLite, the filesystem, or volume health.
         /// </summary>
         /// <param name="id">BLAKE3-256 article identity.</param>
         /// <returns>
@@ -26,8 +26,17 @@ namespace VectorNNTPD.StorageService.Storage.Hot
         /// published cold); <see langword="false"/> when absent or the store is not ready.
         /// </returns>
         /// <remarks>
+        /// <para>
         /// Index install happens at TAKETHIS record commit, before <c>.hsg</c> dump and SQLite commit.
         /// Pending-delete segments are already unindexed.
+        /// </para>
+        /// <para>
+        /// A positive result is <strong>RAM-index presence</strong> for <c>cache.requests</c>, not a
+        /// guarantee that a subsequent <see cref="OpenReadAsync"/> / ARTICLE will succeed. When the
+        /// only physical copy is on a missing or unreadable path, the first failed disk open unindexes
+        /// the segment; later presence lookups return <see langword="false"/>. An unrelated Failed
+        /// JBOD volume does not clear presence for RAM or other healthy tiers.
+        /// </para>
         /// </remarks>
         bool ContainsPublished(HashedMessageId id);
 

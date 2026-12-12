@@ -623,10 +623,24 @@ queue.
 | Exchange | Durable fanout `cache.requests` |
 | Wire (inbound) | Reader/Transit `StorageArticleLookupRequest` (JSON, `CorrelationId`, `ReplyTo`) |
 | Wire (outbound) | Positive `StorageArticleLookupResponse` only (`serverId`, `fqdn`, `articleId`, `ListenerPort` = `BindPortTls`). Miss / not-ready / invalid → silence (no body) |
-| Lookup | RAM-only via `IHotArticleStore.ContainsPublished` after store readiness. No SQLite or filesystem on this path. Pending-delete segments are already unindexed. A positive hit includes articles still only in live RAM (index installed at TAKETHIS commit, before `.hsg` dump) |
+| Lookup | RAM-only via `IHotArticleStore.ContainsPublished` after store readiness. No SQLite, filesystem, or volume-health probe on this path. Pending-delete segments are already unindexed. A positive hit includes articles still only in live RAM (index installed at TAKETHIS commit, before `.hsg` dump) |
 | Endpoint | Advertises runtime FQDN + `BindPortTls` only while the NNTP listener is accepting (`IsAcceptingConnections`) |
 | Settlement | Mandatory confirm-publish of the positive reply, then ACK the original request only after broker confirmation (not a basic.return). **Confirmed unroutable** ReplyTo (`RabbitMqPublicationUnroutableException`) → NACK **without** requeue (terminal discard; `cache.{fqdn}` has no DLX). Other publish failures (connection/channel loss, confirm NACK, ambiguous errors) → NACK-requeue (at-least-once). Cancellation while awaiting confirmation leaves the delivery unsettled. Duplicate positive replies remain possible under uncertain outcomes; Reader/Transit first-wins correlation remains the existing mitigation. Not exactly-once |
 | Retrieval | RPC does not carry article bytes. Reader/Transit dial the advertised NNTP TLS `listenerPort` and issue `ARTICLE` |
+
+#### Presence vs retrievability (intentional RAM-first contract)
+
+Three distinct states must not be conflated:
+
+| Claim | Meaning |
+|-------|---------|
+| Indexed / published in RAM | Key is in `CompactArticleIndex` (`ContainsPublished` / positive `cache.requests`) |
+| Authoritative durable location | SQLite published hot or cold segment row (startup recovery authority) |
+| Currently retrievable | `OpenReadAsync` / ARTICLE can open a usable stream (RAM buffer, hot `.hsg`, or cold `.hsg`) |
+
+A positive presence response **does not guarantee** ARTICLE success. Typical mismatch: the article is still indexed, but its only physical copy is on a missing, inaccessible, or Failed volume path. The first failed disk open classifies the request (`Unavailable` → NNTP `500` for cold; `StorageError` → NNTP `403` for hot), unindexes the segment, marks the SQLite segment `Missing` when the index is open, and increments `MemoryDumpMetrics.SegmentOpenFaultUnindexed` (structured log event 7511). Later `ContainsPublished` / `cache.requests` lookups for those Message-IDs return miss. Volume health returning to Healthy does **not** by itself reinstall Missing rows onto the RAM index.
+
+Registry / `StorageVolumeIoGate` Failed state does **not** preempt presence or ARTICLE for healthy tiers (see [ARTICLE read volume-health policy](#article-read-volume-health-policy)). An unrelated Failed JBOD must not suppress RAM-resident or other healthy-tier presence.
 
 Operators must not treat a positive `ContainsPublished` / `cache.requests` hit, or a successful
 ARTICLE response, as evidence of durable disk persistence. RAM-served articles are a normal part of

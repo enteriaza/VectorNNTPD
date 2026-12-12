@@ -85,6 +85,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         private long _gateReacquisitionTicks;
         /// <summary>Backing store for <see cref="RotationValidationRetries"/>.</summary>
         private long _rotationValidationRetries;
+        /// <summary>Backing store for <see cref="SegmentOpenFaultUnindexed"/>.</summary>
+        private long _segmentOpenFaultUnindexed;
 
         /// <summary>Creates metrics with the default sample retention cap.</summary>
         public MemoryDumpMetrics()
@@ -208,6 +210,17 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
         /// <summary>Times rotation completion observed a changed segment state and retried validation.</summary>
         public long RotationValidationRetries => Interlocked.Read(ref _rotationValidationRetries);
+
+        /// <summary>
+        /// Times a disk open I/O fault for an indexed segment caused path-map removal, RAM unindex,
+        /// and (when SQLite is open) durable <c>Missing</c> marking.
+        /// </summary>
+        /// <remarks>
+        /// Observability for the RAM-presence / ARTICLE-retrievability gap: a positive
+        /// <c>ContainsPublished</c> / <c>cache.requests</c> hit may precede this counter increment
+        /// when the only physical copy becomes unreadable.
+        /// </remarks>
+        public long SegmentOpenFaultUnindexed => Interlocked.Read(ref _segmentOpenFaultUnindexed);
 
         /// <summary>Mean dump duration in milliseconds across completed dumps (0 if none).</summary>
         public double MeanDumpMilliseconds
@@ -400,6 +413,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>Records a rotation completion validation retry.</summary>
         internal void AddRotationValidationRetry() => Interlocked.Increment(ref _rotationValidationRetries);
 
+        /// <summary>Records one open-fault-to-unindex event for an indexed segment.</summary>
+        internal void AddSegmentOpenFaultUnindexed() => Interlocked.Increment(ref _segmentOpenFaultUnindexed);
 
         /// <summary>Atomically raises <paramref name="location"/> when <paramref name="candidate"/> is larger.</summary>
         private static void UpdateMax(ref long location, long candidate)

@@ -69,6 +69,26 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             Message = "Hot segment file skipped during inventory (path={Path} reason={Reason})")]
         internal static partial void InventorySkipped(ILogger logger, string Path, string Reason);
 
+        /// <summary>
+        /// Warning: ARTICLE/OpenRead disk open failed for an indexed segment; articles were unindexed
+        /// and the durable segment row marked Missing when SQLite is open.
+        /// </summary>
+        /// <remarks>
+        /// Distinguishes open-fault-to-unindex from inventory skips. Operators should correlate with
+        /// <c>cache.requests</c> positives that precede a failed ARTICLE for the same segment.
+        /// Emitted only when the logger level enables the declared severity; filtering may suppress it.
+        /// </remarks>
+        [LoggerMessage(
+            EventId = 7511,
+            Level = LogLevel.Warning,
+            Message = "Segment open fault unindexed articles (segmentId={SegmentId} path={Path} errorType={ErrorType} tier={Tier})")]
+        internal static partial void SegmentOpenFaultUnindexed(
+            ILogger logger,
+            uint SegmentId,
+            string Path,
+            string ErrorType,
+            string Tier);
+
         /// <summary>Information: startup retention sweep finished.</summary>
         /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(

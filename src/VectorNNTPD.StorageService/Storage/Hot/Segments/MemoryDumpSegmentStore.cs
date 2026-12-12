@@ -2326,7 +2326,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or IOException)
             {
                 _diskLeases.Release(entry.SegmentId);
-                MarkSegmentUnavailable(entry.SegmentId, path, ex);
+                MarkSegmentUnavailable(entry.SegmentId, path, ex, coldTier);
                 // Indexed but unreadable: cold faults may recover with the volume; hot faults are storage errors.
                 // Never report NotFound for an indexed article solely because disk I/O failed.
                 var status = coldTier ? HotArticleOpenStatus.Unavailable : HotArticleOpenStatus.StorageError;
@@ -3601,12 +3601,22 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
         /// <summary>
         /// After a disk open I/O fault for an indexed article: drops path maps, unindexes articles,
-        /// and marks the segment missing in SQLite when open.
+        /// marks the segment missing in SQLite when open, and records an open-fault counter.
         /// </summary>
         /// <param name="segmentId">Faulted segment.</param>
         /// <param name="path">Path that failed.</param>
         /// <param name="ex">I/O exception (type name logged; payload never logged).</param>
-        private void MarkSegmentUnavailable(uint segmentId, string path, Exception ex)
+        /// <param name="coldTier">
+        /// <see langword="true"/> when the fault was on the cold path (ARTICLE maps to Unavailable);
+        /// <see langword="false"/> for hot (StorageError).
+        /// </param>
+        /// <remarks>
+        /// This is the deferred detection path for presence/retrievability mismatch: <c>cache.requests</c>
+        /// / <see cref="ContainsPublished"/> may have advertised the article until this open failed.
+        /// Subsequent presence lookups return false after unindex. Volume health recovery alone does
+        /// not reinstall Missing SQLite rows onto the RAM index.
+        /// </remarks>
+        private void MarkSegmentUnavailable(uint segmentId, string path, Exception ex, bool coldTier)
         {
             _diskPaths.TryRemove(segmentId, out _);
             _coldPaths.TryRemove(segmentId, out _);
@@ -3617,10 +3627,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 _sqlite.MarkSegmentMissing(segmentId, DateTimeOffset.UtcNow);
             }
 
-            MemoryDumpRetentionLogMessages.InventorySkipped(
+            _metrics.AddSegmentOpenFaultUnindexed();
+            MemoryDumpRetentionLogMessages.SegmentOpenFaultUnindexed(
                 _logger,
+                segmentId,
                 path,
-                "segment-unavailable:" + ex.GetType().Name);
+                ex.GetType().Name,
+                coldTier ? "cold" : "hot");
         }
 
         /// <summary>
