@@ -52,7 +52,11 @@ namespace VectorNNTPD.StorageService.RabbitMq
         private readonly List<StorageCacheRequestsWorker> _workers = [];
         /// <summary>Serializes mutations of <see cref="_workers"/> across start/stop/reattach.</summary>
         private readonly Lock _workersSync = new();
-        /// <summary>Linked CTS cancelled when the service stops; signals workers to exit.</summary>
+        /// <summary>Serializes scheduling of the single-flight reattach loop.</summary>
+        private readonly Lock _reattachScheduleGate = new();
+        /// <summary>Ensures at most one reattach body runs at a time.</summary>
+        private readonly SemaphoreSlim _reattachGate = new(1, 1);
+        /// <summary>Linked CTS cancelled when the service stops; signals workers and reattach to exit.</summary>
         private CancellationTokenSource? _shutdownCts;
         /// <summary>Background task that owns connection reattach and worker supervision.</summary>
         private Task? _execution;
@@ -60,8 +64,93 @@ namespace VectorNNTPD.StorageService.RabbitMq
         private TaskCompletionSource? _executionFault;
         /// <summary>0 = not started / stopped; 1 = started (guards re-entrancy and reattach).</summary>
         private int _started;
+        /// <summary>1 once <see cref="StopAsync"/> begins; blocks new and in-flight reattach progress.</summary>
+        private int _stopping;
+        /// <summary>Latest connection generation requested by <see cref="OnConnectionReplaced"/>.</summary>
+        private long _desiredGeneration;
+        /// <summary>Last generation for which topology/workers were successfully applied.</summary>
+        private long _appliedGeneration;
+        /// <summary>In-flight single-flight reattach loop task (completed or running).</summary>
+        private Task? _reattachTask;
+        /// <summary>
+        /// 1 when stop proceeded after the reattach quiesce budget expired while work was still running.
+        /// The abandoned task must still honour <see cref="IsLive"/> and must not access disposed CTS state.
+        /// </summary>
+        private int _reattachAbandoned;
+        /// <summary>Counts <see cref="StopWorkersAsync"/> entries (tests).</summary>
+        private int _stopWorkersEntryCount;
         /// <summary>Exclusive auto-delete queue name (<c>cache.{fqdn}</c>) declared for this process.</summary>
         private string _queueName = string.Empty;
+
+        /// <summary>
+        /// Test seam: awaited at the start of each reattach attempt (before stopping workers).
+        /// Honours cancellation so stop can unblock the hook.
+        /// </summary>
+        internal Func<CancellationToken, Task>? TestBeforeReattachStopWorkersAsync { get; set; }
+
+        /// <summary>
+        /// Test seam: awaited after reattach stops workers and before topology declare/worker start.
+        /// </summary>
+        internal Func<CancellationToken, Task>? TestAfterReattachStopWorkersBeforeTopologyAsync { get; set; }
+
+        /// <summary>
+        /// Test seam: awaited after a stop-workers snapshot is claimed and before each worker is stopped.
+        /// </summary>
+        internal Func<StorageCacheRequestsWorker[], CancellationToken, Task>? TestAfterStopWorkersSnapshotAsync
+        {
+            get;
+            set;
+        }
+
+        /// <summary>
+        /// Test seam: awaited immediately before <see cref="StorageCacheRequestsTopology.DeclareAsync"/>.
+        /// </summary>
+        internal Func<CancellationToken, Task>? TestBeforeDeclareTopologyAsync { get; set; }
+
+        /// <summary>
+        /// Test seam: awaited after topology declare/bind and before worker channel/consumer start.
+        /// </summary>
+        internal Func<CancellationToken, Task>? TestAfterDeclareTopologyBeforeWorkersAsync { get; set; }
+
+        /// <summary>
+        /// Test seam: awaited after workers are started locally and before they are installed into
+        /// <see cref="_workers"/> (the publication boundary).
+        /// </summary>
+        internal Func<CancellationToken, Task>? TestBeforeInstallWorkersAsync { get; set; }
+
+        /// <summary>
+        /// Test seam: awaited immediately before each worker <c>StartAsync</c> (consumer registration).
+        /// </summary>
+        internal Func<CancellationToken, Task>? TestBeforeWorkerStartAsync { get; set; }
+
+        /// <summary>Test observation: number of <see cref="StopWorkersAsync"/> entries.</summary>
+        internal int TestStopWorkersEntryCount => Volatile.Read(ref _stopWorkersEntryCount);
+
+        /// <summary>Test observation: latest desired replacement generation.</summary>
+        internal long TestDesiredGeneration => Volatile.Read(ref _desiredGeneration);
+
+        /// <summary>Test observation: last successfully applied replacement generation.</summary>
+        internal long TestAppliedGeneration => Volatile.Read(ref _appliedGeneration);
+
+        /// <summary>Test observation: whether <see cref="StopAsync"/> has begun.</summary>
+        internal bool TestIsStopping => Volatile.Read(ref _stopping) == 1;
+
+        /// <summary>Test observation: whether the service is still marked started.</summary>
+        internal bool TestIsStarted => Volatile.Read(ref _started) == 1;
+
+        /// <summary>Test observation: in-flight reattach task when present.</summary>
+        internal Task? TestReattachTask => Volatile.Read(ref _reattachTask);
+
+        /// <summary>
+        /// Test observation: stop continued after the reattach quiesce budget expired with work still running.
+        /// </summary>
+        internal bool TestReattachAbandoned => Volatile.Read(ref _reattachAbandoned) == 1;
+
+        /// <summary>
+        /// Optional test override for the reattach quiesce budget. When null, uses
+        /// <see cref="StorageServerOptions.GracefulShutdownTimeout"/>.
+        /// </summary>
+        internal TimeSpan? TestReattachQuiesceBudgetOverride { get; set; }
 
         /// <summary>Test constructor with a published runtime snapshot.</summary>
         /// <param name="rabbitMq">Shared RabbitMQ connectivity service.</param>
@@ -176,6 +265,8 @@ namespace VectorNNTPD.StorageService.RabbitMq
                 return;
             }
 
+            Interlocked.Exchange(ref _stopping, 0);
+            Interlocked.Exchange(ref _reattachAbandoned, 0);
             _runtime ??= _runtimeSource?.Current
                 ?? throw new InvalidOperationException("StorageServer runtime options have not been published.");
             if (string.IsNullOrWhiteSpace(_runtime.Fqdn))
@@ -192,7 +283,14 @@ namespace VectorNNTPD.StorageService.RabbitMq
             try
             {
                 // Exclusive queue declare fails closed before any consume when another owner exists.
-                await EnsureTopologyAndWorkersAsync(cancellationToken).ConfigureAwait(false);
+                await EnsureTopologyAndWorkersAsync(cancellationToken, requiredGeneration: null)
+                    .ConfigureAwait(false);
+                if (_rabbitMq.TryGetCurrent(out var handle) && handle.IsCurrent)
+                {
+                    var generation = handle.Generation;
+                    Interlocked.Exchange(ref _appliedGeneration, generation);
+                    Interlocked.Exchange(ref _desiredGeneration, generation);
+                }
             }
             catch
             {
@@ -212,6 +310,10 @@ namespace VectorNNTPD.StorageService.RabbitMq
         public async Task StopAsync(CancellationToken cancellationToken)
         {
             StorageCacheRequestsLogMessages.ConsumerStopping(_logger, _queueName);
+
+            // Invalidate reattach before unsubscription so already-dispatched callbacks cannot progress.
+            Interlocked.Exchange(ref _stopping, 1);
+            Interlocked.Increment(ref _desiredGeneration);
             _rabbitMq.ConnectionReplaced -= OnConnectionReplaced;
 
             var cts = _shutdownCts;
@@ -227,7 +329,14 @@ namespace VectorNNTPD.StorageService.RabbitMq
                 }
             }
 
-            await StopWorkersAsync(cancellationToken).ConfigureAwait(false);
+            // Host token already cancelled must not skip lifecycle cleanup; quiesce uses its own budget.
+            var quiesced = await QuiesceReattachAsync().ConfigureAwait(false);
+
+            // Prefer the host token when still usable; otherwise best-effort worker stop with none.
+            var workerStopToken = cancellationToken.IsCancellationRequested
+                ? CancellationToken.None
+                : cancellationToken;
+            await StopWorkersAsync(workerStopToken).ConfigureAwait(false);
 
             _executionFault?.TrySetResult();
             if (_execution is not null)
@@ -243,7 +352,17 @@ namespace VectorNNTPD.StorageService.RabbitMq
             }
 
             _execution = null;
-            cts?.Dispose();
+
+            // Never dispose the shutdown CTS under an abandoned reattach task that may still observe it.
+            if (quiesced)
+            {
+                cts?.Dispose();
+                if (ReferenceEquals(Volatile.Read(ref _shutdownCts), cts))
+                {
+                    _shutdownCts = null;
+                }
+            }
+
             Interlocked.Exchange(ref _started, 0);
             StorageCacheRequestsLogMessages.ConsumerStopped(_logger, _queueName);
         }
@@ -252,11 +371,20 @@ namespace VectorNNTPD.StorageService.RabbitMq
         /// Declares exclusive shared-queue topology on the current connection and starts workers.
         /// </summary>
         /// <param name="cancellationToken">Cancels declare or worker start; partial workers are disposed.</param>
+        /// <param name="requiredGeneration">
+        /// When set, workers are installed only if <see cref="_desiredGeneration"/> still equals this
+        /// value under <see cref="_workersSync"/> (prevents a superseded reattach from publishing).
+        /// Startup passes <see langword="null"/>.
+        /// </param>
         /// <exception cref="InvalidOperationException">
         /// Thrown when the RabbitMQ connection is not ready or is replaced mid-start.
         /// </exception>
-        private async Task EnsureTopologyAndWorkersAsync(CancellationToken cancellationToken)
+        private async Task EnsureTopologyAndWorkersAsync(
+            CancellationToken cancellationToken,
+            long? requiredGeneration)
         {
+            ThrowIfNotLiveForReattach(cancellationToken);
+
             if (!_rabbitMq.TryGetCurrent(out var handle) || !handle.IsCurrent)
             {
                 throw new InvalidOperationException("RabbitMQ connection is not ready for cache shared-queue topology.");
@@ -267,6 +395,14 @@ namespace VectorNNTPD.StorageService.RabbitMq
                        .CreateManualAckChannelAsync(handle.Generation, cancellationToken)
                        .ConfigureAwait(false))
             {
+                ThrowIfNotLiveForReattach(cancellationToken);
+                var beforeDeclare = TestBeforeDeclareTopologyAsync;
+                if (beforeDeclare is not null)
+                {
+                    await beforeDeclare(cancellationToken).ConfigureAwait(false);
+                    ThrowIfNotLiveForReattach(cancellationToken);
+                }
+
                 await StorageCacheRequestsTopology.DeclareAsync(
                         declareChannel,
                         _runtime!.Fqdn,
@@ -297,6 +433,14 @@ namespace VectorNNTPD.StorageService.RabbitMq
                 _queueName,
                 StorageCacheRequestsTopology.BroadcastExchangeName);
 
+            ThrowIfNotLiveForReattach(cancellationToken);
+            var afterDeclare = TestAfterDeclareTopologyBeforeWorkersAsync;
+            if (afterDeclare is not null)
+            {
+                await afterDeclare(cancellationToken).ConfigureAwait(false);
+                ThrowIfNotLiveForReattach(cancellationToken);
+            }
+
             var workerCount = ResolveWorkerCount(_storageOptions.Value);
             var prefetch = ResolvePrefetch(rabbitMq);
             var workers = new List<StorageCacheRequestsWorker>(workerCount);
@@ -304,11 +448,18 @@ namespace VectorNNTPD.StorageService.RabbitMq
             {
                 for (var index = 0; index < workerCount; index++)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
+                    ThrowIfNotLiveForReattach(cancellationToken);
                     if (!_rabbitMq.TryGetCurrent(out handle) || !handle.IsCurrent)
                     {
                         throw new InvalidOperationException(
                             "RabbitMQ connection was replaced while starting cache shared-queue workers.");
+                    }
+
+                    var beforeWorkerStart = TestBeforeWorkerStartAsync;
+                    if (beforeWorkerStart is not null)
+                    {
+                        await beforeWorkerStart(cancellationToken).ConfigureAwait(false);
+                        ThrowIfNotLiveForReattach(cancellationToken);
                     }
 
                     var worker = new StorageCacheRequestsWorker(
@@ -327,30 +478,78 @@ namespace VectorNNTPD.StorageService.RabbitMq
             }
             catch
             {
-                foreach (var worker in workers)
-                {
-                    await worker.DisposeAsync().ConfigureAwait(false);
-                }
-
+                await DisposeWorkerListAsync(workers).ConfigureAwait(false);
                 throw;
             }
 
+            var beforeInstall = TestBeforeInstallWorkersAsync;
+            if (beforeInstall is not null)
+            {
+                try
+                {
+                    await beforeInstall(cancellationToken).ConfigureAwait(false);
+                }
+                catch
+                {
+                    await DisposeWorkerListAsync(workers).ConfigureAwait(false);
+                    throw;
+                }
+            }
+
+            // Install under the workers lock with live + generation checks in the same critical section
+            // so (1) stop that began after the last ThrowIfNotLive cannot lose to a late AddRange, and
+            // (2) a superseded reattach cannot publish or Clear workers belonging to a newer attempt.
+            var installed = false;
             lock (_workersSync)
             {
-                _workers.Clear();
-                _workers.AddRange(workers);
+                var generationOk = requiredGeneration is null
+                    || Volatile.Read(ref _desiredGeneration) == requiredGeneration.Value;
+                if (IsLive() && generationOk)
+                {
+                    _workers.Clear();
+                    _workers.AddRange(workers);
+                    installed = true;
+                }
+            }
+
+            if (!installed)
+            {
+                await DisposeWorkerListAsync(workers).ConfigureAwait(false);
+                if (!IsLive())
+                {
+                    throw new OperationCanceledException(
+                        "Storage cache consumer is stopping; refusing worker installation.",
+                        cancellationToken);
+                }
+
+                // Still live but superseded: unpublished workers are disposed; caller retries.
             }
         }
 
-        /// <summary>Stops and clears all workers under <see cref="_workersSync"/>.</summary>
+        /// <summary>
+        /// Stops and clears all workers under <see cref="_workersSync"/>.
+        /// </summary>
+        /// <remarks>
+        /// Concurrent callers are safe: each call claims a disjoint snapshot under the lock and clears
+        /// the shared list. An abandoned reattach that is mid-stop therefore cannot share the same
+        /// worker instances with <see cref="StopAsync"/>'s later <see cref="StopWorkersAsync"/>.
+        /// Do not wait on another caller's stop foreach — that would defeat bounded quiescence.
+        /// </remarks>
         /// <param name="cancellationToken">Forwarded to each worker <c>StopAsync</c>.</param>
         private async Task StopWorkersAsync(CancellationToken cancellationToken)
         {
+            Interlocked.Increment(ref _stopWorkersEntryCount);
             StorageCacheRequestsWorker[] snapshot;
             lock (_workersSync)
             {
                 snapshot = _workers.ToArray();
                 _workers.Clear();
+            }
+
+            var afterClaim = TestAfterStopWorkersSnapshotAsync;
+            if (afterClaim is not null)
+            {
+                await afterClaim(snapshot, cancellationToken).ConfigureAwait(false);
             }
 
             foreach (var worker in snapshot)
@@ -363,6 +562,22 @@ namespace VectorNNTPD.StorageService.RabbitMq
                 catch (Exception)
                 {
                     await worker.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+        }
+
+        /// <summary>Disposes every worker in <paramref name="workers"/> (best-effort).</summary>
+        private static async Task DisposeWorkerListAsync(List<StorageCacheRequestsWorker> workers)
+        {
+            foreach (var worker in workers)
+            {
+                try
+                {
+                    await worker.DisposeAsync().ConfigureAwait(false);
+                }
+                // codeql[cs/catch-of-all-exceptions] Best-effort dispose of unpublished workers.
+                catch (Exception)
+                {
                 }
             }
         }
@@ -410,37 +625,329 @@ namespace VectorNNTPD.StorageService.RabbitMq
         }
 
         /// <summary>
-        /// Connection-replacement handler; fire-and-forget reattach when still started.
+        /// Connection-replacement handler; schedules single-flight reattach when still live.
         /// </summary>
         /// <param name="sender">RabbitMQ service raising the event.</param>
         /// <param name="e">Replacement generation details.</param>
         private void OnConnectionReplaced(object? sender, RabbitMqConnectionReplacedEventArgs e)
         {
-            if (!e.IsReplacement || Volatile.Read(ref _started) != 1)
+            if (!e.IsReplacement)
             {
                 return;
             }
 
-            _ = ReattachAsync(e.ConnectionGeneration);
+            ScheduleReattach(e.ConnectionGeneration);
         }
 
         /// <summary>
-        /// Stops workers, redeclares exclusive topology, and restarts workers after connection replacement.
+        /// Test seam: invokes the same path as <see cref="OnConnectionReplaced"/> for a replacement generation.
         /// </summary>
-        /// <param name="generation">New connection generation recorded in diagnostics.</param>
-        private async Task ReattachAsync(long generation)
+        /// <param name="generation">Replacement connection generation.</param>
+        internal void NotifyConnectionReplacedForTests(long generation) =>
+            OnConnectionReplaced(null, new RabbitMqConnectionReplacedEventArgs(generation, IsReplacement: true));
+
+        /// <summary>
+        /// Records <paramref name="generation"/> as desired and ensures a single-flight reattach loop is running.
+        /// </summary>
+        /// <param name="generation">Broker connection generation to attach.</param>
+        private void ScheduleReattach(long generation)
+        {
+            lock (_reattachScheduleGate)
+            {
+                if (!IsLive())
+                {
+                    return;
+                }
+
+                // Monotonic desired generation: never move backwards for an older notification.
+                while (true)
+                {
+                    var current = Volatile.Read(ref _desiredGeneration);
+                    if (generation <= current)
+                    {
+                        break;
+                    }
+
+                    if (Interlocked.CompareExchange(ref _desiredGeneration, generation, current) == current)
+                    {
+                        break;
+                    }
+                }
+
+                if (_reattachTask is { IsCompleted: false })
+                {
+                    return;
+                }
+
+                _reattachTask = ReattachLoopAsync();
+            }
+        }
+
+        /// <summary>
+        /// Single-flight loop: attaches the latest desired generation while the service remains live.
+        /// </summary>
+        private async Task ReattachLoopAsync()
         {
             try
             {
-                await StopWorkersAsync(CancellationToken.None).ConfigureAwait(false);
-                await EnsureTopologyAndWorkersAsync(CancellationToken.None).ConfigureAwait(false);
-                StorageCacheRequestsLogMessages.ConsumersReattached(_logger, generation, _queueName);
+                await _reattachGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
             }
-            // codeql[cs/catch-of-all-exceptions] Reattach failure must surface through Execution monitoring.
-            catch (Exception ex)
+            catch (ObjectDisposedException)
             {
-                StorageCacheRequestsLogMessages.ConsumersReattachFailed(_logger, ex, generation, _queueName);
-                _executionFault?.TrySetException(ex);
+                return;
+            }
+
+            try
+            {
+                while (IsLive())
+                {
+                    var desired = Volatile.Read(ref _desiredGeneration);
+                    var applied = Volatile.Read(ref _appliedGeneration);
+                    if (desired <= applied)
+                    {
+                        return;
+                    }
+
+                    var token = _shutdownCts?.Token ?? CancellationToken.None;
+                    try
+                    {
+                        await RunOneReattachAttemptAsync(desired, token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!IsLive() || token.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    // codeql[cs/catch-of-all-exceptions] Reattach failure must surface through Execution monitoring when still live.
+                    catch (Exception ex)
+                    {
+                        if (!IsLive())
+                        {
+                            return;
+                        }
+
+                        StorageCacheRequestsLogMessages.ConsumersReattachFailed(
+                            _logger,
+                            ex,
+                            desired,
+                            _queueName);
+                        _executionFault?.TrySetException(ex);
+                        return;
+                    }
+                }
+            }
+            finally
+            {
+                _reattachGate.Release();
+            }
+        }
+
+        /// <summary>
+        /// Stops workers and redeclares topology for <paramref name="generation"/> when still current and live.
+        /// </summary>
+        /// <param name="generation">Desired generation captured for this attempt.</param>
+        /// <param name="cancellationToken">Shutdown / supersede cancellation.</param>
+        private async Task RunOneReattachAttemptAsync(long generation, CancellationToken cancellationToken)
+        {
+            if (!IsLive())
+            {
+                return;
+            }
+
+            var beforeStop = TestBeforeReattachStopWorkersAsync;
+            if (beforeStop is not null)
+            {
+                await beforeStop(cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!IsLive())
+            {
+                return;
+            }
+
+            await StopWorkersAsync(cancellationToken).ConfigureAwait(false);
+
+            if (!IsLive())
+            {
+                return;
+            }
+
+            if (Volatile.Read(ref _desiredGeneration) != generation)
+            {
+                // A newer replacement arrived; the loop will retry with the latest generation.
+                return;
+            }
+
+            var afterStop = TestAfterReattachStopWorkersBeforeTopologyAsync;
+            if (afterStop is not null)
+            {
+                await afterStop(cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!IsLive())
+            {
+                return;
+            }
+
+            if (Volatile.Read(ref _desiredGeneration) != generation)
+            {
+                return;
+            }
+
+            await EnsureTopologyAndWorkersAsync(cancellationToken, generation).ConfigureAwait(false);
+
+            if (!IsLive())
+            {
+                await StopWorkersAsync(CancellationToken.None).ConfigureAwait(false);
+                return;
+            }
+
+            if (Volatile.Read(ref _desiredGeneration) != generation)
+            {
+                // Topology attempt was superseded; EnsureTopology refuses install for a stale generation.
+                return;
+            }
+
+            Interlocked.Exchange(ref _appliedGeneration, generation);
+            StorageCacheRequestsLogMessages.ConsumersReattached(_logger, generation, _queueName);
+        }
+
+        /// <summary>
+        /// Awaits in-flight reattach within <see cref="StorageServerOptions.GracefulShutdownTimeout"/>
+        /// (or <see cref="TestReattachQuiesceBudgetOverride"/>). Does not use the host stop token as the
+        /// sole wait bound: an already-cancelled host token must not skip cleanup.
+        /// </summary>
+        /// <returns>
+        /// <see langword="true"/> when reattach has fully released the gate (safe to dispose the shutdown CTS);
+        /// <see langword="false"/> when the budget expired while work may still be running — the live fence
+        /// (<see cref="_stopping"/>) remains the mutation barrier and the CTS is left cancelled but undisposed.
+        /// </returns>
+        private async Task<bool> QuiesceReattachAsync()
+        {
+            var budget = ResolveReattachQuiesceBudget();
+            using var budgetCts = new CancellationTokenSource();
+            if (budget > TimeSpan.Zero)
+            {
+                budgetCts.CancelAfter(budget);
+            }
+            else
+            {
+                await budgetCts.CancelAsync().ConfigureAwait(false);
+            }
+
+            var waitToken = budgetCts.Token;
+
+            Task? reattach;
+            lock (_reattachScheduleGate)
+            {
+                reattach = _reattachTask;
+            }
+
+            if (reattach is not null)
+            {
+                try
+                {
+                    await reattach.WaitAsync(waitToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (waitToken.IsCancellationRequested)
+                {
+                    MarkReattachAbandoned(budget);
+                    return false;
+                }
+                // codeql[cs/catch-of-all-exceptions] Reattach may already be faulted; shutdown continues.
+                catch (Exception)
+                {
+                }
+            }
+
+            try
+            {
+                // Bound the gate wait too — never use CancellationToken.None here.
+                // WaitAsync(0, alreadyCancelled) throws OCE; treat that as budget expiry (idempotent
+                // repeated StopAsync after an abandon with a zero/expired budget).
+                bool acquired;
+                try
+                {
+                    acquired = await _reattachGate.WaitAsync(0, waitToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (waitToken.IsCancellationRequested)
+                {
+                    MarkReattachAbandoned(budget);
+                    return false;
+                }
+
+                if (!acquired)
+                {
+                    try
+                    {
+                        await _reattachGate.WaitAsync(waitToken).ConfigureAwait(false);
+                        acquired = true;
+                    }
+                    catch (OperationCanceledException) when (waitToken.IsCancellationRequested)
+                    {
+                        MarkReattachAbandoned(budget);
+                        return false;
+                    }
+                }
+
+                if (acquired)
+                {
+                    _reattachGate.Release();
+                }
+
+                return true;
+            }
+            catch (ObjectDisposedException)
+            {
+                return true;
+            }
+        }
+
+        /// <summary>Records that stop continued without a fully quiesced reattach loop.</summary>
+        /// <param name="budget">Budget that elapsed.</param>
+        private void MarkReattachAbandoned(TimeSpan budget)
+        {
+            if (Interlocked.Exchange(ref _reattachAbandoned, 1) == 1)
+            {
+                return;
+            }
+
+            StorageCacheRequestsLogMessages.ConsumersReattachQuiesceBudgetExceeded(
+                _logger,
+                _queueName,
+                (long)Math.Max(0, budget.TotalMilliseconds));
+        }
+
+        /// <summary>
+        /// Resolves the reattach quiesce budget from the test override or
+        /// <see cref="StorageServerOptions.GracefulShutdownTimeout"/>.
+        /// </summary>
+        private TimeSpan ResolveReattachQuiesceBudget()
+        {
+            if (TestReattachQuiesceBudgetOverride is { } overrideBudget)
+            {
+                return overrideBudget < TimeSpan.Zero ? TimeSpan.Zero : overrideBudget;
+            }
+
+            var configured = _storageOptions.Value.GracefulShutdownTimeout;
+            return configured < TimeSpan.Zero ? TimeSpan.Zero : configured;
+        }
+
+        /// <summary>True when started and not stopping.</summary>
+        private bool IsLive() =>
+            Volatile.Read(ref _started) == 1 && Volatile.Read(ref _stopping) == 0;
+
+        /// <summary>
+        /// Throws when shutdown has begun or <paramref name="cancellationToken"/> is cancelled,
+        /// so topology/worker creation cannot revive a stopped service.
+        /// </summary>
+        private void ThrowIfNotLiveForReattach(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!IsLive())
+            {
+                throw new OperationCanceledException(
+                    "Storage cache consumer is stopping; refusing topology or worker creation.",
+                    cancellationToken);
             }
         }
 

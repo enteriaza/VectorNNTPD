@@ -37,6 +37,21 @@ namespace VectorNNTPD.StorageService.RabbitMq
         /// <summary>Fanout exchange that carries StorageService capacity advertisements (<c>cache.broadcast</c>).</summary>
         internal const string BroadcastExchangeName = CacheFleetTopology.BroadcastExchangeName;
 
+        /// <summary>
+        /// Async-local test seam storage so parallel test classes cannot observe each other's hooks.
+        /// </summary>
+        private static readonly AsyncLocal<Func<CancellationToken, Task>?> TestAfterQueueDeclareBeforeBind =
+            new();
+
+        /// <summary>
+        /// Test seam: awaited after exclusive queue declare and before either queue bind.
+        /// </summary>
+        internal static Func<CancellationToken, Task>? TestAfterQueueDeclareBeforeBindAsync
+        {
+            get => TestAfterQueueDeclareBeforeBind.Value;
+            set => TestAfterQueueDeclareBeforeBind.Value = value;
+        }
+
         /// <summary>Normalizes an FQDN the same way request-queue naming does.</summary>
         /// <param name="storageServerFqdn">Raw StorageService FQDN (trimmed and lower-cased).</param>
         /// <returns>Normalized FQDN used inside <c>cache.{fqdn}</c> queue naming.</returns>
@@ -116,6 +131,12 @@ namespace VectorNNTPD.StorageService.RabbitMq
                     + "'. Another live StorageService instance may already own this identity, "
                     + "or RabbitMQ rejected the declaration. Cache request consumers will not start.",
                     ex);
+            }
+
+            var afterDeclare = TestAfterQueueDeclareBeforeBindAsync;
+            if (afterDeclare is not null)
+            {
+                await afterDeclare(cancellationToken).ConfigureAwait(false);
             }
 
             await channel.QueueBindAsync(

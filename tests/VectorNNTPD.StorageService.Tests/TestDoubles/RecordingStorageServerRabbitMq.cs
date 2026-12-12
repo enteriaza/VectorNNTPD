@@ -69,6 +69,26 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
     internal sealed class RecordingStorageServerRabbitMqConnectionFactory : IRabbitMqConnectionFactory
     {
         /// <summary>
+        /// When <see langword="true"/>, recording connections/channels complete AMQP-style calls even
+        /// if the token is cancelled (models an already-issued broker RPC that finishes after shutdown).
+        /// </summary>
+        public bool IgnoreAmqpCancellation
+        {
+            get => _ignoreAmqpCancellation;
+            set
+            {
+                _ignoreAmqpCancellation = value;
+                foreach (var connection in _connections)
+                {
+                    connection.SetIgnoreAmqpCancellation(value);
+                }
+            }
+        }
+
+        /// <summary>Backing field for <see cref="IgnoreAmqpCancellation"/>.</summary>
+        private bool _ignoreAmqpCancellation;
+
+        /// <summary>
         /// Verifies connections.
         /// </summary>
         private readonly List<RecordingStorageServerRabbitMqConnection> _connections = [];
@@ -149,6 +169,7 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
                 string.IsNullOrWhiteSpace(options.VirtualHost) ? "/" : options.VirtualHost.Trim(),
                 connectionName,
                 ExclusiveQueues);
+            connection.SetIgnoreAmqpCancellation(_ignoreAmqpCancellation);
             _connections.Add(connection);
             return Task.FromResult<IRabbitMqConnection>(connection);
         }
@@ -159,6 +180,26 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
     /// </summary>
     internal sealed class RecordingStorageServerRabbitMqConnection : IRabbitMqConnection
     {
+        /// <summary>
+        /// When <see langword="true"/>, channel create and AMQP calls ignore token cancellation.
+        /// </summary>
+        public bool IgnoreAmqpCancellation { get; private set; }
+
+        /// <summary>Applies <see cref="IgnoreAmqpCancellation"/> to this connection and existing channels.</summary>
+        public void SetIgnoreAmqpCancellation(bool value)
+        {
+            IgnoreAmqpCancellation = value;
+            foreach (var channel in ManualAckChannels)
+            {
+                channel.IgnoreAmqpCancellation = value;
+            }
+
+            foreach (var channel in TopologyChannels)
+            {
+                channel.IgnoreAmqpCancellation = value;
+            }
+        }
+
         /// <summary>
         /// Verifies exclusive queues.
         /// </summary>
@@ -265,8 +306,11 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task<IRabbitMqTopologyChannel> CreateTopologyChannelAsync(CancellationToken cancellationToken)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var channel = new RecordingTopologyChannel(this, _exclusiveQueues);
+            ThrowIfCancellationRequestedUnlessIgnored(cancellationToken);
+            var channel = new RecordingTopologyChannel(this, _exclusiveQueues)
+            {
+                IgnoreAmqpCancellation = IgnoreAmqpCancellation,
+            };
             TopologyChannels.Add(channel);
             return Task.FromResult<IRabbitMqTopologyChannel>(channel);
         }
@@ -286,10 +330,22 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task<IRabbitMqManualAckChannel> CreateManualAckChannelAsync(long generation, CancellationToken cancellationToken)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var channel = new RecordingManualAckChannel(generation, this, _exclusiveQueues);
+            ThrowIfCancellationRequestedUnlessIgnored(cancellationToken);
+            var channel = new RecordingManualAckChannel(generation, this, _exclusiveQueues)
+            {
+                IgnoreAmqpCancellation = IgnoreAmqpCancellation,
+            };
             ManualAckChannels.Add(channel);
             return Task.FromResult<IRabbitMqManualAckChannel>(channel);
+        }
+
+        /// <summary>Honours cancellation unless <see cref="IgnoreAmqpCancellation"/> is set.</summary>
+        private void ThrowIfCancellationRequestedUnlessIgnored(CancellationToken cancellationToken)
+        {
+            if (!IgnoreAmqpCancellation)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
         }
 
         /// <summary>
@@ -299,7 +355,7 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task<IRabbitMqPublishChannel> CreatePublishChannelAsync(long generation, CancellationToken cancellationToken)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            ThrowIfCancellationRequestedUnlessIgnored(cancellationToken);
             var channel = new RecordingPublishChannel(generation, this);
             PublishChannels.Add(channel);
             return Task.FromResult<IRabbitMqPublishChannel>(channel);
@@ -356,6 +412,11 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             _exclusiveQueues = exclusiveQueues;
         }
 
+        /// <summary>
+        /// When <see langword="true"/>, declare/bind complete even if the token is cancelled.
+        /// </summary>
+        public bool IgnoreAmqpCancellation { get; set; }
+
         /// <summary>Recorded exchange declare calls on this topology channel.</summary>
         public List<(string Name, string Type, bool Durable, bool AutoDelete)> Exchanges { get; } = [];
 
@@ -384,7 +445,7 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             IReadOnlyDictionary<string, object?>? arguments,
             CancellationToken cancellationToken)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            ThrowIfCancellationRequestedUnlessIgnored(cancellationToken);
             Exchanges.Add((exchange, type, durable, autoDelete));
             return Task.CompletedTask;
         }
@@ -406,7 +467,7 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             IReadOnlyDictionary<string, object?>? arguments,
             CancellationToken cancellationToken)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            ThrowIfCancellationRequestedUnlessIgnored(cancellationToken);
             if (exclusive && _connection is not null && _exclusiveQueues is not null)
             {
                 _exclusiveQueues.ClaimExclusive(queue, _connection);
@@ -414,6 +475,15 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
 
             Queues.Add((queue, durable, exclusive, autoDelete));
             return Task.CompletedTask;
+        }
+
+        /// <summary>Honours cancellation unless <see cref="IgnoreAmqpCancellation"/> is set.</summary>
+        private void ThrowIfCancellationRequestedUnlessIgnored(CancellationToken cancellationToken)
+        {
+            if (!IgnoreAmqpCancellation)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
         }
 
         /// <summary>
@@ -598,6 +668,11 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         }
 
         /// <summary>
+        /// When <see langword="true"/>, declare/bind/consume complete even if the token is cancelled.
+        /// </summary>
+        public bool IgnoreAmqpCancellation { get; set; }
+
+        /// <summary>
         /// Exposes Generation for test assertions and scripting.
         /// </summary>
         public long Generation { get; }
@@ -687,7 +762,7 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             IReadOnlyDictionary<string, object?>? arguments,
             CancellationToken cancellationToken)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            ThrowIfCancellationRequestedUnlessIgnored(cancellationToken);
             Exchanges.Add((exchange, type, durable, autoDelete));
             return Task.CompletedTask;
         }
@@ -709,7 +784,7 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             IReadOnlyDictionary<string, object?>? arguments,
             CancellationToken cancellationToken)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            ThrowIfCancellationRequestedUnlessIgnored(cancellationToken);
             if (exclusive && _connection is not null && _exclusiveQueues is not null)
             {
                 _exclusiveQueues.ClaimExclusive(queue, _connection);
@@ -734,7 +809,7 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             IReadOnlyDictionary<string, object?>? arguments,
             CancellationToken cancellationToken)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            ThrowIfCancellationRequestedUnlessIgnored(cancellationToken);
             Bindings.Add((queue, exchange, routingKey));
             return Task.CompletedTask;
         }
@@ -752,7 +827,7 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             Func<RabbitMqManualAckDelivery, Task> onDelivery,
             CancellationToken cancellationToken)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            ThrowIfCancellationRequestedUnlessIgnored(cancellationToken);
             ConsumedQueue = queue;
             PrefetchCount = prefetchCount;
             ConsumeCount++;
@@ -767,9 +842,18 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task BasicCancelAsync(string consumerTag, CancellationToken cancellationToken)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            // Cancel during dispose must still run after shutdown cancellation.
             CancelCount++;
             return Task.CompletedTask;
+        }
+
+        /// <summary>Honours cancellation unless <see cref="IgnoreAmqpCancellation"/> is set.</summary>
+        private void ThrowIfCancellationRequestedUnlessIgnored(CancellationToken cancellationToken)
+        {
+            if (!IgnoreAmqpCancellation)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
         }
 
         /// <summary>
