@@ -32,6 +32,21 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         }
 
         /// <summary>
+        /// Direct <see cref="MemoryDumpSegmentOptions"/> construction defaults to NoForcedFlush,
+        /// matching the host mapping when <see cref="HotArticleStoreOptions.FlushToDiskOnPublish"/> is false.
+        /// </summary>
+        [Fact]
+        public void MemoryDumpSegmentOptions_Default_PersistenceMode_IsNoForcedFlush()
+        {
+            var options = new MemoryDumpSegmentOptions { RootDirectory = "." };
+            Assert.Equal(MemoryDumpPersistenceMode.NoForcedFlush, options.PersistenceMode);
+            Assert.False(options.FlushSegmentToDiskBeforePublish);
+            Assert.Equal(
+                MapPersistence(flushToDiskOnPublish: false),
+                options.PersistenceMode);
+        }
+
+        /// <summary>
         /// Configuration binding maps <c>StorageSpool:Hot:ArticleStore:FlushToDiskOnPublish</c> true/false onto options.
         /// </summary>
         [Fact]
