@@ -353,21 +353,19 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 {
                     Hot = new StorageHotSpoolOptions { Directory = Path.Combine(inventory, "hot"), MaxBytes = 100 },
                     Jbod = [new StorageJbodSpoolOptions { Path = @"Z:\", VolumeId = "jbod-2000" }],
-                    InventoryDirectory = inventory,
-                });
-                var registry = new StorageVolumeRegistry(spool, new FileStorageVolumeInventoryStore(inventory));
+                                    });
+                var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Combine(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);
 
                 var options = Options.Create(new StorageSmartOptions
                 {
                     Enabled = true,
-                    HistoryDirectory = history,
-                    TransportFailureBackoffInitial = TimeSpan.FromSeconds(30),
+                                        TransportFailureBackoffInitial = TimeSpan.FromSeconds(30),
                     TransportFailureBackoffMaximum = TimeSpan.FromMinutes(15),
                     MaxConcurrentCollections = 2,
                     DeviceCollectionTimeout = TimeSpan.FromSeconds(5),
                 });
-                var historyStore = new FileSmartObservationStore(history, retention: 8);
+                var historyStore = new SqliteSmartObservationStore(Path.Combine(history, "StorageMetadataDB.sqlite"), TimeSpan.FromDays(183));
                 var policy = new SmartVolumeHealthPolicy(registry, options);
                 var service = new SmartMonitoringService(
                     options,

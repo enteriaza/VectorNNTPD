@@ -294,13 +294,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         }
 
         /// <summary>Creates a StorageSqliteIndex bound to <paramref name="directory"/>.</summary>
-        private static StorageSqliteIndex CreateIndex(string directory) =>
-            new(Options.Create(new StorageIndexOptions
-            {
-                Directory = directory,
-                FileName = "articles.db",
-                Enabled = true,
-            }));
+        private static StorageSqliteIndex CreateIndex(string directory, string fileName = "ArticlesDB.sqlite") =>
+            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(directory, fileName));
 
         /// <summary>Temp hot root + SQLite index + store with optional tight retention target.</summary>
         private sealed class SqliteHarness : IAsyncDisposable

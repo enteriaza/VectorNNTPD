@@ -30,8 +30,14 @@ namespace VectorNNTPD.StorageService.Storage.Index
     /// </remarks>
     public sealed class StorageSqliteIndex : IStorageSqliteIndex
     {
-        /// <summary>Bound index options (directory, file name, busy timeout, synchronous mode).</summary>
+        /// <summary>Bound index options (enabled, busy timeout, synchronous mode).</summary>
         private readonly StorageIndexOptions _options;
+
+        /// <summary>Configured <see cref="StorageServerOptions.DbDir"/> when using host composition.</summary>
+        private readonly string? _configuredDbDir;
+
+        /// <summary>Explicit database path for tests; bypasses DbDir resolution.</summary>
+        private readonly string? _explicitDatabasePath;
 
         /// <summary>Serializes all SQLite access on the shared connection.</summary>
         private readonly object _gate = new();
@@ -45,12 +51,28 @@ namespace VectorNNTPD.StorageService.Storage.Index
         /// <summary>0 = closed; 1 = open.</summary>
         private int _open;
 
-        /// <summary>Creates an unopened index.</summary>
-        /// <param name="options">Index options.</param>
-        public StorageSqliteIndex(IOptions<StorageIndexOptions> options)
+        /// <summary>Creates an unopened index under <see cref="StorageServerOptions.DbDir"/>.</summary>
+        /// <param name="indexOptions">Index behaviour options.</param>
+        /// <param name="serverOptions">Host options including DbDir.</param>
+        public StorageSqliteIndex(
+            IOptions<StorageIndexOptions> indexOptions,
+            IOptions<StorageServerOptions> serverOptions)
+        {
+            ArgumentNullException.ThrowIfNull(indexOptions);
+            ArgumentNullException.ThrowIfNull(serverOptions);
+            _options = indexOptions.Value;
+            _configuredDbDir = serverOptions.Value.DbDir;
+        }
+
+        /// <summary>Test constructor with an explicit ArticlesDB path (skips legacy relocate).</summary>
+        /// <param name="options">Index behaviour options.</param>
+        /// <param name="databasePath">Absolute or relative SQLite path.</param>
+        internal StorageSqliteIndex(IOptions<StorageIndexOptions> options, string databasePath)
         {
             ArgumentNullException.ThrowIfNull(options);
+            ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
             _options = options.Value;
+            _explicitDatabasePath = Path.GetFullPath(databasePath);
         }
 
         /// <inheritdoc />
@@ -75,15 +97,35 @@ namespace VectorNNTPD.StorageService.Storage.Index
                     return Task.CompletedTask;
                 }
 
-                var dir = _options.Directory.Trim();
-                if (!Path.IsPathRooted(dir))
+                string dbPath;
+                try
                 {
-                    dir = Path.Combine(AppContext.BaseDirectory, dir);
+                    if (_explicitDatabasePath is not null)
+                    {
+                        var dir = Path.GetDirectoryName(_explicitDatabasePath);
+                        if (!string.IsNullOrWhiteSpace(dir))
+                        {
+                            Directory.CreateDirectory(dir);
+                        }
+
+                        dbPath = _explicitDatabasePath;
+                    }
+                    else
+                    {
+                        var dbDir = StorageDatabasePaths.ResolveDbDir(
+                            _configuredDbDir ?? StorageServerOptions.DefaultDbDir);
+                        dbPath = StorageDatabasePaths.ResolveArticlesDatabasePath(dbDir, out _);
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    throw new InvalidOperationException(
+                        "ArticlesDB path under StorageServer:DbDir could not be resolved. "
+                        + "Normal startup does not rebuild from segment files. "
+                        + ex.Message,
+                        ex);
                 }
 
-                dir = Path.GetFullPath(dir);
-                Directory.CreateDirectory(dir);
-                var dbPath = Path.Combine(dir, _options.FileName.Trim());
                 _databasePath = dbPath;
 
                 SQLitePCL.Batteries_V2.Init();

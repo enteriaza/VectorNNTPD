@@ -3,7 +3,7 @@ using Microsoft.Extensions.Options;
 namespace VectorNNTPD.StorageService.Configuration
 {
     /// <summary>
-    /// Validates <see cref="StorageSmartOptions"/> intervals, thresholds, and history directory.
+    /// Validates <see cref="StorageSmartOptions"/> intervals, thresholds, and retention.
     /// </summary>
     public sealed class StorageSmartOptionsValidator : IValidateOptions<StorageSmartOptions>
     {
@@ -34,14 +34,10 @@ namespace VectorNNTPD.StorageService.Configuration
                 failures.Add($"{nameof(StorageSmartOptions.MaxConcurrentCollections)} must be between 1 and 32.");
             }
 
-            if (options.ObservationRetention < 2 || options.ObservationRetention > 1024)
+            if (options.ObservationRetentionDays < 30 || options.ObservationRetentionDays > 3660)
             {
-                failures.Add($"{nameof(StorageSmartOptions.ObservationRetention)} must be between 2 and 1024.");
-            }
-
-            if (string.IsNullOrWhiteSpace(options.HistoryDirectory))
-            {
-                failures.Add($"{nameof(StorageSmartOptions.HistoryDirectory)} is required.");
+                failures.Add(
+                    $"{nameof(StorageSmartOptions.ObservationRetentionDays)} must be between 30 and 3660.");
             }
 
             if (options.WarningTemperatureCelsius < 0 || options.WarningTemperatureCelsius > 120)

@@ -297,7 +297,7 @@ If step 5 fails after step 4 succeeds (SQLite exception or process crash), the f
 **Operator runbook (maintenance)**
 
 1. Confirm StorageService writers are stopped (no live dump/migration/eviction). Prefer a full service stop.
-2. Open the StorageIndex SQLite database with `StorageSqliteIndex` (`StorageIndex:Directory` / `FileName`).
+2. Open the StorageIndex SQLite database with `StorageSqliteIndex` (`{StorageServer:DbDir}/ArticlesDB.sqlite`).
 3. Dry-run inventory:
    ```csharp
    var inventory = StorageIndexRebuilder.Detect(
@@ -376,7 +376,24 @@ Capacity planning (14 × 22 TiB = 308 TiB raw; 750 KiB average article; 512 MiB 
 
 If the process cannot allocate the pre-sized table, startup fails clearly (OOM / allocation exception) rather than serving a partial published index.
 
-Configuration section `StorageIndex` (environment JSON): `Directory`, `FileName` (default `articles.db`), `Enabled` (default `true`), `Synchronous` (default `NORMAL`), `BusyTimeoutMs` (default `5000`). Put the database on the system volume, not a JBOD disk.
+Configuration section `StorageIndex` (environment JSON): `Enabled` (default `true`), `Synchronous` (default `NORMAL`), `BusyTimeoutMs` (default `5000`). The database file is always `{StorageServer:DbDir}/ArticlesDB.sqlite` on the system volume (not a JBOD disk). There are no per-database path overrides.
+
+## Database directory (`StorageServer:DbDir`)
+
+A single `StorageServer:DbDir` holds exactly two authoritative SQLite databases:
+
+| File | Responsibility |
+|------|----------------|
+| `ArticlesDB.sqlite` | Authoritative article/segment index |
+| `StorageMetadataDB.sqlite` | Volume inventory (`inventory_meta`, `volumes`, `volume_history`) and SMART observations (`smart_observation`) |
+
+Default: `Db` relative to `AppContext.BaseDirectory`. Relative configured paths resolve against `AppContext.BaseDirectory` (never the process working directory); absolute paths are used as supplied. The directory is created when required and must be writable. The setting is defined in base `VectorNNTPD.StorageService.json` only; Development/Production overlays must not duplicate `DbDir`.
+
+Application services remain separate (`ISmartObservationStore` / `IStorageVolumeInventoryStore`); they share the StorageMetadataDB file with independent connections and the shared `StorageMetadataSchema` initializer. SMART `volume_id` is a stable string correlation key, not a foreign key to `volumes` (inventory `Save` replaces volume rows; SMART history must survive inventory replacement and pre-correlation collections).
+
+**ArticlesDB relocation:** when `{DbDir}/ArticlesDB.sqlite` is missing and exactly one known legacy `articles.db` candidate exists (for example `{parent}/storage-index/articles.db` or `{parent}/index/articles.db`), StorageService relocates the main database plus any `-wal`/`-shm` sidecars into `ArticlesDB.sqlite`. Multiple conflicting legacy candidates, or a failed relocate, fail startup with a clear message — the service never invents an empty ArticlesDB while an authoritative legacy database remains. Historical SMART/volume JSON and any prior SmartDB/VolumesDB files are **not** imported; StorageMetadataDB starts clean.
+
+**SMART retention:** StorageMetadataDB keeps at least six months of observations per volume (`StorageSmart:ObservationRetentionDays`, default `183`), enforced independently so one busy volume cannot evict another volume's history. Failed or unavailable collections are stored with their collection status and are never recorded as healthy success.
 
 ## Configuration sources and precedence
 
@@ -384,8 +401,8 @@ Content root is `AppContext.BaseDirectory` (executable directory), not the proce
 
 | Source | Role |
 |--------|------|
-| `VectorNNTPD.StorageService.json` | Primary host JSON (`{entry assembly name}.json`). Does not define `StorageSpool` or `StorageIndex`. |
-| Optional `VectorNNTPD.StorageService.{Environment}.json` | Environment overlay when present. Owns `StorageSpool` and `StorageIndex` (`Development.json` / `Production.json`). |
+| `VectorNNTPD.StorageService.json` | Primary host JSON (`{entry assembly name}.json`). Owns `StorageServer` including `DbDir`. Does not define `StorageSpool` or `StorageIndex`. |
+| Optional `VectorNNTPD.StorageService.{Environment}.json` | Environment overlay when present. Owns `StorageSpool` and `StorageIndex` (`Development.json` / `Production.json`). Must not duplicate `StorageServer:DbDir`. |
 | _(none)_ | RabbitMQ settings come from MySQL `nntpsharedconfig` only |
 | Environment variables | Generic Host default environment source (for example `StorageServer__ServerId`, `ConnectionStrings__NntpDB`) plus `AddVectorEnvironmentVariables()` for the shared `VECTOR__` prefix (RabbitMQ/ACME/Cloudflare names documented in [common/configuration.md](common/configuration.md)). Later sources override earlier JSON for the same keys. Bound RabbitMQ user/password and shared ACME/Cloudflare secrets from env are still discarded/projected as described above. |
 | Command-line args | Generic Host args after env |
@@ -401,9 +418,10 @@ Required: `ServerId` (1–255), `BindPortTls` (1–65535). `BindPort` defaults t
 FQDN is generated as `cache{ServerId:00}.{DnsSuffix}` after `nntpsharedconfig` projection.
 
 Local JSON still configures bind addresses, listener bounds, `LogDir`, `AcmeStateDir` /
-`CertificateDirectory`, graceful shutdown, `CacheRequestsWorkerCount` (default `1`, range
-`1`–`64`), and systemd notify options. There is no `DbDir`, `SegmentPools`, or
-`SpoolPersistence` section: those belonged to the removed storage subsystem.
+`CertificateDirectory`, `DbDir`, graceful shutdown, `CacheRequestsWorkerCount` (default `1`, range
+`1`–`64`), and systemd notify options. Shared SQLite databases use `StorageServer:DbDir`
+(see [Database directory](#database-directory-storageserverdbdir)). There is no
+`SegmentPools` or `SpoolPersistence` section: those belonged to the removed storage subsystem.
 
 ## StorageSpool (section `StorageSpool`)
 
@@ -456,9 +474,8 @@ Hot capacity is **not** included in `cache.broadcast` fields (Reader has no hot-
 
 `Jbod` is an array of `{ "Path": "...", "VolumeId": "jbod-NNNN" }` entries. There is no eight-disk
 maximum. Paths are configuration hints for mount locations; they are **not** permanent disk
-identity. Authoritative identity lives in the server-local inventory under `InventoryDirectory`
-(default `volume-inventory` beside the application base directory; Production uses
-`/var/lib/vectornntp/storage/volume-inventory`).
+identity. Authoritative identity lives in `{StorageServer:DbDir}/StorageMetadataDB.sqlite` (stable
+`VolumeId`, not mount path). Historical `volume-inventory` / `volume-index` JSON files are ignored.
 
 Mandatory hot-segment migration additionally resolves each JBOD path to a **physical disk**
 identity (Windows `IOCTL_STORAGE_GET_DEVICE_NUMBER` + hardware serial from
@@ -546,12 +563,14 @@ another. Backoff skips collection only; it does not suppress policy application 
 valid observations or invent healthy readings. Overlapping collection for the same history key remains
 forbidden.
 
-History is bounded JSON under `StorageSmart:HistoryDirectory` on the **system** volume (never on the
-monitored JBOD disk). Keys use durable WWN/serial when identity confidence is Strong/Partial;
-Ambiguous (duplicate serial/WWN) and Unavailable (path-only) identities use isolated keys so histories
-cannot merge. Every volume-associated observation records `VolumeId`+`Generation`. In-flight
-collections capture an immutable identity/generation epoch and revalidate before apply; late results
-after replacement cannot update the successor disk’s snapshot, health, or history lineage.
+History is SQLite under `{StorageServer:DbDir}/StorageMetadataDB.sqlite` on the **system** volume (never on the
+monitored JBOD disk). Retention is time-based (default six months) and independent per volume.
+Historical `smart-history` JSON files are ignored. Keys use durable WWN/serial when identity
+confidence is Strong/Partial; Ambiguous (duplicate serial/WWN) and Unavailable (path-only)
+identities use isolated keys so histories cannot merge. Every volume-associated observation
+records `VolumeId`+`Generation`. In-flight collections capture an immutable identity/generation
+epoch and revalidate before apply; late results after replacement cannot update the successor
+disk’s snapshot, health, or history lineage.
 
 Linux ioctl structures are sized for 64-bit (x64 and ARM64); NVMe admin ioctl uses portable
 `_IOWR` encoding from the marshaled `nvme_admin_cmd` size. Linux ATA SG_IO allocates a 64-byte
@@ -568,7 +587,19 @@ hardware validation remains outstanding.
 
 Duplicate paths (after normalization) and a hot path that matches a JBOD path are rejected.
 
-### Development example (`VectorNNTPD.StorageService.Development.json`)
+### Base DbDir (`VectorNNTPD.StorageService.json`)
+
+```json
+{
+  "StorageServer": {
+    "DbDir": "Db"
+  }
+}
+```
+
+### Development spool example (`VectorNNTPD.StorageService.Development.json`)
+
+`DbDir` is not duplicated here; it comes from the base JSON.
 
 ```json
 {
@@ -580,15 +611,15 @@ Duplicate paths (after normalization) and a hot path that matches a JBOD path ar
     "Jbod": [
       { "Path": "E:\\", "VolumeId": "jbod-0000" }
     ],
-    "InventoryDirectory": "C:\\VectorNNTP\\volume-inventory",
     "MonitorInterval": "00:00:05"
   }
 }
 ```
 
-### Linux production-shaped example (`VectorNNTPD.StorageService.Production.json`)
+### Linux production-shaped spool example (`VectorNNTPD.StorageService.Production.json`)
 
 Replace every path for the real host; do not treat `/mnt/storageN` as authoritative production mounts.
+`DbDir` remains in the base JSON (override with `StorageServer__DbDir` when needed).
 
 ```json
 {
@@ -601,7 +632,6 @@ Replace every path for the real host; do not treat `/mnt/storageN` as authoritat
       { "Path": "/mnt/storage0", "VolumeId": "jbod-0000" },
       { "Path": "/mnt/storage1", "VolumeId": "jbod-0001" }
     ],
-    "InventoryDirectory": "/var/lib/vectornntp/storage/volume-inventory",
     "MonitorInterval": "00:00:05"
   }
 }

@@ -60,10 +60,10 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
 
             var hotDir = Path.Join(Path.GetTempPath(), "vectornntp-storageserver-testhost-hot", Guid.NewGuid().ToString("N"));
             var jbodDir = Path.Join(Path.GetTempPath(), "vectornntp-storageserver-testhost-jbod", Guid.NewGuid().ToString("N"));
-            var inventoryDir = Path.Join(Path.GetTempPath(), "vectornntp-storageserver-testhost-inventory", Guid.NewGuid().ToString("N"));
+            var dbDir = Path.Join(Path.GetTempPath(), "vectornntp-storageserver-testhost-db", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(hotDir);
             Directory.CreateDirectory(jbodDir);
-            Directory.CreateDirectory(inventoryDir);
+            Directory.CreateDirectory(dbDir);
 
             return new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
             {
@@ -75,17 +75,15 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
                 ["StorageServer:AcmeStateDir"] = acmeDir,
                 ["StorageServer:CertificateDirectory"] = acmeDir,
                 ["StorageServer:GracefulShutdownTimeout"] = "00:00:30",
+                ["StorageServer:DbDir"] = dbDir,
                 ["StorageSpool:Hot:Directory"] = hotDir,
                 ["StorageSpool:Hot:MaxBytes"] = "1099511627776",
                 ["StorageSpool:Hot:ArticleStore:FlushToDiskOnPublish"] = "false",
                 ["StorageSpool:Jbod:0:Path"] = jbodDir,
-                ["StorageSpool:InventoryDirectory"] = inventoryDir,
                 ["StorageSpool:MonitorInterval"] = "00:00:05",
                 // Host composition tests default to a disabled index; SQLite durability tests enable
-                // explicitly with an isolated temp directory.
+                // explicitly with an isolated DbDir.
                 ["StorageIndex:Enabled"] = "false",
-                ["StorageIndex:Directory"] = Path.Join(Path.GetTempPath(), "vectornntp-storageserver-testhost-index", Guid.NewGuid().ToString("N")),
-                ["StorageIndex:FileName"] = "articles.db",
                 ["ConnectionStrings:NntpDB"] = FakeNntpDbConnectionFactory.ConnectionString,
                 ["RabbitMQ:Hosts:0"] = "127.0.0.1",
                 ["RabbitMQ:Port"] = "5672",

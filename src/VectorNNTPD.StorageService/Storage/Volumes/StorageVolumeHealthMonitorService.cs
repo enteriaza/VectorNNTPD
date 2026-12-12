@@ -15,6 +15,8 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
     {
         /// <summary>Spool/volume monitoring options.</summary>
         private readonly IOptions<StorageSpoolOptions> _options;
+        /// <summary>Authoritative inventory store (StorageMetadataDB path for diagnostics).</summary>
+        private readonly IStorageVolumeInventoryStore _inventoryStore;
         /// <summary>Authoritative volume registry.</summary>
         private readonly StorageVolumeRegistry _registry;
         /// <summary>Platform device/filesystem discovery.</summary>
@@ -37,6 +39,7 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
         /// <summary>Creates the health monitor.</summary>
         public StorageVolumeHealthMonitorService(
             IOptions<StorageSpoolOptions> options,
+            IStorageVolumeInventoryStore inventoryStore,
             StorageVolumeRegistry registry,
             IStorageDeviceDiscovery discovery,
             StorageVolumeRecoveryCoordinator recovery,
@@ -44,11 +47,13 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             TimeProvider? timeProvider = null)
         {
             ArgumentNullException.ThrowIfNull(options);
+            ArgumentNullException.ThrowIfNull(inventoryStore);
             ArgumentNullException.ThrowIfNull(registry);
             ArgumentNullException.ThrowIfNull(discovery);
             ArgumentNullException.ThrowIfNull(recovery);
             ArgumentNullException.ThrowIfNull(logger);
             _options = options;
+            _inventoryStore = inventoryStore;
             _registry = registry;
             _discovery = discovery;
             _recovery = recovery;
@@ -78,7 +83,7 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             _registry.InitializeFromConfiguration(spool, utcNow);
             StorageVolumeLogMessages.InventoryInitialized(
                 _logger,
-                spool.InventoryDirectory,
+                _inventoryStore.InventoryFilePath,
                 _registry.Snapshot().Count,
                 _discovery.PlatformName,
                 _discovery.SupportsPhysicalIdentity);

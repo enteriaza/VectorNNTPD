@@ -168,6 +168,28 @@ namespace VectorNNTPD.StorageService.Configuration
                 "StorageServer:LogDir",
                 failures,
                 applicationBaseDirectory);
+            ValidateDbDir(options, failures);
+        }
+
+        /// <summary>Validates <see cref="StorageServerOptions.DbDir"/> is present and writable.</summary>
+        private static void ValidateDbDir(StorageServerOptions options, List<string> failures)
+        {
+            if (string.IsNullOrWhiteSpace(options.DbDir))
+            {
+                failures.Add("StorageServer:DbDir is required.");
+                return;
+            }
+
+            try
+            {
+                var resolved = StorageDatabasePaths.ResolveDbDir(options.DbDir);
+                StorageDatabasePaths.EnsureDbDirWritable(resolved);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                failures.Add(
+                    "StorageServer:DbDir '" + options.DbDir.Trim() + "' is not usable: " + ex.Message);
+            }
         }
 
         /// <summary>

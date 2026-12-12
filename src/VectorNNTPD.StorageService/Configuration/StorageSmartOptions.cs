@@ -32,15 +32,12 @@ namespace VectorNNTPD.StorageService.Configuration
         /// <value>Default 2.</value>
         public int MaxConcurrentCollections { get; set; } = 2;
 
-        /// <summary>Maximum retained observations per physical durable key.</summary>
-        /// <value>Default 64.</value>
-        public int ObservationRetention { get; set; } = 64;
-
         /// <summary>
-        /// Directory for SMART observation history (system volume; not a JBOD disk).
-        /// Relative paths resolve against <see cref="AppContext.BaseDirectory"/>.
+        /// Minimum retained SMART history window in days, enforced independently per volume
+        /// (or per device key when no volume id is present). Default 183 (~six months).
         /// </summary>
-        public string HistoryDirectory { get; set; } = "smart-history";
+        /// <value>Default 183.</value>
+        public int ObservationRetentionDays { get; set; } = 183;
 
         /// <summary>Temperature warning threshold (°C).</summary>
         public int WarningTemperatureCelsius { get; set; } = 50;

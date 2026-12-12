@@ -31,8 +31,11 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         /// <summary>Bound reconciliation options.</summary>
         private readonly IOptions<StorageReconciliationOptions> _options;
 
-        /// <summary>Spool options (JBOD paths and inventory directory).</summary>
+        /// <summary>Spool options (JBOD paths).</summary>
         private readonly IOptions<StorageSpoolOptions> _spool;
+
+        /// <summary>Host options (default reconcile progress location is DbDir).</summary>
+        private readonly IOptions<StorageServerOptions> _serverOptions;
 
         /// <summary>Authoritative SQLite index.</summary>
         private readonly IStorageSqliteIndex _index;
@@ -67,6 +70,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         /// <summary>Creates the reconciliation coordinator.</summary>
         /// <param name="options">Reconciliation options.</param>
         /// <param name="spool">Spool options.</param>
+        /// <param name="serverOptions">Host options including DbDir.</param>
         /// <param name="index">Authoritative SQLite index.</param>
         /// <param name="store">Hot segment store.</param>
         /// <param name="diskIdentity">Physical identity resolver.</param>
@@ -74,6 +78,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         public StorageReconciliationCoordinatorService(
             IOptions<StorageReconciliationOptions> options,
             IOptions<StorageSpoolOptions> spool,
+            IOptions<StorageServerOptions> serverOptions,
             IStorageSqliteIndex index,
             MemoryDumpSegmentStore store,
             IJbodPhysicalDiskIdentityResolver diskIdentity,
@@ -81,12 +86,14 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         {
             ArgumentNullException.ThrowIfNull(options);
             ArgumentNullException.ThrowIfNull(spool);
+            ArgumentNullException.ThrowIfNull(serverOptions);
             ArgumentNullException.ThrowIfNull(index);
             ArgumentNullException.ThrowIfNull(store);
             ArgumentNullException.ThrowIfNull(diskIdentity);
             ArgumentNullException.ThrowIfNull(logger);
             _options = options;
             _spool = spool;
+            _serverOptions = serverOptions;
             _index = index;
             _store = store;
             _diskIdentity = diskIdentity;
@@ -237,7 +244,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                 }
 
                 var progressDir = string.IsNullOrWhiteSpace(opts.ProgressDirectory)
-                    ? _spool.Value.InventoryDirectory
+                    ? StorageDatabasePaths.ResolveDbDir(_serverOptions.Value.DbDir)
                     : opts.ProgressDirectory;
                 await _progress.OpenAsync(progressDir, opts.ProgressFileName, cancellationToken)
                     .ConfigureAwait(false);

@@ -41,8 +41,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 await using var store = await OpenStoreAsync(index, root);
                 var spool = Options.Create(new StorageSpoolOptions
                 {
-                    InventoryDirectory = inv,
-                    Hot = new StorageHotSpoolOptions { Directory = NewDir("rec-start-hot") },
+                                        Hot = new StorageHotSpoolOptions { Directory = NewDir("rec-start-hot") },
                     Jbod = [new StorageJbodSpoolOptions { Path = root, VolumeId = "jbod-0000" }],
                 });
                 var reconcile = Options.Create(new StorageReconciliationOptions
@@ -57,6 +56,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 await using var coordinator = new StorageReconciliationCoordinatorService(
                     reconcile,
                     spool,
+                    Options.Create(new StorageServerOptions { DbDir = inv }),
                     index,
                     store,
                     new UniquePathJbodPhysicalDiskIdentityResolver(),
@@ -437,8 +437,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 await using var store = await OpenStoreAsync(index, good);
                 var spool = Options.Create(new StorageSpoolOptions
                 {
-                    InventoryDirectory = inv,
-                    Hot = new StorageHotSpoolOptions { Directory = NewDir("rec-iso-hot") },
+                                        Hot = new StorageHotSpoolOptions { Directory = NewDir("rec-iso-hot") },
                     Jbod =
                     [
                         new StorageJbodSpoolOptions { Path = good, VolumeId = "jbod-0000" },
@@ -456,6 +455,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 await using var coordinator = new StorageReconciliationCoordinatorService(
                     reconcile,
                     spool,
+                    Options.Create(new StorageServerOptions { DbDir = inv }),
                     index,
                     store,
                     new UniquePathJbodPhysicalDiskIdentityResolver(),
@@ -500,13 +500,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
         /// </summary>
         /// <param name="directory">Directory that holds the temporary index or inventory.</param>
         /// <returns>Result used by the surrounding StorageService test.</returns>
-        private static StorageSqliteIndex CreateIndex(string directory) =>
-            new(Options.Create(new StorageIndexOptions
-            {
-                Directory = directory,
-                FileName = "articles.db",
-                Enabled = true,
-            }));
+        private static StorageSqliteIndex CreateIndex(string directory, string fileName = "ArticlesDB.sqlite") =>
+            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(directory, fileName));
 
         /// <summary>
         /// Creates a unique temporary directory and returns its absolute path.

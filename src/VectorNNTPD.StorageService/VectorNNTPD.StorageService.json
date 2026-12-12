@@ -7,6 +7,8 @@
     ],
     "BindPort": 0,
     "BindPortTls": 1191,
+    "CacheRequestsWorkerCount": 1,
+    "DbDir": "Db",
     "GracefulShutdownTimeout": "00:00:30",
     "Listener": {
       "ArticleReceiveTimeoutSeconds": 300,
@@ -36,7 +38,6 @@
       }
     },
     "ServerId": 1,
-    "CacheRequestsWorkerCount": 1,
     "StopHostOnUnexpectedServiceTermination": true,
     "Systemd": {
       "EnableWatchdog": true,

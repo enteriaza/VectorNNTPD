@@ -32,16 +32,6 @@ namespace VectorNNTPD.StorageService.Configuration
         /// <summary>How often filesystem capacity is refreshed for healthy-JBOD aggregation.</summary>
         public TimeSpan MonitorInterval { get; set; } = DefaultMonitorInterval;
 
-        /// <summary>
-        /// Gets or sets the server-local directory for the authoritative volume inventory
-        /// (not stored solely on JBOD disks). Relative paths resolve against
-        /// <see cref="AppContext.BaseDirectory"/>.
-        /// </summary>
-        public string InventoryDirectory { get; set; } = DefaultInventoryDirectory;
-
-        /// <summary>Default inventory directory name under the application base directory.</summary>
-        public const string DefaultInventoryDirectory = "volume-inventory";
-
         /// <summary>Default per-volume outstanding I/O admission limit.</summary>
         public const int DefaultVolumeIoMaxOutstanding = 32;
 

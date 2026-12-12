@@ -23,7 +23,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
             try
             {
                 var options = Options.Create(CreateSpool(path, inventoryDir));
-                var store = new FileStorageVolumeInventoryStore(inventoryDir);
+                var store = new SqliteStorageVolumeInventoryStore(Path.Combine(inventoryDir, "StorageMetadataDB.sqlite"));
                 var registry = new StorageVolumeRegistry(options, store);
                 var discovery = new ScriptedDiscovery();
                 discovery.Set(
@@ -47,6 +47,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
                 var recovery = new StorageVolumeRecoveryCoordinator(registry, discovery);
                 var monitor = new StorageVolumeHealthMonitorService(
                     options,
+                    store,
                     registry,
                     discovery,
                     recovery,
@@ -82,7 +83,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
             try
             {
                 var options = Options.Create(CreateSpool(path, inventoryDir));
-                var store = new FileStorageVolumeInventoryStore(inventoryDir);
+                var store = new SqliteStorageVolumeInventoryStore(Path.Combine(inventoryDir, "StorageMetadataDB.sqlite"));
                 var registry = new StorageVolumeRegistry(options, store);
                 var discovery = new ScriptedDiscovery();
                 discovery.Set(
@@ -91,6 +92,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
                 var recovery = new StorageVolumeRecoveryCoordinator(registry, discovery);
                 var monitor = new StorageVolumeHealthMonitorService(
                     options,
+                    store,
                     registry,
                     discovery,
                     recovery,
@@ -134,7 +136,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
             try
             {
                 var options = Options.Create(CreateSpool(path, inventoryDir));
-                var store = new FileStorageVolumeInventoryStore(inventoryDir);
+                var store = new SqliteStorageVolumeInventoryStore(Path.Combine(inventoryDir, "StorageMetadataDB.sqlite"));
                 store.Save(new StorageVolumeInventoryDocument
                 {
                     Volumes =
@@ -154,6 +156,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
                 discovery.Set(path, HealthyObservation(path, "new-uuid", 100, 50));
                 var monitor = new StorageVolumeHealthMonitorService(
                     options,
+                    store,
                     registry,
                     discovery,
                     new StorageVolumeRecoveryCoordinator(registry, discovery),
@@ -188,7 +191,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
             try
             {
                 var options = Options.Create(CreateSpool(path, inventoryDir));
-                var store = new FileStorageVolumeInventoryStore(inventoryDir);
+                var store = new SqliteStorageVolumeInventoryStore(Path.Combine(inventoryDir, "StorageMetadataDB.sqlite"));
                 store.Save(new StorageVolumeInventoryDocument
                 {
                     Volumes =
@@ -294,8 +297,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
                     MaxBytes = 1024,
                 },
                 Jbod = [new StorageJbodSpoolOptions { Path = path, VolumeId = "jbod-0000" }],
-                InventoryDirectory = inventoryDir,
-                MonitorInterval = TimeSpan.FromHours(1),
+                                MonitorInterval = TimeSpan.FromHours(1),
             };
 
         /// <summary>

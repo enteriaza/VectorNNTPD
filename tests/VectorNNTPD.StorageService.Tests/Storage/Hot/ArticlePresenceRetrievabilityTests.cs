@@ -330,12 +330,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
                 var indexDir = Path.Combine(temp, "index");
                 Directory.CreateDirectory(root);
                 Directory.CreateDirectory(indexDir);
-                var index = new StorageSqliteIndex(Options.Create(new StorageIndexOptions
-                {
-                    Directory = indexDir,
-                    FileName = "articles.db",
-                    Enabled = true,
-                }));
+                var index = new StorageSqliteIndex(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(indexDir, "ArticlesDB.sqlite"));
                 await index.OpenAsync();
                 var store = new MemoryDumpSegmentStore(
                     new MemoryDumpSegmentOptions

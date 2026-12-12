@@ -245,13 +245,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         /// </summary>
         /// <param name="directory">SQLite index directory.</param>
         /// <returns>Opened or constructed index.</returns>
-        private static StorageSqliteIndex CreateIndex(string directory) =>
-            new(Options.Create(new StorageIndexOptions
-            {
-                Directory = directory,
-                FileName = "articles.db",
-                Enabled = true,
-            }));
+        private static StorageSqliteIndex CreateIndex(string directory, string fileName = "ArticlesDB.sqlite") =>
+            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(directory, fileName));
 
         /// <summary>
         /// Temp hot root + SQLite index + MemoryDumpSegmentStore harness with async dispose cleanup.

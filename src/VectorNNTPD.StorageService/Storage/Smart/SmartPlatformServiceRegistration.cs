@@ -21,7 +21,7 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             services.AddSingleton<IValidateOptions<StorageSmartOptions>, StorageSmartOptionsValidator>();
 
             services.TryAddSingleton<SmartHealthEvaluator>();
-            services.TryAddSingleton<ISmartObservationStore, FileSmartObservationStore>();
+            services.TryAddSingleton<ISmartObservationStore, SqliteSmartObservationStore>();
             services.TryAddSingleton<SmartVolumeHealthPolicy>();
             services.TryAddSingleton<ISmartDeviceCollector, SmartDeviceCollector>();
             services.TryAddSingleton<SmartMonitoringService>();

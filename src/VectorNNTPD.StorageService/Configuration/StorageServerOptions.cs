@@ -46,6 +46,9 @@ namespace VectorNNTPD.StorageService.Configuration
         /// <summary>Default relative certificate directory.</summary>
         public const string DefaultCertificateDirectory = "certs";
 
+        /// <summary>Default database directory name under <see cref="AppContext.BaseDirectory"/>.</summary>
+        public const string DefaultDbDir = "Db";
+
         /// <summary>Default Let's Encrypt staging ACME directory URL.</summary>
         public const string DefaultAcmeDirectoryUrl = AcmeCloudflareOptions.DefaultAcmeDirectoryUrl;
 
@@ -178,6 +181,15 @@ namespace VectorNNTPD.StorageService.Configuration
         /// Gets or sets the directory used for ACME and TLS certificate artifacts.
         /// </summary>
         public string CertificateDirectory { get; set; } = DefaultCertificateDirectory;
+
+        /// <summary>
+        /// Directory for StorageService SQLite databases (<c>ArticlesDB.sqlite</c> and
+        /// <c>StorageMetadataDB.sqlite</c>). Relative paths resolve against
+        /// <see cref="AppContext.BaseDirectory"/>; absolute paths are used as supplied.
+        /// </summary>
+        /// <value>Default <see cref="DefaultDbDir"/>.</value>
+        [Required]
+        public string DbDir { get; set; } = DefaultDbDir;
 
         /// <summary>
         /// Gets or sets the application display name used by lifecycle messages.

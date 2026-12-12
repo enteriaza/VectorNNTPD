@@ -428,10 +428,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 {
                     Hot = new StorageHotSpoolOptions { Directory = Path.Combine(inventory, "hot"), MaxBytes = 100 },
                     Jbod = [new StorageJbodSpoolOptions { Path = jbodPath, VolumeId = volumeIdText }],
-                    InventoryDirectory = inventory,
-                    MonitorInterval = TimeSpan.FromSeconds(5),
+                                        MonitorInterval = TimeSpan.FromSeconds(5),
                 });
-                var registry = new StorageVolumeRegistry(spool, new FileStorageVolumeInventoryStore(inventory));
+                var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Combine(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);
                 var volumeId = new StorageVolumeId(volumeIdText);
                 BringToHealthy(registry, volumeId);

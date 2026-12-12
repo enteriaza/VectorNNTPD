@@ -72,9 +72,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 {
                     Hot = new StorageHotSpoolOptions { Directory = Path.Combine(inventory, "hot"), MaxBytes = 100 },
                     Jbod = [new StorageJbodSpoolOptions { Path = @"Z:\", VolumeId = "jbod-0000" }],
-                    InventoryDirectory = inventory,
-                });
-                var registry = new StorageVolumeRegistry(spool, new FileStorageVolumeInventoryStore(inventory));
+                                    });
+                var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Combine(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);
                 var volumeId = new StorageVolumeId("jbod-0000");
                 Assert.True(registry.Transition(volumeId, StorageVolumeState.Discovering, DateTimeOffset.UtcNow));
@@ -117,7 +116,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Directory.CreateDirectory(dir);
             try
             {
-                var store = new FileSmartObservationStore(dir, retention: 8);
+                var store = new SqliteSmartObservationStore(Path.Combine(dir, "StorageMetadataDB.sqlite"), TimeSpan.FromDays(183));
                 store.Append(new SmartObservation
                 {
                     DeviceKey = "serial:x",
@@ -162,9 +161,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 {
                     Hot = new StorageHotSpoolOptions { Directory = Path.Combine(inventory, "hot"), MaxBytes = 100 },
                     Jbod = [new StorageJbodSpoolOptions { Path = @"Y:\", VolumeId = "jbod-0001" }],
-                    InventoryDirectory = inventory,
-                });
-                var registry = new StorageVolumeRegistry(spool, new FileStorageVolumeInventoryStore(inventory));
+                                    });
+                var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Combine(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);
                 var id = new StorageVolumeId("jbod-0001");
                 registry.Transition(id, StorageVolumeState.Discovering, DateTimeOffset.UtcNow);

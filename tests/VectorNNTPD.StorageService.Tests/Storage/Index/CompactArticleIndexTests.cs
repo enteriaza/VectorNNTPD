@@ -263,12 +263,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         /// <param name="directory">Directory that holds the temporary index or inventory.</param>
         /// <returns>Result used by the surrounding StorageService test.</returns>
         private static StorageSqliteIndex CreateSqlite(string directory) =>
-            new(Options.Create(new StorageIndexOptions
-            {
-                Directory = directory,
-                FileName = "articles.db",
-                Enabled = true,
-            }));
+            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(directory, "ArticlesDB.sqlite"));
 
         /// <summary>
         /// Best-effort recursive delete that swallows cleanup failures.

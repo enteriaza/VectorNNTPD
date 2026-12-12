@@ -153,7 +153,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
             var indexDir = Path.Combine(Path.GetTempPath(), "noscan-corrupt-idx-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             Directory.CreateDirectory(indexDir);
-            var dbPath = Path.Combine(indexDir, "articles.db");
+            var dbPath = Path.Combine(indexDir, "ArticlesDB.sqlite");
             await File.WriteAllTextAsync(dbPath, "not-a-sqlite-database");
 
             // Plant a valid-looking segment that must not be used as a fallback rebuild source.
@@ -299,13 +299,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         /// </summary>
         /// <param name="directory">Directory that holds the temporary index or inventory.</param>
         /// <returns>Result used by the surrounding StorageService test.</returns>
-        private static StorageSqliteIndex CreateIndex(string directory) =>
-            new(Options.Create(new StorageIndexOptions
-            {
-                Directory = directory,
-                FileName = "articles.db",
-                Enabled = true,
-            }));
+        private static StorageSqliteIndex CreateIndex(string directory, string fileName = "ArticlesDB.sqlite") =>
+            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(directory, fileName));
 
         /// <summary>
         /// Best-effort recursive delete that swallows cleanup failures.

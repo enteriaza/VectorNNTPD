@@ -5,27 +5,14 @@ namespace VectorNNTPD.StorageService.Configuration
     /// <summary>
     /// Persistent SQLite article/segment index options under <see cref="SectionName"/>.
     /// </summary>
+    /// <remarks>
+    /// The database file is always <c>{StorageServer:DbDir}/ArticlesDB.sqlite</c>. There is no
+    /// per-database path override on this section.
+    /// </remarks>
     public sealed class StorageIndexOptions
     {
         /// <summary>JSON / options section name bound by the host.</summary>
         public const string SectionName = "StorageIndex";
-
-        /// <summary>Default index directory name under the application base directory.</summary>
-        public const string DefaultDirectory = "storage-index";
-
-        /// <summary>Default SQLite database file name within <see cref="Directory"/>.</summary>
-        public const string DefaultFileName = "articles.db";
-
-        /// <summary>
-        /// Gets or sets the directory for the SQLite database (system volume; not a JBOD disk).
-        /// Relative paths resolve against <see cref="AppContext.BaseDirectory"/>.
-        /// </summary>
-        [Required]
-        public string Directory { get; set; } = DefaultDirectory;
-
-        /// <summary>Gets or sets the SQLite database file name within <see cref="Directory"/>.</summary>
-        [Required]
-        public string FileName { get; set; } = DefaultFileName;
 
         /// <summary>
         /// When false, the index opens in a no-op mode (tests that do not exercise durability).

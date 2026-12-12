@@ -65,11 +65,6 @@ namespace VectorNNTPD.StorageService.Configuration
                 failures.Add($"{nameof(StorageSpoolOptions.MonitorInterval)} must be greater than zero and at most one hour.");
             }
 
-            if (string.IsNullOrWhiteSpace(options.InventoryDirectory))
-            {
-                failures.Add($"{nameof(StorageSpoolOptions.InventoryDirectory)} is required.");
-            }
-
             if (options.VolumeIoMaxOutstanding < 1 || options.VolumeIoMaxOutstanding > 4096)
             {
                 failures.Add($"{nameof(StorageSpoolOptions.VolumeIoMaxOutstanding)} must be between 1 and 4096.");

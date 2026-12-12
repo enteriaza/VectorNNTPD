@@ -89,7 +89,9 @@ namespace VectorNNTPD.StorageService.Hosting
             {
                 var opts = sp.GetRequiredService<IOptions<StorageIndexOptions>>().Value;
                 return opts.Enabled
-                    ? new StorageSqliteIndex(sp.GetRequiredService<IOptions<StorageIndexOptions>>())
+                    ? new StorageSqliteIndex(
+                        sp.GetRequiredService<IOptions<StorageIndexOptions>>(),
+                        sp.GetRequiredService<IOptions<StorageServerOptions>>())
                     : new NullStorageSqliteIndex();
             });
 
@@ -162,7 +164,7 @@ namespace VectorNNTPD.StorageService.Hosting
             builder.Services.AddRabbitMqInfrastructure();
 
             builder.Services.TryAddSingleton<IFileSystemCapacityProbe, DriveInfoFileSystemCapacityProbe>();
-            builder.Services.TryAddSingleton<IStorageVolumeInventoryStore, FileStorageVolumeInventoryStore>();
+            builder.Services.TryAddSingleton<IStorageVolumeInventoryStore, SqliteStorageVolumeInventoryStore>();
             builder.Services.TryAddSingleton<StorageVolumeRegistry>();
             builder.Services.TryAddSingleton<IStorageVolumeRegistry>(static sp =>
                 sp.GetRequiredService<StorageVolumeRegistry>());

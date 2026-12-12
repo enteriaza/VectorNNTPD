@@ -94,6 +94,7 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             }
 
             var options = _options.Value;
+            _history.EnsureReady();
             SmartLogMessages.Started(
                 _logger,
                 options.Enabled,

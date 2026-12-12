@@ -300,9 +300,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                         new StorageJbodSpoolOptions { Path = @"Z:\a", VolumeId = "jbod-1008" },
                         new StorageJbodSpoolOptions { Path = @"Z:\b", VolumeId = "jbod-1009" },
                     ],
-                    InventoryDirectory = inventory,
-                });
-                var registry = new StorageVolumeRegistry(spool, new FileStorageVolumeInventoryStore(inventory));
+                                    });
+                var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Combine(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);
                 BringToHealthy(registry, new StorageVolumeId("jbod-1008"));
                 BringToHealthy(registry, new StorageVolumeId("jbod-1009"));
@@ -442,9 +441,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 {
                     Hot = new StorageHotSpoolOptions { Directory = Path.Combine(inventory, "hot"), MaxBytes = 100 },
                     Jbod = [new StorageJbodSpoolOptions { Path = @"Z:\", VolumeId = volumeIdText }],
-                    InventoryDirectory = inventory,
-                });
-                var registry = new StorageVolumeRegistry(spool, new FileStorageVolumeInventoryStore(inventory));
+                                    });
+                var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Combine(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);
                 var volumeId = new StorageVolumeId(volumeIdText);
                 BringToHealthy(registry, volumeId);

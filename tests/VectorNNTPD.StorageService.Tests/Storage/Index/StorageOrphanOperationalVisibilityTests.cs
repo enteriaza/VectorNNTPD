@@ -506,13 +506,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         }
 
         /// <summary>Creates a StorageSqliteIndex for a temp directory.</summary>
-        private static StorageSqliteIndex CreateIndex(string directory) =>
-            new(Options.Create(new StorageIndexOptions
-            {
-                Directory = directory,
-                FileName = "articles.db",
-                Enabled = true,
-            }));
+        private static StorageSqliteIndex CreateIndex(string directory, string fileName = "ArticlesDB.sqlite") =>
+            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(directory, fileName));
 
         /// <summary>Creates a store bound to an existing index.</summary>
         private static MemoryDumpSegmentStore CreateStore(string hotRoot, IStorageSqliteIndex index) =>
