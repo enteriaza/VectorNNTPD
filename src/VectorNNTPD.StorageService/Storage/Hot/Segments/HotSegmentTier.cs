@@ -9,7 +9,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>Claimed for copy; hot source retained until cold publish succeeds.</summary>
         Migrating = 1,
 
-        /// <summary>Authoritative copy is on SATA cold storage.</summary>
+        /// <summary>
+        /// Authoritative copy is on cold JBOD. When <see cref="HotSegmentMigrationRecord.HotPath"/>
+        /// is still set, hot-source deletion remains pending and must not be treated as ordinary
+        /// hot retention inventory.
+        /// </summary>
         Cold = 2,
     }
 }

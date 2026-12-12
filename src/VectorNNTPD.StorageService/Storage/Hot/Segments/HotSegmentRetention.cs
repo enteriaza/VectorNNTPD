@@ -174,12 +174,31 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
-        /// <summary>Releases a migration claim after failure so retention may select the segment again.</summary>
+        /// <summary>
+        /// Releases a migration claim after a <em>pre-cold-publish</em> failure so retention may
+        /// select the segment again. Callers must not invoke this after cold publication succeeds.
+        /// </summary>
         public void ReleaseMigrationClaim(uint segmentId)
         {
             lock (_gate)
             {
                 _migrating.Remove(segmentId);
+            }
+        }
+
+        /// <summary>
+        /// Ensures <paramref name="segmentId"/> remains migration-protected while still in inventory
+        /// (cold-published, hot-delete-pending). No-op when the segment is not retained.
+        /// </summary>
+        public void EnsureMigrationProtected(uint segmentId)
+        {
+            lock (_gate)
+            {
+                if (_segments.ContainsKey(segmentId))
+                {
+                    _migrating.Add(segmentId);
+                    _pendingDelete.Remove(segmentId);
+                }
             }
         }
 

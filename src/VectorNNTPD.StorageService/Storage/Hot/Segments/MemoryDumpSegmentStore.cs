@@ -2448,6 +2448,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     Volatile.Write(ref _retentionSweepNeeded, 0);
                     while (_retention.TrySelectOldestVictim(out var victim))
                     {
+                        // Cold-published segments must never enter ordinary hot eviction, even if a
+                        // migration claim was incorrectly released after PublishColdSegmentLocation.
+                        if (_coldPaths.ContainsKey(victim.SegmentId))
+                        {
+                            EnsureColdPublishedHotDeletePending(victim.SegmentId);
+                            continue;
+                        }
+
                         if (BeginEviction(victim, reason))
                         {
                             evicted++;
@@ -2482,6 +2490,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// </summary>
         private bool BeginEviction(RetainedSegmentVictim victim, string reason)
         {
+            if (_coldPaths.ContainsKey(victim.SegmentId))
+            {
+                // Authoritative cold copy exists — refuse cascade-delete of SQLite / unindex.
+                EnsureColdPublishedHotDeletePending(victim.SegmentId);
+                return false;
+            }
+
             _diskPaths.TryRemove(victim.SegmentId, out _);
             _sqlite.MarkSegmentPendingDelete(victim.SegmentId, DateTimeOffset.UtcNow);
             UnindexSegmentArticles(victim.SegmentId);
@@ -2557,6 +2572,29 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
         /// <summary>True when a segment has an authoritative cold path.</summary>
         internal bool IsColdSegment(uint segmentId) => _coldPaths.ContainsKey(segmentId);
+
+        /// <summary>
+        /// Test seam: when set, replaces <see cref="File.Delete(string)"/> for hot-source removal so
+        /// I/O failures after cold publish can be injected without OS-specific file locks.
+        /// </summary>
+        internal Action<string>? HotSourceDeleteOverrideForTests { get; set; }
+
+        /// <summary>
+        /// Test seam: attempts ordinary hot retention victim selection (respects migration protection).
+        /// </summary>
+        /// <param name="victim">Selected victim when true.</param>
+        /// <returns><see langword="true"/> when a victim was selected.</returns>
+        internal bool TrySelectOldestHotVictimForTests(out RetainedSegmentVictim victim) =>
+            _retention.TrySelectOldestVictim(out victim);
+
+        /// <summary>
+        /// Test seam: invokes <see cref="BeginEviction"/> (refuses cold-published segments).
+        /// </summary>
+        /// <param name="victim">Candidate hot retention victim.</param>
+        /// <param name="reason">Diagnostic reason.</param>
+        /// <returns><see langword="true"/> when deleted immediately.</returns>
+        internal bool TryBeginEvictionForTests(RetainedSegmentVictim victim, string reason) =>
+            BeginEviction(victim, reason);
 
         /// <summary>True when a segment still has a hot disk path.</summary>
         internal bool IsHotDiskSegment(uint segmentId) => _diskPaths.ContainsKey(segmentId);
@@ -2909,9 +2947,20 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return false;
         }
 
-        /// <summary>Releases a migration claim after failure (hot source preserved).</summary>
+        /// <summary>
+        /// Releases a migration claim after a <em>pre-cold-publish</em> failure (hot source preserved).
+        /// When an authoritative cold location already exists, the claim is retained as
+        /// cold-published / hot-delete-pending instead — ordinary hot eviction must not select it.
+        /// </summary>
+        /// <param name="segmentId">Segment whose pre-publish migration claim is released.</param>
         internal void ReleaseHotMigrationClaim(uint segmentId)
         {
+            if (_coldPaths.ContainsKey(segmentId))
+            {
+                EnsureColdPublishedHotDeletePending(segmentId);
+                return;
+            }
+
             _retention.ReleaseMigrationClaim(segmentId);
             var index = _migrationIndex;
             if (index is not null && index.TryGet(segmentId, out var rec) && rec.Tier == HotSegmentTier.Migrating)
@@ -2923,8 +2972,163 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         }
 
         /// <summary>
-        /// Installs the published cold path as authoritative for new readers while hot leases drain.
+        /// True when <paramref name="segmentId"/> is held under a migration claim or
+        /// cold-published hot-delete-pending protection (skipped by ordinary hot retention).
         /// </summary>
+        /// <param name="segmentId">Segment id to inspect.</param>
+        /// <returns><see langword="true"/> when retention will not select the segment as a hot victim.</returns>
+        internal bool IsMigrationProtected(uint segmentId) => _retention.IsMigrating(segmentId);
+
+        /// <summary>
+        /// Keeps a cold-published segment protected from ordinary hot eviction while the hot source
+        /// file may still exist. Prefers retaining both copies over cascade-deleting SQLite.
+        /// </summary>
+        /// <param name="segmentId">Segment with an authoritative cold location.</param>
+        internal void EnsureColdPublishedHotDeletePending(uint segmentId)
+        {
+            if (!_coldPaths.ContainsKey(segmentId))
+            {
+                return;
+            }
+
+            var root = _root ?? Path.GetFullPath(_options.RootDirectory);
+            var hotPath = SegmentPathLayout.GetHotSegmentPath(root, segmentId);
+            var index = _migrationIndex;
+            HotSegmentMigrationRecord? rec = null;
+            if (index is not null && index.TryGet(segmentId, out var existing))
+            {
+                rec = existing;
+                if (!string.IsNullOrWhiteSpace(existing.HotPath))
+                {
+                    hotPath = existing.HotPath;
+                }
+            }
+
+            long length = 0;
+            if (rec is not null && rec.Length > 0)
+            {
+                length = rec.Length;
+            }
+            else if (_coldRegistry.TryGetValue(segmentId, out var reg))
+            {
+                length = reg.Length;
+            }
+            else if (File.Exists(hotPath))
+            {
+                length = new FileInfo(hotPath).Length;
+            }
+
+            var retained = _retention.GetRetainedSegmentIdsAscending();
+            var inRetention = false;
+            for (var i = 0; i < retained.Length; i++)
+            {
+                if (retained[i] == segmentId)
+                {
+                    inRetention = true;
+                    break;
+                }
+            }
+
+            if (!inRetention && File.Exists(hotPath))
+            {
+                _retention.AddPublished(segmentId, hotPath, length);
+            }
+
+            _retention.EnsureMigrationProtected(segmentId);
+
+            if (index is not null)
+            {
+                var record = rec ?? new HotSegmentMigrationRecord { SegmentId = segmentId };
+                record.Tier = HotSegmentTier.Cold;
+                record.HotPath = File.Exists(hotPath) ? hotPath : record.HotPath;
+                if (_coldPaths.TryGetValue(segmentId, out var coldPath))
+                {
+                    record.ColdPath = coldPath;
+                }
+
+                if (_coldRegistry.TryGetValue(segmentId, out var coldReg)
+                    && !string.IsNullOrWhiteSpace(coldReg.VolumeId))
+                {
+                    record.JbodVolumeId = coldReg.VolumeId;
+                }
+
+                if (length > 0)
+                {
+                    record.Length = length;
+                }
+
+                index.Upsert(record);
+            }
+
+            Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
+        }
+
+        /// <summary>
+        /// Selects one cold-published segment on <paramref name="jbodVolumeId"/> whose hot source
+        /// still needs lease-safe deletion. Keeps migration protection while the delete is attempted.
+        /// </summary>
+        /// <param name="jbodVolumeId">Destination volume id that owns the cold copy.</param>
+        /// <param name="victim">Hot source victim when pending work exists.</param>
+        /// <returns><see langword="true"/> when a pending hot delete was found.</returns>
+        internal bool TryTakeColdPublishedHotDeletePending(
+            string jbodVolumeId,
+            out RetainedSegmentVictim victim)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(jbodVolumeId);
+            var index = _migrationIndex;
+            if (index is null)
+            {
+                victim = default;
+                return false;
+            }
+
+            foreach (var rec in index.Snapshot())
+            {
+                if (rec.Tier != HotSegmentTier.Cold)
+                {
+                    continue;
+                }
+
+                if (!string.Equals(rec.JbodVolumeId, jbodVolumeId, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!_coldPaths.ContainsKey(rec.SegmentId))
+                {
+                    continue;
+                }
+
+                var hotPath = rec.HotPath;
+                if (string.IsNullOrWhiteSpace(hotPath))
+                {
+                    var root = _root ?? Path.GetFullPath(_options.RootDirectory);
+                    hotPath = SegmentPathLayout.GetHotSegmentPath(root, rec.SegmentId);
+                }
+
+                if (!File.Exists(hotPath))
+                {
+                    continue;
+                }
+
+                EnsureColdPublishedHotDeletePending(rec.SegmentId);
+                var length = rec.Length > 0 ? rec.Length : new FileInfo(hotPath).Length;
+                victim = new RetainedSegmentVictim(rec.SegmentId, hotPath, length);
+                return true;
+            }
+
+            victim = default;
+            return false;
+        }
+
+        /// <summary>
+        /// Installs the published cold path as authoritative for new readers while hot leases drain.
+        /// Leaves the segment migration-protected until <see cref="CompleteHotSourceDeletionAfterMigrationAsync"/>
+        /// removes the hot source; failures after this point must not release ordinary hot eviction eligibility.
+        /// </summary>
+        /// <param name="victim">Hot source still accounted in retention.</param>
+        /// <param name="coldPath">Final cold <c>.hsg</c> path.</param>
+        /// <param name="jbodVolumeId">Configured JBOD volume id for the cold copy.</param>
         internal void PublishColdSegmentLocation(
             RetainedSegmentVictim victim,
             string coldPath,
@@ -2957,16 +3161,29 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 relative,
                 victim.Length,
                 DateTimeOffset.UtcNow);
+
+            // Cold is now authoritative — keep hot-delete-pending protection even if a caller
+            // later invokes ReleaseHotMigrationClaim.
+            _retention.EnsureMigrationProtected(victim.SegmentId);
         }
 
         /// <summary>
         /// Deletes the NVMe source after cold publish once hot reader leases drain, then drops hot retention bytes.
+        /// Idempotent when the hot file is already gone. Does not touch the authoritative cold SQLite row.
         /// </summary>
+        /// <param name="victim">Hot source path/length accounted in retention.</param>
+        /// <param name="cancellationToken">Cancels the lease wait; cold-published state is preserved by the caller.</param>
+        /// <param name="leaseDrainTimeout">
+        /// Maximum wait for disk reader leases; defaults to five minutes. Tests may inject a short bound.
+        /// </param>
+        /// <exception cref="TimeoutException">Leases did not drain before <paramref name="leaseDrainTimeout"/>.</exception>
         internal async Task CompleteHotSourceDeletionAfterMigrationAsync(
             RetainedSegmentVictim victim,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            TimeSpan? leaseDrainTimeout = null)
         {
-            var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(5);
+            var timeout = leaseDrainTimeout ?? TimeSpan.FromMinutes(5);
+            var deadline = DateTime.UtcNow + timeout;
             while (_diskLeases.GetRefCount(victim.SegmentId) > 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -2981,7 +3198,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
 
             _readHandles?.Remove(victim.SegmentId);
-            if (File.Exists(victim.Path))
+            if (HotSourceDeleteOverrideForTests is { } deleteOverride)
+            {
+                deleteOverride(victim.Path);
+            }
+            else if (File.Exists(victim.Path))
             {
                 File.Delete(victim.Path);
             }
@@ -2991,12 +3212,23 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             var index = _migrationIndex;
             if (index is not null)
             {
+                string? jbodVolumeId = null;
+                if (index.TryGet(victim.SegmentId, out var existing))
+                {
+                    jbodVolumeId = existing.JbodVolumeId;
+                }
+                else if (_coldRegistry.TryGetValue(victim.SegmentId, out var reg))
+                {
+                    jbodVolumeId = reg.VolumeId;
+                }
+
                 index.Upsert(new HotSegmentMigrationRecord
                 {
                     SegmentId = victim.SegmentId,
                     Tier = HotSegmentTier.Cold,
                     HotPath = null,
                     ColdPath = _coldPaths.TryGetValue(victim.SegmentId, out var cold) ? cold : null,
+                    JbodVolumeId = jbodVolumeId,
                     Length = victim.Length,
                 });
             }
@@ -3133,7 +3365,107 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     jbodDestinations);
             }
 
+            // ReplaceInventory clears migration marks. Re-arm cold-published / hot-delete-pending
+            // so ordinary hot retention cannot cascade-delete the authoritative cold SQLite row.
+            RestoreColdPublishedHotDeletePendingAfterRecovery();
+
             Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
+        }
+
+        /// <summary>
+        /// After SQLite location install, re-accounts any remaining hot sources for cold-published
+        /// segments and keeps them migration-protected until lease-safe deletion completes.
+        /// </summary>
+        private void RestoreColdPublishedHotDeletePendingAfterRecovery()
+        {
+            var root = _root ?? Path.GetFullPath(_options.RootDirectory);
+            var index = _migrationIndex;
+
+            void ArmPending(uint segmentId, string hotPath, long length, string? jbodVolumeId, string? coldPath)
+            {
+                if (!_coldPaths.ContainsKey(segmentId) || !File.Exists(hotPath))
+                {
+                    return;
+                }
+
+                var retained = _retention.GetRetainedSegmentIdsAscending();
+                var inRetention = false;
+                for (var i = 0; i < retained.Length; i++)
+                {
+                    if (retained[i] == segmentId)
+                    {
+                        inRetention = true;
+                        break;
+                    }
+                }
+
+                if (!inRetention)
+                {
+                    _retention.AddPublished(segmentId, hotPath, length > 0 ? length : new FileInfo(hotPath).Length);
+                }
+
+                _retention.EnsureMigrationProtected(segmentId);
+
+                if (index is not null)
+                {
+                    var record = index.TryGet(segmentId, out var existing)
+                        ? existing
+                        : new HotSegmentMigrationRecord { SegmentId = segmentId };
+                    record.Tier = HotSegmentTier.Cold;
+                    record.HotPath = hotPath;
+                    record.ColdPath = coldPath ?? record.ColdPath;
+                    if (!string.IsNullOrWhiteSpace(jbodVolumeId))
+                    {
+                        record.JbodVolumeId = jbodVolumeId;
+                    }
+
+                    if (length > 0)
+                    {
+                        record.Length = length;
+                    }
+                    else if (record.Length <= 0)
+                    {
+                        record.Length = new FileInfo(hotPath).Length;
+                    }
+
+                    index.Upsert(record);
+                }
+            }
+
+            if (index is not null)
+            {
+                foreach (var rec in index.Snapshot())
+                {
+                    if (rec.Tier != HotSegmentTier.Cold)
+                    {
+                        continue;
+                    }
+
+                    var hotPath = !string.IsNullOrWhiteSpace(rec.HotPath)
+                        ? rec.HotPath!
+                        : SegmentPathLayout.GetHotSegmentPath(root, rec.SegmentId);
+                    ArmPending(rec.SegmentId, hotPath, rec.Length, rec.JbodVolumeId, rec.ColdPath);
+                }
+            }
+
+            if (_sqlite.IsOpen)
+            {
+                foreach (var seg in _sqlite.ListPublishedSegments())
+                {
+                    if (seg.Tier != IndexedStorageTier.Cold || seg.State != IndexedSegmentState.Published)
+                    {
+                        continue;
+                    }
+
+                    var hotPath = SegmentPathLayout.GetHotSegmentPath(root, seg.SegmentId);
+                    ArmPending(
+                        seg.SegmentId,
+                        hotPath,
+                        seg.FileLengthBytes,
+                        seg.StorageVolumeId,
+                        _coldPaths.TryGetValue(seg.SegmentId, out var cold) ? cold : null);
+                }
+            }
         }
 
         /// <summary>Test helper: waits until retention is at/under target or timeout (readers may delay).</summary>
