@@ -575,6 +575,12 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         /// </summary>
         public List<RabbitMqConfirmedPublication> Publications { get; } = [];
 
+        /// <summary>Most recent cancellation token observed by <see cref="PublishConfirmedAsync"/>.</summary>
+        public CancellationToken LastPublishToken { get; private set; }
+
+        /// <summary>How many times <see cref="PublishConfirmedAsync"/> was entered.</summary>
+        public int PublishAttemptCount { get; private set; }
+
         /// <summary>
         /// Verifies publish confirmed.
         /// </summary>
@@ -618,6 +624,8 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(publication);
+            PublishAttemptCount++;
+            LastPublishToken = cancellationToken;
             cancellationToken.ThrowIfCancellationRequested();
             if (_connection?.BeforePublish is not null)
             {

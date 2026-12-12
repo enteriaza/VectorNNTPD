@@ -47,6 +47,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 runtime,
                 static () => true,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
 
             Assert.Equal(StorageCacheRequestsProcessor.Settlement.Acknowledged, settlement);
@@ -96,6 +97,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 CreateRuntime(),
                 static () => true,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
 
             Assert.Equal(StorageCacheRequestsProcessor.Settlement.Acknowledged, settlement);
@@ -129,6 +131,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 CreateRuntime(),
                 static () => false,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
 
             Assert.Equal(StorageCacheRequestsProcessor.Settlement.Acknowledged, settlement);
@@ -162,6 +165,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 CreateRuntime(),
                 static () => true,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
 
             Assert.Equal(StorageCacheRequestsProcessor.Settlement.Acknowledged, settlement);
@@ -185,6 +189,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 CreateRuntime(),
                 static () => true,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
 
             Assert.Equal(StorageCacheRequestsProcessor.Settlement.Acknowledged, settlement);
@@ -216,6 +221,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 CreateRuntime(),
                 static () => true,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
 
             Assert.Equal(StorageCacheRequestsProcessor.Settlement.Acknowledged, settlement);
@@ -251,6 +257,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 CreateRuntime(),
                 static () => true,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
 
             Assert.Equal(StorageCacheRequestsProcessor.Settlement.NackRequeue, settlement);
@@ -289,6 +296,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 CreateRuntime(),
                 static () => true,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
 
             Assert.Equal(StorageCacheRequestsProcessor.Settlement.NackNoRequeue, settlement);
@@ -333,6 +341,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 CreateRuntime(),
                 static () => true,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
             Assert.Equal(StorageCacheRequestsProcessor.Settlement.NackNoRequeue, first);
             Assert.Equal(1, publishAttempts);
@@ -352,6 +361,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 CreateRuntime(),
                 static () => true,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
             Assert.Equal(StorageCacheRequestsProcessor.Settlement.NackNoRequeue, second);
             Assert.Equal(2, publishAttempts);
@@ -386,6 +396,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 CreateRuntime(),
                 static () => true,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
 
             Assert.Equal(StorageCacheRequestsProcessor.Settlement.Acknowledged, settlement);
@@ -424,6 +435,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 CreateRuntime(),
                 static () => true,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
 
             Assert.Equal(StorageCacheRequestsProcessor.Settlement.NackRequeue, settlement);
@@ -465,6 +477,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 CreateRuntime(),
                 static () => true,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 cts.Token);
 
             Assert.Equal(StorageCacheRequestsProcessor.Settlement.Cancelled, settlement);
@@ -502,6 +515,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 CreateRuntime(),
                 static () => true,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
 
             Assert.Equal(StorageCacheRequestsProcessor.Settlement.NackRequeue, settlement);
@@ -540,6 +554,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 CreateRuntime(),
                 static () => true,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
 
             Assert.Equal(StorageCacheRequestsProcessor.Settlement.NackNoRequeue, settlement);
@@ -572,6 +587,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 CreateRuntime(),
                 static () => true,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 cts.Token);
 
             Assert.Equal(StorageCacheRequestsProcessor.Settlement.Cancelled, settlement);
@@ -609,6 +625,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 runtime,
                 static () => true,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
 
             var publication = Assert.Single(publish.Publications);
@@ -617,7 +634,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                     publication.Body.Span,
                     out var response,
                     out _));
-            Assert.Equal(2443, response! .ListenerPort);
+            Assert.Equal(2443, response!.ListenerPort);
             Assert.Equal(7, response.ServerId);
             Assert.Equal(runtime.Fqdn, response.Fqdn);
         }

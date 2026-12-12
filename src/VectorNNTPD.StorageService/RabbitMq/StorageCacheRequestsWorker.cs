@@ -35,6 +35,8 @@ namespace VectorNNTPD.StorageService.RabbitMq
         private readonly Func<bool> _isRetrievalEndpointReady;
         /// <summary>UTC clock forwarded to the broadcast advertisement processor.</summary>
         private readonly TimeProvider _timeProvider;
+        /// <summary>Bound for mandatory reply publisher-confirm waits.</summary>
+        private readonly TimeSpan _publishConfirmTimeout;
         /// <summary>Structured logger shared with request and broadcast processors.</summary>
         private readonly ILogger _logger;
         /// <summary>Single-flight gate ensuring one delivery settles at a time on this worker.</summary>
@@ -61,6 +63,9 @@ namespace VectorNNTPD.StorageService.RabbitMq
         /// <param name="runtime">Lazy accessor for the published runtime options snapshot.</param>
         /// <param name="isRetrievalEndpointReady">Listener-accepting gate for silence-on-miss.</param>
         /// <param name="timeProvider">UTC clock forwarded to the broadcast processor.</param>
+        /// <param name="publishConfirmTimeout">
+        /// Bound for reply <c>PublishConfirmedAsync</c> (<c>RabbitMQ:PublishConfirmTimeoutSeconds</c>).
+        /// </param>
         /// <param name="logger">Structured logger shared with processors.</param>
         internal StorageCacheRequestsWorker(
             int workerIndex,
@@ -71,6 +76,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
             Func<StorageServerRuntimeOptions> runtime,
             Func<bool> isRetrievalEndpointReady,
             TimeProvider timeProvider,
+            TimeSpan publishConfirmTimeout,
             ILogger logger)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(queueName);
@@ -88,6 +94,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
             _runtime = runtime;
             _isRetrievalEndpointReady = isRetrievalEndpointReady;
             _timeProvider = timeProvider;
+            _publishConfirmTimeout = publishConfirmTimeout;
             _logger = logger;
         }
 
@@ -223,6 +230,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
                         runtime.Fqdn,
                         _timeProvider,
                         _logger,
+                        _publishConfirmTimeout,
                         shutdown)
                     .ConfigureAwait(false);
             }

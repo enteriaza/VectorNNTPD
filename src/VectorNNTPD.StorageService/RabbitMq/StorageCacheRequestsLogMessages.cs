@@ -137,7 +137,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
         public static partial void WorkerFailed(ILogger logger, Exception exception, int WorkerIndex, string Queue);
 
         /// <summary>
-        /// Logs event 2965 (warning): mandatory reply publish failed with an uncertain/transient error
+        /// Logs event 2969 (warning): mandatory reply publish failed with an uncertain/transient error
         /// (delivery NACK'd with requeue).
         /// </summary>
         /// <param name="logger">Logger that receives the event.</param>
@@ -146,7 +146,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
         /// <param name="CorrelationId">AMQP correlation id when present.</param>
         /// <param name="ReplyTo">AMQP ReplyTo queue that was targeted.</param>
         [LoggerMessage(
-            EventId = 2965,
+            EventId = 2969,
             Level = LogLevel.Warning,
             Message = "cache.requests reply publish failed (requestId={RequestId} correlationId={CorrelationId} replyTo={ReplyTo})")]
         public static partial void ReplyPublishFailed(
@@ -224,5 +224,25 @@ namespace VectorNNTPD.StorageService.RabbitMq
             ILogger logger,
             string Queue,
             long BudgetMilliseconds);
+
+        /// <summary>
+        /// Logs event 2968 (warning): publisher-confirm wait timed out; publication outcome is uncertain
+        /// and the delivery is NACK'd with requeue.
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="RequestId">Lookup request id.</param>
+        /// <param name="CorrelationId">AMQP correlation id when present.</param>
+        /// <param name="ReplyTo">AMQP ReplyTo queue that was targeted.</param>
+        /// <param name="TimeoutMilliseconds">Configured confirm timeout that elapsed.</param>
+        [LoggerMessage(
+            EventId = 2968,
+            Level = LogLevel.Warning,
+            Message = "cache.requests reply publish confirm timed out (requestId={RequestId} correlationId={CorrelationId} replyTo={ReplyTo} timeoutMs={TimeoutMilliseconds}); NACK with requeue")]
+        public static partial void ReplyPublishConfirmTimedOut(
+            ILogger logger,
+            Guid RequestId,
+            string? CorrelationId,
+            string? ReplyTo,
+            long TimeoutMilliseconds);
     }
 }

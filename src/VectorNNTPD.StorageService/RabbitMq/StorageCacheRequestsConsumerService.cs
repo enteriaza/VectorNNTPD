@@ -471,6 +471,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
                         () => _runtime!,
                         _isRetrievalEndpointReady,
                         _timeProvider,
+                        StoragePublishConfirm.ResolveConfirmTimeout(rabbitMq),
                         _logger);
                     await worker.StartAsync(handle, cancellationToken).ConfigureAwait(false);
                     workers.Add(worker);
