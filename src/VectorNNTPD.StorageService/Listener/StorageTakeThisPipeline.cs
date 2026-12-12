@@ -24,6 +24,13 @@ namespace VectorNNTPD.StorageService.Listener
     /// in send order, so status lines are emitted in command order even when publication completes
     /// out of order. Responses are correlated by Message-ID; ordering is not invented beyond the RFCs.
     /// </para>
+    /// <para>
+    /// Settlement: every admitted article receives exactly one terminal outcome — <c>239</c>,
+    /// <c>439</c>, or connection termination when a status line cannot safely be written. Unexpected
+    /// <see cref="IHotArticleStore.PublishAsync(HashedMessageId, ReadOnlyMemory{byte}, CancellationToken)"/>
+    /// exceptions (including dump-fault throws) settle as <c>439</c>. A status is written at most once
+    /// per slot; emission failure fail-closes the output pipe rather than abandoning the peer.
+    /// </para>
     /// </remarks>
     internal sealed class StorageTakeThisPipeline : IAsyncDisposable
     {
@@ -59,6 +66,7 @@ namespace VectorNNTPD.StorageService.Listener
         private long _inFlightBytes;
         private long _peakInFlightBytes;
         private int _shutDown;
+        private int _connectionFailed;
         private int _inFlightCompletions;
         private int _activeArticleReads;
         private int _maxActiveArticleReads;
@@ -160,6 +168,14 @@ namespace VectorNNTPD.StorageService.Listener
         /// Test-only: awaited after response composition and before the response writer accepts the line.
         /// </summary>
         internal Func<ValueTask>? BeforeEnqueueProbe { get; set; }
+
+        /// <summary>
+        /// Test-only: awaited after a terminal status line has been written successfully and before the slot is released.
+        /// </summary>
+        internal Func<ValueTask>? AfterStatusWrittenProbe { get; set; }
+
+        /// <summary>Gets whether the pipeline has fail-closed the connection due to settlement failure.</summary>
+        internal bool ConnectionFailed => Volatile.Read(ref _connectionFailed) == 1;
 
         /// <summary>
         /// Waits until a slot is free and aggregate in-flight bytes leave headroom for another transfer.
@@ -450,6 +466,12 @@ namespace VectorNNTPD.StorageService.Listener
             {
                 await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
 
+                if (Volatile.Read(ref _connectionFailed) == 1)
+                {
+                    CancelAndRelease(slot);
+                    return;
+                }
+
                 HotArticlePublishResult publishResult;
                 if (slot.RejectWithoutPublish || !_hotStore.IsReady)
                 {
@@ -483,13 +505,29 @@ namespace VectorNNTPD.StorageService.Listener
                         CancelAndRelease(slot);
                         return;
                     }
+                    // codeql[cs/catch-of-all-exceptions] Unexpected publish faults (including dump latch) must settle 439, not abandon the slot.
+                    catch (Exception ex)
+                    {
+                        StorageTakeThisPipelineLogMessages.PublishThrewSettlingRejected(
+                            _logger,
+                            ex,
+                            ex.GetType().Name);
+                        publishResult = new HotArticlePublishResult(
+                            HotArticlePublishStatus.Failed,
+                            null,
+                            0,
+                            ex.GetType().Name);
+                    }
                     finally
                     {
                         Interlocked.Decrement(ref _activePublishes);
                     }
                 }
 
-                if (Volatile.Read(ref _shutDown) == 1 || cancellationToken.IsCancellationRequested)
+                if (Volatile.Read(ref _shutDown) == 1
+                    || Volatile.Read(ref _connectionFailed) == 1
+                    || cancellationToken.IsCancellationRequested
+                    || _lifetimeCts.IsCancellationRequested)
                 {
                     CancelAndRelease(slot);
                     return;
@@ -513,7 +551,7 @@ namespace VectorNNTPD.StorageService.Listener
                         return;
                     }
 
-                    if (Volatile.Read(ref _shutDown) == 1)
+                    if (Volatile.Read(ref _shutDown) == 1 || Volatile.Read(ref _connectionFailed) == 1)
                     {
                         slot.Cancelled = true;
                         ReleaseCancelledPrefixNoLock();
@@ -534,23 +572,101 @@ namespace VectorNNTPD.StorageService.Listener
                         await EmitReadySerializedAsync(cancellationToken).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (
-                        cancellationToken.IsCancellationRequested || Volatile.Read(ref _shutDown) == 1)
+                        cancellationToken.IsCancellationRequested
+                        || Volatile.Read(ref _shutDown) == 1
+                        || _lifetimeCts.IsCancellationRequested)
                     {
                         CancelAndRelease(slot);
                     }
-                    catch
+                    // codeql[cs/catch-of-all-exceptions] A status that cannot be written must fail-close; never leave the peer waiting.
+                    catch (Exception ex)
                     {
-                        CancelAndRelease(slot);
+                        await FailConnectionAsync(ex).ConfigureAwait(false);
                     }
                 }
             }
-            catch
+            // codeql[cs/catch-of-all-exceptions] Settlement must not abandon an admitted slot on a live connection.
+            catch (Exception ex)
             {
-                CancelAndRelease(slot);
+                await SettleUnexpectedFaultAsync(slot, ex, cancellationToken).ConfigureAwait(false);
             }
             finally
             {
                 Interlocked.Decrement(ref _inFlightCompletions);
+            }
+        }
+
+        private async Task SettleUnexpectedFaultAsync(
+            Slot slot,
+            Exception ex,
+            CancellationToken cancellationToken)
+        {
+            if (Volatile.Read(ref _connectionFailed) == 1
+                || Volatile.Read(ref _shutDown) == 1
+                || cancellationToken.IsCancellationRequested
+                || _lifetimeCts.IsCancellationRequested)
+            {
+                CancelAndRelease(slot);
+                return;
+            }
+
+            var emit = false;
+            var alreadyEmitted = false;
+            lock (_gate)
+            {
+                if (!IsPresentNoLock(slot))
+                {
+                    return;
+                }
+
+                if (slot.ResponseEmitted)
+                {
+                    // Terminal status already on the wire; release without a second status line.
+                    alreadyEmitted = true;
+                    slot.Cancelled = true;
+                    ReleaseCancelledPrefixNoLock();
+                    SignalProgressNoLock();
+                }
+                else
+                {
+                    // Map unexpected settlement faults to a rejected TAKETHIS when a status can still be written.
+                    slot.Processed = true;
+                    slot.Accepted = false;
+                    emit = HeadIsReadyNoLock();
+                    SignalProgressNoLock();
+                }
+            }
+
+            if (alreadyEmitted)
+            {
+                return;
+            }
+
+            if (!emit)
+            {
+                // Earlier slots still block the head; they will emit this rejected slot in command order.
+                return;
+            }
+
+            try
+            {
+                await EmitReadySerializedAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (
+                cancellationToken.IsCancellationRequested
+                || Volatile.Read(ref _shutDown) == 1
+                || _lifetimeCts.IsCancellationRequested)
+            {
+                CancelAndRelease(slot);
+            }
+            // codeql[cs/catch-of-all-exceptions] Emission failure after settlement fault fail-closes the connection.
+            catch (Exception emitEx)
+            {
+                StorageTakeThisPipelineLogMessages.SettlementFaultClosingConnection(
+                    _logger,
+                    ex,
+                    ex.GetType().Name);
+                await FailConnectionAsync(emitEx).ConfigureAwait(false);
             }
         }
 
@@ -563,6 +679,11 @@ namespace VectorNNTPD.StorageService.Listener
             {
                 while (true)
                 {
+                    if (Volatile.Read(ref _connectionFailed) == 1)
+                    {
+                        return;
+                    }
+
                     Slot? slot;
                     lock (_gate)
                     {
@@ -579,6 +700,26 @@ namespace VectorNNTPD.StorageService.Listener
                         return;
                     }
 
+                    if (slot.ResponseEmitted)
+                    {
+                        // Exactly-once: status already written; release without rewriting.
+                        lock (_gate)
+                        {
+                            if (ReferenceEquals(_slots[_head], slot))
+                            {
+                                ReleaseHeadNoLock();
+                                SignalProgressNoLock();
+                            }
+
+                            if (!HeadIsReadyNoLock())
+                            {
+                                return;
+                            }
+                        }
+
+                        continue;
+                    }
+
                     if (BeforeEnqueueProbe is { } beforeEnqueue)
                     {
                         await beforeEnqueue().ConfigureAwait(false);
@@ -587,11 +728,21 @@ namespace VectorNNTPD.StorageService.Listener
                     var prefix = slot.Accepted ? TakeThisAcceptedPrefix : TakeThisRejectedPrefix;
                     var line = ComposeStatusLine(prefix, slot.MessageId);
                     await _response.WriteLineAsync(line, token).ConfigureAwait(false);
+                    slot.ResponseEmitted = true;
+
+                    if (AfterStatusWrittenProbe is { } afterWritten)
+                    {
+                        await afterWritten().ConfigureAwait(false);
+                    }
 
                     lock (_gate)
                     {
-                        ReleaseHeadNoLock();
-                        SignalProgressNoLock();
+                        if (ReferenceEquals(_slots[_head], slot))
+                        {
+                            ReleaseHeadNoLock();
+                            SignalProgressNoLock();
+                        }
+
                         if (!HeadIsReadyNoLock())
                         {
                             return;
@@ -602,6 +753,75 @@ namespace VectorNNTPD.StorageService.Listener
             finally
             {
                 _emitGate.Release();
+            }
+        }
+
+        /// <summary>
+        /// Fail-closes the NNTP connection so the peer is not left waiting for a TAKETHIS status.
+        /// Completes the output pipe (peer EOF), wakes a blocked command read, and cancels outstanding slots.
+        /// </summary>
+        private async Task FailConnectionAsync(Exception cause)
+        {
+            if (Interlocked.Exchange(ref _connectionFailed, 1) == 1)
+            {
+                CancelAllSlots();
+                return;
+            }
+
+            StorageTakeThisPipelineLogMessages.ResponseEmissionFailedClosingConnection(
+                _logger,
+                cause,
+                cause.GetType().Name);
+
+            try
+            {
+                await _lifetimeCts.CancelAsync().ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+                // Lifetime already disposed during session teardown.
+            }
+
+            CancelAllSlots();
+
+            try
+            {
+                // Wake a session blocked in ReadAsync so RunAsync can observe ConnectionFailed / disconnect.
+                _transport.Input.CancelPendingRead();
+            }
+            // codeql[cs/catch-of-all-exceptions] Best-effort wake; reader may already be completed.
+            catch (Exception)
+            {
+                // Input may already be completed during teardown.
+            }
+
+            try
+            {
+                // Peer-visible close: complete the response pipe without an exception payload so the
+                // client observes EOF rather than a faulted read, and without disposing the reader.
+                await _transport.Output.CompleteAsync().ConfigureAwait(false);
+            }
+            // codeql[cs/catch-of-all-exceptions] Best-effort abort; peer may already be gone.
+            catch (Exception)
+            {
+                // Output may already be completed by the session writer dispose path.
+            }
+        }
+
+        private void CancelAllSlots()
+        {
+            lock (_gate)
+            {
+                for (var i = 0; i < Depth; i++)
+                {
+                    if (_slots[i] is { } occupied)
+                    {
+                        occupied.Cancelled = true;
+                    }
+                }
+
+                ReleaseCancelledPrefixNoLock();
+                SignalProgressNoLock();
             }
         }
 
@@ -692,6 +912,11 @@ namespace VectorNNTPD.StorageService.Listener
             {
                 throw new ObjectDisposedException(nameof(StorageTakeThisPipeline));
             }
+
+            if (Volatile.Read(ref _connectionFailed) == 1)
+            {
+                throw new IOException("TAKETHIS response settlement failed; connection closed.");
+            }
         }
 
         private static TaskCompletionSource NewProgress() =>
@@ -743,6 +968,9 @@ namespace VectorNNTPD.StorageService.Listener
             public bool RejectWithoutPublish { get; set; }
 
             public bool Cancelled { get; set; }
+
+            /// <summary>Whether a terminal <c>239</c>/<c>439</c> line was successfully written for this slot.</summary>
+            public bool ResponseEmitted { get; set; }
         }
     }
 }

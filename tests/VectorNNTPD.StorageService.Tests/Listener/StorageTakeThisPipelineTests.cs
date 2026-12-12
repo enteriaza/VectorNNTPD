@@ -1,9 +1,11 @@
+using System.IO.Pipelines;
 using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using VectorNNTPD.StorageService.Configuration;
 using VectorNNTPD.StorageService.Listener;
 using VectorNNTPD.StorageService.Storage.Hot;
 using VectorNNTPD.StorageService.Storage.Hot.Segments;
+using VectorNNTPD.StorageService.Tests.TestDoubles;
 
 namespace VectorNNTPD.StorageService.Tests.Listener
 {
@@ -256,12 +258,181 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             await harness.WaitForSessionEndAsync().WaitAsync(Safety);
         }
 
+        [Fact]
+        public async Task Unexpected_publish_exception_settles_exactly_one_439()
+        {
+            await using var harness = await PipelineHarness.StartAsync(configureStore: store =>
+            {
+                store.PublishOverride = (_, _, _, _) =>
+                    throw new InvalidOperationException("forced-publish-fault");
+            });
+
+            await harness.WriteAsync("TAKETHIS <throw@p.test>\r\nbody\r\n.\r\n"u8.ToArray());
+            Assert.Equal("439 <throw@p.test>", await harness.ReadLineAsync());
+            Assert.Equal(0, harness.Pipeline!.Occupied);
+
+            // Session remains usable for a subsequent TAKETHIS that succeeds.
+            harness.PublishStore!.PublishOverride = null;
+            await harness.WriteAsync("TAKETHIS <ok@p.test>\r\nok\r\n.\r\n"u8.ToArray());
+            Assert.Equal("239 <ok@p.test>", await harness.ReadLineAsync());
+            await harness.AssertStoredAsync("<ok@p.test>", "ok\r\n"u8.ToArray());
+        }
+
+        [Fact]
+        public async Task Dump_fault_shaped_publish_throw_settles_exactly_one_439()
+        {
+            await using var harness = await PipelineHarness.StartAsync(configureStore: store =>
+            {
+                store.PublishOverride = (_, _, _, _) =>
+                    throw new InvalidOperationException(
+                        "Segment dump failed; sealed buffer retained.",
+                        new IOException("dump-io"));
+            });
+
+            await harness.WriteAsync("TAKETHIS <dump@p.test>\r\nbody\r\n.\r\n"u8.ToArray());
+            Assert.Equal("439 <dump@p.test>", await harness.ReadLineAsync());
+            Assert.Equal(0, harness.Pipeline!.Occupied);
+            Assert.False(harness.Pipeline.ConnectionFailed);
+        }
+
+        [Fact]
+        public async Task Exception_during_response_emission_fail_closes_connection()
+        {
+            await using var harness = await PipelineHarness.StartAsync(configure: pipeline =>
+            {
+                pipeline.BeforeEnqueueProbe = () =>
+                    throw new IOException("forced-emit-fault");
+            });
+            var pipeline = harness.Pipeline!;
+
+            await harness.WriteAsync("TAKETHIS <emit@p.test>\r\nbody\r\n.\r\n"u8.ToArray());
+
+            await Assert.ThrowsAsync<EndOfStreamException>(async () =>
+                await harness.ReadLineAsync());
+            Assert.True(pipeline.ConnectionFailed);
+            await harness.WaitForSessionEndAsync().WaitAsync(Safety);
+        }
+
+        [Fact]
+        public async Task Exception_after_status_written_does_not_emit_duplicate_status()
+        {
+            var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var harness = await PipelineHarness.StartAsync(configure: pipeline =>
+            {
+                pipeline.AfterStatusWrittenProbe = () =>
+                {
+                    written.TrySetResult();
+                    throw new IOException("post-write-fault");
+                };
+            });
+            var pipeline = harness.Pipeline!;
+
+            await harness.WriteAsync("TAKETHIS <once@p.test>\r\nbody\r\n.\r\n"u8.ToArray());
+            Assert.Equal("239 <once@p.test>", await harness.ReadLineAsync());
+            await written.Task.WaitAsync(Safety);
+
+            await Assert.ThrowsAsync<EndOfStreamException>(async () =>
+                await harness.ReadLineAsync());
+            Assert.True(pipeline.ConnectionFailed);
+        }
+
+        [Fact]
+        public async Task Earlier_publish_throw_keeps_command_order_with_later_success()
+        {
+            var holdHead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var tailFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            await using var harness = await PipelineHarness.StartAsync(
+                configure: pipeline =>
+                {
+                    pipeline.HoldPublish = async payload =>
+                    {
+                        // Hold only the first admitted article (head) so the tail can finish publish first.
+                        if (payload.Span.StartsWith("head"u8))
+                        {
+                            await holdHead.Task.WaitAsync(Safety);
+                        }
+                    };
+                },
+                configureStore: store =>
+                {
+                    store.PublishOverride = async (_, id, payload, ct) =>
+                    {
+                        if (payload.Span.StartsWith("head"u8))
+                        {
+                            throw new InvalidOperationException("head-publish-fault");
+                        }
+
+                        tailFinished.TrySetResult();
+                        return await store.PublishThroughInnerAsync(id, payload, ct);
+                    };
+                });
+
+            await harness.WriteAsync("TAKETHIS <head@o.test>\r\nhead\r\n.\r\n"u8.ToArray());
+            await harness.WriteAsync("TAKETHIS <tail@o.test>\r\ntail\r\n.\r\n"u8.ToArray());
+            await tailFinished.Task.WaitAsync(Safety);
+
+            // Tail published successfully while head is still held; responses must stay command-ordered.
+            holdHead.TrySetResult();
+
+            Assert.Equal("439 <head@o.test>", await harness.ReadLineAsync());
+            Assert.Equal("239 <tail@o.test>", await harness.ReadLineAsync());
+            Assert.Equal(0, harness.Pipeline!.Occupied);
+            await harness.AssertStoredAsync("<tail@o.test>", "tail\r\n"u8.ToArray());
+        }
+
+        [Fact]
+        public async Task Outstanding_slots_each_settle_when_one_publish_throws()
+        {
+            var releasePublishes = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var depthFilled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var detached = 0;
+
+            await using var harness = await PipelineHarness.StartAsync(
+                configure: pipeline =>
+                {
+                    pipeline.AfterArticleDetached = _ =>
+                    {
+                        if (Interlocked.Increment(ref detached) == 3)
+                        {
+                            depthFilled.TrySetResult();
+                        }
+                    };
+                    pipeline.HoldPublish = async _ => await releasePublishes.Task.WaitAsync(Safety);
+                },
+                configureStore: store =>
+                {
+                    store.PublishOverride = async (_, id, payload, ct) =>
+                    {
+                        if (payload.Span.SequenceEqual("b\r\n"u8))
+                        {
+                            throw new InvalidOperationException("middle-publish-fault");
+                        }
+
+                        return await store.PublishThroughInnerAsync(id, payload, ct);
+                    };
+                });
+
+            await harness.WriteAsync("TAKETHIS <a@e.test>\r\na\r\n.\r\n"u8.ToArray());
+            await harness.WriteAsync("TAKETHIS <b@e.test>\r\nb\r\n.\r\n"u8.ToArray());
+            await harness.WriteAsync("TAKETHIS <c@e.test>\r\nc\r\n.\r\n"u8.ToArray());
+            await depthFilled.Task.WaitAsync(Safety);
+            releasePublishes.TrySetResult();
+
+            Assert.Equal("239 <a@e.test>", await harness.ReadLineAsync());
+            Assert.Equal("439 <b@e.test>", await harness.ReadLineAsync());
+            Assert.Equal("239 <c@e.test>", await harness.ReadLineAsync());
+            Assert.Equal(0, harness.Pipeline!.Occupied);
+            Assert.False(harness.Pipeline.ConnectionFailed);
+        }
+
         private sealed class PipelineHarness : IAsyncDisposable
         {
             private readonly CancellationTokenSource _cts = new();
             private readonly Task _run;
             private readonly DuplexPipeStorageListenerTransport _transport;
             private readonly MemoryDumpSegmentStore _store;
+            private readonly ControllablePublishHotArticleStore _publishStore;
             private readonly string _root;
             private readonly List<byte> _pending = [];
             private StorageNntpFeedSession? _session;
@@ -270,19 +441,24 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                 DuplexPipeStorageListenerTransport transport,
                 StorageNntpFeedSession session,
                 MemoryDumpSegmentStore store,
+                ControllablePublishHotArticleStore publishStore,
                 string root)
             {
                 _transport = transport;
                 _session = session;
                 _store = store;
+                _publishStore = publishStore;
                 _root = root;
                 _run = session.RunAsync(_cts.Token);
             }
 
             public StorageTakeThisPipeline? Pipeline => _session?.TakeThisPipeline;
 
+            public ControllablePublishHotArticleStore? PublishStore => _publishStore;
+
             public static async Task<PipelineHarness> StartAsync(
-                Action<StorageTakeThisPipeline>? configure = null)
+                Action<StorageTakeThisPipeline>? configure = null,
+                Action<ControllablePublishHotArticleStore>? configureStore = null)
             {
                 var root = Path.Combine(Path.GetTempPath(), "pipe-takethis-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(root);
@@ -295,6 +471,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                 });
                 await store.OpenAsync();
 
+                var publishStore = new ControllablePublishHotArticleStore(store);
+                configureStore?.Invoke(publishStore);
+
                 var transport = new DuplexPipeStorageListenerTransport();
                 var session = new StorageNntpFeedSession(
                     transport,
@@ -304,11 +483,11 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                         TimeSpan.FromSeconds(30),
                         8,
                         TimeSpan.FromSeconds(300)),
-                    store,
+                    publishStore,
                     NullLogger.Instance,
                     "cache01.test");
 
-                var harness = new PipelineHarness(transport, session, store, root);
+                var harness = new PipelineHarness(transport, session, store, publishStore, root);
                 var greeting = await harness.ReadLineAsync().WaitAsync(Safety);
                 Assert.StartsWith("200 ", greeting, StringComparison.Ordinal);
                 if (configure is not null)
@@ -347,8 +526,18 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                         }
                     }
 
-                    var result = await _transport.ClientReader.ReadAsync(timeout.Token).ConfigureAwait(false);
-                    if (result.Buffer.IsEmpty && result.IsCompleted)
+                    ReadResult result;
+                    try
+                    {
+                        result = await _transport.ClientReader.ReadAsync(timeout.Token).ConfigureAwait(false);
+                    }
+                    catch (InvalidOperationException ex) when (
+                        ex.Message.Contains("Reading is not allowed", StringComparison.Ordinal))
+                    {
+                        throw new EndOfStreamException("Server closed without a response line.", ex);
+                    }
+
+                    if (result.Buffer.IsEmpty && (result.IsCompleted || result.IsCanceled))
                     {
                         throw new EndOfStreamException("Server closed without a response line.");
                     }
@@ -359,6 +548,11 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                     }
 
                     _transport.ClientReader.AdvanceTo(result.Buffer.End);
+
+                    if (result.IsCompleted && _pending.Count == 0)
+                    {
+                        throw new EndOfStreamException("Server closed without a response line.");
+                    }
                 }
             }
 

@@ -90,7 +90,19 @@ namespace VectorNNTPD.StorageService.Listener
             {
                 while (!cancellationToken.IsCancellationRequested)
                 {
-                    await takeThis.WaitForCapacityAsync(cancellationToken).ConfigureAwait(false);
+                    if (takeThis.ConnectionFailed)
+                    {
+                        return StorageNntpFeedSessionEndReason.PeerDisconnected;
+                    }
+
+                    try
+                    {
+                        await takeThis.WaitForCapacityAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (IOException) when (takeThis.ConnectionFailed)
+                    {
+                        return StorageNntpFeedSessionEndReason.PeerDisconnected;
+                    }
 
                     CommandRead command;
                     try
@@ -343,7 +355,7 @@ namespace VectorNNTPD.StorageService.Listener
                 }
 
                 reader.AdvanceTo(buffer.Start, examined);
-                if (result.IsCompleted)
+                if (result.IsCanceled || result.IsCompleted)
                 {
                     return new CommandRead(CommandReadKind.Disconnected, ReadOnlyMemory<byte>.Empty);
                 }
