@@ -1,12 +1,13 @@
 namespace VectorNNTPD.StorageService.Hosting.Systemd
 {
-
     /// <summary>
     /// Application health view used for systemd watchdog keep-alives.
     /// </summary>
     /// <remarks>
-    /// Health is lifecycle-based only: NNTP session, spool, and RabbitMQ data-plane checks are not
-    /// consulted. Keep-alives stop when the process is no longer in a steady running state.
+    /// Health combines Common lifecycle steady-state with the validity of the TLS certificate currently
+    /// published for new handshakes (served identity). Spool and RabbitMQ data-plane checks are not consulted.
+    /// On-disk certificate-file presence is not sufficient; expiry of the served leaf stops keep-alives even
+    /// when the lifecycle remains <see cref="VectorNNTPD.Common.Core.ApplicationState.Running"/>.
     /// </remarks>
     public interface IApplicationHealth
     {
@@ -16,7 +17,9 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
         /// <value>
         /// <see langword="true"/> when lifecycle state is
         /// <see cref="VectorNNTPD.Common.Core.ApplicationState.Running"/>,
-        /// no unexpected supervised-service termination has completed, and shutdown has not been requested.
+        /// no unexpected supervised-service termination has completed, shutdown has not been requested,
+        /// a served certificate has been observed as available, and the current clock is still before that
+        /// certificate's not-after (and not before its not-before when recorded).
         /// </value>
         bool IsHealthyForWatchdog { get; }
     }

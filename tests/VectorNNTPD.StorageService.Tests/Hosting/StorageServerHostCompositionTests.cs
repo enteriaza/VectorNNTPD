@@ -49,6 +49,13 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             Assert.IsType<StorageServerHostedService>(hosted[2]);
 
             Assert.NotNull(host.Services.GetRequiredService<IApplicationHealth>());
+            Assert.Same(
+                host.Services.GetRequiredService<ApplicationHealth>(),
+                host.Services.GetRequiredService<IApplicationHealth>());
+            var observation = Assert.IsType<AcmeCertificateWatchdog>(
+                host.Services.GetRequiredService<IAcmeCertificateObservation>());
+            Assert.Same(observation, host.Services.GetRequiredService<IAcmeCertificateObservation>());
+            Assert.Single(host.Services.GetServices<IAcmeCertificateObservation>());
             Assert.NotNull(host.Services.GetRequiredService<ISystemdNotifyBridge>());
             Assert.NotNull(host.Services.GetRequiredService<ISystemdRuntime>());
             Assert.NotNull(host.Services.GetRequiredService<ApplicationLifecycle>());

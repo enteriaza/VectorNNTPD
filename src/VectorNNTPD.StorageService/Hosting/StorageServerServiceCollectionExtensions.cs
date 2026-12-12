@@ -128,6 +128,21 @@ namespace VectorNNTPD.StorageService.Hosting
                     validateSharedCredentials: false));
             builder.Services.AddSingleton<IValidateOptions<AcmeCloudflareOptions>, TlsOnlyAcmeCloudflareOptionsValidator>();
             builder.Services.AddSingleton<IDnsPublicationLease, ListenerBoundDnsPublicationLease>();
+            // TimeProvider and ApplicationHealth must be registered before ACME observation so the
+            // watchdog can resolve them; ApplicationHealth uses Lazy<ApplicationLifecycle> to avoid a
+            // cycle with the application-service graph that includes ACME.
+            builder.Services.TryAddSingleton(TimeProvider.System);
+            builder.Services.AddSingleton(static provider =>
+                new ApplicationHealth(
+                    new Lazy<ApplicationLifecycle>(provider.GetRequiredService<ApplicationLifecycle>),
+                    provider.GetRequiredService<TimeProvider>()));
+            builder.Services.AddSingleton<IApplicationHealth>(static provider =>
+                provider.GetRequiredService<ApplicationHealth>());
+            builder.Services.AddSingleton<IAcmeCertificateObservation>(static provider =>
+                new AcmeCertificateWatchdog(
+                    provider.GetRequiredService<ApplicationHealth>(),
+                    provider.GetRequiredService<ILogger<AcmeCertificateWatchdog>>(),
+                    provider.GetRequiredService<TimeProvider>()));
             builder.Services.AddAcmeCloudflareInfrastructure();
 
             builder.Services.TryAddSingleton<StorageServerRuntimeOptionsSource>();
@@ -139,8 +154,6 @@ namespace VectorNNTPD.StorageService.Hosting
                 {
                     host.ShutdownTimeout = options.Value.GracefulShutdownTimeout;
                 });
-
-            builder.Services.TryAddSingleton(TimeProvider.System);
             builder.Services.TryAddSingleton<IRabbitMqConnectionNameProvider>(static sp =>
                 new DelegateRabbitMqConnectionNameProvider(() =>
                     RabbitMqRuntimeOptions.GetDefaultConnectionName(
@@ -293,7 +306,6 @@ namespace VectorNNTPD.StorageService.Hosting
                 sp.GetRequiredService<IApplicationLifecycleOptions>(),
                 sp.GetRequiredService<ILogger<ApplicationLifecycle>>()));
             builder.Services.AddSingleton<StorageServerHostShutdown>();
-            builder.Services.AddSingleton<IApplicationHealth, ApplicationHealth>();
 
             builder.Services.TryAddSingleton<ISystemdNotifyBridge, SystemdNotifyBridge>();
             builder.Services.TryAddSingleton<ISystemdRuntime, SystemdRuntime>();

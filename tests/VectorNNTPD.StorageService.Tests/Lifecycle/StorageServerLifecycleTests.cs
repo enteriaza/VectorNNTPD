@@ -116,7 +116,7 @@ namespace VectorNNTPD.StorageService.Tests.Lifecycle
             using var notifier = new SystemdLifecycleNotifier(
                 lifecycle,
                 lifetime,
-                new ApplicationHealth(lifecycle),
+                CreateHealthyApplicationHealth(lifecycle),
                 notify,
                 new FakeSystemdRuntime { IsLinux = true, IsSystemdService = true, IsNotifyEnabled = true },
                 Options.Create(options),
@@ -237,7 +237,7 @@ namespace VectorNNTPD.StorageService.Tests.Lifecycle
             var watchdog = new SystemdWatchdogService(
                 runtime,
                 notify,
-                new ApplicationHealth(lifecycle),
+                CreateHealthyApplicationHealth(lifecycle),
                 lifetime,
                 Options.Create(options),
                 NullLogger<SystemdWatchdogService>.Instance);
@@ -274,12 +274,26 @@ namespace VectorNNTPD.StorageService.Tests.Lifecycle
             new(
                 lifecycle,
                 lifetime,
-                new ApplicationHealth(lifecycle),
+                CreateHealthyApplicationHealth(lifecycle, time),
                 notify,
                 new FakeSystemdRuntime { IsLinux = true, IsSystemdService = true, IsNotifyEnabled = true },
                 Options.Create(options),
                 NullLogger<SystemdLifecycleNotifier>.Instance,
                 time);
+
+        /// <summary>
+        /// Builds lifecycle health with a served certificate already marked available (ACME observation substitute).
+        /// </summary>
+        private static ApplicationHealth CreateHealthyApplicationHealth(
+            ApplicationLifecycle lifecycle,
+            TimeProvider? time = null)
+        {
+            var clock = time ?? TimeProvider.System;
+            var health = new ApplicationHealth(lifecycle, clock);
+            var now = clock.GetUtcNow();
+            health.MarkCertificateAvailable(notAfter: now.AddDays(30), notBefore: now.AddDays(-1));
+            return health;
+        }
     }
 
     /// <summary>

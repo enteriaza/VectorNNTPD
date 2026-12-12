@@ -62,7 +62,7 @@ assume the SX135 eight-disk layout exists on the development machine.
 | Options bind / validate | `StorageServerOptions`, `StorageSpoolOptions` (+ validators) |
 | Host entry / JSON | `Program.cs`, `ApplicationJsonConfiguration` |
 | Application service order | `StorageServerServiceCollectionExtensions.AddStorageServerHosting` |
-| Lifecycle / READY | Common `ApplicationLifecycle` + Storage `SystemdLifecycleNotifier` |
+| Lifecycle / READY / watchdog | Common `ApplicationLifecycle` + Storage `SystemdLifecycleNotifier` / `SystemdWatchdogService`; health includes served TLS certificate validity via `AcmeCertificateWatchdog` |
 | NNTP TLS listener | `StorageNntpListenerService` |
 | Per-connection session | `StorageNntpFeedSession` |
 | Shared MySQL row | `StorageServerSharedConfigurationService` |
@@ -726,6 +726,11 @@ durability](#hot-publication-durability)).
 
 ## Logging and systemd
 
-See [logging.md](logging.md) and [systemd.md](systemd.md). READY is sent once when
-`ApplicationLifecycle` reaches `Running`. Capacity and fleet consumer logs are structured and
-change-oriented (path availability transitions, capacity changes, material peer updates).
+See [logging.md](logging.md) and [systemd.md](systemd.md). READY is sent when
+`ApplicationLifecycle` reaches `Running`, the host has signaled `ApplicationStarted`, and
+`IApplicationHealth.IsHealthyForWatchdog` is true. Watchdog keep-alives require the same health
+gate: lifecycle steady-state **and** a served TLS certificate (published for new handshakes) that
+is still within its validity window. On-disk PFX presence is not sufficient. ACME must publish a
+replacement before the served leaf’s `NotAfter`; renewal-due alone is not expiry. Capacity and fleet
+consumer logs are structured and change-oriented (path availability transitions, capacity changes,
+material peer updates).

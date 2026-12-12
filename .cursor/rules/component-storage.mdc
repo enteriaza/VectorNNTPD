@@ -22,7 +22,7 @@ Authoritative documents: `docs/storage.md` and `docs/storage-nntp-feed.md`. `doc
 
 - Uses the Common `ApplicationLifecycle` / `ApplicationServiceManager` stack via `StorageServerHostedService`. Service order is the registration order in `StorageServerServiceCollectionExtensions.AddStorageServerHosting` and is listed in `docs/storage.md` § Startup order.
 - Startup order: NntpDB → nntpsharedconfig → Cloudflare → RabbitMQ → shared cache consumer (`cache.{fqdn}` bound to requests+broadcast) → VolumeHealthMonitor → SmartMonitoring → CapacityMonitor → HotArticleDatastore → HotSegmentMigration (mandatory; validates distinct physical disks and destination usability per JBOD entry, recovers interrupted migrations, then starts one worker per entry; migration writes gated by `IJbodMigrationDestinationHealth` over volume registry + SMART observation store) → ACME → NNTP listener → AdvertisementPublisher. Invalid or duplicate JBOD physical identity, or an unusable migration destination, fails startup.
-- systemd READY is sent once when `ApplicationLifecycle` reaches `Running`. Notify failures rethrow. `GracefulShutdownTimeout` also drives the host `ShutdownTimeout`.
+- systemd READY is sent when `ApplicationLifecycle` reaches `Running`, the host has signaled `ApplicationStarted`, and `IApplicationHealth.IsHealthyForWatchdog` is true. Watchdog health includes the **served** TLS certificate (Common ACME `IAcmeCertificateObservation` / Storage `AcmeCertificateWatchdog`), not lifecycle alone or on-disk PFX presence. A replacement must be published before the served leaf’s `NotAfter`. `GracefulShutdownTimeout` also drives the host `ShutdownTimeout`.
 
 ## Feed protocol
 

@@ -176,11 +176,24 @@ Align `TimeoutStopSec` with `StorageServer:GracefulShutdownTimeout` (shipped `00
 
 ### Readiness and notify failure
 
-- Ready boundary: Common `ApplicationLifecycle` transition to `ApplicationState.Running` after successful application-service initialization. Implementation: Storage `SystemdLifecycleNotifier`.
-- Single-shot ready (no BackFiller-style retry loop).
+- Ready boundary: Common `ApplicationLifecycle` transition to `ApplicationState.Running` after successful application-service initialization, with host `ApplicationStarted` and `IApplicationHealth.IsHealthyForWatchdog`. Implementation: Storage `SystemdLifecycleNotifier`.
 - Startup failure never reports ready.
-- Notify failures are **logged and rethrown** (broken notify fails closed).
-- Watchdog keep-alives require lifecycle `Running`, no unexpected termination, shutdown not requested.
+- Transient READY notify failures are retried until readiness succeeds or shutdown/disposal suppresses it; broken notify after a hard failure path is logged.
+- Watchdog keep-alives require:
+  - lifecycle `Running`;
+  - no unexpected supervised-service termination;
+  - shutdown not requested;
+  - a **served** TLS certificate (the identity published for new handshakes) that has been observed as available and is still within its validity window.
+
+#### Served-certificate watchdog health
+
+Storage is TLS-only. `IApplicationHealth` tracks the certificate Common ACME publishes through `IAcmeCertificatePublisher` / `TlsCertificateContextProvider`, not merely whether a PFX file exists on disk.
+
+- ACME must successfully **renew and publish** a replacement before the currently served leaf reaches `NotAfter`. Renewal-due while the served leaf remains valid does **not** by itself make health unhealthy.
+- At `now >= NotAfter` (and when no usable served identity has been observed, or the served identity is unreadable), `IsHealthyForWatchdog` is false even if the lifecycle remains `Running`, the accept loop continues, and an in-memory certificate object still exists.
+- Each health read re-checks recorded not-before/not-after against the process clock so expiry fails closed between ACME renewal intervals.
+- Successful publication of a usable replacement updates the observed expiry and restores health without a process restart.
+- A disk renewal that fails to publish does not change the served identity; health continues to follow the previously published leaf until it expires or a publish succeeds.
 
 ### Logging under systemd
 
@@ -196,9 +209,10 @@ sudo journalctl -u vectornntp-storageservice.service -f
 
 | Topic | BackFiller | StorageService |
 |-------|------------|----------------|
-| Ready trigger | `IHostApplicationLifetime.ApplicationStarted` | `ApplicationLifecycle` → `Running` |
-| Ready retry | Yes (until healthy + notify succeeds) | No (one attempt) |
-| Notify failure | Log + swallow | Log + rethrow |
+| Ready trigger | `IHostApplicationLifetime.ApplicationStarted` | `ApplicationLifecycle` → `Running` (+ host ApplicationStarted) |
+| Ready retry | Yes (until healthy + notify succeeds) | Yes for transient READY notify failures |
+| Notify failure | Log + swallow | Log (+ READY retry); hard paths fail closed |
+| Certificate watchdog | `AcmeCertificateWatchdog` → served identity | Same Common observation contract; Storage `AcmeCertificateWatchdog` |
 | Lifecycle owner | `ApplicationServiceManager` + hosted services | `ApplicationLifecycle` + application services |
 | Writable paths | `logs`, `certs` | `logs`, `certs`, `db`, `spool` |
 | Install path | `/opt/vectornntp/backfiller` | `/opt/vectornntp/storageservice` |
