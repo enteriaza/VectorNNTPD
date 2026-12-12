@@ -247,11 +247,10 @@ RAM. An active `DumpFaultActive` latch means further TAKETHIS admits are blocked
 restart** (the latch is process-local; sealed buffers retained for diagnostics are lost on stop).
 Peers that stop retrying after `239` will not recover undumped RAM data after process death.
 
-Detected orphan `.hsg` files (final rename without SQLite rows) appear as
-`StorageReconciliationWorkerSnapshot.OrphanPhysicalSegments` /
-`StorageReconciliationCoordinatorService.DetectedOrphanPhysicalSegmentsTotal` from Phase-1
-detect-only reconciliation — not as an automatic repair signal. Offline
-`StorageIndexRebuilder` remains the explicit recovery path.
+Detected orphan `.hsg` files (final rename without SQLite rows) appear as Phase-1
+detect-only counters on `StorageReconciliationCoordinatorService` (hot + JBOD workers) —
+not as an automatic repair signal. Offline `StorageIndexRebuilder.Detect` /
+`StorageIndexRebuilder.Rebuild` remain the explicit inventory and recovery path.
 
 #### Hot `.hsg` rename-before-SQLite failure window and orphan recovery
 
@@ -271,13 +270,25 @@ If step 5 fails after step 4 succeeds (SQLite exception or process crash), the f
 | Process restart / normal `OpenAsync` | Dump fault cleared (process-local). SQLite-only load: orphan is **not** imported. Articles from the orphan are absent from the published index until maintenance recovery. Unrelated SQLite-indexed segments are unaffected. Temp `*.hsg.tmp` files are deleted. |
 | SQLite commit succeeded, later dump bookkeeping failed | Not an orphan: SQLite already has the segment/articles. Restart loads them normally. |
 
+**Why this policy exists**
+
+- Rename-before-SQLite keeps durable article bytes on disk before the index claims them.
+- Normal `OpenAsync` stays SQLite-only so startup does not scan/CRC every `.hsg` on the critical path.
+- Phase-1 reconciliation is detect-only so a background worker cannot silently mutate the authoritative index.
+- Hot orphans consume **filesystem** space under the hot root but are **not** present in logical hot retention inventory (SQLite `FileLengthBytes` / published segment maps). Do not confuse `df`/directory size with retention accounting.
+- Cold/JBOD orphans sit under shard directories and are likewise absent from SQLite until rebuild.
+
+**Warning:** Do **not** delete an apparent orphan manually or “fix” SQLite by copying rows. Use the offline rebuilder validation workflow (`Detect` then `Rebuild`).
+
 **Recovery contract**
 
 - SQLite remains the authoritative durable published index.
 - Normal startup never scans/imports orphan `.hsg` files.
-- Supported recovery is the explicit maintenance API `StorageIndexRebuilder.Rebuild` (library; no dedicated CLI is shipped in this repository).
+- Supported discovery: online Phase-1 counters (partial until every worker finishes a full traversal) **or** offline `StorageIndexRebuilder.Detect` (complete inventory for configured roots).
+- Supported recovery: explicit `StorageIndexRebuilder.Rebuild` (library; no dedicated CLI is shipped in this repository).
 - **Stop StorageService** before rebuilding. Concurrent dump, migration, eviction, or publication against the same files/index is not coordinated with the rebuilder.
-- The rebuilder enumerates published hot (and configured cold) `seg-*.hsg` files only — not `*.hsg.tmp` / migration temps. It validates headers/CRC via `SegmentFileArticleScanner`, upserts segment rows, and inserts missing article keys with first-wins `INSERT OR IGNORE`.
+- `Detect` classifies finals, temps, corrupt/incomplete, inaccessible paths, already-published (including migration dual-copy peers), and eligible orphans with path + bytes + hot/cold tier. It never mutates SQLite or deletes files.
+- `Rebuild` enumerates published hot (and configured cold) `seg-*.hsg` files only — not `*.hsg.tmp` / migration temps. It validates headers/CRC via `SegmentFileArticleScanner`, upserts segment rows, and inserts missing article keys with first-wins `INSERT OR IGNORE`.
 - Corrupt, short/empty, or record-incomplete files are **skipped and left on disk** (notes in the rebuild report). Operators must inspect or quarantine them manually; the rebuilder does not delete them.
 - Rebuild is idempotent for already-indexed segments (orphan count goes to zero on a clean repeat).
 - After a successful rebuild, **reopen** the datastore (restart the service) so the in-memory published index is rebuilt from SQLite. Do not clear dump-fault expectations by continuing a faulted process: restart after recovery.
@@ -285,40 +296,69 @@ If step 5 fails after step 4 succeeds (SQLite exception or process crash), the f
 
 **Operator runbook (maintenance)**
 
-1. Confirm the service is stopped (no live dump/migration/eviction).
-2. Identify orphans: published `seg-*.hsg` under the hot root (and cold shards if applicable) that have no matching Published SQLite segment/article rows. Leave corrupt/temp files for inspection; do not delete potentially recoverable data until validated.
-3. Open the StorageIndex SQLite database with `StorageSqliteIndex` (`StorageIndex:Directory` / `FileName`).
-4. Call `StorageIndexRebuilder.Rebuild(index, hotRoot, jbodDestinations)` and retain the `Report` (orphan/corrupt/incomplete counts and notes).
-5. Verify: orphan segment id and article keys appear in SQLite; unrelated segments unchanged; corrupt/temp paths still present if they were skipped.
-6. Start StorageService and confirm `OpenAsync` loads from SQLite with zero `.hsg` content scan metrics; probe recovered Message-IDs via `ARTICLE` / `ContainsPublished` as appropriate.
-7. If rebuild fails or SQLite will not open: preserve all `.hsg` files and the database; repair or restore the database from backup, then retry rebuild. Do not enable automatic startup import.
+1. Confirm StorageService writers are stopped (no live dump/migration/eviction). Prefer a full service stop.
+2. Open the StorageIndex SQLite database with `StorageSqliteIndex` (`StorageIndex:Directory` / `FileName`).
+3. Dry-run inventory:
+   ```csharp
+   var inventory = StorageIndexRebuilder.Detect(
+       index,
+       hotRoot: spool.Hot.Directory,
+       jbodDestinations: jbodPairs);
+   // Inspect inventory.FinalOrphans / FinalOrphanBytes / HotOrphans / ColdOrphans
+   // inventory.InventoryComplete, inventory.Candidates, inventory.Notes
+   ```
+4. Review eligible candidates and conflicts. Leave corrupt/temp/inaccessible files for inspection; do not delete potentially recoverable data until validated.
+5. Explicit recovery:
+   ```csharp
+   var report = StorageIndexRebuilder.Rebuild(index, hotRoot, jbodDestinations);
+   // Retain report.OrphanSegmentsImported, CorruptSkipped, IncompleteSkipped, Notes
+   ```
+6. Verify: orphan segment id and article keys appear in SQLite; unrelated segments unchanged; corrupt/temp paths still present if they were skipped. Re-run `Detect` — eligible orphans for recovered paths should be zero; `InventoryComplete` should remain meaningful.
+7. Start StorageService and confirm `OpenAsync` loads from SQLite with zero `.hsg` content scan metrics; probe recovered Message-IDs via `ARTICLE` / `ContainsPublished` as appropriate.
+8. Safe rerun: calling `Rebuild` again must not duplicate publication (orphan import count 0 on a clean repeat).
+9. If rebuild fails or SQLite will not open: preserve all `.hsg` files and the database; repair or restore the database from backup, then retry detect/rebuild. Do not enable automatic startup import.
 
-There is no committed command-line wrapper for this API yet; invoke it from an operator maintenance host that references `VectorNNTPD.StorageService`, or from the regression coverage under `HotSegmentOrphanRecoveryTests`.
+There is no committed command-line wrapper for this API yet; invoke it from an operator maintenance host that references `VectorNNTPD.StorageService`, or from the regression coverage under `HotSegmentOrphanRecoveryTests` / `StorageOrphanOperationalVisibilityTests`.
+
+**Online Phase-1 orphan visibility (not a complete inventory by itself)**
+
+| Signal | Meaning |
+|--------|---------|
+| `DetectedOrphanPhysicalSegmentsTotal` / `…BytesTotal` | Aggregate Class B findings from the latest generation per worker |
+| `DetectedHotOrphan*` / `DetectedColdOrphan*` | Hot vs JBOD split |
+| `LastSuccessfulDetectionUtc` | Latest worker full-traversal completion |
+| `DetectionInventoryComplete` | Every spawned worker has finished ≥1 full traversal |
+| `DetectionPartial` | Any worker paused/failed or has `LastError` |
+| EventId 7802 | Per-worker summary including `orphanBytes` and `lastDetectionUtc` |
+| EventId 7808 | Coordinator aggregate orphan inventory log |
+
+Phase-1 still never imports. Treat online counters as operational hints; use offline `Detect` when you need a definitive configured-root inventory.
 
 #### Background reconciliation (Phase 1)
 
 `StorageReconciliationCoordinatorService` is an `IApplicationService` registered **after**
 `HotSegmentMigrationService` and **before** ACME / NNTP listener. `StartAsync` opens a sidecar
-progress database and starts one independent worker per configured `StorageSpool:Jbod` entry, then
-returns without waiting for any scan to finish. NNTP readiness therefore never depends on a full
-JBOD traversal.
+progress database and starts one independent worker for the configured hot root plus one per
+`StorageSpool:Jbod` entry, then returns without waiting for any scan to finish. NNTP readiness
+therefore never depends on a full pool traversal.
 
 | Property | Phase 1 behaviour |
 |----------|-------------------|
 | Startup | SQLite-only index load; reconciliation is asynchronous |
-| Workers | One per JBOD; isolated cancel, progress, and failures |
+| Workers | One hot-pool worker + one per JBOD; isolated cancel, progress, and failures |
 | Authority | SQLite article/segment tables remain authoritative |
 | Mutations | **None** against the index or `.hsg` files (progress sidecar only) |
 | Class A | SQLite Published segment → expected file missing (on a readable volume) |
 | Class B | Physical `.hsg` with no Published SQLite segment/articles (orphan; validated, not imported) |
 | Class C | Physical vs SQLite article set / offset / length conflicts |
 | Skips | `PendingDelete`, `Missing`, migration temps; recorded as lifecycle skips |
+| Dual-copy | Leftover hot/cold peer of a Published segment is **not** Class B (AlreadyPublished / article compare) |
 | Checkpoint | Sidecar SQLite keyed by durable physical key (falls back to `VolumeId`); resume by relative path within a scan generation |
 | Completion | A finished generation means a full **traversal** completed; skipped/corrupt/failed items are counted separately and do **not** imply every segment was validated |
 | Repair | Still requires stopped-service `StorageIndexRebuilder` (or future Phase 2 automation) |
 | Config | Section `StorageReconciliation` (`Enabled`, `MaxBytesPerSecond` **per worker**, `PauseBetweenFiles`, `ProgressDirectory`, …) |
 
-Defaults (8 MiB/s soft budget **per JBOD worker**, 5 ms pause) are conservative operator starting points, **not** measured SATA baselines. Fourteen workers imply a theoretical aggregate configured budget of 112 MiB/s; that figure is not observed pool throughput. Use the harness under `.artifacts/storage-reconciliation-phase1-design/` on real JBOD hardware before tightening production knobs. Structured worker summaries (EventId 7802) expose per-JBOD generation, checkpoint, bytes, discrepancy counters, retries, and `fullTraversal` (traversal finished ≠ every segment validated ≠ discrepancies repaired).
+Defaults (8 MiB/s soft budget **per worker**, 5 ms pause) are conservative operator starting points, **not** measured SATA baselines. Fourteen JBOD workers plus the hot worker imply a theoretical aggregate configured budget above the JBOD-only figure; that figure is not observed pool throughput. Use the harness under `.artifacts/storage-reconciliation-phase1-design/` on real JBOD hardware before tightening production knobs. Structured worker summaries (EventId 7802) expose per-volume generation, checkpoint, orphan bytes, discrepancy counters, retries, `fullTraversal`, and `lastDetectionUtc`. EventId 7808 emits the coordinator aggregate.
 
 A corrupt segment or worker fault is contained, logged, and retried; it must not terminate StorageService. An unusable authoritative SQLite database remains a startup/open failure (process may stay alive; service is not ready to serve a trusted published index).
 

@@ -461,7 +461,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                     new UniquePathJbodPhysicalDiskIdentityResolver(),
                     NullLogger<StorageReconciliationCoordinatorService>.Instance);
                 await coordinator.StartAsync(CancellationToken.None).WaitAsync(Safety);
-                Assert.Equal(2, coordinator.WorkerSnapshots.Count);
+                // Hot pool worker + two JBOD workers (one path missing).
+                Assert.Equal(3, coordinator.WorkerSnapshots.Count);
                 await coordinator.StopAsync(CancellationToken.None).WaitAsync(Safety);
             }
             finally

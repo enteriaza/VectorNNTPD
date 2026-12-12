@@ -202,6 +202,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                 }
 
                 snapshot.OrphanPhysicalSegments++;
+                snapshot.OrphanPhysicalBytes += Math.Max(0, fileLength);
                 Report(
                     onDiscrepancy,
                     snapshot,
@@ -211,7 +212,10 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                         durableVolumeKey,
                         segmentId,
                         rel,
-                        "physical-segment-not-in-sqlite articles=" + scanned.Count.ToString()));
+                        "physical-segment-not-in-sqlite articles="
+                        + scanned.Count.ToString()
+                        + " bytes="
+                        + fileLength.ToString()));
                 return;
             }
 
