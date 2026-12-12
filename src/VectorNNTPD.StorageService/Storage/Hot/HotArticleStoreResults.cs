@@ -38,6 +38,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot
     /// Unified across RAM-resident, published hot, and published cold locations.
     /// Callers must not treat <see cref="Unavailable"/> (temporary) or
     /// <see cref="StorageError"/> (I/O) as a durable miss.
+    /// Volume-registry / IoGate Failed state does not itself produce these statuses;
+    /// they arise from store readiness or the article's own path open failure.
     /// </remarks>
     public enum HotArticleOpenStatus
     {

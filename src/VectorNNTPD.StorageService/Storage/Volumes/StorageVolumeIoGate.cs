@@ -19,11 +19,22 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
         Cancelled = 4,
     }
 
-    /// <summary>Per-volume bounded I/O admission gate.</summary>
+    /// <summary>Per-volume bounded I/O admission gate (state + concurrency).</summary>
     /// <remarks>
-    /// Future article storage uses this before disk operations. Healthy and Recovering admit
-    /// (Recovering uses a reduced limit). Failed/Missing/Suspect/Offline reject. No unbounded queues;
-    /// no synchronous waits on async I/O.
+    /// <para>
+    /// Healthy and Recovering admit (Recovering uses a reduced outstanding limit).
+    /// Failed / Missing / Suspect / Offline / Unconfigured reject new admissions.
+    /// No unbounded queues and no synchronous waits on async I/O.
+    /// </para>
+    /// <para>
+    /// The volume health monitor keeps gate state synchronized with the volume state machine.
+    /// Callers that need fail-closed admission must invoke <see cref="TryAdmit"/> on the
+    /// specific volume they will touch. The current NNTP <c>ARTICLE</c> /
+    /// <see cref="VectorNNTPD.StorageService.Storage.Hot.IHotArticleStore.OpenReadAsync"/> path
+    /// does <strong>not</strong> call <see cref="TryAdmit"/>; it relies on segment leases and
+    /// filesystem I/O classification (see <c>docs/storage.md</c>). Migration destination writes
+    /// use <c>IJbodMigrationDestinationHealth</c>, not this gate's admission API.
+    /// </para>
     /// </remarks>
     public sealed class StorageVolumeIoGate
     {

@@ -127,7 +127,32 @@ Mandatory `Hot:Migration` copies sealed hot `.hsg` files under each JBOD’s con
 disks), oldest-first claims coordinated with retention, and transparent cold-tier reads. There is no
 enable/disable switch: StorageService does not start without a valid migration subsystem and usable
 JBOD destinations. Duplicate article identity is first-wins without content comparison. Feed
-`ARTICLE` uses `IHotArticleStore.OpenReadAsync` (RAM → hot → cold) under segment leases.
+`ARTICLE` uses `IHotArticleStore.OpenReadAsync` (prefer cold map → hot disk → live RAM) under
+segment leases / RAM reader-refs. See **ARTICLE read volume-health policy** below.
+
+### ARTICLE read volume-health policy
+
+Product rule (intentional; not an accidental omission of `StorageVolumeIoGate` on the read path):
+
+| Condition | Behaviour |
+|-----------|-----------|
+| Healthy volume holding the article | New `ARTICLE` / `OpenReadAsync` proceeds (lease + open). |
+| Registry / IoGate marks a volume Failed | Does **not** preempt reads. New opens still attempt the article's own path. |
+| Missing / unmounted cold path for that article | Cold open catches filesystem faults → `HotArticleOpenStatus.Unavailable` → NNTP `500 Storage unavailable`. |
+| Hot NVMe path missing / I/O fault for that article | `HotArticleOpenStatus.StorageError` → NNTP `403` (not a durable miss). |
+| Volume becomes unavailable during an active read | Already-open streams keep their segment lease / file handle until dispose; mid-stream I/O may fail. New opens classify as above. |
+| Temporary cold unavailability | Fail the request (`500`); the NNTP feed does not retry ARTICLE. |
+| RAM-resident article | Readable independently of any JBOD / cold volume state. |
+| Hot NVMe article | Availability depends on the hot path only, not sibling JBOD health. |
+| Cold JBOD article | Path-specific open + lease only; no `StorageVolumeIoGate.TryAdmit` on this path. |
+| Unrelated Failed JBOD | Must not make healthy RAM, hot, or other cold volumes unavailable. |
+
+`StorageVolumeIoGate` is a per-volume **state + concurrency** admission primitive kept in sync by the
+volume health monitor. Callers that need fail-closed admission must call `TryAdmit` on the volume
+they will touch. The current ARTICLE dataplane does not. Migration **writes** use a separate
+fail-closed check (`IJbodMigrationDestinationHealth`: `Healthy` volume + fresh SMART `Healthy`)
+before claim/copy/publish; that write protection is deliberately stricter than ARTICLE read
+availability and must not be conflated with it.
 
 ### Durable SQLite article/segment index (`StorageIndex`)
 
@@ -352,9 +377,12 @@ and `/dev/disk/by-id` / `by-uuid` identities. Windows resolves hardware serial v
 rather than inventing one from the volume serial.
 
 Capacity advertisements include only volumes in `Healthy`. Per-volume I/O gates
-(`StorageVolumeIoGate`) isolate admission for the future storage engine. Replacement requires
-explicit `StorageVolumeProvisioning` confirmation and bumps generation. No automatic format, fsck,
-or adoption of unknown disks.
+(`StorageVolumeIoGate`) provide state-aware, bounded-concurrency admission for callers that
+explicitly `TryAdmit` on a volume; the volume monitor keeps gate state synchronized. The current
+NNTP `ARTICLE` / `OpenReadAsync` path does **not** use these gates (see **ARTICLE read
+volume-health policy** above). Migration destination writes use `IJbodMigrationDestinationHealth`,
+not IoGate admission. Replacement requires explicit `StorageVolumeProvisioning` confirmation and
+bumps generation. No automatic format, fsck, or adoption of unknown disks.
 
 ### Native SMART monitoring (section `StorageSmart`)
 

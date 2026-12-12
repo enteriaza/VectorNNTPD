@@ -65,6 +65,10 @@ namespace VectorNNTPD.StorageService.Storage.Hot
         /// then hot disk, then live buffer with reader-ref protection. Returns
         /// <see cref="HotArticleOpenStatus.NotFound"/>, <see cref="HotArticleOpenStatus.Unavailable"/>,
         /// or <see cref="HotArticleOpenStatus.StorageError"/> without conflating those outcomes.
+        /// Does not consult <c>StorageVolumeIoGate</c>: availability is path-specific (lease + open);
+        /// cold filesystem faults map to <see cref="HotArticleOpenStatus.Unavailable"/> and hot
+        /// filesystem faults to <see cref="HotArticleOpenStatus.StorageError"/>. An unrelated failed
+        /// JBOD volume does not affect RAM or other healthy tiers.
         /// </remarks>
         ValueTask<HotArticleOpenResult> OpenReadAsync(HashedMessageId id, CancellationToken cancellationToken);
     }
