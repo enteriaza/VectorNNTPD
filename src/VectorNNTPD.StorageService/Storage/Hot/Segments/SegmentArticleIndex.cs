@@ -10,6 +10,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
     /// </remarks>
     internal sealed class SegmentArticleIndex
     {
+        /// <summary>Underlying compact open-addressing table.</summary>
         private readonly CompactArticleIndex _map;
 
         /// <summary>Creates an empty index with a small default capacity.</summary>

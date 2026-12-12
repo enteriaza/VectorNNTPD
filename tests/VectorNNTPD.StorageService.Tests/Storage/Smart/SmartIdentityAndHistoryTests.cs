@@ -3,8 +3,14 @@ using VectorNNTPD.StorageService.Storage.Volumes;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Smart
 {
+    /// <summary>
+    /// Regresses durable SMART device identity correlation and observation history.
+    /// </summary>
     public sealed class SmartIdentityAndHistoryTests
     {
+        /// <summary>
+        /// Verifies history key stable across device path change when serial present.
+        /// </summary>
         [Fact]
         public void HistoryKey_StableAcrossDevicePathChange_WhenSerialPresent()
         {
@@ -21,7 +27,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 SmartPhysicalIdentity.ResolveHistoryKey(a, "jbod-0000", 1),
                 SmartPhysicalIdentity.ResolveHistoryKey(b, "jbod-0000", 1));
         }
-
+        /// <summary>
+        /// Verifies path only does not claim durable identity.
+        /// </summary>
         [Fact]
         public void PathOnly_DoesNotClaimDurableIdentity()
         {
@@ -38,7 +46,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.StartsWith("ephemeral:vol:jbod-0000:g2:", key, StringComparison.Ordinal);
             Assert.DoesNotContain("SomeModel", key, StringComparison.Ordinal);
         }
-
+        /// <summary>
+        /// Verifies duplicate serial isolated as ambiguous.
+        /// </summary>
         [Fact]
         public void DuplicateSerial_IsolatedAsAmbiguous()
         {
@@ -59,7 +69,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.NotEqual(keyA, keyB);
             Assert.StartsWith("ambiguous:", keyA, StringComparison.Ordinal);
         }
-
+        /// <summary>
+        /// Verifies epoch invalid when generation increments.
+        /// </summary>
         [Fact]
         public void EpochInvalid_WhenGenerationIncrements()
         {
@@ -67,7 +79,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             runtime.BumpGeneration(2, runtime.ConfiguredPath);
             Assert.False(SmartPhysicalIdentity.IsEpochStillValid(runtime, 1, "serial:a", "jbod-0000"));
         }
-
+        /// <summary>
+        /// Verifies epoch invalid when durable key replaced.
+        /// </summary>
         [Fact]
         public void EpochInvalid_WhenDurableKeyReplaced()
         {
@@ -86,7 +100,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.False(SmartPhysicalIdentity.IsEpochStillValid(runtime, 1, "serial:disk-a", "jbod-0000"));
             Assert.True(SmartPhysicalIdentity.IsEpochStillValid(runtime, 1, "serial:disk-b", "jbod-0000"));
         }
-
+        /// <summary>
+        /// Verifies observation store generation filter ignores predecessor.
+        /// </summary>
         [Fact]
         public void ObservationStore_GenerationFilter_IgnoresPredecessor()
         {
@@ -134,7 +150,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 }
             }
         }
-
+        /// <summary>
+        /// Verifies observation store corrupt history does not become healthy baseline.
+        /// </summary>
         [Fact]
         public void ObservationStore_CorruptHistory_DoesNotBecomeHealthyBaseline()
         {
@@ -169,7 +187,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 }
             }
         }
-
+        /// <summary>
+        /// Verifies observation store retention bound.
+        /// </summary>
         [Fact]
         public void ObservationStore_RetentionBound()
         {
@@ -203,6 +223,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             }
         }
 
+        /// <summary>
+        /// Supports CreateRuntime for the surrounding StorageService test.
+        /// </summary>
+        /// <param name="volumeId">Configured JBOD volume id.</param>
         private static StorageVolumeRuntime CreateRuntime(string volumeId)
         {
             var record = new StorageVolumeInventoryRecord

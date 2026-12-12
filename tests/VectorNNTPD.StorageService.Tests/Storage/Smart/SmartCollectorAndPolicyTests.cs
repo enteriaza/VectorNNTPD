@@ -6,8 +6,14 @@ using VectorNNTPD.StorageService.Storage.Volumes;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Smart
 {
+    /// <summary>
+    /// Regresses SMART collection orchestration and volume-health policy application.
+    /// </summary>
     public sealed class SmartCollectorAndPolicyTests
     {
+        /// <summary>
+        /// Verifies collector uses transport and evaluates.
+        /// </summary>
         [Fact]
         public async Task Collector_UsesTransport_AndEvaluates()
         {
@@ -32,7 +38,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.NotNull(result.Snapshot);
             Assert.Equal(SmartHealthState.Healthy, result.Snapshot!.Health);
         }
-
+        /// <summary>
+        /// Verifies collector permission denied does not invent healthy.
+        /// </summary>
         [Fact]
         public async Task Collector_PermissionDenied_DoesNotInventHealthy()
         {
@@ -50,7 +58,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal(SmartCollectionStatus.PermissionDenied, result.Status);
             Assert.Null(result.Snapshot);
         }
-
+        /// <summary>
+        /// Verifies policy media critical fails volume and excludes capacity.
+        /// </summary>
         [Fact]
         public void Policy_MediaCritical_FailsVolume_AndExcludesCapacity()
         {
@@ -97,7 +107,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 }
             }
         }
-
+        /// <summary>
+        /// Verifies observation store retains last successful on failure.
+        /// </summary>
         [Fact]
         public void ObservationStore_RetainsLastSuccessful_OnFailure()
         {
@@ -136,7 +148,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 }
             }
         }
-
+        /// <summary>
+        /// Verifies replacement generation mismatch does not apply smart.
+        /// </summary>
         [Fact]
         public void Replacement_GenerationMismatch_DoesNotApplySmart()
         {
@@ -180,12 +194,22 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             }
         }
 
+        /// <summary>
+        /// Supports SealEmpty for the surrounding StorageService test.
+        /// </summary>
         private static byte[] SealEmpty()
         {
             var page = new byte[512];
             return AtaSmartParser.SealChecksum(page);
         }
 
+        /// <summary>
+        /// Verifies write attr.
+        /// </summary>
+        /// <param name="page">The page argument.</param>
+        /// <param name="index">Opened SQLite article index for the scenario.</param>
+        /// <param name="id">Hashed message-id digest under test.</param>
+        /// <param name="raw">The raw argument.</param>
         private static void WriteAttr(byte[] page, int index, byte id, ulong raw)
         {
             var offset = 2 + (index * 12);
@@ -198,22 +222,61 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             }
         }
 
+        /// <summary>
+        /// ScriptedTransport test support type.
+        /// </summary>
         private sealed class ScriptedTransport : ISmartCommandTransport
         {
+            /// <summary>
+            /// Exposes Data for test assertions and scripting.
+            /// </summary>
             public SmartTransportResponse Data { get; set; }
+            /// <summary>
+            /// Exposes Thresholds for test assertions and scripting.
+            /// </summary>
             public SmartTransportResponse Thresholds { get; set; }
+            /// <summary>
+            /// Exposes ReturnStatus for test assertions and scripting.
+            /// </summary>
             public SmartAtaReturnStatusResponse ReturnStatus { get; set; }
+            /// <summary>
+            /// Exposes Nvme for test assertions and scripting.
+            /// </summary>
             public SmartTransportResponse Nvme { get; set; }
 
+            /// <summary>
+            /// Verifies ata smart read data.
+            /// </summary>
+            /// <param name="devicePath">The devicePath argument.</param>
+            /// <param name="timeout">Maximum time to wait before failing the wait helper.</param>
+            /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
             public Task<SmartTransportResponse> AtaSmartReadDataAsync(string devicePath, TimeSpan timeout, CancellationToken cancellationToken) =>
                 Task.FromResult(Data);
 
+            /// <summary>
+            /// Verifies ata smart read thresholds.
+            /// </summary>
+            /// <param name="devicePath">The devicePath argument.</param>
+            /// <param name="timeout">Maximum time to wait before failing the wait helper.</param>
+            /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
             public Task<SmartTransportResponse> AtaSmartReadThresholdsAsync(string devicePath, TimeSpan timeout, CancellationToken cancellationToken) =>
                 Task.FromResult(Thresholds);
 
+            /// <summary>
+            /// Verifies ata smart return status.
+            /// </summary>
+            /// <param name="devicePath">The devicePath argument.</param>
+            /// <param name="timeout">Maximum time to wait before failing the wait helper.</param>
+            /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
             public Task<SmartAtaReturnStatusResponse> AtaSmartReturnStatusAsync(string devicePath, TimeSpan timeout, CancellationToken cancellationToken) =>
                 Task.FromResult(ReturnStatus);
 
+            /// <summary>
+            /// Verifies nvme smart health log.
+            /// </summary>
+            /// <param name="devicePath">The devicePath argument.</param>
+            /// <param name="timeout">Maximum time to wait before failing the wait helper.</param>
+            /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
             public Task<SmartTransportResponse> NvmeSmartHealthLogAsync(string devicePath, TimeSpan timeout, CancellationToken cancellationToken) =>
                 Task.FromResult(Nvme);
         }

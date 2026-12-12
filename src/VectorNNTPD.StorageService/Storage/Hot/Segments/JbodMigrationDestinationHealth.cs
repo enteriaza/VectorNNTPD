@@ -56,11 +56,17 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
     /// </summary>
     public sealed class JbodMigrationDestinationHealth : IJbodMigrationDestinationHealth
     {
+        /// <summary>Volume registry for Healthy/Failed state and durable physical keys.</summary>
         private readonly IStorageVolumeRegistry _volumes;
+        /// <summary>SMART observation history correlated by durable physical identity.</summary>
         private readonly ISmartObservationStore _smartHistory;
+        /// <summary>Resolves OS-level physical disk identity for a JBOD path.</summary>
         private readonly IJbodPhysicalDiskIdentityResolver _diskIdentity;
+        /// <summary>Spool options containing configured JBOD destinations.</summary>
         private readonly IOptions<StorageSpoolOptions> _spool;
+        /// <summary>SMART policy options for warning/critical degradation.</summary>
         private readonly IOptions<StorageSmartOptions> _smart;
+        /// <summary>Clock for observation freshness checks.</summary>
         private readonly TimeProvider _time;
 
         /// <summary>Creates the evaluator.</summary>
@@ -419,6 +425,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 SmartObservedUtc: observation.AtUtc);
         }
 
+        /// <summary>Factory for an ineligible verdict with the given reason/detail.</summary>
         private static JbodMigrationDestinationHealthVerdict Ineligible(
             string reason,
             string detail,

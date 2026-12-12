@@ -6,12 +6,25 @@ namespace VectorNNTPD.StorageService.Storage.Index
     /// <summary>
     /// Scans one published <c>.hsg</c> file and returns article locators without mutating a shared index.
     /// </summary>
+    /// <remarks>
+    /// Used by explicit offline rebuild / maintenance import and by read-only discrepancy detection.
+    /// Payload octets are treated as <see cref="HotArticlePayloadFormat.NntpWireStuffedV1"/> under CRC.
+    /// </remarks>
     internal static class SegmentFileArticleScanner
     {
         /// <summary>
         /// Reads validated records from <paramref name="path"/>. Incomplete trailing records are skipped.
         /// Mid-file corruption stops the scan and sets <paramref name="corrupt"/>.
         /// </summary>
+        /// <param name="path">Absolute published segment path.</param>
+        /// <param name="segmentId">Segment id from the file header when readable; otherwise zero.</param>
+        /// <param name="fileLength">Observed file length.</param>
+        /// <param name="corrupt">
+        /// <see langword="true"/> when mid-file corruption was detected; incomplete trailing data alone
+        /// does not set this flag.
+        /// </param>
+        /// <param name="note">Non-secret diagnostic note when short, corrupt, or truncated.</param>
+        /// <returns>Validated article locators (may be empty).</returns>
         public static IReadOnlyList<(HashedMessageId Key, SegmentIndexEntry Entry)> Scan(
             string path,
             out uint segmentId,
@@ -133,6 +146,9 @@ namespace VectorNNTPD.StorageService.Storage.Index
             return results;
         }
 
+        /// <summary>Returns <see langword="true"/> when every octet in <paramref name="span"/> is zero.</summary>
+        /// <param name="span">Bytes to inspect.</param>
+        /// <returns><see langword="true"/> when all zeros.</returns>
         private static bool IsAllZero(ReadOnlySpan<byte> span)
         {
             foreach (var b in span)

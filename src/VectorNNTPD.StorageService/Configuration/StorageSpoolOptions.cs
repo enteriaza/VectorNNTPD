@@ -11,25 +11,25 @@ namespace VectorNNTPD.StorageService.Configuration
     /// </remarks>
     public sealed class StorageSpoolOptions
     {
-        /// <summary>Configuration section name.</summary>
+        /// <summary>JSON / options section name bound by the host.</summary>
         public const string SectionName = "StorageSpool";
 
-        /// <summary>Default hot-spool logical maximum (1 TiB).</summary>
+        /// <summary>Default hot-spool logical retention target (1 TiB).</summary>
         public const long DefaultHotSpoolMaxBytes = 1L << 40;
 
-        /// <summary>Default filesystem monitor interval.</summary>
+        /// <summary>Default filesystem capacity monitor interval (5 seconds).</summary>
         public static readonly TimeSpan DefaultMonitorInterval = TimeSpan.FromSeconds(5);
 
-        /// <summary>Gets or sets the hot spool configuration.</summary>
+        /// <summary>Hot-spool directory, logical size cap, article-store durability, and migration settings.</summary>
         [Required]
         public StorageHotSpoolOptions Hot { get; set; } = new();
 
-        /// <summary>Gets or sets independent JBOD filesystem paths.</summary>
+        /// <summary>Independent JBOD filesystem roots (no RAID aggregation).</summary>
         [Required]
         [MinLength(1)]
         public StorageJbodSpoolOptions[] Jbod { get; set; } = [];
 
-        /// <summary>Gets or sets how often filesystem capacity is refreshed.</summary>
+        /// <summary>How often filesystem capacity is refreshed for healthy-JBOD aggregation.</summary>
         public TimeSpan MonitorInterval { get; set; } = DefaultMonitorInterval;
 
         /// <summary>
@@ -51,28 +51,28 @@ namespace VectorNNTPD.StorageService.Configuration
         /// <summary>Default transient failure count before Suspect → Missing.</summary>
         public const int DefaultVolumeTransientFailureThreshold = 3;
 
-        /// <summary>Gets or sets the per-volume outstanding I/O admission limit.</summary>
+        /// <summary>Per-volume outstanding I/O admission limit while Healthy.</summary>
         public int VolumeIoMaxOutstanding { get; set; } = DefaultVolumeIoMaxOutstanding;
 
-        /// <summary>Gets or sets the recovering-state outstanding I/O admission limit.</summary>
+        /// <summary>Outstanding I/O admission limit while a volume is Recovering (must be ≤ Healthy limit).</summary>
         public int VolumeIoRecoveringMaxOutstanding { get; set; } = DefaultVolumeIoRecoveringMaxOutstanding;
 
-        /// <summary>Gets or sets how many transient failures escalate Suspect to Missing.</summary>
+        /// <summary>Transient failure count that escalates Suspect to Missing.</summary>
         public int VolumeTransientFailureThreshold { get; set; } = DefaultVolumeTransientFailureThreshold;
 
         /// <summary>
-        /// Gets or sets how many simultaneously unhealthy members imply a controller reset.
+        /// How many simultaneously unhealthy members imply a controller-correlated loss event.
         /// </summary>
         public int ControllerCorrelatedLossThreshold { get; set; } = 2;
 
-        /// <summary>Gets or sets max concurrent volume recoveries after a group failure.</summary>
+        /// <summary>Maximum concurrent volume recoveries after a group failure.</summary>
         public int VolumeRecoveryMaxConcurrency { get; set; } = 2;
     }
 
-    /// <summary>Hot-spool directory and logical size cap.</summary>
+    /// <summary>Hot-spool directory, logical retention target, durability, and migration settings.</summary>
     public sealed class StorageHotSpoolOptions
     {
-        /// <summary>Gets or sets the hot spool directory path (Windows or Linux).</summary>
+        /// <summary>Hot spool directory path (Windows or Linux; need not exist at bind time).</summary>
         [Required]
         public string Directory { get; set; } = string.Empty;
 
@@ -98,7 +98,7 @@ namespace VectorNNTPD.StorageService.Configuration
     /// <summary>One independent JBOD filesystem path.</summary>
     public sealed class StorageJbodSpoolOptions
     {
-        /// <summary>Gets or sets the JBOD root path (for example <c>E:\</c> or a Linux mount).</summary>
+        /// <summary>JBOD root path (for example <c>E:\</c> or a Linux mount; need not exist at bind time).</summary>
         [Required]
         public string Path { get; set; } = string.Empty;
 

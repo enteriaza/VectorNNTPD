@@ -179,6 +179,9 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             return true;
         }
 
+        /// <summary>Builds a non-permanent path fingerprint for Unavailable identity isolation.</summary>
+        /// <param name="devicePath">OS device path.</param>
+        /// <returns>Fingerprint text.</returns>
         private static string PathFingerprint(string? devicePath)
         {
             var path = string.IsNullOrWhiteSpace(devicePath) ? "unknown" : devicePath.Trim();

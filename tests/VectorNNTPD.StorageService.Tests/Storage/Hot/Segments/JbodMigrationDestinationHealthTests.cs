@@ -7,8 +7,14 @@ using VectorNNTPD.StorageService.Tests.TestDoubles;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
 {
+    /// <summary>
+    /// IJbodMigrationDestinationHealth eligibility: durable physical identity must match volume registry and SMART observation; ambiguous or missing associations fail closed.
+    /// </summary>
     public sealed class JbodMigrationDestinationHealthTests
     {
+        /// <summary>
+        /// Verifies matching identities are eligible.
+        /// </summary>
         [Fact]
         public void MatchingIdentities_AreEligible()
         {
@@ -18,6 +24,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal("eligible", verdict.Reason);
         }
 
+        /// <summary>
+        /// Verifies smart observation for other disk is ineligible.
+        /// </summary>
         [Fact]
         public void SmartObservationForOtherDisk_IsIneligible()
         {
@@ -31,6 +40,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal("smart-observation-missing", verdict.Reason);
         }
 
+        /// <summary>
+        /// Verifies volume associated with other disk is ineligible.
+        /// </summary>
         [Fact]
         public void VolumeAssociatedWithOtherDisk_IsIneligible()
         {
@@ -52,6 +64,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal("volume-physical-mismatch", verdict.Reason);
         }
 
+        /// <summary>
+        /// Verifies missing smart device identity is ineligible.
+        /// </summary>
         [Fact]
         public void MissingSmartDeviceIdentity_IsIneligible()
         {
@@ -61,6 +76,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal("smart-observation-missing", verdict.Reason);
         }
 
+        /// <summary>
+        /// Verifies missing volume to disk association is ineligible.
+        /// </summary>
         [Fact]
         public void MissingVolumeToDiskAssociation_IsIneligible()
         {
@@ -75,6 +93,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal("volume-physical-identity-missing", verdict.Reason);
         }
 
+        /// <summary>
+        /// Verifies ambiguous migration key is ineligible.
+        /// </summary>
         [Fact]
         public void AmbiguousMigrationKey_IsIneligible()
         {
@@ -86,6 +107,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal("physical-identity-not-associable", verdict.Reason);
         }
 
+        /// <summary>
+        /// Verifies ambiguous smart history key is not addressable by durable key fails closed.
+        /// </summary>
         [Fact]
         public void AmbiguousSmartHistoryKey_IsNotAddressableByDurableKey_FailsClosed()
         {
@@ -107,6 +131,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal("smart-observation-missing", verdict.Reason);
         }
 
+        /// <summary>
+        /// Verifies matches smart observation rejects ambiguous device key.
+        /// </summary>
         [Fact]
         public void MatchesSmartObservation_RejectsAmbiguousDeviceKey()
         {
@@ -130,6 +157,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal("smart-identity-ambiguous", reason);
         }
 
+        /// <summary>
+        /// Verifies identity change after startup is ineligible.
+        /// </summary>
         [Fact]
         public void IdentityChangeAfterStartup_IsIneligible()
         {
@@ -140,6 +170,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal("physical-identity-changed", verdict.Reason);
         }
 
+        /// <summary>
+        /// Verifies device replacement same path is ineligible.
+        /// </summary>
         [Fact]
         public void DeviceReplacementSamePath_IsIneligible()
         {
@@ -151,6 +184,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal("physical-identity-changed", verdict.Reason);
         }
 
+        /// <summary>
+        /// Verifies stale smart observation remains fail closed.
+        /// </summary>
         [Fact]
         public void StaleSmartObservation_RemainsFailClosed()
         {
@@ -160,6 +196,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal("smart-observation-stale", verdict.Reason);
         }
 
+        /// <summary>
+        /// Verifies smart observation bound to other volume is ineligible.
+        /// </summary>
         [Fact]
         public void SmartObservationBoundToOtherVolume_IsIneligible()
         {
@@ -175,6 +214,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal("smart-observation-volume-mismatch", verdict.Reason);
         }
 
+        /// <summary>
+        /// Verifies smart warning is ineligible.
+        /// </summary>
         [Fact]
         public void SmartWarning_IsIneligible()
         {
@@ -184,6 +226,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal("smart-health-warning", verdict.Reason);
         }
 
+        /// <summary>
+        /// Verifies smart critical is ineligible.
+        /// </summary>
         [Fact]
         public void SmartCritical_IsIneligible()
         {
@@ -193,6 +238,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal("smart-health-critical", verdict.Reason);
         }
 
+        /// <summary>
+        /// Verifies derive comparable linux wwn and serial.
+        /// </summary>
         [Fact]
         public void DeriveComparable_LinuxWwnAndSerial()
         {
@@ -206,6 +254,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Null(JbodMigrationPhysicalIdentityAssociation.TryDeriveComparableDurableKey("win-disk:7:1"));
         }
 
+        /// <summary>
+        /// Verifies never consumes foreign disk observation when own key healthy missing.
+        /// </summary>
         [Fact]
         public void NeverConsumesForeignDiskObservation_WhenOwnKeyHealthyMissing()
         {
@@ -225,10 +276,29 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal(SmartHealthState.Critical, verdict.SmartHealth);
         }
 
+        /// <summary>
+        /// HealthHarness test support type.
+        /// </summary>
         private sealed class HealthHarness : IDisposable
         {
+            /// <summary>
+            /// _inventory for the harness.
+            /// </summary>
             private readonly string _inventory;
 
+            /// <summary>
+            /// Builds volume registry and SMART observation state for destination-health eligibility checks.
+            /// </summary>
+            /// <param name="inventory">The inventory argument.</param>
+            /// <param name="registry">The registry argument.</param>
+            /// <param name="volumeId">The volumeId argument.</param>
+            /// <param name="volumeIdText">The volumeIdText argument.</param>
+            /// <param name="jbodPath">The jbodPath argument.</param>
+            /// <param name="boundPhysicalKey">The boundPhysicalKey argument.</param>
+            /// <param name="comparableDurableKey">The comparableDurableKey argument.</param>
+            /// <param name="diskResolver">The diskResolver argument.</param>
+            /// <param name="smartStore">The smartStore argument.</param>
+            /// <param name="evaluator">The evaluator argument.</param>
             private HealthHarness(
                 string inventory,
                 StorageVolumeRegistry registry,
@@ -253,29 +323,69 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 Evaluator = evaluator;
             }
 
+            /// <summary>
+            /// Registry for the harness.
+            /// </summary>
             public StorageVolumeRegistry Registry { get; }
 
+            /// <summary>
+            /// VolumeId for the harness.
+            /// </summary>
             public StorageVolumeId VolumeId { get; }
 
+            /// <summary>
+            /// VolumeIdText for the harness.
+            /// </summary>
             public string VolumeIdText { get; }
 
+            /// <summary>
+            /// JbodPath for the harness.
+            /// </summary>
             public string JbodPath { get; }
 
+            /// <summary>
+            /// BoundPhysicalKey for the harness.
+            /// </summary>
             public string BoundPhysicalKey { get; }
 
+            /// <summary>
+            /// ComparableDurableKey for the harness.
+            /// </summary>
             public string ComparableDurableKey { get; }
 
+            /// <summary>
+            /// DiskResolver for the harness.
+            /// </summary>
             public ScriptedDiskResolver DiskResolver { get; }
 
+            /// <summary>
+            /// SmartStore for the harness.
+            /// </summary>
             public InMemorySmartObservationStore SmartStore { get; }
 
+            /// <summary>
+            /// Supports Runtime.
+            /// </summary>
+            /// <param name="VolumeId">The VolumeId argument.</param>
             public StorageVolumeRuntime Runtime => Registry.GetRequired(VolumeId);
 
+            /// <summary>
+            /// Evaluator for the harness.
+            /// </summary>
             public JbodMigrationDestinationHealth Evaluator { get; }
 
+            /// <summary>
+            /// Supports Evaluate.
+            /// </summary>
             public JbodMigrationDestinationHealthVerdict Evaluate(string? boundKeyOverride = null) =>
                 Evaluator.Evaluate(VolumeIdText, JbodPath, boundKeyOverride ?? BoundPhysicalKey);
 
+            /// <summary>
+            /// Supports MakeObservation.
+            /// </summary>
+            /// <param name="deviceKey">The deviceKey argument.</param>
+            /// <param name="durableKey">The durableKey argument.</param>
+            /// <param name="health">The health argument.</param>
             public SmartObservation MakeObservation(
                 string deviceKey,
                 string durableKey,
@@ -294,6 +404,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                     Stale = false,
                 };
 
+            /// <summary>
+            /// Supports Create.
+            /// </summary>
+            /// <param name="Healthy">The Healthy argument.</param>
+            /// <param name="disk">The disk argument.</param>
+            /// <param name="a">The a argument.</param>
             public static HealthHarness Create(
                 SmartHealthState smart = SmartHealthState.Healthy,
                 bool appendSmart = true,
@@ -394,6 +510,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                     evaluator);
             }
 
+            /// <summary>
+            /// Verifies bring to healthy.
+            /// </summary>
+            /// <param name="registry">The registry argument.</param>
+            /// <param name="id">Hashed Message-ID.</param>
             private static void BringToHealthy(StorageVolumeRegistry registry, StorageVolumeId id)
             {
                 Assert.True(registry.Transition(id, StorageVolumeState.Discovering, DateTimeOffset.UtcNow));
@@ -402,6 +523,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 Assert.True(registry.Transition(id, StorageVolumeState.Healthy, DateTimeOffset.UtcNow));
             }
 
+            /// <summary>
+            /// Releases owned store/index resources and deletes temporary directories when configured.
+            /// </summary>
             public void Dispose()
             {
                 try
@@ -414,12 +538,30 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// ScriptedDiskResolver test support type.
+        /// </summary>
         internal sealed class ScriptedDiskResolver : IJbodPhysicalDiskIdentityResolver
         {
+            /// <summary>
+            /// _path for the harness.
+            /// </summary>
             private readonly string _path;
+            /// <summary>
+            /// _key for the harness.
+            /// </summary>
             private string _key;
+            /// <summary>
+            /// Optional comparable identity key returned by ScriptedDiskResolver.
+            /// </summary>
             private string? _comparable;
 
+            /// <summary>
+            /// Scripted resolver returning configured durable and comparable keys for a path.
+            /// </summary>
+            /// <param name="path">The path argument.</param>
+            /// <param name="key">The key argument.</param>
+            /// <param name="comparable">The comparable argument.</param>
             public ScriptedDiskResolver(string path, string key, string? comparable)
             {
                 _path = Path.GetFullPath(path);
@@ -427,12 +569,21 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 _comparable = comparable;
             }
 
+            /// <summary>
+            /// Verifies flip to.
+            /// </summary>
+            /// <param name="key">The key argument.</param>
+            /// <param name="comparable">The comparable argument.</param>
             public void FlipTo(string key, string? comparable)
             {
                 _key = key;
                 _comparable = comparable;
             }
 
+            /// <summary>
+            /// Supports ResolveRequired.
+            /// </summary>
+            /// <param name="configuredPath">The configuredPath argument.</param>
             public JbodPhysicalDiskIdentity ResolveRequired(string configuredPath)
             {
                 var full = Path.GetFullPath(configuredPath);

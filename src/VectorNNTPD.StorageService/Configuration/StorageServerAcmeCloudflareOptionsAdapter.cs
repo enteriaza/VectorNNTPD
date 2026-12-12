@@ -19,9 +19,16 @@ namespace VectorNNTPD.StorageService.Configuration
     public static class StorageServerAcmeCloudflareOptionsAdapter
     {
         /// <summary>
-        /// Applies bind settings, the ACME state directory, and a root Cloudflare operation timeout onto
-        /// <paramref name="destination"/>. Shared database fields are left for <c>nntpsharedconfig</c>.
+        /// Applies bind settings, the ACME state directory, and an optional root Cloudflare operation
+        /// timeout onto <paramref name="destination"/>. Shared database fields are left for
+        /// <c>nntpsharedconfig</c>.
         /// </summary>
+        /// <param name="destination">Common ACME/Cloudflare options instance being configured.</param>
+        /// <param name="source">Bound StorageServer options supplying bind and state-directory values.</param>
+        /// <param name="configuration">
+        /// Root configuration; only <see cref="AcmeCloudflareOptions.CloudFlareOperationTimeout"/>
+        /// is read when present and parseable as a <see cref="TimeSpan"/>.
+        /// </param>
         public static void Apply(
             AcmeCloudflareOptions destination,
             StorageServerOptions source,
@@ -44,6 +51,12 @@ namespace VectorNNTPD.StorageService.Configuration
             }
         }
 
+        /// <summary>
+        /// Selects the ACME state directory: trimmed <see cref="StorageServerOptions.AcmeStateDir"/>,
+        /// else trimmed <see cref="StorageServerOptions.CertificateDirectory"/>, else the Common default.
+        /// </summary>
+        /// <param name="source">Bound StorageServer options.</param>
+        /// <returns>Non-empty ACME state directory path (may be relative).</returns>
         private static string ResolveAcmeStateDir(StorageServerOptions source)
         {
             if (!string.IsNullOrWhiteSpace(source.AcmeStateDir))

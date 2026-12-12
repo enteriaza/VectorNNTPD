@@ -2,8 +2,17 @@ using VectorNNTPD.StorageService.Storage.Volumes;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
 {
+    /// <summary>
+    /// Regresses allowed volume-state transitions, advertised-capacity contribution, and I/O admission eligibility.
+    /// </summary>
     public sealed class StorageVolumeStateMachineTests
     {
+        /// <summary>
+        /// Verifies <see cref="StorageVolumeStateMachine.CanTransition"/> and
+        /// <see cref="StorageVolumeStateMachine.Transition"/> accept each listed legal edge.
+        /// </summary>
+        /// <param name="from">Starting volume state.</param>
+        /// <param name="to">Destination volume state.</param>
         [Theory]
         [InlineData(StorageVolumeState.Unconfigured, StorageVolumeState.Discovering)]
         [InlineData(StorageVolumeState.Discovering, StorageVolumeState.Present)]
@@ -21,7 +30,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
             Assert.True(StorageVolumeStateMachine.CanTransition(from, to));
             Assert.Equal(to, StorageVolumeStateMachine.Transition(from, to));
         }
-
+        /// <summary>
+        /// Verifies invalid transitions are rejected.
+        /// </summary>
+        /// <param name="from">Starting volume state.</param>
+        /// <param name="to">Destination volume state.</param>
         [Theory]
         [InlineData(StorageVolumeState.Healthy, StorageVolumeState.Provisioning)]
         [InlineData(StorageVolumeState.Unconfigured, StorageVolumeState.Healthy)]
@@ -32,7 +45,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
             Assert.False(StorageVolumeStateMachine.CanTransition(from, to));
             Assert.Throws<InvalidOperationException>(() => StorageVolumeStateMachine.Transition(from, to));
         }
-
+        /// <summary>
+        /// Verifies only healthy contributes to advertised capacity.
+        /// </summary>
         [Fact]
         public void Only_Healthy_contributes_to_advertised_capacity()
         {
@@ -41,7 +56,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
             Assert.False(StorageVolumeStateMachine.ContributesToAdvertisedCapacity(StorageVolumeState.Recovering));
             Assert.False(StorageVolumeStateMachine.ContributesToAdvertisedCapacity(StorageVolumeState.Missing));
         }
-
+        /// <summary>
+        /// Verifies io admission allows healthy and recovering only.
+        /// </summary>
         [Fact]
         public void Io_admission_allows_Healthy_and_Recovering_only()
         {

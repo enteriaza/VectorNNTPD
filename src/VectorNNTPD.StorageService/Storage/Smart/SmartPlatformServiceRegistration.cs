@@ -49,26 +49,31 @@ namespace VectorNNTPD.StorageService.Storage.Smart
     /// <summary>Empty discovery for unsupported OS platforms.</summary>
     internal sealed class EmptySmartDeviceDiscovery : ISmartDeviceDiscovery
     {
+        /// <inheritdoc />
         public string PlatformName => "unsupported";
 
+        /// <inheritdoc />
         public IReadOnlyList<SmartDevice> Discover(CancellationToken cancellationToken) => [];
     }
 
     /// <summary>Transport that reports pass-through unsupported.</summary>
     internal sealed class UnsupportedSmartCommandTransport : ISmartCommandTransport
     {
+        /// <inheritdoc />
         public Task<SmartTransportResponse> AtaSmartReadDataAsync(
             string devicePath,
             TimeSpan timeout,
             CancellationToken cancellationToken) =>
             Task.FromResult(Unsupported());
 
+        /// <inheritdoc />
         public Task<SmartTransportResponse> AtaSmartReadThresholdsAsync(
             string devicePath,
             TimeSpan timeout,
             CancellationToken cancellationToken) =>
             Task.FromResult(Unsupported());
 
+        /// <inheritdoc />
         public Task<SmartAtaReturnStatusResponse> AtaSmartReturnStatusAsync(
             string devicePath,
             TimeSpan timeout,
@@ -79,12 +84,15 @@ namespace VectorNNTPD.StorageService.Storage.Smart
                 0,
                 "Platform unsupported."));
 
+        /// <inheritdoc />
         public Task<SmartTransportResponse> NvmeSmartHealthLogAsync(
             string devicePath,
             TimeSpan timeout,
             CancellationToken cancellationToken) =>
             Task.FromResult(Unsupported());
 
+        /// <summary>Returns a PassThroughUnsupported transport response.</summary>
+        /// <returns>Unsupported response with empty payload.</returns>
         private static SmartTransportResponse Unsupported() =>
             new(SmartCollectionStatus.PassThroughUnsupported, [], "Platform unsupported.");
     }

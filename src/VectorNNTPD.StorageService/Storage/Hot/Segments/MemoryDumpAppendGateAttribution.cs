@@ -14,31 +14,56 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>Maximum per-article samples retained for percentile reporting.</summary>
         public const int MaxSamples = 2048;
 
+        /// <summary>Ring buffer of index-recheck phase stopwatch ticks.</summary>
         private readonly long[] _recheckSamples = new long[MaxSamples];
+        /// <summary>Ring buffer of capacity/rotation decision phase ticks.</summary>
         private readonly long[] _capacitySamples = new long[MaxSamples];
+        /// <summary>Ring buffer of digest copy phase ticks.</summary>
         private readonly long[] _digestSamples = new long[MaxSamples];
+        /// <summary>Ring buffer of payload memcpy phase ticks.</summary>
         private readonly long[] _payloadCopySamples = new long[MaxSamples];
+        /// <summary>Ring buffer of IEEE CRC-32 phase ticks (CRC of stored payload).</summary>
         private readonly long[] _crcSamples = new long[MaxSamples];
+        /// <summary>Ring buffer of REC1/END1 header+trailer write ticks.</summary>
         private readonly long[] _headerSamples = new long[MaxSamples];
+        /// <summary>Ring buffer of buffer metadata commit ticks.</summary>
         private readonly long[] _metadataSamples = new long[MaxSamples];
+        /// <summary>Ring buffer of RAM index install ticks.</summary>
         private readonly long[] _indexSamples = new long[MaxSamples];
+        /// <summary>Ring buffer of post-index bookkeeping ticks.</summary>
         private readonly long[] _bookkeepingSamples = new long[MaxSamples];
+        /// <summary>Ring buffer of total append-gate hold ticks.</summary>
         private readonly long[] _holdSamples = new long[MaxSamples];
+        /// <summary>Ring buffer of allocated bytes under the gate per commit.</summary>
         private readonly long[] _allocUnderGateSamples = new long[MaxSamples];
+        /// <summary>Number of valid samples in each ring (capped at <see cref="MaxSamples"/>).</summary>
         private int _sampleCount;
 
+        /// <summary>Cumulative index-recheck ticks.</summary>
         private long _recheckTicks;
+        /// <summary>Cumulative capacity/rotation decision ticks.</summary>
         private long _capacityTicks;
+        /// <summary>Cumulative digest copy ticks.</summary>
         private long _digestTicks;
+        /// <summary>Cumulative payload copy ticks.</summary>
         private long _payloadCopyTicks;
+        /// <summary>Cumulative payload CRC ticks.</summary>
         private long _crcTicks;
+        /// <summary>Cumulative record header/trailer write ticks.</summary>
         private long _headerTicks;
+        /// <summary>Cumulative metadata commit ticks.</summary>
         private long _metadataTicks;
+        /// <summary>Cumulative index install ticks.</summary>
         private long _indexTicks;
+        /// <summary>Cumulative bookkeeping ticks.</summary>
         private long _bookkeepingTicks;
+        /// <summary>Cumulative append-gate hold ticks.</summary>
         private long _holdTicks;
+        /// <summary>Cumulative append-gate wait ticks recorded with attribution.</summary>
         private long _gateWaitTicks;
+        /// <summary>Cumulative allocated bytes observed under the gate.</summary>
         private long _allocBytesUnderGate;
+        /// <summary>Successful framed commits recorded.</summary>
         private long _invocations;
 
         /// <summary>Creates an enabled attribution collector.</summary>
@@ -180,6 +205,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 Ms(hold, _holdSamples));
         }
 
+        /// <summary>Converts stopwatch ticks to milliseconds using <paramref name="freq"/>.</summary>
         private static double TicksToMs(long ticks, double freq) => ticks * 1000.0 / freq;
     }
 
@@ -224,6 +250,10 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 sampleCount);
         }
 
+        /// <summary>Nearest-rank percentile over a sorted ascending sample array.</summary>
+        /// <param name="sorted">Ascending samples.</param>
+        /// <param name="p">Percentile in <c>[0,1]</c>.</param>
+        /// <returns>Selected sample value.</returns>
         private static long Percentile(long[] sorted, double p)
         {
             if (sorted.Length == 1)

@@ -3,6 +3,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
     /// <summary>Source-generated cold capacity / eviction logs.</summary>
     internal static partial class ColdJbodCapacityLogMessages
     {
+        /// <summary>Debug/Information: cold capacity reservation acquired.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7620,
             Level = LogLevel.Information,
@@ -16,6 +18,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             long ReservedBytes,
             int EvictedCount);
 
+        /// <summary>Warning: cold capacity could not be reserved after eviction attempts.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7621,
             Level = LogLevel.Warning,
@@ -30,6 +34,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             long FilesystemAvailableBytes,
             string Detail);
 
+        /// <summary>Information: cold segment physically deleted for capacity.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7622,
             Level = LogLevel.Information,
@@ -41,6 +47,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             long Bytes,
             long RetainedColdBytes);
 
+        /// <summary>Warning: cold delete failed; pending-delete retained.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7623,
             Level = LogLevel.Warning,

@@ -18,6 +18,9 @@ namespace VectorNNTPD.StorageService.Tests.Logging
     public sealed class StorageLoggingTargetTests
     {
         [Fact]
+        /// <summary>
+        /// Default HostLoggingOptions enable the file sink only (syslog/RabbitMQ off).
+        /// </summary>
         public void DefaultBoundOptions_EnableFileOnly()
         {
             var logging = new HostLoggingOptions();
@@ -33,6 +36,10 @@ namespace VectorNNTPD.StorageService.Tests.Logging
         [Theory]
         [InlineData("Udp")]
         [InlineData("Tcp")]
+        /// <summary>
+        /// Enabled syslog target delivers a marker to a loopback UDP or TCP listener.
+        /// </summary>
+        /// <param name="protocol">Syslog transport protocol (<c>Udp</c> or <c>Tcp</c>).</param>
         public async Task SyslogTarget_SendsToLoopback(string protocol)
         {
             var logDir = NewLogDir();
@@ -99,6 +106,9 @@ namespace VectorNNTPD.StorageService.Tests.Logging
         }
 
         [Fact]
+        /// <summary>
+        /// Enabling the RabbitMQ log target without IRabbitMqService fails closed at configure time.
+        /// </summary>
         public void RabbitMqTarget_RequiresRegisteredService()
         {
             var logDir = NewLogDir();
@@ -121,12 +131,21 @@ namespace VectorNNTPD.StorageService.Tests.Logging
         }
 
         [Fact]
+        /// <summary>
+        /// Output templates omit SourceContext unless the log-context switch includes it.
+        /// </summary>
         public void OutputTemplate_OmitsSourceContext_UnlessLogContextSwitch()
         {
             Assert.DoesNotContain("SourceContext", HostFileLogging.OutputTemplate(includeSourceContext: false), StringComparison.Ordinal);
             Assert.Contains("SourceContext", HostFileLogging.OutputTemplate(includeSourceContext: true), StringComparison.Ordinal);
         }
 
+        /// <summary>
+        /// Builds a Storage-registered Serilog logger from configuration.
+        /// </summary>
+        /// <param name="configuration">Logging configuration root.</param>
+        /// <param name="services">Optional service provider for RabbitMQ sink resolution.</param>
+        /// <returns>Created Serilog logger (caller disposes).</returns>
         private static Serilog.Core.Logger Build(IConfiguration configuration, IServiceProvider? services = null)
         {
             var loggerConfiguration = new LoggerConfiguration();
@@ -138,6 +157,11 @@ namespace VectorNNTPD.StorageService.Tests.Logging
             return loggerConfiguration.CreateLogger();
         }
 
+        /// <summary>
+        /// Creates an in-memory configuration with file logging pointed at <paramref name="logDir"/>.
+        /// </summary>
+        /// <param name="logDir">Directory for the file sink.</param>
+        /// <returns>Mutable configuration manager.</returns>
         private static ConfigurationManager Configuration(string logDir)
         {
             var configuration = new ConfigurationManager();
@@ -151,6 +175,10 @@ namespace VectorNNTPD.StorageService.Tests.Logging
             return configuration;
         }
 
+        /// <summary>
+        /// Creates a unique temporary log directory.
+        /// </summary>
+        /// <returns>Absolute path of the new directory.</returns>
         private static string NewLogDir()
         {
             var path = Path.Combine(Path.GetTempPath(), "vectornntpd-storage-log-target-" + Guid.NewGuid().ToString("N"));
@@ -158,6 +186,10 @@ namespace VectorNNTPD.StorageService.Tests.Logging
             return path;
         }
 
+        /// <summary>
+        /// Best-effort recursive delete of a temporary log directory.
+        /// </summary>
+        /// <param name="path">Directory to delete.</param>
         private static void TryDelete(string path)
         {
             try

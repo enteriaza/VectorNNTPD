@@ -6,8 +6,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
     /// </summary>
     internal sealed class LeaseReleasingStream : Stream
     {
+        /// <summary>Owned inner payload stream (disposed with this wrapper).</summary>
         private readonly Stream _inner;
+
+        /// <summary>One-shot lease release (typically <see cref="DiskSegmentLeaseTracker.Release"/>).</summary>
         private readonly Action _release;
+
+        /// <summary>1 after <see cref="ReleaseOnce"/> has run (idempotent dispose).</summary>
         private int _released;
 
         /// <summary>Wraps <paramref name="inner"/> and calls <paramref name="release"/> once on dispose.</summary>
@@ -84,6 +89,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             await base.DisposeAsync().ConfigureAwait(false);
         }
 
+        /// <summary>Invokes <see cref="_release"/> exactly once across sync/async dispose.</summary>
         private void ReleaseOnce()
         {
             if (Interlocked.Exchange(ref _released, 1) == 0)

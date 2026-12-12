@@ -3,6 +3,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
     /// <summary>Source-generated retention logs for <see cref="MemoryDumpSegmentStore"/> (no article payloads).</summary>
     internal static partial class MemoryDumpRetentionLogMessages
     {
+        /// <summary>Information: retention inventory ready after open.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7500,
             Level = LogLevel.Information,
@@ -14,6 +16,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             int RetainedSegments,
             long AvailableBytes);
 
+        /// <summary>Information: hot segment physically deleted by retention.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7501,
             Level = LogLevel.Information,
@@ -26,6 +30,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             long RetainedBytesAfter,
             string Reason);
 
+        /// <summary>Warning: eviction waiting for outstanding disk reader leases.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7502,
             Level = LogLevel.Warning,
@@ -35,6 +41,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             uint SegmentId,
             int ReaderRefs);
 
+        /// <summary>Error: physical delete failed; pending-delete retained for retry.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7503,
             Level = LogLevel.Error,
@@ -45,18 +53,24 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             string Path,
             string ErrorType);
 
+        /// <summary>Warning: incomplete dump/migration temp deleted at startup.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7507,
             Level = LogLevel.Warning,
             Message = "Hot segment orphan temporary deleted at startup (path={Path} bytes={Bytes})")]
         internal static partial void OrphanTempDeleted(ILogger logger, string Path, long Bytes);
 
+        /// <summary>Warning: path skipped during inventory/reconcile.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7508,
             Level = LogLevel.Warning,
             Message = "Hot segment file skipped during inventory (path={Path} reason={Reason})")]
         internal static partial void InventorySkipped(ILogger logger, string Path, string Reason);
 
+        /// <summary>Information: startup retention sweep finished.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7509,
             Level = LogLevel.Information,
@@ -67,5 +81,19 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             long RetainedBytes,
             int RetainedSegments,
             int EvictedCount);
+
+        /// <summary>Error: sealed segment dump failed (latches dump fault).</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
+        [LoggerMessage(
+            EventId = 7510,
+            Level = LogLevel.Error,
+            Message = "Hot segment dump failed (segmentId={SegmentId} tempPath={TempPath} finalPath={FinalPath} persistenceMode={PersistenceMode})")]
+        internal static partial void SegmentDumpFailed(
+            ILogger logger,
+            Exception ex,
+            uint SegmentId,
+            string TempPath,
+            string FinalPath,
+            string PersistenceMode);
     }
 }

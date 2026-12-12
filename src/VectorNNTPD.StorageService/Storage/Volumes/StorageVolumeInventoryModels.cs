@@ -101,6 +101,7 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
     /// <summary>JSON serializer context helpers for inventory files.</summary>
     internal static class StorageVolumeInventoryJson
     {
+        /// <summary>Shared camelCase JSON options for inventory and on-volume manifests.</summary>
         internal static readonly System.Text.Json.JsonSerializerOptions Options = new()
         {
             WriteIndented = true,

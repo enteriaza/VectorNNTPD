@@ -5,7 +5,9 @@ namespace VectorNNTPD.StorageService.Storage.Smart
     /// <summary>Platform-neutral collector that uses <see cref="ISmartCommandTransport"/>.</summary>
     public sealed class SmartDeviceCollector : ISmartDeviceCollector
     {
+        /// <summary>Platform command transport.</summary>
         private readonly ISmartCommandTransport _transport;
+        /// <summary>Parses raw pages into health snapshots.</summary>
         private readonly SmartHealthEvaluator _evaluator;
 
         /// <summary>Creates the collector.</summary>
@@ -69,6 +71,14 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             }
         }
 
+        /// <summary>ATA SMART READ DATA / thresholds / RETURN STATUS collection path.</summary>
+        /// <param name="device">Target device.</param>
+        /// <param name="path">OS device path for pass-through.</param>
+        /// <param name="previous">Previous snapshot for trends.</param>
+        /// <param name="timeout">Per-command timeout budget.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <param name="sw">Elapsed timer started by the caller.</param>
+        /// <returns>Classified collection result.</returns>
         private async Task<SmartCollectionResult> CollectAtaAsync(
             SmartDevice device,
             string path,
@@ -117,6 +127,14 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             return Succeed(device, sw.Elapsed, snapshot);
         }
 
+        /// <summary>NVMe SMART/Health Information Log collection path.</summary>
+        /// <param name="device">Target device.</param>
+        /// <param name="path">OS device path for pass-through.</param>
+        /// <param name="previous">Previous snapshot for trends.</param>
+        /// <param name="timeout">Per-command timeout budget.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <param name="sw">Elapsed timer started by the caller.</param>
+        /// <returns>Classified collection result.</returns>
         private async Task<SmartCollectionResult> CollectNvmeAsync(
             SmartDevice device,
             string path,
@@ -146,6 +164,11 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             return Succeed(device, sw.Elapsed, snapshot);
         }
 
+        /// <summary>Builds a successful collection result.</summary>
+        /// <param name="device">Target device.</param>
+        /// <param name="duration">Elapsed collection duration.</param>
+        /// <param name="snapshot">Parsed health snapshot.</param>
+        /// <returns>Succeeded result.</returns>
         private static SmartCollectionResult Succeed(
             SmartDevice device,
             TimeSpan duration,
@@ -161,6 +184,12 @@ namespace VectorNNTPD.StorageService.Storage.Smart
                 CorrelatedGeneration = device.CorrelatedGeneration,
             };
 
+        /// <summary>Builds a failed collection result without inventing health.</summary>
+        /// <param name="device">Target device.</param>
+        /// <param name="status">Classified failure status.</param>
+        /// <param name="duration">Elapsed collection duration.</param>
+        /// <param name="detail">Non-secret detail.</param>
+        /// <returns>Failed result.</returns>
         private static SmartCollectionResult Fail(
             SmartDevice device,
             SmartCollectionStatus status,

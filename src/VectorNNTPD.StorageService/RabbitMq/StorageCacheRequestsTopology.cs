@@ -8,30 +8,22 @@ namespace VectorNNTPD.StorageService.RabbitMq
     /// </summary>
     /// <remarks>
     /// Queue naming follows Common <see cref="CacheFleetTopology.BuildStorageServerRequestQueueName"/>:
-    /// <c>cache.{normalized-fqdn}</c> (for example <c>cache.cache01.usenet.ninja</c>). That one
-    /// durable queue is bound to both <c>cache.requests</c> and <c>cache.broadcast</c>. Queue type
-    /// and arguments mirror BackFiller Article Work: classic for one configured RabbitMQ host,
-    /// quorum for two or more, with the same <c>x-max-length</c>, <c>x-message-ttl</c>, and
-    /// quorum-only <c>x-delivery-limit</c> / <c>x-quorum-initial-group-size</c> knobs from
-    /// <see cref="RabbitMqOptions"/>. Both message flows therefore share queue-level length and TTL
-    /// limits. Declaration is idempotent for compatible entities; inequivalent arguments fail closed.
+    /// <c>cache.{normalized-fqdn}</c> (for example <c>cache.cache01.usenet.ninja</c>). That queue is
+    /// declared <c>durable: false</c>, <c>exclusive: true</c>, and <c>autoDelete: true</c> on the
+    /// same AMQP connection used for consumption, so RabbitMQ itself enforces one live owner per
+    /// FQDN and deletes the queue when that connection disappears. Cache requests are therefore not
+    /// retained while StorageService is offline. Queue arguments are classic only (exclusive queues
+    /// cannot be quorum) and reuse Article Work <c>x-max-length</c> / <c>x-message-ttl</c> knobs.
+    /// Declaration is idempotent for compatible entities on the owning connection; a second live
+    /// connection fails closed at declare. There is no DLX: terminal NACK without requeue discards.
     /// </remarks>
     internal static class StorageCacheRequestsTopology
     {
         /// <summary>Broker argument that selects the RabbitMQ queue type.</summary>
         internal const string QueueTypeArgumentName = "x-queue-type";
 
-        /// <summary>Queue type for a single configured RabbitMQ host.</summary>
+        /// <summary>Exclusive request queues are always classic (quorum cannot be exclusive).</summary>
         internal const string ClassicQueueType = "classic";
-
-        /// <summary>Queue type for two or more configured RabbitMQ hosts.</summary>
-        internal const string QuorumQueueType = "quorum";
-
-        /// <summary>Broker argument for the initial quorum replica group size at queue creation.</summary>
-        internal const string QuorumInitialGroupSizeArgumentName = "x-quorum-initial-group-size";
-
-        /// <summary>Broker argument that caps how many times a quorum message may be delivered.</summary>
-        internal const string DeliveryLimitArgumentName = "x-delivery-limit";
 
         /// <summary>Broker argument that caps ready messages retained on the instance queue.</summary>
         internal const string MaxLengthArgumentName = "x-max-length";
@@ -39,23 +31,40 @@ namespace VectorNNTPD.StorageService.RabbitMq
         /// <summary>Broker argument that expires ready messages retained on the instance queue.</summary>
         internal const string MessageTtlArgumentName = "x-message-ttl";
 
-        /// <summary>Fanout exchange that carries fleet article-presence lookups.</summary>
+        /// <summary>Fanout exchange that carries fleet article-presence lookups (<c>cache.requests</c>).</summary>
         internal const string RequestsExchangeName = CacheFleetTopology.RequestsExchangeName;
 
-        /// <summary>Fanout exchange that carries StorageService capacity advertisements.</summary>
+        /// <summary>Fanout exchange that carries StorageService capacity advertisements (<c>cache.broadcast</c>).</summary>
         internal const string BroadcastExchangeName = CacheFleetTopology.BroadcastExchangeName;
 
-        /// <summary>Builds the durable per-instance queue name for <paramref name="storageServerFqdn"/>.</summary>
+        /// <summary>Normalizes an FQDN the same way request-queue naming does.</summary>
+        /// <param name="storageServerFqdn">Raw StorageService FQDN (trimmed and lower-cased).</param>
+        /// <returns>Normalized FQDN used inside <c>cache.{fqdn}</c> queue naming.</returns>
+        /// <exception cref="ArgumentException">Thrown when <paramref name="storageServerFqdn"/> is null or whitespace.</exception>
+        internal static string NormalizeFqdn(string storageServerFqdn)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(storageServerFqdn);
+            return storageServerFqdn.Trim().ToLowerInvariant();
+        }
+
+        /// <summary>Builds the exclusive per-instance queue name for <paramref name="storageServerFqdn"/>.</summary>
+        /// <param name="storageServerFqdn">Generated StorageService FQDN (normalized by Common naming).</param>
+        /// <returns>Queue name of the form <c>cache.{normalized-fqdn}</c>.</returns>
         internal static string BuildQueueName(string storageServerFqdn) =>
             CacheFleetTopology.BuildStorageServerRequestQueueName(storageServerFqdn);
 
         /// <summary>
-        /// Declares both durable fanout exchanges, the per-instance queue, and both empty-key bindings.
+        /// Declares both durable fanout exchanges, the exclusive auto-delete per-instance queue, and both empty-key bindings.
         /// </summary>
-        /// <param name="channel">Caller-owned topology or manual-ack channel on the current connection.</param>
+        /// <param name="channel">Caller-owned topology or manual-ack channel on the owning connection.</param>
         /// <param name="storageServerFqdn">Generated StorageService FQDN (for example <c>cache01.usenet.ninja</c>).</param>
-        /// <param name="rabbitMq">Live RabbitMQ options supplying hosts and Article Work queue knobs.</param>
+        /// <param name="rabbitMq">Live RabbitMQ options supplying Article Work queue length/TTL knobs.</param>
         /// <param name="cancellationToken">Token passed to each declare and bind call.</param>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="channel"/> or <paramref name="rabbitMq"/> is null.</exception>
+        /// <exception cref="ArgumentException">Thrown when <paramref name="storageServerFqdn"/> is null or whitespace.</exception>
+        /// <exception cref="InvalidOperationException">
+        /// Thrown when the exclusive queue cannot be claimed (another live owner or broker rejection).
+        /// </exception>
         internal static async Task DeclareAsync(
             IRabbitMqManualAckChannel channel,
             string storageServerFqdn,
@@ -66,7 +75,8 @@ namespace VectorNNTPD.StorageService.RabbitMq
             ArgumentNullException.ThrowIfNull(rabbitMq);
             ArgumentException.ThrowIfNullOrWhiteSpace(storageServerFqdn);
 
-            var queueName = BuildQueueName(storageServerFqdn);
+            var normalizedFqdn = NormalizeFqdn(storageServerFqdn);
+            var queueName = BuildQueueName(normalizedFqdn);
             await channel.ExchangeDeclareAsync(
                     RequestsExchangeName,
                     CacheFleetTopology.FanoutExchangeType,
@@ -85,14 +95,28 @@ namespace VectorNNTPD.StorageService.RabbitMq
                     cancellationToken)
                 .ConfigureAwait(false);
 
-            await channel.QueueDeclareAsync(
-                    queueName,
-                    durable: true,
-                    exclusive: false,
-                    autoDelete: false,
-                    arguments: BuildQueueArguments(rabbitMq),
-                    cancellationToken)
-                .ConfigureAwait(false);
+            try
+            {
+                await channel.QueueDeclareAsync(
+                        queueName,
+                        durable: false,
+                        exclusive: true,
+                        autoDelete: true,
+                        arguments: BuildQueueArguments(rabbitMq),
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                throw new InvalidOperationException(
+                    "StorageServer exclusive request queue '"
+                    + queueName
+                    + "' could not be claimed for FQDN '"
+                    + normalizedFqdn
+                    + "'. Another live StorageService instance may already own this identity, "
+                    + "or RabbitMQ rejected the declaration. Cache request consumers will not start.",
+                    ex);
+            }
 
             await channel.QueueBindAsync(
                     queueName,
@@ -112,42 +136,23 @@ namespace VectorNNTPD.StorageService.RabbitMq
         }
 
         /// <summary>
-        /// Builds durable instance-queue arguments from Hosts-derived topology and configured queue policy.
+        /// Builds classic exclusive-queue arguments from configured Article Work length/TTL knobs.
         /// </summary>
         /// <param name="rabbitMq">Live RabbitMQ options. Article Work knobs are reused for this queue.</param>
-        /// <returns>Argument dictionary for <c>Queue.Declare</c>.</returns>
+        /// <returns>Argument dictionary for <c>Queue.Declare</c> (<c>x-queue-type</c>, <c>x-max-length</c>, <c>x-message-ttl</c>).</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="rabbitMq"/> is null.</exception>
         internal static Dictionary<string, object?> BuildQueueArguments(RabbitMqOptions rabbitMq)
         {
             ArgumentNullException.ThrowIfNull(rabbitMq);
 
-            var topology = ArticleWorkQueueTopology.FromConfiguredHosts(rabbitMq.Hosts);
             var maxLength = (long)(rabbitMq.ArticleWorkQueueMaxLength ?? 10000);
             var messageTtl = (long)(rabbitMq.ArticleWorkQueueMessageTtlMilliseconds ?? 60000);
-            if (topology.Kind == ArticleWorkQueueKind.Classic)
-            {
-                return new Dictionary<string, object?>(StringComparer.Ordinal)
-                {
-                    [QueueTypeArgumentName] = ClassicQueueType,
-                    [MaxLengthArgumentName] = maxLength,
-                    [MessageTtlArgumentName] = messageTtl,
-                };
-            }
-
             return new Dictionary<string, object?>(StringComparer.Ordinal)
             {
-                [QueueTypeArgumentName] = QuorumQueueType,
-                [QuorumInitialGroupSizeArgumentName] = (long)topology.QuorumInitialGroupSize!.Value,
-                [DeliveryLimitArgumentName] = (long)(rabbitMq.ArticleWorkDeliveryLimit ?? 5),
+                [QueueTypeArgumentName] = ClassicQueueType,
                 [MaxLengthArgumentName] = maxLength,
                 [MessageTtlArgumentName] = messageTtl,
             };
-        }
-
-        /// <summary>Resolves classic versus quorum from <paramref name="rabbitMq"/> hosts.</summary>
-        internal static ArticleWorkQueueTopology ResolveQueueTopology(RabbitMqOptions rabbitMq)
-        {
-            ArgumentNullException.ThrowIfNull(rabbitMq);
-            return ArticleWorkQueueTopology.FromConfiguredHosts(rabbitMq.Hosts);
         }
     }
 }

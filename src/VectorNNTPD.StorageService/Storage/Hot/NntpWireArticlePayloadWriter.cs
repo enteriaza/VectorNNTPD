@@ -9,6 +9,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
     /// does not destuff, parse, or enforce article-size policy.
     /// </summary>
     /// <remarks>
+    /// Output octets are <see cref="HotArticlePayloadFormat.NntpWireStuffedV1"/> (terminator omitted).
     /// Terminator location uses the shared <see cref="NntpDelimiterSearch.TryFindArticleTerminator"/>
     /// solely to delimit the TAKETHIS body on the wire (session framing). Lookbehind matches
     /// <see cref="NntpDelimiterSearch.ArticleTerminatorLookbehind"/>. Leftover octets after the
@@ -29,6 +30,18 @@ namespace VectorNNTPD.StorageService.Storage.Hot
         /// </param>
         /// <param name="cancellationToken">Cancels the copy.</param>
         /// <returns>Number of leftover octets written into <paramref name="leftoverBuffer"/>.</returns>
+        /// <exception cref="ArgumentNullException">
+        /// Thrown when <paramref name="readAsync"/> or <paramref name="destination"/> is <see langword="null"/>.
+        /// </exception>
+        /// <exception cref="EndOfStreamException">
+        /// Thrown when the transport ends before the multiline terminator.
+        /// </exception>
+        /// <exception cref="InvalidOperationException">
+        /// Thrown when leftover octets exceed <paramref name="leftoverBuffer"/> capacity.
+        /// </exception>
+        /// <exception cref="OperationCanceledException">
+        /// Thrown when <paramref name="cancellationToken"/> is cancelled.
+        /// </exception>
         public static async Task<int> WriteAsync(
             Func<Memory<byte>, CancellationToken, ValueTask<int>> readAsync,
             Memory<byte> scratch,
@@ -122,6 +135,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             }
         }
 
+        /// <summary>
+        /// Writes <paramref name="payload"/> to <paramref name="destination"/>, preferring a
+        /// synchronous write for <see cref="Segments.PooledGrowingWriteStream"/>.
+        /// </summary>
+        /// <param name="destination">Destination stream.</param>
+        /// <param name="payload">Octets to emit.</param>
+        /// <param name="cancellationToken">Cancels asynchronous writes.</param>
         private static async ValueTask EmitAsync(
             Stream destination,
             ReadOnlyMemory<byte> payload,
@@ -142,6 +162,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             await destination.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// Grows the ArrayPool-backed pending buffer when <paramref name="used"/> plus
+        /// <paramref name="additional"/> exceeds current capacity.
+        /// </summary>
+        /// <param name="pending">Rented buffer; replaced when grown.</param>
+        /// <param name="used">Valid octet count currently in <paramref name="pending"/>.</param>
+        /// <param name="additional">Additional octets about to be appended.</param>
         private static void EnsurePendingCapacity(ref byte[] pending, int used, int additional)
         {
             var required = used + additional;

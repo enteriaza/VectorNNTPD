@@ -12,9 +12,13 @@ namespace VectorNNTPD.StorageService.Storage.Smart
     /// </remarks>
     internal sealed class SmartTransportFailureBackoff
     {
+        /// <summary>Initial backoff delay after first failure.</summary>
         private readonly TimeSpan _initial;
+        /// <summary>Maximum backoff delay.</summary>
         private readonly TimeSpan _maximum;
+        /// <summary>Clock for eligibility checks.</summary>
         private readonly TimeProvider _time;
+        /// <summary>Per-history-key backoff state.</summary>
         private readonly ConcurrentDictionary<string, BackoffEntry> _entries = new(StringComparer.Ordinal);
 
         /// <summary>Creates a backoff tracker.</summary>
@@ -138,6 +142,9 @@ namespace VectorNNTPD.StorageService.Storage.Smart
         internal DateTimeOffset? GetNextEligibleUtc(string deviceKey) =>
             _entries.TryGetValue(deviceKey, out var entry) ? entry.NextEligibleUtc : null;
 
+        /// <summary>Backoff state for one device history key.</summary>
+        /// <param name="ConsecutiveFailures">Consecutive transport failures.</param>
+        /// <param name="NextEligibleUtc">UTC when collection may resume.</param>
         private readonly record struct BackoffEntry(int ConsecutiveFailures, DateTimeOffset NextEligibleUtc);
     }
 }

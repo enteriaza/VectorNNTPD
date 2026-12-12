@@ -11,9 +11,12 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
         private readonly ConcurrentQueue<LogEvent> _events = new();
 
         /// <summary>Snapshot of queued events at read time.</summary>
+        /// <value>Copy of currently enqueued log events.</value>
         internal IReadOnlyCollection<LogEvent> Events => _events.ToArray();
 
-        /// <inheritdoc />
+        /// <summary>Enqueues a log event for later assertion.</summary>
+        /// <param name="logEvent">Event emitted by Serilog.</param>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="logEvent"/> is null.</exception>
         public void Emit(LogEvent logEvent)
         {
             ArgumentNullException.ThrowIfNull(logEvent);

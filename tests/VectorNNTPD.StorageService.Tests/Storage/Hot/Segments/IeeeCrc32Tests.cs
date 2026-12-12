@@ -9,6 +9,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
     /// </summary>
     public sealed class IeeeCrc32Tests
     {
+        /// <summary>
+        /// Verifies known vector 123456789 matches iso3309.
+        /// </summary>
         [Fact]
         public void KnownVector_123456789_MatchesIso3309()
         {
@@ -18,6 +21,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal(Crc32.HashToUInt32(input), IeeeCrc32.HashToUInt32(input));
         }
 
+        /// <summary>
+        /// Verifies <see cref="IeeeCrc32.HashToUInt32(ReadOnlySpan{byte})"/> matches
+        /// <see cref="Crc32.HashToUInt32(ReadOnlySpan{byte})"/> across representative payload lengths.
+        /// </summary>
+        /// <param name="length">Payload length in bytes.</param>
         [Theory]
         [InlineData(0)]
         [InlineData(1)]
@@ -52,6 +60,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal(Crc32.HashToUInt32(data), IeeeCrc32.HashToUInt32(data));
         }
 
+        /// <summary>
+        /// Verifies empty all zero all ff match system io hashing.
+        /// </summary>
         [Fact]
         public void Empty_AllZero_AllFf_MatchSystemIoHashing()
         {
@@ -65,6 +76,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal(Crc32.HashToUInt32(ones), IeeeCrc32.HashToUInt32(ones));
         }
 
+        /// <summary>
+        /// Verifies unaligned slices match system io hashing.
+        /// </summary>
         [Fact]
         public void UnalignedSlices_MatchSystemIoHashing()
         {
@@ -77,6 +91,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies copy then hash matches hash of destination.
+        /// </summary>
         [Fact]
         public void CopyThenHash_MatchesHashOfDestination()
         {
@@ -89,6 +106,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal(IeeeCrc32.HashToUInt32(src), crc);
         }
 
+        /// <summary>
+        /// Verifies hash then copy matches stored bytes and crc.
+        /// </summary>
         [Fact]
         public void HashThenCopy_MatchesStoredBytesAndCrc()
         {
@@ -101,6 +121,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal(IeeeCrc32.CopyThenHash(src, new byte[src.Length]), crc);
         }
 
+        /// <summary>
+        /// Verifies randomized lengths around vector boundaries match.
+        /// </summary>
         [Fact]
         public void RandomizedLengths_AroundVectorBoundaries_Match()
         {
@@ -115,6 +138,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies describe acceleration is non empty and reports pclmul when present.
+        /// </summary>
         [Fact]
         public void DescribeAcceleration_IsNonEmpty_AndReportsPclmulWhenPresent()
         {
@@ -127,6 +153,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies does not claim crc32 c.
+        /// </summary>
         [Fact]
         public void DoesNotClaimCrc32C()
         {

@@ -2,8 +2,14 @@ using VectorNNTPD.StorageService.Storage;
 
 namespace VectorNNTPD.StorageService.Tests.Storage
 {
+    /// <summary>
+    /// Regresses DriveInfoFileSystemCapacityProbe against a present Windows volume and a missing path.
+    /// </summary>
     public sealed class DriveInfoFileSystemCapacityProbeTests
     {
+        /// <summary>
+        /// Verifies probe windows development JBOD e when present.
+        /// </summary>
         [Fact]
         public void Probe_WindowsDevelopmentJbod_E_WhenPresent()
         {
@@ -19,7 +25,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             Assert.True(result.UsedBytes >= 0);
             Assert.False(string.IsNullOrWhiteSpace(result.VolumeKey));
         }
-
+        /// <summary>
+        /// Verifies probe missing path reports unavailable without throwing.
+        /// </summary>
         [Fact]
         public void Probe_MissingPath_ReportsUnavailable_WithoutThrowing()
         {

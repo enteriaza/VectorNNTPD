@@ -8,20 +8,33 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
     /// </summary>
     internal sealed class HotSegmentMigrationIndex
     {
+        /// <summary>JSON serialize options for the durable index file.</summary>
         private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
+        /// <summary>Serialises mutate/load/persist against <see cref="_records"/>.</summary>
         private readonly object _gate = new();
+
+        /// <summary>In-memory migration records keyed by segment id.</summary>
         private readonly ConcurrentDictionary<uint, HotSegmentMigrationRecord> _records = new();
+
+        /// <summary>Absolute path of <c>hot-segment-migration-index.json</c> under the hot root.</summary>
         private readonly string _indexPath;
 
+        /// <summary>Creates an index bound to <paramref name="hotRootDirectory"/> (file may not exist yet).</summary>
+        /// <param name="hotRootDirectory">Absolute or relative hot store root.</param>
         public HotSegmentMigrationIndex(string hotRootDirectory)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(hotRootDirectory);
             _indexPath = Path.Combine(hotRootDirectory, "hot-segment-migration-index.json");
         }
 
+        /// <summary>Absolute path of the durable JSON index file.</summary>
         public string IndexPath => _indexPath;
 
+        /// <summary>Returns a clone of the record for <paramref name="segmentId"/> when present.</summary>
+        /// <param name="segmentId">Segment to look up.</param>
+        /// <param name="record">Cloned record when found.</param>
+        /// <returns>True when a record exists.</returns>
         public bool TryGet(uint segmentId, out HotSegmentMigrationRecord record)
         {
             lock (_gate)
@@ -37,6 +50,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return false;
         }
 
+        /// <summary>Returns clones of all records ordered by segment id.</summary>
+        /// <returns>Snapshot array (never null).</returns>
         public HotSegmentMigrationRecord[] Snapshot()
         {
             lock (_gate)
@@ -45,6 +60,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>Inserts or replaces <paramref name="record"/> and atomically persists the JSON index.</summary>
+        /// <param name="record">Migration location state to store (cloned).</param>
         public void Upsert(HotSegmentMigrationRecord record)
         {
             ArgumentNullException.ThrowIfNull(record);
@@ -55,6 +72,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>Removes <paramref name="segmentId"/> when present and persists.</summary>
+        /// <param name="segmentId">Segment to drop from the index.</param>
         public void Remove(uint segmentId)
         {
             lock (_gate)
@@ -66,6 +85,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Replaces in-memory state from the durable JSON file when it exists; clears when absent.
+        /// </summary>
         public void Load()
         {
             lock (_gate)
@@ -90,6 +112,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Writes all records to a temp file then replaces the index (caller holds <see cref="_gate"/>).
+        /// </summary>
         private void PersistUnlocked()
         {
             var dir = Path.GetDirectoryName(_indexPath);
@@ -104,6 +129,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             File.Move(tmp, _indexPath, overwrite: true);
         }
 
+        /// <summary>Deep-enough clone of mutable record properties for snapshot/upsert isolation.</summary>
+        /// <param name="r">Source record.</param>
+        /// <returns>New record instance with copied fields.</returns>
         private static HotSegmentMigrationRecord Clone(HotSegmentMigrationRecord r) =>
             new()
             {

@@ -10,9 +10,14 @@ using VectorNNTPD.StorageService.Tests.TestDoubles;
 
 namespace VectorNNTPD.StorageService.Tests.RabbitMq
 {
-    /// <summary>Regresses shared-queue consumer orchestration and presence-RPC workers.</summary>
+    /// <summary>
+    /// Regresses <see cref="StorageCacheRequestsConsumerService"/> orchestration: worker-count default,
+    /// dual-exchange exclusive-queue declare/bind, classic queue under multi-host options, request/broadcast
+    /// delivery handling on the shared queue, and worker-channel fault propagation.
+    /// </summary>
     public sealed class StorageCacheRequestsConsumerServiceTests
     {
+        /// <summary>Asserts the default CacheRequestsWorkerCount resolves to one worker.</summary>
         [Fact]
         public void ResolveWorkerCount_DefaultsToOne()
         {
@@ -21,6 +26,10 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.Equal(1, StorageCacheRequestsConsumerService.ResolveWorkerCount(options));
         }
 
+        /// <summary>
+        /// Asserts StartAsync declares both fanouts, one exclusive queue with both bindings, N consume+publish channels,
+        /// and StopAsync cancels/disposes those channels and clears WorkerCount.
+        /// </summary>
         [Fact]
         public async Task StartAsync_DeclaresBothExchanges_OneQueue_BothBindings_AndWorkers()
         {
@@ -52,6 +61,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 declareChannel.Exchanges);
             var queue = Assert.Single(declareChannel.Queues);
             Assert.Equal(consumer.QueueName, queue.Name);
+            Assert.False(queue.Durable);
+            Assert.True(queue.Exclusive);
+            Assert.True(queue.AutoDelete);
             Assert.Equal("classic", queue.Arguments!["x-queue-type"]);
             Assert.Equal(2, declareChannel.Bindings.Count);
             Assert.Contains(
@@ -81,8 +93,11 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.Equal(0, consumer.WorkerCount);
         }
 
+        /// <summary>
+        /// Asserts multi-host options still declare a classic exclusive auto-delete queue without quorum arguments.
+        /// </summary>
         [Fact]
-        public async Task MultipleHosts_DeclareQuorumQueue()
+        public async Task MultipleHosts_StillDeclareClassicExclusiveQueue()
         {
             var hosts = new[] { "rmq-a", "rmq-b" };
             var factory = new RecordingStorageServerRabbitMqConnectionFactory();
@@ -102,13 +117,18 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 factory.LastConnection!.ManualAckChannels,
                 static channel => channel.ConsumeCount == 0);
             var queue = Assert.Single(declareChannel.Queues);
-            Assert.Equal("quorum", queue.Arguments!["x-queue-type"]);
-            Assert.Equal(2L, queue.Arguments!["x-quorum-initial-group-size"]);
-            Assert.Equal(5L, queue.Arguments!["x-delivery-limit"]);
+            Assert.False(queue.Durable);
+            Assert.True(queue.Exclusive);
+            Assert.True(queue.AutoDelete);
+            Assert.Equal("classic", queue.Arguments!["x-queue-type"]);
+            Assert.False(queue.Arguments.ContainsKey("x-quorum-initial-group-size"));
 
             await consumer.StopAsync(CancellationToken.None);
         }
 
+        /// <summary>
+        /// Asserts an invalid requests-exchange body through a live worker ACKs without publishing or registry updates.
+        /// </summary>
         [Fact]
         public async Task RequestDelivery_InvalidBody_AcksWithoutPublishingResponse()
         {
@@ -146,6 +166,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             await consumer.StopAsync(CancellationToken.None);
         }
 
+        /// <summary>
+        /// Asserts a broadcast delivery on the shared queue updates the fleet registry and ACKs without a reply publish.
+        /// </summary>
         [Fact]
         public async Task BroadcastDelivery_UpdatesRegistry_OnSameQueue()
         {
@@ -189,6 +212,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             await consumer.StopAsync(CancellationToken.None);
         }
 
+        /// <summary>
+        /// Asserts a worker channel fault completes the consumer Execution task faultedly while StopAsync still runs.
+        /// </summary>
         [Fact]
         public async Task WorkerChannelFault_FaultsExecution()
         {
@@ -220,6 +246,13 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             await consumer.StopAsync(CancellationToken.None);
         }
 
+        /// <summary>Constructs the production consumer with injected options and fleet registry.</summary>
+        /// <param name="rabbit">RabbitMqService under test.</param>
+        /// <param name="runtime">Runtime FQDN/identity snapshot.</param>
+        /// <param name="storage">StorageServer options (worker count).</param>
+        /// <param name="rabbitMq">RabbitMQ options (hosts/topology arguments).</param>
+        /// <param name="registry">Fleet registry updated by broadcast deliveries.</param>
+        /// <returns>Consumer service under test.</returns>
         private static StorageCacheRequestsConsumerService CreateConsumer(
             RabbitMqService rabbit,
             StorageServerRuntimeOptions runtime,
@@ -234,6 +267,10 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 registry,
                 NullLogger<StorageCacheRequestsConsumerService>.Instance);
 
+        /// <summary>Creates a RabbitMqService against the recording factory for the given hosts.</summary>
+        /// <param name="factory">Recording connection factory.</param>
+        /// <param name="hosts">AMQP host list copied into options.</param>
+        /// <returns>Unstarted RabbitMqService.</returns>
         private static RabbitMqService CreateRabbitMq(
             IRabbitMqConnectionFactory factory,
             string[] hosts)
@@ -246,6 +283,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 NullLogger<RabbitMqService>.Instance);
         }
 
+        /// <summary>Guest RabbitMQ options for the supplied host list.</summary>
+        /// <param name="hosts">AMQP hosts.</param>
+        /// <returns>Options snapshot.</returns>
         private static RabbitMqOptions CreateRabbitMqOptions(string[] hosts) =>
             new()
             {

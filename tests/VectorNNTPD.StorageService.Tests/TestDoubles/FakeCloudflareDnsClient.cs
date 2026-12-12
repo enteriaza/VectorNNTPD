@@ -8,23 +8,71 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
     /// </summary>
     internal sealed class FakeCloudflareDnsClient : ICloudflareDnsClient
     {
+        /// <summary>
+        /// Lock protecting in-memory observation history.
+        /// </summary>
         private readonly object _sync = new();
+        /// <summary>
+        /// Verifies records.
+        /// </summary>
         private readonly List<CloudflareDnsRecord> _records = [];
+        /// <summary>
+        /// Verifies next id.
+        /// </summary>
         private int _nextId = 1;
 
+        /// <summary>
+        /// Exposes ListCallCount for test assertions and scripting.
+        /// </summary>
         public int ListCallCount { get; private set; }
+        /// <summary>
+        /// Exposes ListAllCallCount for test assertions and scripting.
+        /// </summary>
         public int ListAllCallCount { get; private set; }
+        /// <summary>
+        /// Exposes CreateCallCount for test assertions and scripting.
+        /// </summary>
         public int CreateCallCount { get; private set; }
+        /// <summary>
+        /// Exposes UpdateCallCount for test assertions and scripting.
+        /// </summary>
         public int UpdateCallCount { get; private set; }
+        /// <summary>
+        /// Exposes DeleteCallCount for test assertions and scripting.
+        /// </summary>
         public int DeleteCallCount { get; private set; }
 
+        /// <summary>
+        /// Verifies on mutate.
+        /// </summary>
         public Func<CancellationToken, Task>? OnMutate { get; set; }
+        /// <summary>
+        /// Exposes ListException for test assertions and scripting.
+        /// </summary>
         public Exception? ListException { get; set; }
+        /// <summary>
+        /// Exposes ListAllException for test assertions and scripting.
+        /// </summary>
         public Exception? ListAllException { get; set; }
+        /// <summary>
+        /// Exposes CreateException for test assertions and scripting.
+        /// </summary>
         public Exception? CreateException { get; set; }
+        /// <summary>
+        /// Exposes UpdateException for test assertions and scripting.
+        /// </summary>
         public Exception? UpdateException { get; set; }
+        /// <summary>
+        /// Exposes DeleteException for test assertions and scripting.
+        /// </summary>
         public Exception? DeleteException { get; set; }
+        /// <summary>
+        /// Exposes FailListAfterMutationsException for test assertions and scripting.
+        /// </summary>
         public Exception? FailListAfterMutationsException { get; set; }
+        /// <summary>
+        /// Exposes MutationsBeforeListFailure for test assertions and scripting.
+        /// </summary>
         public int MutationsBeforeListFailure { get; set; } = int.MaxValue;
 
         /// <summary>
@@ -56,7 +104,13 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         /// </summary>
         public bool ApplyCreateThenFailUncertain { get; set; }
 
+        /// <summary>
+        /// Exposes SuccessfulCreateCount for test assertions and scripting.
+        /// </summary>
         public int SuccessfulCreateCount { get; private set; }
+        /// <summary>
+        /// Exposes SuccessfulDeleteCount for test assertions and scripting.
+        /// </summary>
         public int SuccessfulDeleteCount { get; private set; }
 
         /// <summary>Ordered mutation labels such as <c>Create:A</c> or <c>Delete</c> for successful mutations.</summary>
@@ -78,6 +132,7 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             TransformListedAllRecords
         { get; set; }
 
+        /// <inheritdoc />
         public IReadOnlyList<CloudflareDnsRecord> Snapshot()
         {
             lock (_sync)
@@ -86,6 +141,10 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             }
         }
 
+        /// <summary>
+        /// Verifies seed.
+        /// </summary>
+        /// <param name="records">The records argument.</param>
         public void Seed(params CloudflareDnsRecord[] records)
         {
             lock (_sync)
@@ -107,6 +166,13 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             }
         }
 
+        /// <summary>
+        /// Verifies list records.
+        /// </summary>
+        /// <param name="zoneId">Cloudflare zone id (ignored by the no-op double).</param>
+        /// <param name="fqdn">FQDN under reconcile or delete (ignored by the no-op double).</param>
+        /// <param name="type">The type argument.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task<IReadOnlyList<CloudflareDnsRecord>> ListRecordsAsync(
             string zoneId,
             string fqdn,
@@ -147,6 +213,12 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             return Task.FromResult(matches);
         }
 
+        /// <summary>
+        /// Verifies list all records for name.
+        /// </summary>
+        /// <param name="zoneId">Cloudflare zone id (ignored by the no-op double).</param>
+        /// <param name="fqdn">FQDN under reconcile or delete (ignored by the no-op double).</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task<IReadOnlyList<CloudflareDnsRecord>> ListAllRecordsForNameAsync(
             string zoneId,
             string fqdn,
@@ -184,6 +256,12 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             return Task.FromResult(matches);
         }
 
+        /// <summary>
+        /// Verifies create record.
+        /// </summary>
+        /// <param name="zoneId">Cloudflare zone id (ignored by the no-op double).</param>
+        /// <param name="request">The request argument.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public async Task<CloudflareDnsRecord> CreateRecordAsync(
             string zoneId,
             CloudflareDnsRecordWriteRequest request,
@@ -251,6 +329,13 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             }
         }
 
+        /// <summary>
+        /// Verifies update record.
+        /// </summary>
+        /// <param name="zoneId">Cloudflare zone id (ignored by the no-op double).</param>
+        /// <param name="recordId">The recordId argument.</param>
+        /// <param name="request">The request argument.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public async Task<CloudflareDnsRecord> UpdateRecordAsync(
             string zoneId,
             string recordId,
@@ -283,6 +368,12 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             }
         }
 
+        /// <summary>
+        /// Verifies delete record.
+        /// </summary>
+        /// <param name="zoneId">Cloudflare zone id (ignored by the no-op double).</param>
+        /// <param name="recordId">The recordId argument.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public async Task DeleteRecordAsync(
             string zoneId,
             string recordId,
@@ -325,6 +416,10 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             await Task.CompletedTask.ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// Supports Clone for the surrounding StorageService test.
+        /// </summary>
+        /// <param name="record">The record argument.</param>
         private static CloudflareDnsRecord Clone(CloudflareDnsRecord record) =>
             new()
             {

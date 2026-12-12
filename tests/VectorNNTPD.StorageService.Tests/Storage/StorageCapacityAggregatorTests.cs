@@ -2,8 +2,14 @@ using VectorNNTPD.StorageService.Storage;
 
 namespace VectorNNTPD.StorageService.Tests.Storage
 {
+    /// <summary>
+    /// Regresses Healthy-JBOD aggregation and hot logical-capacity clipping used for cache.broadcast advertisements.
+    /// </summary>
     public sealed class StorageCapacityAggregatorTests
     {
+        /// <summary>
+        /// Verifies aggregate JBOD sums available paths only.
+        /// </summary>
         [Fact]
         public void AggregateJbod_SumsAvailablePaths_Only()
         {
@@ -18,7 +24,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             Assert.Equal(90, snapshot.UsedBytes);
             Assert.Equal(210, snapshot.AvailableBytes);
         }
-
+        /// <summary>
+        /// Verifies aggregate JBOD deduplicates same volume key.
+        /// </summary>
         [Fact]
         public void AggregateJbod_DeduplicatesSameVolumeKey()
         {
@@ -32,7 +40,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             Assert.Equal(10, snapshot.UsedBytes);
             Assert.Equal(90, snapshot.AvailableBytes);
         }
-
+        /// <summary>
+        /// Verifies aggregate JBOD overflow throws.
+        /// </summary>
         [Fact]
         public void AggregateJbod_Overflow_Throws()
         {
@@ -42,7 +52,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage
                 new JbodSpoolCapacityStatus("b", true, 1, 0, 1, "b", true, null),
             ]));
         }
-
+        /// <summary>
+        /// Verifies build hot status uses min of configured max and physical available.
+        /// </summary>
         [Fact]
         public void BuildHotStatus_UsesMinOfConfiguredMaxAndPhysicalAvailable()
         {
@@ -57,7 +69,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             Assert.Equal(4_000, hot.PhysicalAvailableBytes);
             Assert.Equal(1_000, hot.LogicalAvailableBytes);
         }
-
+        /// <summary>
+        /// Verifies build hot status unavailable path does not advertise physical capacity.
+        /// </summary>
         [Fact]
         public void BuildHotStatus_UnavailablePath_DoesNotAdvertisePhysicalCapacity()
         {

@@ -23,6 +23,8 @@ namespace VectorNNTPD.StorageService.Configuration
         /// <summary>
         /// Applies the same entry-assembly JSON replacement used by StorageService <c>Program</c>.
         /// </summary>
+        /// <param name="configuration">Host configuration builder.</param>
+        /// <param name="environmentName">Hosting environment name used to select the overlay JSON file.</param>
         internal static void ApplyEntryAssemblyJsonFiles(
             IConfigurationBuilder configuration,
             string environmentName) =>
@@ -31,6 +33,9 @@ namespace VectorNNTPD.StorageService.Configuration
         /// <summary>
         /// Returns whether the environment-specific JSON file exists under the content root.
         /// </summary>
+        /// <param name="contentRootPath">Host content-root directory.</param>
+        /// <param name="environmentName">Hosting environment name.</param>
+        /// <returns><see langword="true"/> when <c>{assembly}.{environment}.json</c> exists.</returns>
         internal static bool EnvironmentJsonFileExists(string contentRootPath, string environmentName)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(contentRootPath);
@@ -42,6 +47,8 @@ namespace VectorNNTPD.StorageService.Configuration
         }
 
         /// <summary>Lists registered JSON configuration file names (paths as registered).</summary>
+        /// <param name="configuration">Live configuration root (or any <see cref="IConfiguration"/>).</param>
+        /// <returns>Registered file paths; empty when <paramref name="configuration"/> is not a root.</returns>
         internal static IReadOnlyList<string> ListJsonConfigurationFileNames(IConfiguration configuration)
         {
             ArgumentNullException.ThrowIfNull(configuration);
@@ -63,6 +70,8 @@ namespace VectorNNTPD.StorageService.Configuration
         }
 
         /// <summary>Reads effective <see cref="StorageSpoolOptions"/> from the live configuration root.</summary>
+        /// <param name="configuration">Configuration containing the <c>StorageSpool</c> section.</param>
+        /// <returns>Newly bound options instance (not the DI singleton).</returns>
         internal static StorageSpoolOptions BindStorageSpool(IConfiguration configuration)
         {
             ArgumentNullException.ThrowIfNull(configuration);
@@ -74,6 +83,9 @@ namespace VectorNNTPD.StorageService.Configuration
         /// <summary>
         /// Logs environment, JSON sources, environment-file presence, and effective StorageSpool values once.
         /// </summary>
+        /// <param name="logger">Configuration bootstrap logger.</param>
+        /// <param name="environment">Host environment (name and content root).</param>
+        /// <param name="configuration">Live configuration root after provider registration.</param>
         internal static void LogEffectiveConfiguration(
             ILogger logger,
             IHostEnvironment environment,
@@ -120,6 +132,10 @@ namespace VectorNNTPD.StorageService.Configuration
         /// <summary>
         /// Creates a host application builder that mirrors StorageService Program configuration loading.
         /// </summary>
+        /// <param name="contentRootPath">Content root for JSON resolution.</param>
+        /// <param name="environmentName">Hosting environment name.</param>
+        /// <param name="args">Optional command-line arguments for the Generic Host.</param>
+        /// <returns>Builder with entry-assembly JSON sources applied.</returns>
         /// <remarks>
         /// Used by regression tests. Sets content root, applies entry-assembly JSON naming, and keeps
         /// Generic Host environment-variable and command-line providers.
@@ -144,11 +160,15 @@ namespace VectorNNTPD.StorageService.Configuration
         }
 
         /// <summary>Returns whether command-line configuration is present after the JSON sources.</summary>
+        /// <param name="configuration">Live configuration.</param>
+        /// <returns><see langword="true"/> when a <see cref="CommandLineConfigurationProvider"/> is registered.</returns>
         internal static bool HasCommandLineSource(IConfiguration configuration) =>
             configuration is IConfigurationRoot root
             && root.Providers.Any(static provider => provider is CommandLineConfigurationProvider);
 
         /// <summary>Returns whether environment-variable configuration is present.</summary>
+        /// <param name="configuration">Live configuration.</param>
+        /// <returns><see langword="true"/> when an <see cref="EnvironmentVariablesConfigurationProvider"/> is registered.</returns>
         internal static bool HasEnvironmentVariablesSource(IConfiguration configuration) =>
             configuration is IConfigurationRoot root
             && root.Providers.Any(static provider => provider is EnvironmentVariablesConfigurationProvider);

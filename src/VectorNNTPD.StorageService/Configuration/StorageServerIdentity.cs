@@ -8,15 +8,18 @@ namespace VectorNNTPD.StorageService.Configuration
     /// </summary>
     public static class StorageServerIdentity
     {
-        /// <summary>Minimum accepted <see cref="StorageServerOptions.ServerId"/>.</summary>
+        /// <summary>Minimum accepted <see cref="StorageServerOptions.ServerId"/> (<c>1</c>).</summary>
         public const int MinimumServerId = ServerIdRules.MinimumInclusive;
 
-        /// <summary>Maximum accepted <see cref="StorageServerOptions.ServerId"/>.</summary>
+        /// <summary>Maximum accepted <see cref="StorageServerOptions.ServerId"/> (<c>255</c>).</summary>
         public const int MaximumServerId = ServerIdRules.MaximumInclusive;
 
         /// <summary>
-        /// Returns whether <paramref name="label"/> is a valid DNS label.
+        /// Returns whether <paramref name="label"/> is a valid single DNS label
+        /// (1–63 chars, lowercase alphanumeric and hyphen, no leading/trailing hyphen).
         /// </summary>
+        /// <param name="label">Candidate host label (for example <c>cache01</c>).</param>
+        /// <returns><see langword="true"/> when the label satisfies DNS label rules.</returns>
         public static bool IsValidDnsLabel(string label)
         {
             if (string.IsNullOrWhiteSpace(label) || label.Length > 63)
@@ -41,8 +44,11 @@ namespace VectorNNTPD.StorageService.Configuration
         }
 
         /// <summary>
-        /// Returns whether <paramref name="suffix"/> is a syntactically valid DNS suffix.
+        /// Returns whether <paramref name="suffix"/> is a syntactically valid multi-label DNS suffix
+        /// (at least two labels, no spaces or URI scheme, within <see cref="ApplicationFqdn.MaximumLength"/>).
         /// </summary>
+        /// <param name="suffix">Candidate DNS suffix (for example <c>example.com</c>).</param>
+        /// <returns><see langword="true"/> when every label is valid and the suffix shape is acceptable.</returns>
         public static bool IsValidDnsSuffix(string suffix)
         {
             if (string.IsNullOrWhiteSpace(suffix)

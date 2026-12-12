@@ -27,6 +27,12 @@ StorageService is a **TLS-only NNTP feed / cache host**:
 - Consumes Reader/Transit article-presence lookup requests from the `cache.requests` fanout,
   looks up presence in the same in-memory index (including RAM-only articles), and publishes
   positive `StorageArticleLookupResponse` replies (silence-on-miss).
+- Claims exclusive logical identity via the request queue itself: `ServerId` (1–255) plus
+  `nntpsharedconfig` DNS suffix generate FQDN `cache{ServerId:00}.{DnsSuffix}`; the request
+  queue is `cache.{fqdn}` (normalized lowercase), declared non-durable, exclusive, and
+  auto-delete on the shared RabbitMQ connection used for consumption. RabbitMQ rejects a
+  second live owner of the same queue. When the owning connection disappears, the queue is
+  deleted and offline cache requests are not retained.
 - Loads ACME / Cloudflare / RabbitMQ credentials from MySQL `nntpsharedconfig` (selected columns).
 
 It does **not** implement NNTPD Reader/Transit command sets, PostFilter, Redis quota, or
@@ -65,7 +71,7 @@ assume the SX135 eight-disk layout exists on the development machine.
 | Native SMART monitoring | `SmartMonitoringService` (`Storage/Smart/`, Linux SG_IO / Windows `DeviceIoControl`) |
 | Capacity monitor | `StorageCapacityMonitorService` → `StorageCapacitySnapshotState` (JBOD from registry) |
 | NVMe hot article datastore | `HotArticleDatastoreService` / `MemoryDumpSegmentStore` (`Storage/Hot/`, BLAKE3-256 keys) |
-| Shared cache consumer | `StorageCacheRequestsConsumerService` (one `cache.{fqdn}` queue; dispatch by exchange) |
+| Shared cache consumer | `StorageCacheRequestsConsumerService` (one exclusive auto-delete `cache.{fqdn}` queue on the shared connection; dispatch by exchange) |
 | `cache.broadcast` publish | `StorageServerAdvertisementPublisherService` |
 | Peer capacity registry | `IStorageFleetRegistry` / `StorageFleetRegistry` |
 
@@ -83,9 +89,10 @@ Documented in code remarks and registration order:
 8. Storage capacity monitor (initial measurement before advertisements)  
 9. Hot article datastore (opens `MemoryDumpSegmentStore`; failure fails startup)  
 10. Hot segment migration (mandatory; validates distinct physical disk identity and destination usability for every JBOD entry, recovers interrupted migrations, then starts one worker per entry; each worker gates new writes on fresh Healthy volume + SMART classifications from the existing monitors)  
-11. ACME certificates  
-12. NNTP feed listener  
-13. Advertisement publisher  
+11. Background storage reconciliation (Phase 1 read-only; one worker per JBOD; `StartAsync` returns after spawn; never blocks listener readiness on a full scan)  
+12. ACME certificates  
+13. NNTP feed listener  
+14. Advertisement publisher  
 
 Shutdown is the reverse. Hot-path unavailability fails startup. Migration startup fails closed when a
 JBOD physical disk identity cannot be resolved, two entries share one physical disk, or a destination
@@ -113,14 +120,47 @@ identity only). Records larger than an empty reusable buffer publish via a tempo
 through the same dump worker. Sealed segments become durable after sequential chunked write
 (default 4 MiB) plus atomic rename to `{Hot:Directory}/seg-NNNNNNNN.hsg`.
 `StorageSpool:Hot:MaxBytes` is a **retention target** (publish first, then evict oldest; temporary
-overage allowed). `FlushToDiskOnPublish=false` (default) skips forced device flush before rename.
+overage allowed). Hot publication durability defaults to page-cache (`FlushToDiskOnPublish=false`);
+operators may opt into stronger forced flush — see [Hot publication durability](#hot-publication-durability).
 Mandatory `Hot:Migration` copies sealed hot `.hsg` files under each JBOD’s configured `Path` into a
 256-way hex shard layout `{Jbod:Path}/{00…ff}/seg-*.hsg` (shard = low 8 bits of segment id) with
 **one concurrent migration per JBOD entry** (concurrency equals the number of distinct physical JBOD
 disks), oldest-first claims coordinated with retention, and transparent cold-tier reads. There is no
 enable/disable switch: StorageService does not start without a valid migration subsystem and usable
 JBOD destinations. Duplicate article identity is first-wins without content comparison. Feed
-`ARTICLE` uses `IHotArticleStore.OpenReadAsync` (RAM → hot → cold) under segment leases.
+`ARTICLE` uses `IHotArticleStore.OpenReadAsync` (prefer cold map → hot disk → live RAM) under
+segment leases / RAM reader-refs. See **ARTICLE read volume-health policy** below.
+
+**Availability vs durable dump:** `IHotArticleStore.ContainsPublished` and a successful ARTICLE
+response mean the article is present in the in-memory published index and can be served (including
+directly from a live RAM segment). That is intentional and happens at TAKETHIS record commit,
+**before** the sealed segment is dumped to `.hsg` and before SQLite commit. It is **not** proof
+that the article has been durably persisted on disk. Forced flush before dump publish remains a
+separate control (`Hot:ArticleStore:FlushToDiskOnPublish`; see [Hot publication durability](#hot-publication-durability)).
+
+### ARTICLE read volume-health policy
+
+Product rule (intentional; not an accidental omission of `StorageVolumeIoGate` on the read path):
+
+| Condition | Behaviour |
+|-----------|-----------|
+| Healthy volume holding the article | New `ARTICLE` / `OpenReadAsync` proceeds (lease + open). |
+| Registry / IoGate marks a volume Failed | Does **not** preempt reads. New opens still attempt the article's own path. |
+| Missing / unmounted cold path for that article | Cold open catches filesystem faults → `HotArticleOpenStatus.Unavailable` → NNTP `500 Storage unavailable`. |
+| Hot NVMe path missing / I/O fault for that article | `HotArticleOpenStatus.StorageError` → NNTP `403` (not a durable miss). |
+| Volume becomes unavailable during an active read | Already-open streams keep their segment lease / file handle until dispose; mid-stream I/O may fail. New opens classify as above. |
+| Temporary cold unavailability | Fail the request (`500`); the NNTP feed does not retry ARTICLE. |
+| RAM-resident article | Readable independently of any JBOD / cold volume state. |
+| Hot NVMe article | Availability depends on the hot path only, not sibling JBOD health. |
+| Cold JBOD article | Path-specific open + lease only; no `StorageVolumeIoGate.TryAdmit` on this path. |
+| Unrelated Failed JBOD | Must not make healthy RAM, hot, or other cold volumes unavailable. |
+
+`StorageVolumeIoGate` is a per-volume **state + concurrency** admission primitive kept in sync by the
+volume health monitor. Callers that need fail-closed admission must call `TryAdmit` on the volume
+they will touch. The current ARTICLE dataplane does not. Migration **writes** use a separate
+fail-closed check (`IJbodMigrationDestinationHealth`: `Healthy` volume + fresh SMART `Healthy`)
+before claim/copy/publish; that write protection is deliberately stricter than ARTICLE read
+availability and must not be conflated with it.
 
 ### Durable SQLite article/segment index (`StorageIndex`)
 
@@ -133,14 +173,129 @@ lookups; SQLite is the authority for **published** `.hsg` content across process
 | Article identity | BLAKE3-256 of NNTP command Message-ID octets (`article_key` BLOB PK) |
 | Article locator | `segment_id`, `record_offset`, `record_length`, `payload_offset`, `payload_length` |
 | Segment location | One authoritative row: `storage_volume_id` (`hot` or `jbod-NNNN`), `storage_tier`, path relative to that volume root, `file_name`, `file_length_bytes`, lifecycle `segment_state` |
-| When written | After atomic hot `.hsg` rename (segment + articles in one transaction); after cold publish (location update only — article rows unchanged); on eviction pending-delete then cascade delete after successful physical delete; startup reconciliation imports missing file→DB rows |
-| Hot-path TAKETHIS | Does **not** round-trip SQLite per article; install happens on dump publish |
-| WAL | `PRAGMA journal_mode=WAL`; default `synchronous=NORMAL`; busy timeout configurable. WAL protects committed index transactions against process crash; it is **not** a substitute for segment-file durability. Ordering: publish `.hsg` first, then commit SQLite. Crash before index commit → startup scan imports the file. Index never silently points at a missing readable segment for `Published` lookups |
+| When written | After atomic hot `.hsg` rename (segment + articles in one transaction); after cold publish (location update only — article rows unchanged); on eviction pending-delete then cascade delete after successful physical delete. **Normal startup does not import orphan files into SQLite** |
+| Hot-path TAKETHIS | Does **not** round-trip SQLite per article; in-memory index install happens at record commit (before `.hsg` dump / SQLite) |
+| WAL | `PRAGMA journal_mode=WAL`; default `synchronous=NORMAL`; busy timeout configurable. WAL protects committed index transactions against process crash; it is **not** a substitute for segment-file durability. Ordering: publish `.hsg` first, then commit SQLite. Crash or SQLite failure after rename and before index commit → orphan `.hsg` on disk until explicit `StorageIndexRebuilder` maintenance (not automatic startup import) |
 | Volume identity | Reuses the existing volume registry / `jbod-NNNN` ids; SQLite does not invent physical-disk identity |
 
 Lifecycle states: `Published` (readable), `PendingDelete` (lookups hidden; physical delete pending), `Missing` (file absent at read-time / maintenance). Migration updates only the segment row’s volume/tier/path; article offsets stay stable. Source hot deletion after migration does not rewrite article rows.
 
-**Normal startup** loads published segment metadata and article locators from SQLite only. It does **not** enumerate, open, parse, or CRC-check published `.hsg` files to rebuild the article index. Hot retention inventory and path maps are reconstructed from SQLite `FileLengthBytes` / relative paths. Incomplete dump/migration temp files may still be deleted. Interrupted migration-index records are reconciled with `File.Exists` on known paths. Orphan published files without SQLite rows are left for an explicit `StorageIndexRebuilder` maintenance pass (not automatic). A missing or corrupt SQLite database fails datastore open with a clear error — there is no silent full-pool scan fallback.
+**Normal startup** loads published segment metadata and article locators from SQLite only. It does **not** enumerate, open, parse, or CRC-check published `.hsg` files to rebuild the article index. Hot retention inventory and path maps are reconstructed from SQLite `FileLengthBytes` / relative paths. Incomplete dump/migration temp files (`*.hsg.tmp`, migration temps) may still be deleted. Interrupted migration-index records are reconciled with `File.Exists` on known paths. Orphan published files without SQLite rows are left for an explicit `StorageIndexRebuilder` maintenance pass (not automatic). A missing or corrupt SQLite database fails datastore open with a clear error — there is no silent full-pool scan fallback.
+
+Background **read-only** reconciliation (`StorageReconciliationCoordinatorService`, one worker per JBOD) may later discover the same orphan class online; Phase 1 **does not** import or repair. See [Background reconciliation (Phase 1)](#background-reconciliation-phase-1).
+
+### Hot publication durability
+
+Sealed hot segments dump on a background worker. Logical TAKETHIS success (`239`) means the article
+is in the in-memory active/sealed buffer and index — **not** that a `.hsg` exists yet, and **not**
+that bytes have been forced to stable storage.
+
+| Layer | Meaning |
+|-------|---------|
+| OS page cache | Bytes accepted by the kernel after write/close; may be lost on sudden power loss |
+| Forced flush (`Flush(flushToDisk: true)`) | Request that the OS push file data toward the storage device before rename |
+| Device power-loss survival | Depends on filesystem, controller, and drive firmware; **not** proven by this host |
+
+**Default (`Hot:ArticleStore:FlushToDiskOnPublish=false`)** maps to
+`MemoryDumpPersistenceMode.NoForcedFlush`: write temp → close → atomic rename → SQLite commit.
+Published `.hsg` content may initially live only in the page cache. This is the intentional
+performance/durability trade-off for existing deployments.
+
+**Stronger opt-in (`FlushToDiskOnPublish=true`)** maps to
+`MemoryDumpPersistenceMode.FlushBeforePublish`. Exact order:
+
+1. Write `{Hot:Directory}/seg-NNNNNNNN.hsg.tmp` (chunked sequential write).
+2. Managed buffer flush (`FileStream.FlushAsync`).
+3. Forced flush through the OS (`FileStream.Flush(flushToDisk: true)`).
+4. Close the temporary file.
+5. Atomically rename temp → `{Hot:Directory}/seg-NNNNNNNN.hsg` (same-volume rename).
+6. Commit the segment + article locators to SQLite in one transaction.
+
+Flush failure fails **closed**: dump fault latched, temp deleted when present, **no** final rename,
+**no** SQLite commit, and no silent fallback to page-cache-only publication for that dump.
+SQLite commit failure **after** rename retains the existing orphan window (final `.hsg` without
+index rows) — see below. The host does **not** fsync the parent directory after rename on a
+portable API path; directory-entry durability after rename is filesystem/OS-dependent and is not
+claimed here.
+
+**Operator guidance:** leave the default `false` unless losing recently dumped sealed segments on
+sudden power loss is unacceptable for the hot tier. Setting `true` increases dump latency (runtime
+cost not re-measured in this change). Stronger flush does **not** replace backups, filesystem
+checks, or protection against hardware that incorrectly acknowledges flush requests. Active RAM
+segments remain volatile across process death regardless of this setting. SQLite
+`synchronous=NORMAL` (default) is independent of segment-file flush policy.
+
+`DeferredFlush` exists as an in-process persistence mode for benches/tests; production configuration
+only exposes the boolean above (true/false → FlushBeforePublish / NoForcedFlush).
+
+#### Hot `.hsg` rename-before-SQLite failure window and orphan recovery
+
+Hot dump publication order (intentional):
+
+1. Write `{Hot:Directory}/seg-NNNNNNNN.hsg.tmp`.
+2. When `FlushToDiskOnPublish=true`: managed flush + `Flush(true)`; otherwise skip forced flush.
+3. Close the temporary file.
+4. Atomically rename the temp to `{Hot:Directory}/seg-NNNNNNNN.hsg`.
+5. Commit the segment row and article locators to SQLite in one transaction.
+
+If step 5 fails after step 4 succeeds (SQLite exception or process crash), the final `.hsg` can remain on disk without authoritative SQLite rows. That file is an **orphan**. Consequences:
+
+| State | Behaviour |
+|-------|-----------|
+| Same process, after SQLite failure | Dump fault latched; further admits blocked via `ThrowIfDumpFaulted`. Sealed buffer retained in live maps. Final `.hsg` kept; temp deleted if still present. In-memory article locators from TAKETHIS may still answer until restart; SQLite does not. |
+| Process restart / normal `OpenAsync` | Dump fault cleared (process-local). SQLite-only load: orphan is **not** imported. Articles from the orphan are absent from the published index until maintenance recovery. Unrelated SQLite-indexed segments are unaffected. Temp `*.hsg.tmp` files are deleted. |
+| SQLite commit succeeded, later dump bookkeeping failed | Not an orphan: SQLite already has the segment/articles. Restart loads them normally. |
+
+**Recovery contract**
+
+- SQLite remains the authoritative durable published index.
+- Normal startup never scans/imports orphan `.hsg` files.
+- Supported recovery is the explicit maintenance API `StorageIndexRebuilder.Rebuild` (library; no dedicated CLI is shipped in this repository).
+- **Stop StorageService** before rebuilding. Concurrent dump, migration, eviction, or publication against the same files/index is not coordinated with the rebuilder.
+- The rebuilder enumerates published hot (and configured cold) `seg-*.hsg` files only — not `*.hsg.tmp` / migration temps. It validates headers/CRC via `SegmentFileArticleScanner`, upserts segment rows, and inserts missing article keys with first-wins `INSERT OR IGNORE`.
+- Corrupt, short/empty, or record-incomplete files are **skipped and left on disk** (notes in the rebuild report). Operators must inspect or quarantine them manually; the rebuilder does not delete them.
+- Rebuild is idempotent for already-indexed segments (orphan count goes to zero on a clean repeat).
+- After a successful rebuild, **reopen** the datastore (restart the service) so the in-memory published index is rebuilt from SQLite. Do not clear dump-fault expectations by continuing a faulted process: restart after recovery.
+- Retained sealed buffers from a latched dump fault are process-local; after stop/restart they are gone. Recovered durability comes from the on-disk `.hsg` + SQLite rows after rebuild.
+
+**Operator runbook (maintenance)**
+
+1. Confirm the service is stopped (no live dump/migration/eviction).
+2. Identify orphans: published `seg-*.hsg` under the hot root (and cold shards if applicable) that have no matching Published SQLite segment/article rows. Leave corrupt/temp files for inspection; do not delete potentially recoverable data until validated.
+3. Open the StorageIndex SQLite database with `StorageSqliteIndex` (`StorageIndex:Directory` / `FileName`).
+4. Call `StorageIndexRebuilder.Rebuild(index, hotRoot, jbodDestinations)` and retain the `Report` (orphan/corrupt/incomplete counts and notes).
+5. Verify: orphan segment id and article keys appear in SQLite; unrelated segments unchanged; corrupt/temp paths still present if they were skipped.
+6. Start StorageService and confirm `OpenAsync` loads from SQLite with zero `.hsg` content scan metrics; probe recovered Message-IDs via `ARTICLE` / `ContainsPublished` as appropriate.
+7. If rebuild fails or SQLite will not open: preserve all `.hsg` files and the database; repair or restore the database from backup, then retry rebuild. Do not enable automatic startup import.
+
+There is no committed command-line wrapper for this API yet; invoke it from an operator maintenance host that references `VectorNNTPD.StorageService`, or from the regression coverage under `HotSegmentOrphanRecoveryTests`.
+
+#### Background reconciliation (Phase 1)
+
+`StorageReconciliationCoordinatorService` is an `IApplicationService` registered **after**
+`HotSegmentMigrationService` and **before** ACME / NNTP listener. `StartAsync` opens a sidecar
+progress database and starts one independent worker per configured `StorageSpool:Jbod` entry, then
+returns without waiting for any scan to finish. NNTP readiness therefore never depends on a full
+JBOD traversal.
+
+| Property | Phase 1 behaviour |
+|----------|-------------------|
+| Startup | SQLite-only index load; reconciliation is asynchronous |
+| Workers | One per JBOD; isolated cancel, progress, and failures |
+| Authority | SQLite article/segment tables remain authoritative |
+| Mutations | **None** against the index or `.hsg` files (progress sidecar only) |
+| Class A | SQLite Published segment → expected file missing (on a readable volume) |
+| Class B | Physical `.hsg` with no Published SQLite segment/articles (orphan; validated, not imported) |
+| Class C | Physical vs SQLite article set / offset / length conflicts |
+| Skips | `PendingDelete`, `Missing`, migration temps; recorded as lifecycle skips |
+| Checkpoint | Sidecar SQLite keyed by durable physical key (falls back to `VolumeId`); resume by relative path within a scan generation |
+| Completion | A finished generation means a full **traversal** completed; skipped/corrupt/failed items are counted separately and do **not** imply every segment was validated |
+| Repair | Still requires stopped-service `StorageIndexRebuilder` (or future Phase 2 automation) |
+| Config | Section `StorageReconciliation` (`Enabled`, `MaxBytesPerSecond` **per worker**, `PauseBetweenFiles`, `ProgressDirectory`, …) |
+
+Defaults (8 MiB/s soft budget **per JBOD worker**, 5 ms pause) are conservative operator starting points, **not** measured SATA baselines. Fourteen workers imply a theoretical aggregate configured budget of 112 MiB/s; that figure is not observed pool throughput. Use the harness under `.artifacts/storage-reconciliation-phase1-design/` on real JBOD hardware before tightening production knobs. Structured worker summaries (EventId 7802) expose per-JBOD generation, checkpoint, bytes, discrepancy counters, retries, and `fullTraversal` (traversal finished ≠ every segment validated ≠ discrepancies repaired).
+
+A corrupt segment or worker fault is contained, logged, and retried; it must not terminate StorageService. An unusable authoritative SQLite database remains a startup/open failure (process may stay alive; service is not ready to serve a trusted published index).
 
 #### Complete in-memory index
 
@@ -218,7 +373,7 @@ disk, registered JSON source names, and the effective hot/JBOD values once.
 |-----|---------|
 | `Hot:Directory` | Hot spool root (Windows or Linux path); must be available/writable at hot-datastore startup |
 | `Hot:MaxBytes` | Retention target for aggregate retained hot segment files (default `1099511627776` = 1 TiB). Publish first, then evict oldest until usage converges (temporary overage allowed). Not the physical disk size |
-| `Hot:ArticleStore:FlushToDiskOnPublish` | When true, dump worker `Flush(true)` before atomic segment publish; default `false` (`NoForcedFlush`) |
+| `Hot:ArticleStore:FlushToDiskOnPublish` | Opt-in stronger hot dump durability: when true, dump worker `FlushAsync` + `Flush(true)` on `.hsg.tmp` before close/rename/SQLite (`FlushBeforePublish`). Default `false` (`NoForcedFlush`, page-cache). See [Hot publication durability](#hot-publication-durability) |
 | `Hot:Migration:CopyBufferBytes` | Async migration copy buffer (default `4194304` = 4 MiB). Migration itself is always on |
 | `Hot:Migration:FlushDestinationBeforePublish` | When true, `Flush(true)` cold temp before rename; default `false` |
 | `Hot:Migration:PollInterval` | Idle poll when no eligible hot segment (default `00:00:05`) |
@@ -275,9 +430,12 @@ and `/dev/disk/by-id` / `by-uuid` identities. Windows resolves hardware serial v
 rather than inventing one from the volume serial.
 
 Capacity advertisements include only volumes in `Healthy`. Per-volume I/O gates
-(`StorageVolumeIoGate`) isolate admission for the future storage engine. Replacement requires
-explicit `StorageVolumeProvisioning` confirmation and bumps generation. No automatic format, fsck,
-or adoption of unknown disks.
+(`StorageVolumeIoGate`) provide state-aware, bounded-concurrency admission for callers that
+explicitly `TryAdmit` on a volume; the volume monitor keeps gate state synchronized. The current
+NNTP `ARTICLE` / `OpenReadAsync` path does **not** use these gates (see **ARTICLE read
+volume-health policy** above). Migration destination writes use `IJbodMigrationDestinationHealth`,
+not IoGate admission. Replacement requires explicit `StorageVolumeProvisioning` confirmation and
+bumps generation. No automatic format, fsck, or adoption of unknown disks.
 
 ### Native SMART monitoring (section `StorageSmart`)
 
@@ -414,10 +572,17 @@ clamped for advertisement publication after logging the failure path in the moni
 
 ### Shared per-instance queue
 
-Each StorageService instance declares **one** durable queue:
+Each StorageService instance declares **one** exclusive auto-delete queue on its shared AMQP
+connection:
 
 `cache.{normalized-fqdn}` via `CacheFleetTopology.BuildStorageServerRequestQueueName`
 (for example `cache.cache01.usenet.ninja`).
+
+Declare flags: `durable: false`, `exclusive: true`, `autoDelete: true`. The owning connection
+defines the queue lifetime. Only one live StorageService can own a given FQDN queue; a duplicate
+`ServerId`/FQDN configuration fails at queue declaration and does not start consumers. When the
+owning connection disappears, RabbitMQ deletes the queue — cache requests are **not** retained
+while StorageService is offline. There is no separate identity-lock queue.
 
 That queue is bound to **both** durable fanout exchanges with empty routing keys:
 
@@ -432,12 +597,12 @@ queue.
 
 | Element | Contract |
 |---------|----------|
-| Queue type | Same Hosts rule as BackFiller Article Work: one configured RabbitMQ host → classic; two or more → quorum (`x-quorum-initial-group-size` = unique host count) |
-| Queue arguments | Shared by both flows: `x-max-length` (`ArticleWorkQueueMaxLength`, default `10000`), `x-message-ttl` (`ArticleWorkQueueMessageTtlMilliseconds`, default `60000`), quorum-only `x-delivery-limit` (`ArticleWorkDeliveryLimit`, default `5`). No dead-letter exchange or queue |
-| Workers | `StorageServer:CacheRequestsWorkerCount` concurrent consumers on the **same** instance queue (default `1`, range `1`–`64`). Each worker owns an independent consume channel. Prefetch is `RabbitMQ:ConsumerPrefetchCount` (default `1`) |
+| Queue type | Classic only (exclusive queues cannot be quorum), regardless of configured RabbitMQ host count |
+| Queue arguments | `x-queue-type=classic`, `x-max-length` (`ArticleWorkQueueMaxLength`, default `10000`), `x-message-ttl` (`ArticleWorkQueueMessageTtlMilliseconds`, default `60000`). No dead-letter exchange or queue |
+| Workers | `StorageServer:CacheRequestsWorkerCount` concurrent consumers on the **same** instance queue and **same** owning connection (default `1`, range `1`–`64`). Each worker owns an independent consume channel. Prefetch is `RabbitMQ:ConsumerPrefetchCount` (default `1`) |
 | Fairness | Both message types share queue length/TTL and worker capacity; default prefetch `1` keeps per-worker in-flight bounded. Separate queues are not used for fairness |
-| Startup readiness | Both exchanges, the queue, both bindings, and workers start before this application service reports started |
-| Recovery | Connection replacement stops the previous worker generation, redeclares both exchanges/queue/bindings, then starts new workers |
+| Startup readiness | Both exchanges, exclusive queue declare, both bindings, and workers start before this application service reports started. Duplicate FQDN ownership fails closed at declare |
+| Recovery | Connection loss deletes the exclusive queue. Connection replacement stops the previous worker generation, redeclares both exchanges/queue/bindings on the new connection, then starts new workers |
 
 ### `cache.broadcast` publish / consume semantics
 
@@ -458,10 +623,16 @@ queue.
 | Exchange | Durable fanout `cache.requests` |
 | Wire (inbound) | Reader/Transit `StorageArticleLookupRequest` (JSON, `CorrelationId`, `ReplyTo`) |
 | Wire (outbound) | Positive `StorageArticleLookupResponse` only (`serverId`, `fqdn`, `articleId`, `ListenerPort` = `BindPortTls`). Miss / not-ready / invalid → silence (no body) |
-| Lookup | RAM-only via `IHotArticleStore.ContainsPublished` after store readiness. No SQLite or filesystem on this path. Pending-delete segments are already unindexed |
+| Lookup | RAM-only via `IHotArticleStore.ContainsPublished` after store readiness. No SQLite or filesystem on this path. Pending-delete segments are already unindexed. A positive hit includes articles still only in live RAM (index installed at TAKETHIS commit, before `.hsg` dump) |
 | Endpoint | Advertises runtime FQDN + `BindPortTls` only while the NNTP listener is accepting (`IsAcceptingConnections`) |
-| Settlement | Confirm-publish reply (when present) then ACK. Publish failure → NACK-requeue. Cancellation before settlement leaves the delivery unsettled. At-least-once; not exactly-once |
+| Settlement | Mandatory confirm-publish of the positive reply, then ACK the original request only after broker confirmation (not a basic.return). **Confirmed unroutable** ReplyTo (`RabbitMqPublicationUnroutableException`) → NACK **without** requeue (terminal discard; `cache.{fqdn}` has no DLX). Other publish failures (connection/channel loss, confirm NACK, ambiguous errors) → NACK-requeue (at-least-once). Cancellation while awaiting confirmation leaves the delivery unsettled. Duplicate positive replies remain possible under uncertain outcomes; Reader/Transit first-wins correlation remains the existing mitigation. Not exactly-once |
 | Retrieval | RPC does not carry article bytes. Reader/Transit dial the advertised NNTP TLS `listenerPort` and issue `ARTICLE` |
+
+Operators must not treat a positive `ContainsPublished` / `cache.requests` hit, or a successful
+ARTICLE response, as evidence of durable disk persistence. RAM-served articles are a normal part of
+the hot path; durable dump and optional forced flush are governed separately (see [NVMe hot article
+datastore](#nvme-hot-article-datastore-storagespoolhot) and [Hot publication
+durability](#hot-publication-durability)).
 
 ## Temporary boundaries
 
@@ -472,7 +643,7 @@ queue.
 | `QUIT` | Normal close |
 | JBOD cold capacity (80% fill) / oldest-first cold eviction | Enforced on the migration write path via `IColdJbodCapacityCoordinator` (per-JBOD; not LFU) |
 | Reader/Transit retrieval | RabbitMQ `cache.requests` presence → NNTP TLS `ARTICLE` to advertised `listenerPort` |
-| SQLite article/segment index | Durable published index for startup recovery; not on the RabbitMQ or ARTICLE hot path |
+| SQLite article/segment index | Durable published index loaded at process startup from SQLite only (not automatic orphan `.hsg` import); not on the RabbitMQ or ARTICLE hot path |
 
 ## Logging and systemd
 

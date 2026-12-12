@@ -21,6 +21,7 @@
     <InternalsVisibleTo Include="HotArticleDatastoreBench" />
     <InternalsVisibleTo Include="StorageArticleRetrievalBench" />
     <InternalsVisibleTo Include="FullInMemoryIndexBench" />
+    <InternalsVisibleTo Include="StorageReconciliationSataMeasure" />
   </ItemGroup>
 
   <ItemGroup>

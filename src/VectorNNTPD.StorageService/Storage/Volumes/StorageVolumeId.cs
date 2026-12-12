@@ -12,6 +12,7 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
     /// </remarks>
     public readonly partial struct StorageVolumeId : IEquatable<StorageVolumeId>
     {
+        /// <summary>Compiled jbod-NNNN validator.</summary>
         private static readonly Regex Pattern = CreatePattern();
 
         /// <summary>Normalized volume id text.</summary>
@@ -78,6 +79,8 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
         /// <summary>Inequality.</summary>
         public static bool operator !=(StorageVolumeId left, StorageVolumeId right) => !left.Equals(right);
 
+        /// <summary>Source-generated regex for volume id validation.</summary>
+        /// <returns>Compiled pattern.</returns>
         [GeneratedRegex(@"^jbod-\d{4,}$", RegexOptions.CultureInvariant)]
         private static partial Regex CreatePattern();
     }

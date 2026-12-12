@@ -8,12 +8,21 @@ using VectorNNTPD.Common.Configuration;
 
 namespace VectorNNTPD.StorageService.Tests.Fixtures
 {
-
+    /// <summary>
+    /// Shared valid StorageServer / StorageSpool / ACME fixtures for host and options tests.
+    /// </summary>
     internal static class StorageServerTestOptions
     {
+        /// <summary>Placeholder Cloudflare API token used only in in-memory ACME fixtures.</summary>
         internal const string SecretToken = "super-secret-cloudflare-token-xyz";
+
+        /// <summary>Placeholder ACME certificate password used only in in-memory ACME fixtures.</summary>
         internal const string SecretPfx = "super-secret-pfx-password-xyz";
 
+        /// <summary>
+        /// Builds a minimal valid <see cref="StorageServerOptions"/> snapshot for unit tests.
+        /// </summary>
+        /// <returns>Options with ServerId 1, loopback bind, TLS 1191, and test DnsSuffix.</returns>
         internal static StorageServerOptions CreateValid()
         {
             return new StorageServerOptions
@@ -34,6 +43,14 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
             };
         }
 
+        /// <summary>
+        /// Builds in-memory configuration pairs sufficient to compose a Storage host with temp spool paths.
+        /// </summary>
+        /// <returns>Key/value map for <see cref="ConfigurationBuilder.AddInMemoryCollection"/>.</returns>
+        /// <remarks>
+        /// Creates unique temp directories for logs, ACME state, hot spool, JBOD, inventory, and index.
+        /// <c>StorageIndex:Enabled</c> defaults to false; SQLite durability tests enable it explicitly.
+        /// </remarks>
         internal static Dictionary<string, string?> CreateValidConfigurationPairs()
         {
             var logDir = Path.Join(Path.GetTempPath(), "vectornntp-storageserver-testhost-logs", Guid.NewGuid().ToString("N"));
@@ -77,6 +94,11 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
             };
         }
 
+        /// <summary>
+        /// Builds an <see cref="IConfiguration"/> from <see cref="CreateValidConfigurationPairs"/> with optional overlays.
+        /// </summary>
+        /// <param name="overlays">Optional key replacements applied after the baseline pairs.</param>
+        /// <returns>In-memory configuration root.</returns>
         internal static IConfiguration CreateValidConfiguration(IReadOnlyDictionary<string, string?>? overlays = null)
         {
             var pairs = CreateValidConfigurationPairs();
@@ -93,6 +115,11 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
                 .Build();
         }
 
+        /// <summary>
+        /// Builds ACME/Cloudflare options projected from Storage identity fixtures, including test secrets.
+        /// </summary>
+        /// <param name="options">Optional Storage options; defaults to <see cref="CreateValid"/>.</param>
+        /// <returns>ACME options with TLS bind, FQDN, and fixture Cloudflare credentials.</returns>
         internal static AcmeCloudflareOptions CreateValidAcme(StorageServerOptions? options = null)
         {
             var identity = options ?? CreateValid();
@@ -114,6 +141,10 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
             };
         }
 
+        /// <summary>
+        /// Reserves an ephemeral TCP port on loopback for listener tests.
+        /// </summary>
+        /// <returns>Unused local TCP port number.</returns>
         internal static int GetFreeTcpPort()
         {
             using var socket = new System.Net.Sockets.Socket(
@@ -128,6 +159,7 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
         /// Replaces the production physical-disk resolver so mandatory migration startup
         /// validation succeeds against temporary JBOD paths in host tests.
         /// </summary>
+        /// <param name="services">DI collection after <c>AddStorageServerHosting</c>.</param>
         internal static void UseTestJbodPhysicalDiskIdentity(IServiceCollection services)
         {
             ArgumentNullException.ThrowIfNull(services);
@@ -143,28 +175,47 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
         }
     }
 
+    /// <summary>
+    /// Test double that either accepts every address or none for NIC assignment checks.
+    /// </summary>
+    /// <param name="assignAll">When true, every address is treated as locally assigned.</param>
     internal sealed class FakeLocalIpAddressAssignee(bool assignAll) : ILocalIpAddressAssignee
     {
+        /// <inheritdoc />
         public bool IsLocallyAssigned(IPAddress address)
         {
             ArgumentNullException.ThrowIfNull(address);
             return assignAll;
         }
 
+        /// <summary>
+        /// Returns a fixed IPv4/IPv6 pair when assigning all, otherwise an empty list.
+        /// </summary>
+        /// <returns>Assigned unicast addresses for wildcard expansion tests.</returns>
         public IReadOnlyList<IPAddress> GetAssignedUnicastAddresses() =>
             assignAll ? [IPAddress.Parse("198.18.0.10"), IPAddress.Parse("2001:db8::10")] : [];
     }
 
+    /// <summary>
+    /// Test double that treats only the supplied addresses as locally assigned.
+    /// </summary>
+    /// <param name="assigned">Addresses considered present on a NIC.</param>
     internal sealed class AssignedLocalIpAddressAssignee(params IPAddress[] assigned) : ILocalIpAddressAssignee
     {
+        /// <summary>Set of addresses treated as locally assigned.</summary>
         private readonly HashSet<IPAddress> _assigned = [.. assigned];
 
+        /// <inheritdoc />
         public bool IsLocallyAssigned(IPAddress address)
         {
             ArgumentNullException.ThrowIfNull(address);
             return _assigned.Contains(address);
         }
 
+        /// <summary>
+        /// Returns a snapshot of the configured assigned addresses.
+        /// </summary>
+        /// <returns>Copy of the assigned address set.</returns>
         public IReadOnlyList<IPAddress> GetAssignedUnicastAddresses() => _assigned.ToArray();
     }
 }

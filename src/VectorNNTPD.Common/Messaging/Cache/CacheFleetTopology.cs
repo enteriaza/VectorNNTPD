@@ -10,9 +10,9 @@ namespace VectorNNTPD.Common.Messaging.Cache
     /// <para>
     /// <c>cache.broadcast</c> — StorageServer → NNTPD/Storage fleet capacity advertisements.<br/>
     /// <c>cache.requests</c> — NNTPD → StorageServer fleet article-presence query (fanout exchange
-    /// only). Each StorageService binds one durable <c>cache.&lt;storage-fqdn&gt;</c> queue to both
-    /// fanouts and dispatches by AMQP exchange. Reader/Transit use ephemeral per-instance queues
-    /// for broadcast consume.
+    /// only). Each StorageService binds one exclusive auto-delete
+    /// <c>cache.&lt;storage-fqdn&gt;</c> queue to both fanouts and dispatches by AMQP exchange.
+    /// Reader/Transit use ephemeral per-instance queues for broadcast consume.
     /// </para>
     /// </remarks>
     internal static class CacheFleetTopology

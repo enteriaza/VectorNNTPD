@@ -11,7 +11,10 @@ namespace VectorNNTPD.StorageService.Logging
     /// </summary>
     public static class StorageServerLoggingExtensions
     {
-        /// <summary>Shared registration for Storage host logging.</summary>
+        /// <summary>
+        /// Shared registration for Storage host logging
+        /// (configuration section <c>StorageServer:Logging</c>, application name <c>VectorNNTPD.StorageService</c>).
+        /// </summary>
         internal static readonly HostLoggingRegistration Registration =
             new("StorageServer:Logging", "VectorNNTPD.StorageService");
 
@@ -32,6 +35,10 @@ namespace VectorNNTPD.StorageService.Logging
         /// <summary>
         /// Removes Microsoft default logging providers and registers Serilog as the sole provider.
         /// </summary>
+        /// <param name="builder">Host application builder.</param>
+        /// <param name="configure">Optional additional Serilog configuration.</param>
+        /// <param name="commandLine">Process switches for console and ambient context enrichment.</param>
+        /// <returns>The same <paramref name="builder"/> for chaining.</returns>
         public static HostApplicationBuilder ConfigureStorageServerLogging(
             this HostApplicationBuilder builder,
             Action<LoggerConfiguration>? configure = null,
@@ -42,6 +49,9 @@ namespace VectorNNTPD.StorageService.Logging
         /// Emits one Information event through the host <see cref="ILoggerFactory"/> after
         /// Serilog has replaced the bootstrap logger.
         /// </summary>
+        /// <param name="services">Built service provider.</param>
+        /// <param name="environmentName">Hosting environment name.</param>
+        /// <param name="contentRootPath">Content root path.</param>
         public static void WriteLoggingInitialized(
             IServiceProvider services,
             string environmentName,
@@ -55,6 +65,8 @@ namespace VectorNNTPD.StorageService.Logging
         /// <summary>
         /// Returns registered <see cref="ILoggerProvider"/> implementations for diagnostics and tests.
         /// </summary>
+        /// <param name="services">Built service provider.</param>
+        /// <returns>Registered logger providers.</returns>
         public static IReadOnlyList<ILoggerProvider> GetLoggerProviders(this IServiceProvider services)
         {
             ArgumentNullException.ThrowIfNull(services);

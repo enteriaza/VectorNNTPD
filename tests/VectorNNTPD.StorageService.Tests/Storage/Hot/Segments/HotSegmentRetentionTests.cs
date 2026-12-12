@@ -9,6 +9,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
     /// </summary>
     public sealed class HotSegmentRetentionTests
     {
+        /// <summary>
+        /// Verifies accounting selects oldest and keeps single oversized.
+        /// </summary>
         [Fact]
         public void Accounting_SelectsOldest_AndKeepsSingleOversized()
         {
@@ -26,6 +29,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.False(retention.TrySelectOldestVictim(out _), "Sole remaining segment must be retained.");
         }
 
+        /// <summary>
+        /// Verifies accounting add published allows overage.
+        /// </summary>
         [Fact]
         public void Accounting_AddPublished_AllowsOverage()
         {
@@ -36,6 +42,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.True(retention.IsOverTarget);
         }
 
+        /// <summary>
+        /// Verifies dump succeeds when already over target.
+        /// </summary>
         [Fact]
         public async Task Dump_Succeeds_WhenAlreadyOverTarget()
         {
@@ -55,6 +64,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.True(h.Store.Metrics.SegmentsDumped >= 2);
         }
 
+        /// <summary>
+        /// Verifies dump succeeds when incoming exceeds max bytes then keeps newest.
+        /// </summary>
         [Fact]
         public async Task Dump_Succeeds_WhenIncomingExceedsMaxBytes_ThenKeepsNewest()
         {
@@ -90,6 +102,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies eviction oldest first newest retained.
+        /// </summary>
         [Fact]
         public async Task Eviction_OldestFirst_NewestRetained()
         {
@@ -124,6 +139,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                         || retained.Length == 1);
         }
 
+        /// <summary>
+        /// Verifies reader lease does not block dump and deletion waits for release.
+        /// </summary>
         [Fact]
         public async Task ReaderLease_DoesNotBlockDump_AndDeletionWaitsForRelease()
         {
@@ -181,6 +199,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             await h.Store.WaitForRetentionConvergenceAsync(TimeSpan.FromSeconds(3));
         }
 
+        /// <summary>
+        /// Verifies startup schedules eviction without blocking open.
+        /// </summary>
         [Fact]
         public async Task Startup_SchedulesEviction_WithoutBlockingOpen()
         {
@@ -230,6 +251,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies deferred deletion eventually reduces physical .hsg bytes.
+        /// </summary>
         [Fact]
         public async Task DeferredDeletion_EventuallyReducesPhysicalHsgBytes()
         {
@@ -283,6 +307,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.True(diskAfter < heldDisk, "Deferred deletion must remove the leased segment file after drain.");
         }
 
+        /// <summary>
+        /// Verifies pending delete cleared on delete failure still counts until retry.
+        /// </summary>
         [Fact]
         public void PendingDelete_ClearedOnDeleteFailure_StillCountsUntilRetry()
         {
@@ -305,6 +332,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal(80, retention.RetainedBytes);
         }
 
+        /// <summary>
+        /// Verifies publish then evict order incoming visible before oldest gone.
+        /// </summary>
         [Fact]
         public async Task PublishThenEvict_Order_IncomingVisibleBeforeOldestGone()
         {
@@ -337,6 +367,13 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal(HotArticleOpenStatus.NotFound, firstOpen.Status);
         }
 
+        /// <summary>
+        /// Publishes the given Message-ID and payload through stream PublishAsync.
+        /// </summary>
+        /// <param name="store">Store under test.</param>
+        /// <param name="tag">The tag argument.</param>
+        /// <param name="payloadBytes">The payloadBytes argument.</param>
+        /// <returns>Async result for the helper.</returns>
         private static async Task<HashedMessageId> PublishAsync(
             MemoryDumpSegmentStore store,
             string tag,
@@ -351,6 +388,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             return id;
         }
 
+        /// <summary>
+        /// Creates and opens the scenario harness under a unique temp root.
+        /// </summary>
+        /// <param name="maxBytes">The maxBytes argument.</param>
+        /// <param name="capacity">SegmentCapacityBytes.</param>
+        /// <returns>Async result for the helper.</returns>
         private static async Task<Harness> CreateAsync(long maxBytes, int capacity)
         {
             var root = NewRoot("ret");
@@ -366,9 +409,18 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             return new Harness(root, store);
         }
 
+        /// <summary>
+        /// Allocates a unique temporary directory for the scenario label.
+        /// </summary>
+        /// <param name="prefix">The prefix argument.</param>
+        /// <returns>Computed string.</returns>
         private static string NewRoot(string prefix) =>
             Path.Combine(Path.GetTempPath(), "memdump-" + prefix + "-" + Guid.NewGuid().ToString("N"));
 
+        /// <summary>
+        /// Supports SumHsgBytes.
+        /// </summary>
+        /// <param name="root">Filesystem root directory.</param>
         private static long SumHsgBytes(string root)
         {
             long total = 0;
@@ -380,6 +432,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             return total;
         }
 
+        /// <summary>
+        /// Best-effort recursive delete of a temporary directory.
+        /// </summary>
+        /// <param name="root">Filesystem root directory.</param>
         private static void TryDelete(string root)
         {
             try
@@ -391,18 +447,37 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Temp root + store harness that deletes the directory on dispose.
+        /// </summary>
         private sealed class Harness : IAsyncDisposable
         {
+            /// <summary>
+            /// Creates a harness owning the temporary root and opened store.
+            /// </summary>
+            /// <param name="root">The root argument.</param>
+            /// <param name="store">The store argument.</param>
             public Harness(string root, MemoryDumpSegmentStore store)
             {
                 Root = root;
                 Store = store;
             }
 
+            /// <summary>
+            /// Temporary filesystem root owned by the harness.
+            /// </summary>
+            /// <value>Temporary filesystem root owned by the harness.</value>
             public string Root { get; }
 
+            /// <summary>
+            /// Opened MemoryDumpSegmentStore under test.
+            /// </summary>
+            /// <value>Opened MemoryDumpSegmentStore under test.</value>
             public MemoryDumpSegmentStore Store { get; }
 
+            /// <summary>
+            /// Releases owned store/index resources and deletes temporary directories when configured.
+            /// </summary>
             public async ValueTask DisposeAsync()
             {
                 await Store.DisposeAsync().ConfigureAwait(false);

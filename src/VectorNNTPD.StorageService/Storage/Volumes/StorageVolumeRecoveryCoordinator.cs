@@ -9,9 +9,13 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
     /// </remarks>
     public sealed class StorageVolumeRecoveryCoordinator
     {
+        /// <summary>Volume registry and gates.</summary>
         private readonly StorageVolumeRegistry _registry;
+        /// <summary>Platform discovery used during rediscovery.</summary>
         private readonly IStorageDeviceDiscovery _discovery;
+        /// <summary>Maximum simultaneous recovery attempts.</summary>
         private readonly int _maxConcurrentRecoveries;
+        /// <summary>In-flight recovery count.</summary>
         private int _activeRecoveries;
 
         /// <summary>Creates the coordinator.</summary>

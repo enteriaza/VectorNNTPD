@@ -18,6 +18,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
     /// </remarks>
     public sealed class StorageServerConfigurationBootstrapTests
     {
+        /// <summary>Reproduces JSON array-index merge leaving base JBOD entries after a one-element Development overlay.</summary>
         [Fact]
         public void DocumentedFailure_BaseEightJbodPlusDevelopmentOne_MergesIndices()
         {
@@ -63,6 +64,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Equal(@"E:\", spool.Jbod[0].Path);
             Assert.Equal("/mnt/storage7", spool.Jbod[7].Path);
         }
+        /// <summary>Development host loads the environment overlay spool paths, not production mount paths.</summary>
 
         [Fact]
         public void Development_UsesEnvironmentOverlay_NotBaseProductionSpool()
@@ -104,6 +106,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.DoesNotContain("/mnt/storage", jbod.Path, StringComparison.Ordinal);
             Assert.True(StorageServerConfigurationBootstrap.HasEnvironmentVariablesSource(configuration));
         }
+        /// <summary>Production environment loads Production.json spool and excludes Development sources.</summary>
 
         [Fact]
         public void Production_LoadsProductionJson_NotDevelopment()
@@ -160,6 +163,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Equal("/mnt/storage0", spool.Jbod[0].Path);
             Assert.Equal("/mnt/storage7", spool.Jbod[7].Path);
         }
+        /// <summary>Missing Development overlay leaves hot directory blank and JBOD empty (no invented paths).</summary>
 
         [Fact]
         public void MissingDevelopmentJson_DoesNotInventSpoolPaths()
@@ -181,6 +185,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.True(string.IsNullOrWhiteSpace(spool.Hot.Directory));
             Assert.Empty(spool.Jbod);
         }
+        /// <summary>Environment variables override Development.json hot directory while retaining JBOD from JSON.</summary>
 
         [Fact]
         public void EnvironmentVariable_OverridesDevelopmentJson()
@@ -210,6 +215,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Equal(overridePath, spool.Hot.Directory);
             Assert.Equal(@"E:\", Assert.Single(spool.Jbod).Path);
         }
+        /// <summary>Command-line configuration overrides JSON hot directory per Generic Host conventions.</summary>
 
         [Fact]
         public void CommandLine_OverridesJson_FollowingHostConventions()
@@ -238,6 +244,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.True(StorageServerConfigurationBootstrap.HasCommandLineSource(configuration));
             Assert.Equal(@"C:\cli-hot", spool.Hot.Directory);
         }
+        /// <summary>Shipped project JSON keeps StorageSpool out of base and enforces Development CopyToPublishDirectory=Never.</summary>
 
         [Fact]
         public void ShippedProjectFiles_KeepSpoolOutOfBase_AndCopyRules()
@@ -262,6 +269,9 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Contains("CopyToPublishDirectory>Never", csproj, StringComparison.Ordinal);
             Assert.Contains("VectorNNTPD.StorageService.Production.json", csproj, StringComparison.Ordinal);
         }
+        /// <summary>Locates the StorageService project directory by walking parents from the test base directory.</summary>
+        /// <returns>Absolute path to <c>src/VectorNNTPD.StorageService</c>.</returns>
+        /// <exception cref="InvalidOperationException">Thrown when the project directory is not found.</exception>
 
         private static string LocateStorageServiceProjectDirectory()
         {
@@ -279,6 +289,8 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
 
             throw new InvalidOperationException("Could not locate VectorNNTPD.StorageService project directory.");
         }
+        /// <summary>Writes a primary JSON file with StorageServer identity and no StorageSpool section.</summary>
+        /// <param name="directory">Temporary content-root fixture.</param>
 
         private static void WriteBaseWithoutSpool(TempConfigDirectory directory) =>
             directory.WriteJson(
@@ -291,6 +303,10 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                   }
                 }
                 """);
+        /// <summary>Builds a configured Storage host for the given content root and environment name.</summary>
+        /// <param name="contentRoot">Directory containing application JSON files.</param>
+        /// <param name="environmentName">Hosting environment name.</param>
+        /// <returns>Built host instance.</returns>
 
         private static IHost CreateHost(string contentRoot, string environmentName)
         {
@@ -299,9 +315,11 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 environmentName);
             return builder.Build();
         }
+        /// <summary>Disposable temporary content root for bootstrap JSON fixtures.</summary>
 
         private sealed class TempConfigDirectory : IDisposable
         {
+            /// <summary>Creates a unique temporary content-root directory.</summary>
             public TempConfigDirectory()
             {
                 Path = System.IO.Path.Combine(
@@ -310,11 +328,16 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 Directory.CreateDirectory(Path);
             }
 
+            /// <summary>Absolute path of the temporary content root.</summary>
             public string Path { get; }
 
+            /// <summary>Writes a JSON file into the temporary content root.</summary>
+            /// <param name="fileName">Relative file name.</param>
+            /// <param name="contents">JSON text.</param>
             public void WriteJson(string fileName, string contents) =>
                 File.WriteAllText(System.IO.Path.Combine(Path, fileName), contents);
 
+            /// <summary>Deletes the temporary directory, ignoring in-use IO failures.</summary>
             public void Dispose()
             {
                 try
@@ -327,11 +350,18 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             }
         }
 
+        /// <summary>Sets an environment variable for the lifetime of the scope and restores the prior value.</summary>
         private sealed class EnvironmentVariableScope : IDisposable
         {
+            /// <summary>Environment variable name under scope.</summary>
             private readonly string _name;
+
+            /// <summary>Previous value restored on dispose.</summary>
             private readonly string? _previous;
 
+            /// <summary>Sets <paramref name="name"/> to <paramref name="value"/> and remembers the prior value.</summary>
+            /// <param name="name">Environment variable name.</param>
+            /// <param name="value">Value to apply for the scope lifetime.</param>
             public EnvironmentVariableScope(string name, string value)
             {
                 _name = name;
@@ -339,6 +369,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 Environment.SetEnvironmentVariable(name, value);
             }
 
+            /// <summary>Restores the previous environment variable value.</summary>
             public void Dispose() => Environment.SetEnvironmentVariable(_name, _previous);
         }
     }

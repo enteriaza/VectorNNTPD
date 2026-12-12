@@ -3,17 +3,29 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
     /// <summary>Runtime view of one logical volume (inventory + live discovery/validation).</summary>
     public sealed class StorageVolumeRuntime
     {
+        /// <summary>Serializes mutable runtime fields.</summary>
         private readonly Lock _sync = new();
+        /// <summary>Current operational state (restart demotes Healthy/Recovering/Degraded to Discovering).</summary>
         private StorageVolumeState _state;
+        /// <summary>Last observed physical identity.</summary>
         private PhysicalDeviceIdentity _physical = PhysicalDeviceIdentity.Unknown;
+        /// <summary>Last observed filesystem identity.</summary>
         private FilesystemIdentity? _filesystem;
+        /// <summary>Last classified failure kind.</summary>
         private StorageVolumeFailureKind _failureKind;
+        /// <summary>Non-secret last failure detail.</summary>
         private string? _failureDetail;
+        /// <summary>Consecutive transient failures for threshold transitions.</summary>
         private int _consecutiveTransientFailures;
+        /// <summary>UTC of last state change.</summary>
         private DateTimeOffset _lastStateChangeUtc;
+        /// <summary>UTC of last successful validation clear.</summary>
         private DateTimeOffset _lastValidatedUtc;
+        /// <summary>UTC of last discovery observation update.</summary>
         private DateTimeOffset _lastDiscoveryUtc;
+        /// <summary>SMART environmental ownership flag; blocks Healthy until SMART recovery.</summary>
         private bool _smartDerivedDegradation;
+        /// <summary>Latched SMART media failure; cleared only by generation bump.</summary>
         private bool _smartMediaFailureLatched;
 
         /// <summary>Creates a runtime entry from an inventory record.</summary>
@@ -470,6 +482,9 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             }
         }
 
+        /// <summary>Trims and lowercases identity strings; empty becomes null.</summary>
+        /// <param name="value">Raw identity text.</param>
+        /// <returns>Normalized text, or null when blank.</returns>
         private static string? Normalize(string? value) =>
             string.IsNullOrWhiteSpace(value) ? null : value.Trim().ToLowerInvariant();
     }

@@ -209,12 +209,15 @@ internal static class StorageServerProcessBoundary
     }
 
     /// <summary>Returns the first recorded termination after its task completed successfully.</summary>
+    /// <param name="lifecycle">Application lifecycle that may have recorded a termination.</param>
+    /// <returns>Termination args, or <see langword="null"/> when none completed successfully.</returns>
     private static UnexpectedServiceTerminationEventArgs? GetUnexpectedTermination(ApplicationLifecycle lifecycle) =>
         lifecycle.UnexpectedTermination.IsCompletedSuccessfully
             ? lifecycle.UnexpectedTermination.Result
             : null;
 
     /// <summary>Logs a recorded unexpected termination at Fatal when one is available.</summary>
+    /// <param name="termination">Termination to log; ignored when <see langword="null"/>.</param>
     private static void ObserveUnexpectedTermination(UnexpectedServiceTerminationEventArgs? termination)
     {
         if (termination is null)
@@ -238,6 +241,8 @@ internal static class StorageServerProcessBoundary
     }
 
     /// <summary>Writes a best-effort Serilog self-diagnostic without allowing a secondary failure to escape.</summary>
+    /// <param name="message">SelfLog format string with a single <c>{0}</c> for the exception.</param>
+    /// <param name="exception">Exception included in the self-diagnostic.</param>
     private static void TryWriteSelfLog(string message, Exception exception)
     {
         try
@@ -247,7 +252,7 @@ internal static class StorageServerProcessBoundary
         // codeql[cs/catch-of-all-exceptions] A secondary diagnostic must not replace the process result.
         catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
         {
-            // The chosen process result remains authoritative.
+            // The chosen process exit code remains authoritative.
         }
     }
 }

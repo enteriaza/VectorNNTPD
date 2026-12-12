@@ -2,8 +2,14 @@ using VectorNNTPD.StorageService.Storage.Volumes;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
 {
+    /// <summary>
+    /// Regresses crash-safe inventory persistence: atomic save, no leftover .tmp, and reload fidelity.
+    /// </summary>
     public sealed class StorageVolumeInventoryStoreTests
     {
+        /// <summary>
+        /// Verifies save is atomic and survives reload.
+        /// </summary>
         [Fact]
         public void Save_IsAtomic_AndSurvivesReload()
         {

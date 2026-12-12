@@ -15,26 +15,50 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
         /// <summary>Gate is shutting down.</summary>
         RejectedShutdown = 3,
 
-        /// <summary>Caller cancellation requested.</summary>
+        /// <summary>
+        /// Reserved for caller-cancellation admission outcomes. <see cref="StorageVolumeIoGate.TryAdmit"/>
+        /// does not return this value today; cancelled drains surface via
+        /// <see cref="StorageVolumeIoGate.DrainAsync"/> throwing <see cref="OperationCanceledException"/>.
+        /// </summary>
         Cancelled = 4,
     }
 
-    /// <summary>Per-volume bounded I/O admission gate.</summary>
+    /// <summary>Per-volume bounded I/O admission gate (state + concurrency).</summary>
     /// <remarks>
-    /// Future article storage uses this before disk operations. Healthy and Recovering admit
-    /// (Recovering uses a reduced limit). Failed/Missing/Suspect/Offline reject. No unbounded queues;
-    /// no synchronous waits on async I/O.
+    /// <para>
+    /// Healthy and Recovering admit (Recovering uses a reduced outstanding limit).
+    /// Failed / Missing / Suspect / Offline / Unconfigured reject new admissions.
+    /// No unbounded queues and no synchronous waits on async I/O.
+    /// </para>
+    /// <para>
+    /// The volume health monitor keeps gate state synchronized with the volume state machine.
+    /// Callers that need fail-closed admission must invoke <see cref="TryAdmit"/> on the
+    /// specific volume they will touch. The current NNTP <c>ARTICLE</c> /
+    /// <see cref="VectorNNTPD.StorageService.Storage.Hot.IHotArticleStore.OpenReadAsync"/> path
+    /// does <strong>not</strong> call <see cref="TryAdmit"/>; it relies on segment leases and
+    /// filesystem I/O classification (see <c>docs/storage.md</c>). Migration destination writes
+    /// use <c>IJbodMigrationDestinationHealth</c>, not this gate's admission API.
+    /// </para>
     /// </remarks>
     public sealed class StorageVolumeIoGate
     {
+        /// <summary>Healthy-state outstanding operation limit.</summary>
         private readonly int _maxOutstanding;
+        /// <summary>Recovering-state outstanding operation limit (at most the healthy limit).</summary>
         private readonly int _recoveringMaxOutstanding;
+        /// <summary>Current admitted outstanding operations.</summary>
         private int _outstanding;
+        /// <summary>Cumulative rejected <see cref="TryAdmit"/> attempts.</summary>
         private int _rejected;
+        /// <summary>Non-zero after <see cref="BeginShutdown"/>; rejects new admissions.</summary>
         private int _shutdown;
+        /// <summary>Mirrored <see cref="StorageVolumeState"/> as an int for volatile access.</summary>
         private int _state = (int)StorageVolumeState.Unconfigured;
 
         /// <summary>Creates a gate with configured limits.</summary>
+        /// <param name="maxOutstanding">Healthy-state outstanding limit (≥ 1).</param>
+        /// <param name="recoveringMaxOutstanding">Recovering-state limit (≥ 1; capped to <paramref name="maxOutstanding"/>).</param>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when either limit is less than 1.</exception>
         public StorageVolumeIoGate(int maxOutstanding, int recoveringMaxOutstanding)
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(maxOutstanding, 1);
@@ -56,7 +80,13 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
         /// <summary>Stops new admissions during shutdown.</summary>
         public void BeginShutdown() => Interlocked.Exchange(ref _shutdown, 1);
 
-        /// <summary>Attempts to admit one operation.</summary>
+        /// <summary>Attempts to admit one operation under the current state and outstanding limit.</summary>
+        /// <param name="lease">Non-null lease when admitted; dispose to release capacity.</param>
+        /// <returns>Admission outcome; never <see cref="StorageVolumeIoAdmissionResult.Cancelled"/>.</returns>
+        /// <remarks>
+        /// Callers that require fail-closed volume I/O must use this API. The NNTP <c>ARTICLE</c> /
+        /// <c>OpenReadAsync</c> path does not call <see cref="TryAdmit"/>.
+        /// </remarks>
         public StorageVolumeIoAdmissionResult TryAdmit(out StorageVolumeIoLease? lease)
         {
             lease = null;
@@ -95,6 +125,8 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
         }
 
         /// <summary>Waits for outstanding operations to drain or cancellation.</summary>
+        /// <param name="budget">Maximum wait before returning with remaining outstanding work.</param>
+        /// <param name="cancellationToken">Cancellation token; throws when cancelled.</param>
         public async Task DrainAsync(TimeSpan budget, CancellationToken cancellationToken)
         {
             var deadline = TimeProvider.System.GetUtcNow() + budget;
@@ -110,14 +142,18 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             }
         }
 
+        /// <summary>Releases one outstanding slot when a lease is disposed.</summary>
         internal void Release() => Interlocked.Decrement(ref _outstanding);
     }
 
     /// <summary>Lease that must be disposed to release gate capacity.</summary>
     public sealed class StorageVolumeIoLease : IDisposable
     {
+        /// <summary>Owning gate; cleared once on dispose.</summary>
         private StorageVolumeIoGate? _gate;
 
+        /// <summary>Creates a lease that releases <paramref name="gate"/> capacity on dispose.</summary>
+        /// <param name="gate">Gate that admitted the operation.</param>
         internal StorageVolumeIoLease(StorageVolumeIoGate gate) => _gate = gate;
 
         /// <inheritdoc />
@@ -131,9 +167,13 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
     /// <summary>Holds one <see cref="StorageVolumeIoGate"/> per volume id.</summary>
     public sealed class StorageVolumeIoGateSet
     {
+        /// <summary>Healthy-state outstanding operation limit.</summary>
         private readonly int _maxOutstanding;
+        /// <summary>Recovering-state outstanding operation limit (at most the healthy limit).</summary>
         private readonly int _recoveringMaxOutstanding;
+        /// <summary>Gates keyed by <see cref="StorageVolumeId.Value"/>.</summary>
         private readonly Dictionary<string, StorageVolumeIoGate> _gates = new(StringComparer.Ordinal);
+        /// <summary>Protects gate dictionary mutations.</summary>
         private readonly Lock _sync = new();
 
         /// <summary>Creates the gate set.</summary>

@@ -4,10 +4,18 @@ using VectorNNTPD.StorageService.Storage.Hot;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Hot
 {
+    /// <summary>
+    /// Verifies HashedMessageId BLAKE3-256 identity: raw Message-ID bytes (no fold), lowercase hex round-trip, and equality with ArticleId.
+    /// </summary>
     public sealed class HashedMessageIdTests
     {
+        /// <summary>
+        /// Canonical Message-ID octets used across identity assertions.
+        /// </summary>
         private static readonly byte[] ExampleId = "<id@example>"u8.ToArray();
-
+        /// <summary>
+        /// Verifies from message id matches blake3 and article id.
+        /// </summary>
         [Fact]
         public void FromMessageId_MatchesBlake3AndArticleId()
         {
@@ -21,6 +29,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             Assert.True(hashedBytes.SequenceEqual(Hasher.Hash(ExampleId).AsSpan()));
         }
 
+        /// <summary>
+        /// Verifies from message id includes angle brackets no normalization.
+        /// </summary>
         [Fact]
         public void FromMessageId_IncludesAngleBrackets_NoNormalization()
         {
@@ -31,6 +42,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             Assert.NotEqual(folded, padded);
         }
 
+        /// <summary>
+        /// Verifies hex round trip is lowercase64.
+        /// </summary>
         [Fact]
         public void Hex_RoundTrip_IsLowercase64()
         {
@@ -42,6 +56,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             Assert.Equal(id, parsed);
         }
 
+        /// <summary>
+        /// Verifies try parse rejects uppercase and wrong length.
+        /// </summary>
         [Fact]
         public void TryParse_RejectsUppercaseAndWrongLength()
         {
@@ -51,6 +68,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             Assert.False(HashedMessageId.TryParse("abcd", out _));
         }
 
+        /// <summary>
+        /// Verifies equality and hash code are stable.
+        /// </summary>
         [Fact]
         public void Equality_AndHashCode_AreStable()
         {

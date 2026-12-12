@@ -9,6 +9,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
     /// </summary>
     public sealed class MemoryDumpRotationTests
     {
+        /// <summary>
+        /// Verifies many publishers share one rotation no duplicate seals.
+        /// </summary>
         [Fact]
         public async Task ManyPublishers_ShareOneRotation_NoDuplicateSeals()
         {
@@ -65,6 +68,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies dump slot wait does not hold append gate for other publishers.
+        /// </summary>
         [Fact]
         public async Task DumpSlotWait_DoesNotHoldAppendGate_ForOtherPublishers()
         {
@@ -108,6 +114,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies individual cancel does not cancel shared rotation.
+        /// </summary>
         [Fact]
         public async Task IndividualCancel_DoesNotCancelSharedRotation()
         {
@@ -169,6 +178,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies dump failure wakes rotation waiters.
+        /// </summary>
         [Fact]
         public async Task DumpFailure_WakesRotationWaiters()
         {
@@ -202,6 +214,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies rotation metrics distinguish gate wait from rotation wait.
+        /// </summary>
         [Fact]
         public async Task RotationMetrics_DistinguishGateWaitFromRotationWait()
         {
@@ -232,6 +247,13 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Publishes the given Message-ID and payload through stream PublishAsync.
+        /// </summary>
+        /// <param name="store">Store under test.</param>
+        /// <param name="messageId">Message-ID octets or text.</param>
+        /// <param name="payload">Article payload octets.</param>
+        /// <returns>Async result for the helper.</returns>
         private static async Task<HotArticlePublishResult> PublishAsync(
             MemoryDumpSegmentStore store,
             string messageId,
@@ -242,6 +264,13 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             return await store.PublishAsync(id, input, payload.Length, CancellationToken.None);
         }
 
+        /// <summary>
+        /// Creates and opens a MemoryDumpSegmentStore under the given root.
+        /// </summary>
+        /// <param name="root">Filesystem root directory.</param>
+        /// <param name="capacity">SegmentCapacityBytes.</param>
+        /// <param name="FlushBeforePublish">The FlushBeforePublish argument.</param>
+        /// <returns>Async result for the helper.</returns>
         private static async Task<MemoryDumpSegmentStore> OpenAsync(
             string root,
             int capacity,
@@ -257,9 +286,18 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             return store;
         }
 
+        /// <summary>
+        /// Allocates a unique temporary directory for the scenario label.
+        /// </summary>
+        /// <param name="label">Short scenario tag.</param>
+        /// <returns>Computed string.</returns>
         private static string NewRoot(string label) =>
             Path.Combine(Path.GetTempPath(), "memdump-rot-" + label + "-" + Guid.NewGuid().ToString("N"));
 
+        /// <summary>
+        /// Best-effort recursive delete of a temporary directory.
+        /// </summary>
+        /// <param name="root">Filesystem root directory.</param>
         private static void TryDelete(string root)
         {
             try

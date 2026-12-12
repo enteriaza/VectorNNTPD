@@ -10,6 +10,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
     /// </summary>
     public sealed class Wd60EfrxLiveFixtureTests
     {
+        /// <summary>
+        /// Verifies live captured smart read data parses healthy attributes.
+        /// </summary>
         [Fact]
         public void LiveCaptured_SmartReadData_ParsesHealthyAttributes()
         {
@@ -33,7 +36,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal(SmartConditionCategory.None, snap.ConditionCategory);
             Assert.Equal(31, snap.TemperatureCelsius);
         }
-
+        /// <summary>
+        /// Verifies live captured return status signature is pass.
+        /// </summary>
         [Fact]
         public void LiveCaptured_ReturnStatusSignature_IsPass()
         {
@@ -41,6 +46,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.True(AtaSmartParser.InterpretReturnStatus(0x4F, 0xC2));
         }
 
+        /// <summary>
+        /// Supports LoadFixture for the surrounding StorageService test.
+        /// </summary>
+        /// <param name="fileName">SQLite database file name.</param>
         private static byte[] LoadFixture(string fileName)
         {
             var path = Path.Combine(AppContext.BaseDirectory, "Storage", "Smart", "Fixtures", fileName);

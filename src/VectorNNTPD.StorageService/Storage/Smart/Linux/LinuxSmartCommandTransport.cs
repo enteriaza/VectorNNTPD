@@ -44,6 +44,12 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Linux
             return Task.FromResult(NvmeGetSmartLog(devicePath, timeout));
         }
 
+        /// <summary>Issues an ATA SMART buffer command via SG_IO and returns the payload.</summary>
+        /// <param name="devicePath">Block device path.</param>
+        /// <param name="smartFeature">SMART feature register (READ DATA / thresholds).</param>
+        /// <param name="timeout">Command timeout.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>Transport response with a 512-byte page on success.</returns>
         private static SmartTransportResponse AtaSmartBufferCommand(
             string devicePath,
             byte smartFeature,
@@ -61,6 +67,10 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Linux
             return new SmartTransportResponse(status, status == SmartCollectionStatus.Succeeded ? buffer : [], detail);
         }
 
+        /// <summary>Issues ATA SMART RETURN STATUS and returns cylinder registers.</summary>
+        /// <param name="devicePath">Block device path.</param>
+        /// <param name="timeout">Command timeout.</param>
+        /// <returns>Status, detail, and cylinder low/high registers.</returns>
         private static (SmartCollectionStatus Status, string? Detail, byte CylLow, byte CylHigh) AtaReturnStatus(
             string devicePath,
             TimeSpan timeout)
@@ -76,6 +86,13 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Linux
             return (status, detail, cylLow, cylHigh);
         }
 
+        /// <summary>Executes SAT ATA PASS-THROUGH (16) via SG_IO (cylinder registers discarded).</summary>
+        /// <param name="devicePath">Block device path.</param>
+        /// <param name="smartFeature">SMART feature register.</param>
+        /// <param name="buffer">Optional data-in buffer (512 bytes for READ DATA/thresholds).</param>
+        /// <param name="dxferFromDev"><see langword="true"/> for PIO data-in.</param>
+        /// <param name="timeout">Command timeout.</param>
+        /// <returns>Status and non-secret detail.</returns>
         private static (SmartCollectionStatus Status, string? Detail) ExecuteAtaPassThrough(
             string devicePath,
             byte smartFeature,
@@ -84,6 +101,15 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Linux
             TimeSpan timeout) =>
             ExecuteAtaPassThrough(devicePath, smartFeature, buffer, dxferFromDev, timeout, out _, out _);
 
+        /// <summary>Executes SAT ATA PASS-THROUGH (16) via SG_IO.</summary>
+        /// <param name="devicePath">Block device path.</param>
+        /// <param name="smartFeature">SMART feature register.</param>
+        /// <param name="buffer">Optional data-in buffer (512 bytes for READ DATA/thresholds).</param>
+        /// <param name="dxferFromDev"><see langword="true"/> for PIO data-in.</param>
+        /// <param name="timeout">Command timeout.</param>
+        /// <param name="cylinderLow">Returned cylinder-low register.</param>
+        /// <param name="cylinderHigh">Returned cylinder-high register.</param>
+        /// <returns>Status and non-secret detail.</returns>
         private static (SmartCollectionStatus Status, string? Detail) ExecuteAtaPassThrough(
             string devicePath,
             byte smartFeature,
@@ -189,6 +215,10 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Linux
             }
         }
 
+        /// <summary>Reads the NVMe SMART/Health Information Log via admin ioctl.</summary>
+        /// <param name="devicePath">NVMe device path.</param>
+        /// <param name="timeout">Command timeout.</param>
+        /// <returns>Transport response with log bytes or classified failure.</returns>
         private static SmartTransportResponse NvmeGetSmartLog(string devicePath, TimeSpan timeout)
         {
             var fd = LinuxSmartNative.open(devicePath, LinuxSmartNative.ORdonly);
@@ -230,6 +260,8 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Linux
             }
         }
 
+        /// <summary>Classifies errno after a failed open.</summary>
+        /// <returns>Status and detail.</returns>
         private static (SmartCollectionStatus, string?) ClassifyOpenError()
         {
             var err = Marshal.GetLastPInvokeError();
@@ -243,6 +275,8 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Linux
             };
         }
 
+        /// <summary>Classifies errno after a failed ioctl.</summary>
+        /// <returns>Status and detail.</returns>
         private static (SmartCollectionStatus, string?) ClassifyIoctlError()
         {
             var err = Marshal.GetLastPInvokeError();

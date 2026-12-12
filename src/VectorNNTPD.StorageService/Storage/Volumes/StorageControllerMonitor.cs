@@ -55,9 +55,11 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
     /// </remarks>
     public sealed class StorageControllerMonitor
     {
+        /// <summary>Controller runtimes keyed by controller id.</summary>
         private readonly ConcurrentDictionary<string, StorageControllerRuntime> _controllers =
             new(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>Minimum simultaneous member losses that indicate controller reset.</summary>
         private readonly int _correlatedLossThreshold;
 
         /// <summary>Creates a monitor.</summary>

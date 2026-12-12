@@ -9,6 +9,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
     /// </summary>
     internal sealed class DiskSegmentLeaseTracker
     {
+        /// <summary>Per-segment lease state keyed by segment id.</summary>
         private readonly ConcurrentDictionary<uint, Entry> _entries = new();
 
         /// <summary>
@@ -107,11 +108,19 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         public bool IsTombstoned(uint segmentId) =>
             _entries.TryGetValue(segmentId, out var entry) && Volatile.Read(ref entry.Tombstoned) != 0;
 
+        /// <summary>Mutable lease counters for one segment.</summary>
         private sealed class Entry
         {
+            /// <summary>Outstanding reader leases (atomic).</summary>
             public int Refs;
+
+            /// <summary>Non-zero when new acquires must fail (eviction/migration drain).</summary>
             public int Tombstoned;
+
+            /// <summary>Optional one-shot callback invoked when refs reach zero after tombstone.</summary>
             public Action? OnDrained;
+
+            /// <summary>Completes when refs drain after tombstone (async waiters).</summary>
             public readonly TaskCompletionSource Drained =
                 new(TaskCreationOptions.RunContinuationsAsynchronously);
         }

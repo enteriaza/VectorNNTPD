@@ -18,9 +18,15 @@ using VectorNNTPD.StorageService.Tests.TestDoubles;
 namespace VectorNNTPD.StorageService.Tests.NntpDb
 {
 
+    /// <summary>
+    /// NntpDB shared-configuration projection, SQL shape, refresh, and stop contracts for Storage.
+    /// </summary>
     public sealed class StorageServerNntpDbTests
     {
         [Fact]
+        /// <summary>
+        /// NntpDbOptionsValidator fails when ConnectionStrings:NntpDB is missing.
+        /// </summary>
         public void Missing_connection_string_fails_shared_validation()
         {
             var result = new NntpDbOptionsValidator().Validate(null, new NntpDbOptions());
@@ -29,6 +35,9 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
         }
 
         [Fact]
+        /// <summary>
+        /// Startup publishes MySQL shared config over JSON duplicates and redacts secrets from logs.
+        /// </summary>
         public async Task Startup_publishes_shared_configuration_and_ignores_json_duplicates()
         {
             var storage = StorageServerTestOptions.CreateValid();
@@ -125,6 +134,9 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
         }
 
         [Fact]
+        /// <summary>
+        /// Invalid shared row fails startup and leaves runtime options unpublished.
+        /// </summary>
         public async Task Invalid_shared_row_fails_startup_without_publishing_runtime_options()
         {
             var storage = StorageServerTestOptions.CreateValid();
@@ -153,6 +165,9 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
         }
 
         [Fact]
+        /// <summary>
+        /// Host registration binds NntpDB from the ConnectionStrings:NntpDB convention.
+        /// </summary>
         public void Host_registration_uses_the_connection_string_convention()
         {
             var builder = Microsoft.Extensions.Hosting.Host.CreateApplicationBuilder([]);
@@ -170,6 +185,9 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
         }
 
         [Fact]
+        /// <summary>
+        /// Shared SELECT omits unused article/site/prometheus columns while retaining ACME/DNS/RabbitMQ columns.
+        /// </summary>
         public void Shared_configuration_query_omits_unused_article_columns()
         {
             var sql = StorageServerSharedConfigurationReader.SelectSql;
@@ -193,6 +211,9 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
         }
 
         [Fact]
+        /// <summary>
+        /// RabbitMQ columns appear complete and in the expected order after the shared prefix columns.
+        /// </summary>
         public void Shared_configuration_query_selects_complete_ordered_rabbitmq_columns()
         {
             var expected = new[]
@@ -244,6 +265,9 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
         }
 
         [Fact]
+        /// <summary>
+        /// Accept rejects empty rabbitmqhosts without including the password in the exception message.
+        /// </summary>
         public void Accept_rejects_empty_rabbitmq_hosts_without_publishing_secrets()
         {
             var row = FakeNntpDbConnectionFactory.SharedRow(
@@ -255,6 +279,9 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
         }
 
         [Fact]
+        /// <summary>
+        /// Periodic refresh updates mutable shared fields but keeps the startup runtime FQDN.
+        /// </summary>
         public async Task Refresh_applies_required_columns_and_keeps_the_startup_fqdn()
         {
             var storage = StorageServerTestOptions.CreateValid();
@@ -300,6 +327,9 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
         }
 
         [Fact]
+        /// <summary>
+        /// A failed refresh retains the last known good shared configuration.
+        /// </summary>
         public async Task Refresh_failure_keeps_the_last_known_good_configuration()
         {
             var storage = StorageServerTestOptions.CreateValid();
@@ -340,6 +370,9 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
         }
 
         [Fact]
+        /// <summary>
+        /// StopAsync ignores caller cancellation while waiting for the refresh execution to end.
+        /// </summary>
         public async Task Stop_ignores_caller_cancellation_of_the_execution_wait()
         {
             var (database, shared) = await CreateStartedSharedConfigurationAsync(TimeSpan.FromHours(1));
@@ -356,6 +389,9 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
         }
 
         [Fact]
+        /// <summary>
+        /// StopAsync propagates cancellation that belongs to the execution task itself.
+        /// </summary>
         public async Task Stop_propagates_unrelated_execution_cancellation()
         {
             var (database, shared) = await CreateStartedSharedConfigurationAsync(TimeSpan.FromHours(1));
@@ -375,6 +411,11 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
             }
         }
 
+        /// <summary>
+        /// Starts NntpDbService and StorageServerSharedConfigurationService with a fake shared row.
+        /// </summary>
+        /// <param name="interval">Refresh interval for the shared configuration service.</param>
+        /// <returns>Started database and shared configuration pair.</returns>
         private static async Task<(NntpDbService Database, StorageServerSharedConfigurationService Shared)> CreateStartedSharedConfigurationAsync(
             TimeSpan interval)
         {
@@ -399,6 +440,11 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
             return (database, shared);
         }
 
+        /// <summary>
+        /// Reflectively replaces the private refresh execution task for stop-propagation tests.
+        /// </summary>
+        /// <param name="shared">Shared configuration service instance.</param>
+        /// <param name="execution">Task to assign to _execution.</param>
         private static void SetExecution(StorageServerSharedConfigurationService shared, Task execution)
         {
             var field = typeof(StorageServerSharedConfigurationService).GetField(
@@ -408,6 +454,12 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
             field.SetValue(shared, execution);
         }
 
+        /// <summary>
+        /// Advances fake time until a refresh condition is observed or times out.
+        /// </summary>
+        /// <param name="time">Fake time provider driving the refresh loop.</param>
+        /// <param name="condition">Condition indicating refresh occurred.</param>
+        /// <exception cref="TimeoutException">Thrown when refresh does not occur in time.</exception>
         private static async Task WaitForRefreshAsync(FakeTimeProvider time, Func<bool> condition)
         {
             var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
@@ -423,21 +475,32 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
             }
         }
 
+        /// <summary>
+        /// Logger provider that appends formatted messages into a shared list.
+        /// </summary>
+        /// <param name="messages">Destination list for formatted log lines.</param>
         private sealed class CollectingLoggerProvider(List<string> messages) : ILoggerProvider
         {
+            /// <inheritdoc />
             public ILogger CreateLogger(string categoryName) => new CollectingLogger(messages);
 
+            /// <inheritdoc />
             public void Dispose()
             {
             }
 
+            /// <summary>Logger that appends formatter output to <paramref name="messages"/>.</summary>
+            /// <param name="messages">Shared message sink.</param>
             private sealed class CollectingLogger(List<string> messages) : ILogger
             {
+                /// <inheritdoc />
                 public IDisposable BeginScope<TState>(TState state)
                     where TState : notnull => NullScope.Instance;
 
+                /// <inheritdoc />
                 public bool IsEnabled(LogLevel logLevel) => true;
 
+                /// <inheritdoc />
                 public void Log<TState>(
                     LogLevel logLevel,
                     EventId eventId,
@@ -446,10 +509,13 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
                     Func<TState, Exception?, string> formatter) =>
                     messages.Add(formatter(state, exception));
 
+                /// <summary>No-op logging scope.</summary>
                 private sealed class NullScope : IDisposable
                 {
+                    /// <summary>Shared no-op scope instance.</summary>
                     public static readonly NullScope Instance = new();
 
+                    /// <inheritdoc />
                     public void Dispose()
                     {
                     }

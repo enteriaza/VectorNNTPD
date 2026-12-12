@@ -4,8 +4,14 @@ using VectorNNTPD.StorageService.Storage.Smart;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Smart
 {
+    /// <summary>
+    /// Regresses NVMe SMART/health log parsing used by the native collector.
+    /// </summary>
     public sealed class NvmeSmartParserTests
     {
+        /// <summary>
+        /// Verifies parse healthy page.
+        /// </summary>
         [Fact]
         public void Parse_HealthyPage()
         {
@@ -24,7 +30,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal(5, fields.PercentageUsed);
             Assert.Equal(BigInteger.Zero, fields.MediaAndDataIntegrityErrors);
         }
-
+        /// <summary>
+        /// Verifies parse large counters not truncated.
+        /// </summary>
         [Fact]
         public void Parse_LargeCounters_NotTruncated()
         {
@@ -37,13 +45,20 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             var fields = NvmeSmartParser.Parse(page);
             Assert.Equal(value, fields.DataUnitsRead);
         }
-
+        /// <summary>
+        /// Verifies parse truncated throws.
+        /// </summary>
         [Fact]
         public void Parse_Truncated_Throws()
         {
             Assert.Throws<InvalidDataException>(() => NvmeSmartParser.Parse(new byte[64]));
         }
 
+        /// <summary>
+        /// Verifies write u128.
+        /// </summary>
+        /// <param name="dest">The dest argument.</param>
+        /// <param name="value">The value argument.</param>
         private static void WriteU128(Span<byte> dest, BigInteger value)
         {
             var bytes = value.ToByteArray(isUnsigned: true, isBigEndian: false);

@@ -8,8 +8,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
     /// </summary>
     internal sealed class PooledGrowingWriteStream : Stream, IDisposable
     {
+        /// <summary>Rented accumulator; returned to <see cref="ArrayPool{T}"/> on dispose.</summary>
         private byte[] _buffer;
+
+        /// <summary>Exact written length (may be less than rented capacity).</summary>
         private int _length;
+
+        /// <summary>True after dispose.</summary>
         private bool _disposed;
 
         /// <summary>Creates an empty accumulator with an initial rented capacity.</summary>
@@ -101,6 +106,12 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             base.Dispose(disposing);
         }
 
+        /// <summary>
+        /// Grows the rented buffer (doubling up to <see cref="Array.MaxLength"/>) so
+        /// <paramref name="required"/> octets fit; throws when the platform array limit is exceeded.
+        /// </summary>
+        /// <param name="required">Minimum capacity needed after the next write.</param>
+        /// <exception cref="InvalidOperationException">Required length exceeds <see cref="Array.MaxLength"/>.</exception>
         private void EnsureCapacity(int required)
         {
             if (required <= _buffer.Length)

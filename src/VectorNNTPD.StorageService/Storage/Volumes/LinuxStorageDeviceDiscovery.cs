@@ -10,10 +10,17 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
     [SupportedOSPlatform("linux")]
     public sealed class LinuxStorageDeviceDiscovery : IStorageDeviceDiscovery
     {
+        /// <summary>Filesystem capacity probe for the mount path.</summary>
         private readonly IFileSystemCapacityProbe _capacityProbe;
+
+        /// <summary>Path to mountinfo (default /proc/self/mountinfo).</summary>
         private readonly string _mountInfoPath;
+
+        /// <summary>Directory of filesystem UUID symlinks.</summary>
         private readonly string _byUuidDir;
+        /// <summary>Directory of stable disk-by-id symlinks.</summary>
         private readonly string _byIdDir;
+        /// <summary>Sysfs block device root (default /sys/block).</summary>
         private readonly string _sysBlockDir;
 
         /// <summary>Creates Linux discovery with default sysfs/dev paths.</summary>
@@ -111,6 +118,9 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                 detail);
         }
 
+        /// <summary>Resolves WWN/serial/model/controller from by-id and sysfs for a block device.</summary>
+        /// <param name="sourceDevice">Kernel source device from mountinfo.</param>
+        /// <returns>Available, Unavailable, or Unknown physical identity.</returns>
         private PhysicalDeviceIdentity ResolvePhysical(string? sourceDevice)
         {
             if (string.IsNullOrWhiteSpace(sourceDevice))
@@ -199,6 +209,9 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                 controllerId);
         }
 
+        /// <summary>Walks sysfs parents for a host/pci adapter name.</summary>
+        /// <param name="blockName">Block device basename (for example sda).</param>
+        /// <returns>Controller id when found; otherwise null.</returns>
         private string? ResolveControllerId(string blockName)
         {
             try
@@ -228,6 +241,9 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             return null;
         }
 
+        /// <summary>Reads and trims a sysfs attribute file.</summary>
+        /// <param name="path">Absolute sysfs path.</param>
+        /// <returns>Trimmed text, or null on absence/error.</returns>
         private static string? ReadSysfs(string path)
         {
             try
@@ -245,6 +261,9 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             }
         }
 
+        /// <summary>Maps a partition device path to its parent block name.</summary>
+        /// <param name="sourceDevice">Device path (for example /dev/sda1).</param>
+        /// <returns>Parent block name when recognized.</returns>
         private static string? ResolveBlockName(string sourceDevice)
         {
             try
@@ -272,6 +291,11 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             }
         }
 
+        /// <summary>Whether a by-id symlink target refers to the same device as sourceDevice.</summary>
+        /// <param name="sourceDevice">Mountinfo source device.</param>
+        /// <param name="byIdLink">by-id entry path.</param>
+        /// <param name="resolvedTarget">Resolved symlink target.</param>
+        /// <returns><see langword="true"/> when they match.</returns>
         private static bool IsSameDevice(string sourceDevice, string byIdLink, string resolvedTarget)
         {
             try
@@ -294,6 +318,9 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             }
         }
 
+        /// <summary>Resolves a symlink to its final target path.</summary>
+        /// <param name="path">Symlink path.</param>
+        /// <returns>Final target full name, or null on failure.</returns>
         private static string? NativeReadLink(string path)
         {
             try
@@ -311,7 +338,10 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
     [SupportedOSPlatform("linux")]
     public sealed class LinuxStorageMountInspector : IStorageMountInspector
     {
+        /// <summary>Path to mountinfo (default /proc/self/mountinfo).</summary>
         private readonly string _mountInfoPath;
+
+        /// <summary>Directory of filesystem UUID symlinks.</summary>
         private readonly string _byUuidDir;
 
         /// <summary>Creates an inspector with default paths.</summary>
@@ -334,6 +364,12 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                 var r => new StorageMountInspectionResult(r.IsMountPoint, r.FilesystemUuid, r.FilesystemType, r.Error),
             };
 
+        /// <summary>Inspects mountinfo for an exact mount-point match and optional UUID check.</summary>
+        /// <param name="configuredPath">Configured mount path.</param>
+        /// <param name="expectedFilesystemUuid">Expected UUID when inventory-bound.</param>
+        /// <param name="mountInfoPath">Path to mountinfo.</param>
+        /// <param name="byUuidDir">by-uuid directory.</param>
+        /// <returns>Mount inspection result including source device.</returns>
         internal static LinuxMountInfo InspectPath(
             string configuredPath,
             string? expectedFilesystemUuid,
@@ -421,6 +457,10 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             return new LinuxMountInfo(true, uuid, fsType, source, null);
         }
 
+        /// <summary>Finds the filesystem UUID symlink that resolves to sourceDevice.</summary>
+        /// <param name="sourceDevice">Block device path.</param>
+        /// <param name="byUuidDir">by-uuid directory.</param>
+        /// <returns>Lowercase UUID, or null when unknown.</returns>
         private static string? ResolveUuid(string? sourceDevice, string byUuidDir)
         {
             if (string.IsNullOrWhiteSpace(sourceDevice) || !Directory.Exists(byUuidDir))
@@ -452,12 +492,21 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             return null;
         }
 
+        /// <summary>Unescapes mountinfo octal escapes in a mount-point field.</summary>
+        /// <param name="value">Escaped mount path.</param>
+        /// <returns>Unescaped path.</returns>
         private static string UnescapeMount(string value) =>
             value.Replace(@"\040", " ", StringComparison.Ordinal)
                 .Replace(@"\011", "\t", StringComparison.Ordinal)
                 .Replace(@"\012", "\n", StringComparison.Ordinal)
                 .Replace(@"\134", "\\", StringComparison.Ordinal);
 
+        /// <summary>Linux mountinfo observation for one configured path.</summary>
+        /// <param name="IsMountPoint">Path is listed as a distinct mount point.</param>
+        /// <param name="FilesystemUuid">Observed filesystem UUID when known.</param>
+        /// <param name="FilesystemType">Observed filesystem type when known.</param>
+        /// <param name="SourceDevice">Kernel source device from mountinfo.</param>
+        /// <param name="Error">Failure reason when not a valid mount.</param>
         internal readonly record struct LinuxMountInfo(
             bool IsMountPoint,
             string? FilesystemUuid,

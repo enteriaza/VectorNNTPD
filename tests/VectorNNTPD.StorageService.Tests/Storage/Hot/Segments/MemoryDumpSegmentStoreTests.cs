@@ -3,8 +3,14 @@ using VectorNNTPD.StorageService.Storage.Hot.Segments;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
 {
+    /// <summary>
+    /// Core MemoryDumpSegmentStore contracts: active-RAM publish/read, first-wins duplicates, seal/dump/restart durability, solo oversized segments, opaque payloads, and dump metrics.
+    /// </summary>
     public sealed class MemoryDumpSegmentStoreTests
     {
+        /// <summary>
+        /// Verifies publish and read from active memory.
+        /// </summary>
         [Fact]
         public async Task PublishAndRead_FromActiveMemory()
         {
@@ -27,6 +33,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies duplicate returns already exists.
+        /// </summary>
         [Fact]
         public async Task Duplicate_ReturnsAlreadyExists()
         {
@@ -48,6 +57,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies concurrent same id one wins.
+        /// </summary>
         [Fact]
         public async Task ConcurrentSameId_OneWins()
         {
@@ -67,6 +79,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                     r.Status is HotArticlePublishStatus.Published or HotArticlePublishStatus.AlreadyExists));
         }
 
+        /// <summary>
+        /// Verifies seal and dump then read from disk and survive restart.
+        /// </summary>
         [Fact]
         public async Task SealAndDump_ThenReadFromDisk_AndSurviveRestart()
         {
@@ -148,6 +163,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies payload larger than reusable segment is published via solo segment.
+        /// </summary>
         [Fact]
         public async Task PayloadLargerThanReusableSegment_IsPublishedViaSoloSegment()
         {
@@ -191,6 +209,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies opaque payload does not depend on embedded message id.
+        /// </summary>
         [Fact]
         public async Task OpaquePayload_DoesNotDependOnEmbeddedMessageId()
         {
@@ -211,6 +232,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                     CancellationToken.None)).Status);
         }
 
+        /// <summary>
+        /// Verifies empty payload is accepted.
+        /// </summary>
         [Fact]
         public async Task EmptyPayload_IsAccepted()
         {
@@ -227,6 +251,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies duplicate identity is identity based without content compare.
+        /// </summary>
         [Fact]
         public async Task DuplicateIdentity_IsIdentityBased_WithoutContentCompare()
         {
@@ -250,6 +277,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies concurrent producers distinct ids.
+        /// </summary>
         [Fact]
         public async Task ConcurrentProducers_DistinctIds()
         {
@@ -266,6 +296,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.All(results, static r => Assert.Equal(HotArticlePublishStatus.Published, r.Status));
         }
 
+        /// <summary>
+        /// Verifies temp dump files are not recovered as completed.
+        /// </summary>
         [Fact]
         public async Task TempDumpFiles_AreNotRecoveredAsCompleted()
         {
@@ -292,6 +325,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies published segments live directly under hot directory.
+        /// </summary>
         [Fact]
         public async Task PublishedSegments_LiveDirectlyUnderHotDirectory()
         {
@@ -333,6 +369,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             await open.Stream!.DisposeAsync();
         }
 
+        /// <summary>
+        /// Creates and opens the scenario harness under a unique temp root.
+        /// </summary>
+        /// <param name="capacity">SegmentCapacityBytes.</param>
+        /// <returns>Async result for the helper.</returns>
         private static async Task<Harness> CreateAsync(int capacity)
         {
             var root = Path.Combine(Path.GetTempPath(), "memdump-h-" + Guid.NewGuid().ToString("N"));
@@ -347,6 +388,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             return new Harness(root, store);
         }
 
+        /// <summary>
+        /// Verifies seal and dump without forced flush publishes and reads.
+        /// </summary>
+        /// <param name="mode">Dump persistence mode.</param>
         [Theory]
         [InlineData(MemoryDumpPersistenceMode.NoForcedFlush)]
         [InlineData(MemoryDumpPersistenceMode.DeferredFlush)]
@@ -412,6 +457,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies dump metrics record phase timings when forced flush.
+        /// </summary>
         [Fact]
         public async Task DumpMetrics_RecordPhaseTimings_WhenForcedFlush()
         {
@@ -477,6 +525,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies publish framed memory commits and reads.
+        /// </summary>
         [Fact]
         public async Task PublishFramedMemory_CommitsAndReads()
         {
@@ -496,6 +547,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies dump metrics segment samples omit flush timestamps when no forced flush.
+        /// </summary>
         [Fact]
         public async Task DumpMetrics_SegmentSamples_OmitFlushTimestamps_WhenNoForcedFlush()
         {
@@ -542,18 +596,37 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Temp root + store harness that deletes the directory on dispose.
+        /// </summary>
         private sealed class Harness : IAsyncDisposable
         {
+            /// <summary>
+            /// Creates a harness owning the temporary root and opened store.
+            /// </summary>
+            /// <param name="root">The root argument.</param>
+            /// <param name="store">The store argument.</param>
             public Harness(string root, MemoryDumpSegmentStore store)
             {
                 Root = root;
                 Store = store;
             }
 
+            /// <summary>
+            /// Temporary filesystem root owned by the harness.
+            /// </summary>
+            /// <value>Temporary filesystem root owned by the harness.</value>
             public string Root { get; }
 
+            /// <summary>
+            /// Opened MemoryDumpSegmentStore under test.
+            /// </summary>
+            /// <value>Opened MemoryDumpSegmentStore under test.</value>
             public MemoryDumpSegmentStore Store { get; }
 
+            /// <summary>
+            /// Releases owned store/index resources and deletes temporary directories when configured.
+            /// </summary>
             public async ValueTask DisposeAsync()
             {
                 await Store.DisposeAsync();

@@ -20,7 +20,17 @@ namespace VectorNNTPD.StorageService.Storage
         long LogicalAvailableBytes,
         string? Error);
 
-    /// <summary>One JBOD path status plus measurement.</summary>
+    /// <summary>One JBOD path status plus measurement for advertisement aggregation.</summary>
+    /// <param name="Path">Configured JBOD path.</param>
+    /// <param name="Available">Whether the volume filesystem was measurable.</param>
+    /// <param name="TotalBytes">Filesystem total when available; otherwise 0.</param>
+    /// <param name="UsedBytes">Filesystem used when available; otherwise 0.</param>
+    /// <param name="AvailableBytes">Filesystem free when available; otherwise 0.</param>
+    /// <param name="VolumeKey">Stable volume identity for double-count detection.</param>
+    /// <param name="IncludedInAggregate">
+    /// Whether this path contributes to advertised totals (Healthy volumes only).
+    /// </param>
+    /// <param name="Error">Non-secret failure reason when unavailable.</param>
     public readonly record struct JbodSpoolCapacityStatus(
         string Path,
         bool Available,
@@ -35,7 +45,7 @@ namespace VectorNNTPD.StorageService.Storage
     /// <param name="Advertised">
     /// JBOD aggregate published on <c>cache.broadcast</c> (hot spool excluded; Reader contract has no hot fields).
     /// </param>
-    /// <param name="Hot">Hot-spool status.</param>
+    /// <param name="Hot">Hot-spool status (local-only; not advertised).</param>
     /// <param name="Jbod">Per-path JBOD status.</param>
     /// <param name="MeasuredAtUtc">UTC measurement time.</param>
     public readonly record struct StorageCapacityMonitorSnapshot(
@@ -45,8 +55,16 @@ namespace VectorNNTPD.StorageService.Storage
         DateTimeOffset MeasuredAtUtc);
 
     /// <summary>Thread-safe holder for the latest capacity measurement.</summary>
+    /// <remarks>
+    /// <see cref="Read"/> returns only the advertised JBOD aggregate for
+    /// <see cref="StorageServerAdvertisementPublisherService"/>; hot status remains on
+    /// <see cref="Current"/>.
+    /// </remarks>
     public sealed class StorageCapacitySnapshotState : IStorageCapacityReader
     {
+        /// <summary>
+        /// Volatile box holding the latest monitor snapshot; starts as an empty unmeasured sentinel.
+        /// </summary>
         private SnapshotBox _box = new(
             new StorageCapacityMonitorSnapshot(
                 new StorageCapacitySnapshot(0, 0, 0),
@@ -54,18 +72,23 @@ namespace VectorNNTPD.StorageService.Storage
                 Array.Empty<JbodSpoolCapacityStatus>(),
                 DateTimeOffset.MinValue));
 
-        /// <summary>Publishes a new monitor snapshot.</summary>
+        /// <summary>Publishes a new monitor snapshot for concurrent readers.</summary>
+        /// <param name="snapshot">Latest measurement from <see cref="StorageCapacityMonitorService"/>.</param>
         public void Publish(StorageCapacityMonitorSnapshot snapshot) =>
             Volatile.Write(ref _box, new SnapshotBox(snapshot));
 
         /// <summary>Gets the latest detailed snapshot.</summary>
+        /// <value>Full monitor snapshot including hot and per-JBOD rows.</value>
         public StorageCapacityMonitorSnapshot Current => Volatile.Read(ref _box).Value;
 
         /// <inheritdoc />
         public StorageCapacitySnapshot Read() => Current.Advertised;
 
+        /// <summary>Immutable box so <see cref="Volatile"/> swaps a single reference.</summary>
+        /// <param name="value">Snapshot value held by this box.</param>
         private sealed class SnapshotBox(StorageCapacityMonitorSnapshot value)
         {
+            /// <summary>Gets the boxed snapshot.</summary>
             public StorageCapacityMonitorSnapshot Value { get; } = value;
         }
     }

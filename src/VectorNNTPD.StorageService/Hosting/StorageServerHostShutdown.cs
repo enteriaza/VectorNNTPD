@@ -11,17 +11,34 @@ namespace VectorNNTPD.StorageService.Hosting
     /// </summary>
     public sealed class StorageServerHostShutdown
     {
+        /// <summary>Supervised application lifecycle stopped by <see cref="RequestShutdownAsync"/>.</summary>
         private readonly ApplicationLifecycle _lifecycle;
+
+        /// <summary>Generic Host lifetime used to stop the process after unexpected service failure.</summary>
         private readonly IHostApplicationLifetime _hostApplicationLifetime;
+
+        /// <summary>Bound StorageServer options (application name for shutdown diagnostics).</summary>
         private readonly IOptions<StorageServerOptions> _options;
+
+        /// <summary>Logger for one-shot shutdown diagnostics.</summary>
         private readonly ILogger<StorageServerHostShutdown> _logger;
+
+        /// <summary>Serializes first-shutdown task publication.</summary>
         private readonly object _sync = new();
+
+        /// <summary>Shared shutdown task returned to every concurrent caller after the first request.</summary>
         private Task? _shutdownTask;
+
+        /// <summary>0 until the first shutdown request; then 1 for the life of the process.</summary>
         private int _shutdownRequested;
 
         /// <summary>
-        /// Initializes a new instance of the <see cref="StorageServerHostShutdown"/> class.
+        /// Creates a one-shot shutdown coordinator for the Common application lifecycle.
         /// </summary>
+        /// <param name="lifecycle">Application lifecycle to stop.</param>
+        /// <param name="hostApplicationLifetime">Host lifetime stopped on unexpected termination.</param>
+        /// <param name="options">StorageServer options for diagnostic application name.</param>
+        /// <param name="logger">Shutdown logger.</param>
         public StorageServerHostShutdown(
             ApplicationLifecycle lifecycle,
             IHostApplicationLifetime hostApplicationLifetime,
@@ -42,6 +59,8 @@ namespace VectorNNTPD.StorageService.Hosting
         /// <summary>
         /// Requests a single graceful application shutdown. Subsequent calls await the same operation.
         /// </summary>
+        /// <param name="cancellationToken">Propagated to <see cref="ApplicationLifecycle.StopAsync"/>.</param>
+        /// <returns>The shared shutdown task.</returns>
         public Task RequestShutdownAsync(CancellationToken cancellationToken)
         {
             lock (_sync)
@@ -62,7 +81,9 @@ namespace VectorNNTPD.StorageService.Hosting
         }
 
         /// <summary>
-        /// Stops the generic host after an unexpected application-service termination, regardless of the legacy option value.
+        /// Stops the Generic Host after an unexpected application-service termination.
+        /// Always stops the host; <see cref="StorageServerOptions.StopHostOnUnexpectedServiceTermination"/>
+        /// cannot disable this path.
         /// </summary>
         public void NotifyUnexpectedTermination()
         {
@@ -70,6 +91,8 @@ namespace VectorNNTPD.StorageService.Hosting
             _hostApplicationLifetime.StopApplication();
         }
 
+        /// <summary>Stops the application lifecycle and rethrows failures after logging.</summary>
+        /// <param name="cancellationToken">Cancellation for lifecycle stop.</param>
         private async Task ShutdownCoreAsync(CancellationToken cancellationToken)
         {
             try

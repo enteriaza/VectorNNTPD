@@ -10,16 +10,17 @@ namespace VectorNNTPD.StorageService.Configuration
     /// </summary>
     public sealed class HotSegmentMigrationOptions
     {
-        /// <summary>Default copy buffer (4 MiB) preferred alongside hot ingestion.</summary>
+        /// <summary>Default async copy buffer (4 MiB) sized to run alongside hot ingestion.</summary>
         public const int DefaultCopyBufferBytes = 4 * 1024 * 1024;
 
-        /// <summary>Default poll interval when the migration queue is idle.</summary>
+        /// <summary>Default idle poll interval when no eligible sealed segment is ready.</summary>
         public static readonly TimeSpan DefaultPollInterval = TimeSpan.FromSeconds(5);
 
-        /// <summary>Default backoff after a failed migration attempt.</summary>
+        /// <summary>Default minimum delay after a failed migration attempt before retry.</summary>
         public static readonly TimeSpan DefaultRetryBackoff = TimeSpan.FromSeconds(15);
 
-        /// <summary>Async copy buffer size in bytes (default 4 MiB).</summary>
+        /// <summary>Async copy buffer size in bytes (64 KiB–64 MiB; default 4 MiB).</summary>
+        /// <value>Default <see cref="DefaultCopyBufferBytes"/>.</value>
         [Range(64 * 1024, 64 * 1024 * 1024)]
         public int CopyBufferBytes { get; set; } = DefaultCopyBufferBytes;
 

@@ -5,8 +5,14 @@ using VectorNNTPD.StorageService.Configuration;
 
 namespace VectorNNTPD.StorageService.Tests.Configuration
 {
+    /// <summary>
+    /// Binding and validation coverage for <see cref="StorageSpoolOptions"/> (hot spool, JBOD paths, monitor interval).
+    /// </summary>
     public sealed class StorageSpoolOptionsTests
     {
+        /// <summary>
+        /// Binds Windows-style hot and JBOD paths plus an explicit monitor interval.
+        /// </summary>
         [Fact]
         public void Bind_HotAndJbod_WindowsPaths()
         {
@@ -27,6 +33,9 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Equal(TimeSpan.FromSeconds(5), options.MonitorInterval);
         }
 
+        /// <summary>
+        /// Binds Linux-style paths and applies the default hot MaxBytes when omitted.
+        /// </summary>
         [Fact]
         public void Bind_LinuxPaths_AndDefaultHotMax()
         {
@@ -47,6 +56,9 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Equal("/mnt/storage1", options.Jbod[1].Path);
         }
 
+        /// <summary>
+        /// Rejects a blank hot directory.
+        /// </summary>
         [Fact]
         public void Validate_RejectsMissingHotDirectory()
         {
@@ -61,6 +73,9 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Contains(result.Failures, static f => f.Contains("Hot.Directory", StringComparison.Ordinal));
         }
 
+        /// <summary>
+        /// Rejects non-positive hot MaxBytes.
+        /// </summary>
         [Fact]
         public void Validate_RejectsNonPositiveHotMax()
         {
@@ -75,6 +90,9 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Contains(result.Failures, static f => f.Contains("MaxBytes", StringComparison.Ordinal));
         }
 
+        /// <summary>
+        /// Rejects an empty JBOD array.
+        /// </summary>
         [Fact]
         public void Validate_RejectsEmptyJbod()
         {
@@ -89,6 +107,9 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Contains(result.Failures, static f => f.Contains("Jbod", StringComparison.Ordinal));
         }
 
+        /// <summary>
+        /// Rejects duplicate JBOD paths that normalize to the same location.
+        /// </summary>
         [Fact]
         public void Validate_RejectsDuplicateJbodPaths()
         {
@@ -107,6 +128,9 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Contains(result.Failures, static f => f.Contains("duplicate", StringComparison.OrdinalIgnoreCase));
         }
 
+        /// <summary>
+        /// Rejects a hot directory that matches a JBOD path.
+        /// </summary>
         [Fact]
         public void Validate_RejectsHotMatchingJbod()
         {
@@ -121,6 +145,9 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Contains(result.Failures, static f => f.Contains("must not match", StringComparison.Ordinal));
         }
 
+        /// <summary>
+        /// Allows a missing JBOD directory at validate time without creating it on disk.
+        /// </summary>
         [Fact]
         public void Validate_AllowsMissingJbodDirectory_WithoutCreatingIt()
         {
@@ -137,6 +164,11 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.False(Directory.Exists(missing));
         }
 
+        /// <summary>
+        /// Binds <see cref="StorageSpoolOptions"/> from the <c>StorageSpool</c> configuration section.
+        /// </summary>
+        /// <param name="configuration">In-memory or layered configuration under test.</param>
+        /// <returns>Bound spool options snapshot.</returns>
         private static StorageSpoolOptions Bind(IConfiguration configuration)
         {
             var services = new ServiceCollection();

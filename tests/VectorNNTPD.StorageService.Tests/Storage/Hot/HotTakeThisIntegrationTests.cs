@@ -7,16 +7,28 @@ using VectorNNTPD.StorageService.Storage.Hot.Segments;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Hot
 {
+    /// <summary>
+    /// End-to-end TLS TAKETHIS / ARTICLE against the Storage listener: <c>239</c> after memory publish
+    /// (queue admission, not durability), command Message-ID identity, wire-stuffing preservation, and
+    /// exact ARTICLE bytes.
+    /// </summary>
     public sealed class HotTakeThisIntegrationTests
     {
+        /// <summary>
+        /// Upper bound for WaitAsync on dump/idle waits in this fixture.
+        /// </summary>
         private static readonly TimeSpan Safety = TimeSpan.FromSeconds(15);
-
+        /// <summary>
+        /// TAKETHIS publishes into RAM and returns <c>239</c> after memory publish (admission, not durability).
+        /// </summary>
         [Fact]
         public async Task TakeThis_Publishes_AndReturns239_AfterMemoryPublish()
         {
             await using var harness = await StoreHarness.CreateAsync();
             var messageId = "<take@example>"u8.ToArray();
             var article = "Message-ID: <take@example>\r\nSubject: t\r\n\r\nhello\r\n"u8.ToArray();
+            var expectedStored =
+                "Message-ID: <take@example>\r\nSubject: t\r\nPath: news.usenet.ninja!cache01.test\r\n\r\nhello\r\n"u8.ToArray();
             await using var transport = new DuplexPipeStorageListenerTransport();
             var inbox = CreateInbox();
             var session = CreateSession(transport, harness.Store);
@@ -36,19 +48,24 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             {
                 using var ms = new MemoryStream();
                 await open.Stream!.CopyToAsync(ms);
-                Assert.Equal(article, ms.ToArray());
+                Assert.Equal(expectedStored, ms.ToArray());
             }
 
             Assert.True(harness.Store.TryGetLocator(id, out var locator));
             Assert.Equal(locator, open.AbsolutePath);
         }
 
+        /// <summary>
+        /// TAKETHIS uses the command-line Message-ID for identity; article headers are not compared for identity.
+        /// </summary>
         [Fact]
         public async Task TakeThis_UsesCommandMessageId_WithoutHeaderComparison()
         {
             await using var harness = await StoreHarness.CreateAsync();
             var messageId = "<cmd@example>"u8.ToArray();
             var article = "Message-ID: <other@example>\r\n\r\nbody\r\n"u8.ToArray();
+            var expectedStored =
+                "Message-ID: <other@example>\r\nPath: news.usenet.ninja!cache01.test\r\n\r\nbody\r\n"u8.ToArray();
             await using var transport = new DuplexPipeStorageListenerTransport();
             var inbox = CreateInbox();
             var session = CreateSession(transport, harness.Store);
@@ -67,16 +84,21 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             {
                 using var ms = new MemoryStream();
                 await open.Stream!.CopyToAsync(ms);
-                Assert.Equal(article, ms.ToArray());
+                Assert.Equal(expectedStored, ms.ToArray());
             }
         }
 
+        /// <summary>
+        /// Stored article retains NNTP wire-stuffed octets (including stuffed leading dots).
+        /// </summary>
         [Fact]
         public async Task TakeThis_PreservesWireStuffing_InStoredArticle()
         {
             await using var harness = await StoreHarness.CreateAsync();
             var messageId = "<stuff@example>"u8.ToArray();
             var article = "Message-ID: <stuff@example>\r\n\r\n..dotted-line\r\n"u8.ToArray();
+            var expectedStored =
+                "Message-ID: <stuff@example>\r\nPath: news.usenet.ninja!cache01.test\r\n\r\n..dotted-line\r\n"u8.ToArray();
             await using var transport = new DuplexPipeStorageListenerTransport();
             var inbox = CreateInbox();
             var session = CreateSession(transport, harness.Store);
@@ -95,10 +117,13 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             {
                 using var ms = new MemoryStream();
                 await open.Stream!.CopyToAsync(ms);
-                Assert.Equal(article, ms.ToArray());
+                Assert.Equal(expectedStored, ms.ToArray());
             }
         }
 
+        /// <summary>
+        /// Invalid Message-ID on TAKETHIS returns <c>501</c> and does not publish.
+        /// </summary>
         [Fact]
         public async Task TakeThis_InvalidMessageId_Is501_WithoutPublish()
         {
@@ -116,12 +141,17 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             await run.WaitAsync(Safety);
         }
 
+        /// <summary>
+        /// ARTICLE after TAKETHIS returns the exact stored wire octets.
+        /// </summary>
         [Fact]
         public async Task TakeThis_ThenArticle_ReturnsExactStoredWireBytes()
         {
             await using var harness = await StoreHarness.CreateAsync();
             var messageId = "<roundtrip@example>"u8.ToArray();
             var article = "Message-ID: <roundtrip@example>\r\nSubject: rt\r\n\r\n..stuffed\r\nbody\r\n"u8.ToArray();
+            var expectedStored =
+                "Message-ID: <roundtrip@example>\r\nSubject: rt\r\nPath: news.usenet.ninja!cache01.test\r\n\r\n..stuffed\r\nbody\r\n"u8.ToArray();
             await using var transport = new DuplexPipeStorageListenerTransport();
             var inbox = CreateInbox();
             var session = CreateSession(transport, harness.Store);
@@ -134,13 +164,16 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             await WriteAsync(transport, "ARTICLE <roundtrip@example>\r\n"u8.ToArray());
             Assert.Equal("220 0 <roundtrip@example> article follows", await ReadLineAsync(transport, inbox));
             var returned = await ReadMultilinePayloadAsync(transport, inbox);
-            Assert.Equal(article, returned);
+            Assert.Equal(expectedStored, returned);
 
             await WriteAsync(transport, "QUIT\r\n"u8.ToArray());
             Assert.Equal("205 Connection closing", await ReadLineAsync(transport, inbox));
             await run.WaitAsync(Safety);
         }
 
+        /// <summary>
+        /// ARTICLE for an unknown Message-ID returns <c>430</c>.
+        /// </summary>
         [Fact]
         public async Task Article_Miss_Returns430()
         {
@@ -158,6 +191,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             await run.WaitAsync(Safety);
         }
 
+        /// <summary>
+        /// Verifies article when store not ready returns500.
+        /// </summary>
         [Fact]
         public async Task Article_WhenStoreNotReady_Returns500()
         {
@@ -174,6 +210,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             await run.WaitAsync(Safety);
         }
 
+        /// <summary>
+        /// Supports CreateSession.
+        /// </summary>
+        /// <param name="transport">The transport argument.</param>
+        /// <param name="store">Store under test.</param>
         private static StorageNntpFeedSession CreateSession(
             IStorageListenerTransport transport,
             IHotArticleStore store) =>
@@ -189,6 +230,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
                 NullLogger.Instance,
                 "cache01.test");
 
+        /// <summary>
+        /// Verifies expect greeting.
+        /// </summary>
+        /// <param name="transport">The transport argument.</param>
+        /// <param name="inbox">The inbox argument.</param>
         private static async Task ExpectGreetingAsync(
             DuplexPipeStorageListenerTransport transport,
             ClientInbox inbox)
@@ -197,6 +243,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             Assert.StartsWith("200 ", greeting, StringComparison.Ordinal);
         }
 
+        /// <summary>
+        /// Verifies write take this.
+        /// </summary>
+        /// <param name="transport">The transport argument.</param>
+        /// <param name="messageId">Message-ID octets or text.</param>
+        /// <param name="articleWithoutTerminator">The articleWithoutTerminator argument.</param>
         private static async Task WriteTakeThisAsync(
             DuplexPipeStorageListenerTransport transport,
             byte[] messageId,
@@ -207,6 +259,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             await WriteAsync(transport, articleWithoutTerminator.Concat(".\r\n"u8.ToArray()).ToArray());
         }
 
+        /// <summary>
+        /// Verifies write.
+        /// </summary>
+        /// <param name="transport">The transport argument.</param>
+        /// <param name="bytes">The bytes argument.</param>
         private static async Task WriteAsync(DuplexPipeStorageListenerTransport transport, byte[] bytes)
         {
             var memory = transport.ClientWriter.GetMemory(bytes.Length);
@@ -221,11 +278,23 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
         /// </summary>
         private sealed class ClientInbox
         {
+            /// <summary>
+            /// Pending for the harness.
+            /// </summary>
             public List<byte> Pending { get; } = [];
         }
 
+        /// <summary>
+        /// Supports CreateInbox.
+        /// </summary>
+        /// <param name="new">The new argument.</param>
         private static ClientInbox CreateInbox() => new();
 
+        /// <summary>
+        /// Verifies read line.
+        /// </summary>
+        /// <param name="transport">The transport argument.</param>
+        /// <param name="inbox">The inbox argument.</param>
         private static async Task<string> ReadLineAsync(
             DuplexPipeStorageListenerTransport transport,
             ClientInbox inbox)
@@ -274,6 +343,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             }
         }
 
+        /// <summary>
+        /// Verifies read more.
+        /// </summary>
+        /// <param name="transport">The transport argument.</param>
+        /// <param name="pending">The pending argument.</param>
+        /// <param name="cancellationToken">The cancellationToken argument.</param>
         private static async Task ReadMoreAsync(
             DuplexPipeStorageListenerTransport transport,
             List<byte> pending,
@@ -293,18 +368,38 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             transport.ClientReader.AdvanceTo(result.Buffer.End);
         }
 
+        /// <summary>
+        /// Temp multi-tier store harness (hot, cold JBOD paths, optional IoGate set) for OpenRead policy tests.
+        /// </summary>
         private sealed class StoreHarness : IAsyncDisposable
         {
+            /// <summary>
+            /// Creates a harness owning temporary directories and the opened store under test.
+            /// </summary>
+            /// <param name="root">The root argument.</param>
+            /// <param name="store">The store argument.</param>
             private StoreHarness(string root, MemoryDumpSegmentStore store)
             {
                 Root = root;
                 Store = store;
             }
 
+            /// <summary>
+            /// Temporary filesystem root owned by the harness.
+            /// </summary>
+            /// <value>Temporary filesystem root owned by the harness.</value>
             public string Root { get; }
 
+            /// <summary>
+            /// Opened MemoryDumpSegmentStore under test.
+            /// </summary>
+            /// <value>Opened MemoryDumpSegmentStore under test.</value>
             public MemoryDumpSegmentStore Store { get; }
 
+            /// <summary>
+            /// Creates and opens the scenario harness under a unique temp root.
+            /// </summary>
+            /// <returns>Async result for the helper.</returns>
             public static async Task<StoreHarness> CreateAsync()
             {
                 var root = Path.Combine(Path.GetTempPath(), "hot-takethis-" + Guid.NewGuid().ToString("N"));
@@ -320,6 +415,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
                 return new StoreHarness(root, store);
             }
 
+            /// <summary>
+            /// Releases owned store/index resources and deletes temporary directories when configured.
+            /// </summary>
             public async ValueTask DisposeAsync()
             {
                 await Store.DisposeAsync();

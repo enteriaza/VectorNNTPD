@@ -22,39 +22,99 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
     /// </para>
     /// <para>
     /// Articles are logically published when their complete record is in the active buffer and the
-    /// index entry is installed. The active RAM segment is intentionally volatile across process
-    /// death. Sealed segments become disk-backed only after sequential write + atomic rename.
-    /// Persistence after rename is controlled by <see cref="MemoryDumpPersistenceMode"/>:
-    /// forced <c>Flush(true)</c> before publish, no forced flush, or bounded deferred flush of
-    /// already-published paths (does not hold a segment buffer or the dump slot).
+    /// index entry is installed. Record octets follow <see cref="SegmentRecordFormat"/>:
+    /// <c>REC1</c> header + stuffed payload + IEEE CRC-32 of the stored payload + <c>END1</c> trailer.
+    /// The active RAM segment is intentionally volatile across process death. Sealed segments become
+    /// disk-backed only after sequential write of the sealed buffer + atomic <c>.hsg</c> rename, then
+    /// SQLite commit of the published location (including <c>FileLengthBytes</c>).
+    /// <see cref="MemoryDumpPersistenceMode"/> controls durability of the sealed segment file:
+    /// <see cref="MemoryDumpPersistenceMode.FlushBeforePublish"/> force-flushes the temp file
+    /// (<c>FlushAsync</c> then <c>Flush(true)</c>) before close/rename/SQLite;
+    /// <see cref="MemoryDumpPersistenceMode.NoForcedFlush"/> relies on OS page cache until later
+    /// writeback; <see cref="MemoryDumpPersistenceMode.DeferredFlush"/> may <c>Flush(true)</c>
+    /// already-published paths in the background (does not hold a segment buffer or the dump slot).
+    /// Forced flush requests durable writeback through the OS; it does not prove the storage device
+    /// will survive power loss if the hardware incorrectly acknowledges the flush.
     /// </para>
     /// <para>
     /// Retention toward <see cref="MemoryDumpSegmentOptions.LogicalMaxBytes"/> runs oldest-first
-    /// after successful publication. Temporary overage is allowed; dumps never fail for retention.
+    /// after successful publication. Accounted lengths are SQLite <c>FileLengthBytes</c> (or measured
+    /// file length when the index is disabled) — not a sum of payload sizes. Temporary overage is
+    /// allowed; dumps never fail for retention. Hot eviction tombstones via
+    /// <see cref="DiskSegmentLeaseTracker"/> so open <c>ARTICLE</c> streams finish before delete.
+    /// </para>
+    /// <para>
+    /// <see cref="OpenReadAsync"/> resolves RAM → cold → hot disk under a disk or memory reader lease.
+    /// It does <strong>not</strong> call <c>StorageVolumeIoGate.TryAdmit</c>; availability is
+    /// path-specific (lease + filesystem open). Migration destination fail-closed uses
+    /// <c>IJbodMigrationDestinationHealth</c> on the migration writer (outside this type). Cold-tier
+    /// file copy writes a same-directory <c>.hsg.mig.tmp</c> then renames; this store installs the
+    /// published cold path and later deletes the hot source after leases drain.
     /// </para>
     /// </remarks>
     public sealed class MemoryDumpSegmentStore : IHotArticleStore, IAsyncDisposable
     {
+        /// <summary>Validated construction options (root, capacity, persistence, attribution).</summary>
         private readonly MemoryDumpSegmentOptions _options;
+
+        /// <summary>Structured logger for retention, inventory, and dump failure events.</summary>
         private readonly ILogger _logger;
+
+        /// <summary>Durable published-index; may be a no-op <c>NullStorageSqliteIndex</c> in tests.</summary>
         private readonly IStorageSqliteIndex _sqlite;
+
+        /// <summary>Configured cold JBOD destinations <c>(VolumeId, absolute path)</c> for location install.</summary>
         private readonly IReadOnlyList<(string VolumeId, string JbodPath)> _coldDestinations;
+
+        /// <summary>In-memory published article locator table (RAM-only after readiness for ARTICLE).</summary>
         private readonly SegmentArticleIndex _index = new();
+
+        /// <summary>Metrics from the most recent <see cref="OpenAsync"/>.</summary>
         private SegmentStoreStartupMetrics _startupMetrics;
+
+        /// <summary>Segment id → absolute hot <c>.hsg</c> path for disk-backed hot segments.</summary>
         private readonly ConcurrentDictionary<uint, string> _diskPaths = new();
+
+        /// <summary>Segment id → absolute cold <c>.hsg</c> path when cold is authoritative for readers.</summary>
         private readonly ConcurrentDictionary<uint, string> _coldPaths = new();
+
+        /// <summary>Cold segment path/volume/length/pending-delete registry for capacity and eviction.</summary>
         private readonly ConcurrentDictionary<uint, ColdSegmentRegistration> _coldRegistry = new();
+
+        /// <summary>Segment id → live memory buffer still serving readers (active or sealed pre-dump).</summary>
         private readonly ConcurrentDictionary<uint, MemorySegmentBuffer> _liveBuffers = new();
+
+        /// <summary>Per-segment disk reader leases; tombstone gates eviction and migration source delete.</summary>
         private readonly DiskSegmentLeaseTracker _diskLeases = new();
+
+        /// <summary>Oldest-first hot <c>.hsg</c> retention inventory toward <see cref="RetentionMaxBytes"/>.</summary>
         private readonly HotSegmentRetention _retention;
+
+        /// <summary>Crash-oriented hot/cold migration location index under the hot root; null until open.</summary>
         private HotSegmentMigrationIndex? _migrationIndex;
+
+        /// <summary>Process-lifetime count of successful cold-segment physical deletes.</summary>
         private long _coldEvictionCount;
+
+        /// <summary>Operational dump/publish counters for benches and diagnostics.</summary>
         private readonly MemoryDumpMetrics _metrics = new();
+
+        /// <summary>Optional append-gate phase attribution when enabled in options; otherwise null.</summary>
         private readonly MemoryDumpAppendGateAttribution? _gateAttribution;
+
+        /// <summary>Serialises active-buffer mutation, seal, and rotation swap (publish critical section).</summary>
         private readonly SemaphoreSlim _appendGate = new(1, 1);
+
+        /// <summary>Capacity-1 dump ownership: held from handoff until the dump worker finishes the slot.</summary>
         private readonly SemaphoreSlim _dumpSlot = new(1, 1);
+
+        /// <summary>1 while a retention sweep task is running (single-flight).</summary>
         private int _retentionSweepRunning;
+
+        /// <summary>1 when another sweep is requested while one is in flight.</summary>
         private int _retentionSweepNeeded;
+
+        /// <summary>Single-slot channel from rotation handoff to the dump worker.</summary>
         private readonly Channel<DumpJob> _dumpChannel = Channel.CreateBounded<DumpJob>(
             new BoundedChannelOptions(1)
             {
@@ -63,27 +123,68 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 SingleWriter = true,
                 AllowSynchronousContinuations = false,
             });
+
+        /// <summary>Background flush queue when <see cref="MemoryDumpPersistenceMode.DeferredFlush"/>; otherwise null.</summary>
         private readonly Channel<string>? _deferredFlushChannel;
+
+        /// <summary>Cancels the deferred-flush loop on dispose; null when deferred flush is disabled.</summary>
         private readonly CancellationTokenSource? _deferredFlushCts;
+
+        /// <summary>Deferred-flush worker task; null when deferred flush is disabled.</summary>
         private readonly Task? _deferredFlushTask;
 
+        /// <summary>First of the two fixed-capacity segment buffers.</summary>
         private MemorySegmentBuffer? _bufferA;
+
+        /// <summary>Second of the two fixed-capacity segment buffers.</summary>
         private MemorySegmentBuffer? _bufferB;
+
+        /// <summary>Buffer currently accepting appends; null before open / after dispose.</summary>
         private MemorySegmentBuffer? _active;
+
+        /// <summary>Sealed buffer owned by the dump path until readers drain and the buffer is released.</summary>
         private MemorySegmentBuffer? _dumping;
+
+        /// <summary>Shared read <see cref="FileStream"/> cache for hot/cold ARTICLE opens; null until open.</summary>
         private SegmentReadHandleCache? _readHandles;
+
+        /// <summary>Absolute hot root directory after <see cref="OpenAsync"/>.</summary>
         private string? _root;
+
+        /// <summary>Monotonic segment id allocator source (last issued id).</summary>
         private long _nextSegmentId;
+
+        /// <summary>1 when open and admitting publish/read; 0 when closed or disposed.</summary>
         private int _ready;
+
+        /// <summary>Report from the most recent open (SQLite load or hot scan).</summary>
         private SegmentRecoveryReport? _recovery;
+
+        /// <summary>Single dump-worker loop task started in <see cref="OpenAsync"/>.</summary>
         private Task? _dumpWorkerTask;
+
+        /// <summary>Count of dump jobs enqueued and not yet fully bookkept complete.</summary>
         private int _outstandingDumps;
+
+        /// <summary>Signalled when no dump work is outstanding (tests/benches wait on idle).</summary>
         private readonly ManualResetEventSlim _dumpIdle = new(initialState: true);
+
+        /// <summary>Latched dump failure; non-null blocks further admits until process restart.</summary>
         private Exception? _dumpFault;
+
+        /// <summary>Sum of indexed stuffed payload lengths (excludes record overhead).</summary>
         private long _payloadBytes;
+
+        /// <summary>Cached hot retained bytes mirror of <see cref="HotSegmentRetention.RetainedBytes"/>.</summary>
         private long _segmentBytesOnDisk;
+
+        /// <summary>Shared in-flight rotation; concurrent publishers join rather than sealing independently.</summary>
         private PendingRotation? _pendingRotation;
+
+        /// <summary>Monotonic generation assigned to each created <see cref="PendingRotation"/>.</summary>
         private long _rotationGeneration;
+
+        /// <summary>1 after <see cref="DisposeAsync"/> has begun (idempotent dispose).</summary>
         private int _disposed;
 
         /// <summary>
@@ -92,11 +193,43 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// </summary>
         internal Func<Task>? TestDumpBeforeWriteAsync { get; set; }
 
-        // Active-segment fill accounting (reset on ActivateNewSegment; captured at seal).
+        /// <summary>
+        /// Test-only hook after the final <c>.hsg</c> rename and in-memory path/retention updates,
+        /// immediately before <see cref="CommitHotSegmentToSqlite"/>. Used to inject the
+        /// rename-before-SQLite failure window without process timing.
+        /// </summary>
+        internal Func<Task>? TestAfterHotRenameBeforeSqliteAsync { get; set; }
+
+        /// <summary>
+        /// Test-only hook after a successful SQLite hot-segment commit and before dump bookkeeping
+        /// (reader drain / live-buffer release). Used for the commit-success boundary.
+        /// </summary>
+        internal Func<Task>? TestAfterSqliteCommitAsync { get; set; }
+
+        /// <summary>
+        /// Test-only seam replacing <c>FileStream.Flush(flushToDisk: true)</c> when
+        /// <see cref="MemoryDumpPersistenceMode.FlushBeforePublish"/> is active. Must remain null
+        /// in production. Invoked after managed <c>FlushAsync</c> and before close / rename / SQLite.
+        /// Throwing fails the dump closed (no rename, no SQLite commit).
+        /// </summary>
+        internal Action<FileStream>? TestForceFlushToDisk { get; set; }
+
+        /// <summary>Gets whether a dump fault is latched (admits blocked until process restart).</summary>
+        internal bool HasDumpFault => Volatile.Read(ref _dumpFault) is not null;
+
+        /// <summary>UTC ticks when the current active segment was activated (fill sample).</summary>
         private long _activeActivatedUtcTicks;
+
+        /// <summary>UTC ticks of the first committed record on the active segment; 0 until first record.</summary>
         private long _activeFirstRecordUtcTicks;
+
+        /// <summary>UTC ticks of the most recent committed record on the active segment.</summary>
         private long _activeLastRecordUtcTicks;
+
+        /// <summary>Cumulative stopwatch ticks spent holding the append gate for active-segment commits.</summary>
         private long _activeAppendWorkTicks;
+
+        /// <summary>Cumulative stopwatch ticks spent waiting for the append gate during active fill.</summary>
         private long _activeGateWaitTicks;
 
         /// <summary>Creates a closed store; call <see cref="OpenAsync"/> before use.</summary>
@@ -425,7 +558,27 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             CancellationToken cancellationToken) =>
             PublishFramedPayloadAsync(id, stuffedPayload, cancellationToken);
 
-        /// <inheritdoc />
+        /// <summary>
+        /// Opens a read stream for a published article (NNTP <c>ARTICLE</c> / cache lookup path).
+        /// </summary>
+        /// <param name="id">BLAKE3-256 article key.</param>
+        /// <param name="cancellationToken">Observes cancellation before index lookup; not held across stream lifetime.</param>
+        /// <returns>
+        /// Found with a bounded payload stream; NotFound when absent from the RAM index; Unavailable when
+        /// not ready or a cold path I/O fault; StorageError when a hot path I/O fault occurs for an indexed article.
+        /// </returns>
+        /// <remarks>
+        /// <para>
+        /// Presence is RAM-only after readiness — this method does not miss-fill from SQLite.
+        /// Resolution order: authoritative cold path, hot disk path, live memory buffer, then a
+        /// re-check of cold/hot for the dump race.
+        /// </para>
+        /// <para>
+        /// Disk opens acquire a <see cref="DiskSegmentLeaseTracker"/> lease and wrap the stream in
+        /// <see cref="LeaseReleasingStream"/>. Memory opens take a buffer reader ref released by
+        /// <see cref="MemoryBoundedReadStream"/>. This path never calls volume IoGate admission.
+        /// </para>
+        /// </remarks>
         public ValueTask<HotArticleOpenResult> OpenReadAsync(HashedMessageId id, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -557,6 +710,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return WaitForIdleDumpCoreAsync(cancellationToken);
         }
 
+        /// <summary>Polls until outstanding dumps reach zero and <see cref="_dumpIdle"/> is set.</summary>
+        /// <param name="cancellationToken">Cancels the wait loop.</param>
         private async Task WaitForIdleDumpCoreAsync(CancellationToken cancellationToken)
         {
             while (Volatile.Read(ref _outstandingDumps) > 0 || !_dumpIdle.IsSet)
@@ -608,6 +763,15 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             await _sqlite.DisposeAsync().ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// Reads exactly <paramref name="knownLength"/> octets from <paramref name="content"/> into a
+        /// rented buffer, then frames via <see cref="PublishFramedPayloadAsync"/>.
+        /// </summary>
+        /// <param name="id">Article key.</param>
+        /// <param name="content">Source stream of stuffed payload octets.</param>
+        /// <param name="knownLength">Exact expected payload length; mismatch fails the publish.</param>
+        /// <param name="cancellationToken">Cancels the read loop.</param>
+        /// <returns>Publish result from the framed path, or Failed on short read.</returns>
         private async ValueTask<HotArticlePublishResult> PublishKnownLengthStreamAsync(
             HashedMessageId id,
             Stream content,
@@ -697,6 +861,15 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 .ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// Publishes a complete stuffed payload under the append gate: allocates
+        /// <c>REC1</c>+payload+CRC+<c>END1</c> space, commits the record, installs the RAM index entry.
+        /// Seals and rotates when the active buffer cannot fit the next record.
+        /// </summary>
+        /// <param name="id">Article key (BLAKE3 digest stored in the record header).</param>
+        /// <param name="stuffedPayload">NNTP wire-stuffed octets; CRC is over these stored bytes.</param>
+        /// <param name="cancellationToken">Cancels gate waits and rotation participation.</param>
+        /// <returns>Published, AlreadyExists, Failed, Cancelled, or Unavailable.</returns>
         private async ValueTask<HotArticlePublishResult> PublishFramedPayloadAsync(
             HashedMessageId id,
             ReadOnlyMemory<byte> stuffedPayload,
@@ -1012,6 +1185,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return segmentBytes >= SegmentRecordFormat.SegmentHeaderSize + SegmentRecordFormat.RecordOverheadBytes;
         }
 
+        /// <summary>
+        /// Records append-gate wait/hold metrics for the active fill and global <see cref="_metrics"/>.
+        /// </summary>
+        /// <param name="gateWaitTicks">Stopwatch ticks spent waiting for the gate.</param>
+        /// <param name="holdStartTimestamp">Stopwatch timestamp when the hold began.</param>
         private void FinishAppendGateHold(long gateWaitTicks, long holdStartTimestamp)
         {
             var holdTicks = Stopwatch.GetTimestamp() - holdStartTimestamp;
@@ -1019,6 +1197,20 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             _metrics.AddAppendGate(gateWaitTicks, holdTicks);
         }
 
+        /// <summary>
+        /// Under the append gate: copies payload, computes IEEE CRC of stored bytes, writes
+        /// <c>REC1</c> header + <c>END1</c> trailer, commits buffer space, and installs the index entry.
+        /// When gate attribution is enabled, times each phase; otherwise delegates to
+        /// <see cref="CommitFramedRecordCore"/>.
+        /// </summary>
+        /// <param name="id">Article key.</param>
+        /// <param name="active">Active segment buffer with reserved space for this record.</param>
+        /// <param name="stuffedPayload">Payload octets to store (CRC covers the copy in the buffer).</param>
+        /// <param name="recheckTicks">Optional attribution: index recheck duration.</param>
+        /// <param name="capacityTicks">Optional attribution: capacity/rotation decision duration.</param>
+        /// <param name="holdStartTimestamp">Optional attribution: gate-hold start timestamp.</param>
+        /// <param name="allocAtHoldEnter">Optional attribution: allocated bytes at hold enter.</param>
+        /// <returns>Published or AlreadyExists.</returns>
         private HotArticlePublishResult CommitFramedRecord(
             HashedMessageId id,
             MemorySegmentBuffer active,
@@ -1115,6 +1307,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return result;
         }
 
+        /// <summary>
+        /// Fast-path framed commit without per-phase attribution samples.
+        /// Layout: header at <c>Used</c>, payload, CRC of stored payload, trailer; then index install.
+        /// </summary>
+        /// <param name="id">Article key.</param>
+        /// <param name="active">Active buffer with contiguous free space for the full record.</param>
+        /// <param name="stuffedPayload">Payload octets copied into the buffer before CRC.</param>
+        /// <returns>Published or AlreadyExists.</returns>
         private HotArticlePublishResult CommitFramedRecordCore(
             HashedMessageId id,
             MemorySegmentBuffer active,
@@ -1161,6 +1361,18 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 null);
         }
 
+        /// <summary>
+        /// Completes a partially written record header (payload length + CRC already staged),
+        /// writes the trailer, commits bytes, and installs the index entry.
+        /// </summary>
+        /// <param name="id">Article key.</param>
+        /// <param name="active">Active buffer.</param>
+        /// <param name="recordOffset">Absolute offset of the record within the segment.</param>
+        /// <param name="headerPos">Offset of the <c>REC1</c> header.</param>
+        /// <param name="payloadPos">Offset of the payload start.</param>
+        /// <param name="payloadLength">Stuffed payload length.</param>
+        /// <param name="crc">IEEE CRC-32 of the stored payload octets.</param>
+        /// <returns>Published or AlreadyExists.</returns>
         private HotArticlePublishResult FinishRecord(
             HashedMessageId id,
             MemorySegmentBuffer active,
@@ -1200,6 +1412,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 null);
         }
 
+        /// <summary>Updates first/last record UTC ticks on the active fill sample after a commit.</summary>
         private void NoteRecordCommitted()
         {
             var now = DateTime.UtcNow.Ticks;
@@ -1462,6 +1675,12 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Clears <see cref="_pendingRotation"/> when it matches <paramref name="pending"/> and
+        /// faults the shared completion (caller already holds the append gate).
+        /// </summary>
+        /// <param name="pending">Rotation to fail.</param>
+        /// <param name="ex">Exception delivered to all joiners.</param>
         private void FailPendingRotationUnderGate(PendingRotation pending, Exception ex)
         {
             if (ReferenceEquals(_pendingRotation, pending))
@@ -1472,6 +1691,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             pending.Completion.TrySetException(ex);
         }
 
+        /// <summary>Under the append gate: faults any in-flight rotation for dispose.</summary>
         private async Task FailPendingRotationForDisposeAsync()
         {
             await _appendGate.WaitAsync().ConfigureAwait(false);
@@ -1490,6 +1710,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Best-effort fault of the current pending rotation after a dump worker failure
+        /// (does not take the append gate; may race with completion).
+        /// </summary>
+        /// <param name="ex">Underlying dump failure.</param>
         private void SignalPendingRotationFault(Exception ex)
         {
             var pending = _pendingRotation;
@@ -1502,9 +1727,16 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 new InvalidOperationException("Segment dump failed; sealed buffer retained.", ex));
         }
 
+        /// <summary>True when <paramref name="ex"/> is the latched dump-fault wrapper message.</summary>
+        /// <param name="ex">Exception to classify.</param>
+        /// <returns>True for dump-fault messaging used by publish paths.</returns>
         private static bool IsDumpFaultException(InvalidOperationException ex) =>
             ex.Message.Contains("Segment dump failed", StringComparison.Ordinal);
 
+        /// <summary>
+        /// Single dump-worker loop: claims each <see cref="DumpJob"/>, runs <see cref="DumpSealedAsync"/>,
+        /// and always bookkeeps outstanding dump counts so the dump slot can be released.
+        /// </summary>
         private async Task DumpWorkerLoopAsync()
         {
             try
@@ -1534,6 +1766,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>Increments outstanding dumps and clears <see cref="_dumpIdle"/> on the 0→1 transition.</summary>
         private void NoteDumpEnqueued()
         {
             if (Interlocked.Increment(ref _outstandingDumps) == 1)
@@ -1542,6 +1775,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>Decrements outstanding dumps and sets <see cref="_dumpIdle"/> when the last dump completes.</summary>
         private void NoteDumpCompleted()
         {
             if (Interlocked.Decrement(ref _outstandingDumps) == 0)
@@ -1550,6 +1784,12 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Captures active-segment fill timing into a <see cref="FillSnapshot"/> for the sealed buffer
+        /// and resets per-segment append/gate tick accumulators.
+        /// </summary>
+        /// <param name="sealedBuf">Buffer that was just sealed.</param>
+        /// <returns>Fill sample attached to the dump job / metrics.</returns>
         private FillSnapshot CaptureAndResetFillState(MemorySegmentBuffer sealedBuf)
         {
             var snapshot = new FillSnapshot(
@@ -1570,6 +1810,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return snapshot;
         }
 
+        /// <summary>
+        /// Dump-worker critical path: write sealed buffer to <c>.hsg.tmp</c>, optional force-flush,
+        /// atomic rename to <c>.hsg</c>, update hot path/retention using measured file length, SQLite
+        /// commit with <c>FileLengthBytes</c>, then drain readers and release the buffer / dump slot.
+        /// Latches <see cref="_dumpFault"/> on failure (no rename / no SQLite on fail-closed flush).
+        /// </summary>
+        /// <param name="job">Handoff payload from rotation.</param>
+        /// <param name="dumpWorkerClaimedUtcTicks">UTC ticks when the worker claimed the job.</param>
         private async Task DumpSealedAsync(DumpJob job, long dumpWorkerClaimedUtcTicks)
         {
             var sealedBuf = job.Buffer;
@@ -1630,7 +1878,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
                         flushToDiskStartedUtcTicks = DateTime.UtcNow.Ticks;
                         phase = Stopwatch.GetTimestamp();
-                        fs.Flush(flushToDisk: true);
+                        ForceFlushSegmentToDisk(fs);
                         flushToDiskTicks = Stopwatch.GetTimestamp() - phase;
                         flushToDiskCompletedUtcTicks = DateTime.UtcNow.Ticks;
                     }
@@ -1656,7 +1904,20 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 _diskPaths[sealedBuf.SegmentId] = finalPath;
                 _retention.AddPublished(sealedBuf.SegmentId, finalPath, incomingBytes);
                 Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
+
+                var afterRename = TestAfterHotRenameBeforeSqliteAsync;
+                if (afterRename is not null)
+                {
+                    await afterRename().ConfigureAwait(false);
+                }
+
                 CommitHotSegmentToSqlite(sealedBuf.SegmentId, finalPath, incomingBytes);
+
+                var afterSqlite = TestAfterSqliteCommitAsync;
+                if (afterSqlite is not null)
+                {
+                    await afterSqlite().ConfigureAwait(false);
+                }
 
                 // Prefer disk for new readers; drain memory readers then reuse buffer.
                 var releaseStart = Stopwatch.GetTimestamp();
@@ -1713,6 +1974,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 _metrics.AddDumpFailure();
                 Volatile.Write(ref _dumpFault, ex);
                 SignalPendingRotationFault(ex);
+                MemoryDumpRetentionLogMessages.SegmentDumpFailed(
+                    _logger,
+                    ex,
+                    sealedBuf.SegmentId,
+                    tempPath,
+                    finalPath,
+                    _options.PersistenceMode.ToString());
                 try
                 {
                     if (File.Exists(tempPath))
@@ -1738,6 +2006,34 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Forces the sealed-segment temp file through the OS toward stable storage when
+        /// <see cref="MemoryDumpPersistenceMode.FlushBeforePublish"/> is selected.
+        /// </summary>
+        /// <remarks>
+        /// Uses <see cref="FileStream.Flush(bool)"/> with <c>flushToDisk: true</c> (or the test seam).
+        /// This requests durable writeback through the operating system; it does not guarantee
+        /// power-loss survival if the device incorrectly acknowledges the flush, and it does not
+        /// fsync the parent directory after the subsequent rename.
+        /// </remarks>
+        private void ForceFlushSegmentToDisk(FileStream fs)
+        {
+            var inject = TestForceFlushToDisk;
+            if (inject is not null)
+            {
+                inject(fs);
+                return;
+            }
+
+            fs.Flush(flushToDisk: true);
+        }
+
+        /// <summary>
+        /// Sequentially writes the sealed buffer's used octets (segment header + records) to
+        /// <paramref name="fs"/> using the configured dump buffer size.
+        /// </summary>
+        /// <param name="fs">Open temp segment file.</param>
+        /// <param name="sealedBuf">Sealed memory segment.</param>
         private async Task WriteSealedBytesAsync(FileStream fs, MemorySegmentBuffer sealedBuf)
         {
             var used = sealedBuf.Used;
@@ -1755,6 +2051,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Enqueues <paramref name="finalPath"/> for background <c>Flush(true)</c> when deferred
+        /// flush mode is enabled; drops when the bounded channel is full.
+        /// </summary>
+        /// <param name="finalPath">Already-published <c>.hsg</c> absolute path.</param>
         private void ScheduleDeferredFlush(string finalPath)
         {
             if (_deferredFlushChannel is null)
@@ -1768,6 +2069,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Background loop for <see cref="MemoryDumpPersistenceMode.DeferredFlush"/>: opens each
+        /// enqueued published path and calls <c>Flush(true)</c> best-effort without faulting ingest.
+        /// </summary>
+        /// <param name="cancellationToken">Stops the loop on dispose.</param>
         private async Task DeferredFlushLoopAsync(CancellationToken cancellationToken)
         {
             var channel = _deferredFlushChannel;
@@ -1804,6 +2110,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Completes the deferred-flush channel, awaits the worker (with timeout), cancels, and disposes CTS.
+        /// </summary>
         private async Task StopDeferredFlushAsync()
         {
             if (_deferredFlushChannel is null || _deferredFlushCts is null || _deferredFlushTask is null)
@@ -1833,6 +2142,10 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>Returns the peer of the two fixed buffers that is not <paramref name="sealedBuf"/>.</summary>
+        /// <param name="sealedBuf">Buffer currently sealed / dumping.</param>
+        /// <returns>The other buffer, which must become reusable before activation.</returns>
+        /// <exception cref="InvalidOperationException">Buffers were never allocated.</exception>
         private MemorySegmentBuffer GetFreeBuffer(MemorySegmentBuffer sealedBuf)
         {
             if (_bufferA is null || _bufferB is null)
@@ -1843,6 +2156,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return ReferenceEquals(sealedBuf, _bufferA) ? _bufferB : _bufferA;
         }
 
+        /// <summary>
+        /// Allocates a new segment id, resets <paramref name="buffer"/> for that id, registers it in
+        /// <see cref="_liveBuffers"/>, and clears active fill accounting.
+        /// </summary>
+        /// <param name="buffer">Free buffer becoming the new active segment.</param>
         private void ActivateNewSegment(MemorySegmentBuffer buffer)
         {
             var id = AllocateSegmentId();
@@ -1855,6 +2173,17 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             _activeGateWaitTicks = 0;
         }
 
+        /// <summary>Per-segment fill timing captured at seal for dump metrics and samples.</summary>
+        /// <param name="SegmentId">Id of the sealed segment.</param>
+        /// <param name="BytesUsed">Octets used in the sealed buffer (header + records).</param>
+        /// <param name="ArticleCount">Records committed into the segment.</param>
+        /// <param name="ActivatedUtcTicks">UTC ticks when the segment became active.</param>
+        /// <param name="FirstRecordUtcTicks">UTC ticks of the first record; 0 if empty.</param>
+        /// <param name="LastRecordUtcTicks">UTC ticks of the last record; 0 if empty.</param>
+        /// <param name="SealedUtcTicks">UTC ticks when the segment was sealed.</param>
+        /// <param name="AppendWorkStopwatchTicks">Cumulative gate-hold work ticks while filling.</param>
+        /// <param name="AppendGateWaitStopwatchTicks">Cumulative gate-wait ticks while filling.</param>
+        /// <param name="DumpSlotWaitStopwatchTicks">Dump-slot wait outside the gate (updated by participants).</param>
         private readonly record struct FillSnapshot(
             uint SegmentId,
             long BytesUsed,
@@ -1868,6 +2197,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             long DumpSlotWaitStopwatchTicks);
 
         /// <summary>Single-slot dump handoff payload (append gate → dump worker).</summary>
+        /// <param name="Buffer">Sealed buffer whose used octets must be written to disk.</param>
+        /// <param name="Fill">Fill timing snapshot at seal (may include dump-slot wait).</param>
+        /// <param name="HandoffPublishedUtcTicks">UTC ticks when the job was published to the channel.</param>
+        /// <param name="HandoffPublishedStopwatchTimestamp">Stopwatch timestamp at handoff publish.</param>
+        /// <param name="SealStopwatchTicks">Duration of the seal under the append gate.</param>
+        /// <param name="SwapStopwatchTicks">Duration of active/dumping buffer swap.</param>
+        /// <param name="HandoffPublishStopwatchTicks">Duration of constructing/publishing the job.</param>
         private readonly record struct DumpJob(
             MemorySegmentBuffer Buffer,
             FillSnapshot Fill,
@@ -1880,6 +2216,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>Shared in-flight segment rotation; waiters join rather than sealing independently.</summary>
         private sealed class PendingRotation
         {
+            /// <summary>
+            /// Creates a rotation for <paramref name="sealedBuffer"/> with the given fill sample and generation.
+            /// </summary>
+            /// <param name="sealedBuffer">Active buffer that is sealed (or already sealed).</param>
+            /// <param name="fill">Fill accounting at seal time.</param>
+            /// <param name="sealStopwatchTicks">Seal duration under the gate.</param>
+            /// <param name="rotationGeneration">Monotonic generation for diagnostics.</param>
             public PendingRotation(
                 MemorySegmentBuffer sealedBuffer,
                 FillSnapshot fill,
@@ -1893,17 +2236,25 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 Completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             }
 
+            /// <summary>Shared completion signalled when handoff succeeds or the rotation faults.</summary>
             public TaskCompletionSource Completion { get; }
 
+            /// <summary>Sealed buffer awaiting dump-slot acquisition and handoff.</summary>
             public MemorySegmentBuffer SealedBuffer { get; }
 
+            /// <summary>Mutable fill sample (participants may record dump-slot wait).</summary>
             public FillSnapshot Fill { get; set; }
 
+            /// <summary>Seal duration under the append gate.</summary>
             public long SealStopwatchTicks { get; }
 
+            /// <summary>Generation assigned when this rotation was created.</summary>
             public long RotationGeneration { get; }
         }
 
+        /// <summary>Atomically increments <see cref="_nextSegmentId"/> and returns it as <see cref="uint"/>.</summary>
+        /// <returns>Next segment id.</returns>
+        /// <exception cref="InvalidOperationException">Id space exhausted.</exception>
         private uint AllocateSegmentId()
         {
             var next = Interlocked.Increment(ref _nextSegmentId);
@@ -1915,6 +2266,16 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return (uint)next;
         }
 
+        /// <summary>
+        /// Opens a bounded payload stream from a hot or cold <c>.hsg</c> under a disk reader lease.
+        /// Prefers a cached file handle via <see cref="SegmentReadHandleCache"/>;
+        /// otherwise opens a dedicated <see cref="FileStream"/>. Never calls volume IoGate admission.
+        /// </summary>
+        /// <param name="entry">Published locator (segment, record offset, payload length).</param>
+        /// <param name="path">Absolute segment file path.</param>
+        /// <param name="locator">Formatted locator string for the result.</param>
+        /// <param name="coldTier">True when <paramref name="path"/> is cold (Unavailable on I/O fault); false for hot (StorageError).</param>
+        /// <returns>Found with <see cref="LeaseReleasingStream"/>, NotFound on tombstone/bounds, or Unavailable/StorageError on I/O.</returns>
         private ValueTask<HotArticleOpenResult> OpenDiskRead(
             SegmentIndexEntry entry,
             string path,
@@ -1978,6 +2339,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Rebuilds <see cref="_diskPaths"/> by enumerating completed hot <c>.hsg</c> files under
+        /// <paramref name="root"/> (used when SQLite is disabled).
+        /// </summary>
+        /// <param name="root">Absolute hot root.</param>
         private void RefreshDiskPaths(string root)
         {
             foreach (var file in SegmentPathLayout.EnumerateHotSegmentFiles(root))
@@ -1991,6 +2357,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Deletes incomplete hot dump temps (<c>.hsg.tmp</c>) left by a prior crash; does not
+        /// touch published <c>.hsg</c> content.
+        /// </summary>
+        /// <param name="root">Absolute hot root.</param>
         private void DeleteOrphanTemporaryFiles(string root)
         {
             foreach (var file in SegmentPathLayout.EnumerateHotSegmentTempFiles(root))
@@ -2012,6 +2383,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Replaces hot retention inventory from on-disk <see cref="FileInfo.Length"/> for each
+        /// path in <see cref="_diskPaths"/> (SQLite-disabled open path only).
+        /// </summary>
+        /// <param name="root">Hot root (unused beyond logging context; paths come from <see cref="_diskPaths"/>).</param>
         private void RebuildRetentionInventory(string root)
         {
             var entries = new List<(uint SegmentId, string Path, long Length)>();
@@ -2057,6 +2433,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             _ = Task.Run(() => RetentionSweepLoop(reason));
         }
 
+        /// <summary>
+        /// Single-flight retention worker: repeatedly selects oldest victims while over target and
+        /// begins eviction; re-arms if another sweep was requested during the run.
+        /// </summary>
+        /// <param name="reason">Diagnostic reason string for eviction logs.</param>
         private void RetentionSweepLoop(string reason)
         {
             var evicted = 0;
@@ -2387,6 +2768,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Physically deletes a tombstoned cold segment, drops registry/leases, and cascades SQLite
+        /// delete. On failure keeps pending-delete accounting for a later retry.
+        /// </summary>
+        /// <param name="victim">Cold victim selected for eviction.</param>
+        /// <param name="reason">Diagnostic reason (currently unused beyond API symmetry).</param>
+        /// <returns>True when the file and registry entry were removed.</returns>
         private bool TryDeleteColdVictim(ColdSegmentVictim victim, string reason)
         {
             try
@@ -2431,6 +2819,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Installs an authoritative cold path for readers and registers length for capacity accounting.
+        /// Length should match SQLite <c>FileLengthBytes</c> / hot source length at migration publish.
+        /// </summary>
+        /// <param name="segmentId">Segment sequence id.</param>
+        /// <param name="coldPath">Absolute cold <c>.hsg</c> path.</param>
+        /// <param name="volumeId">JBOD volume id owning the path.</param>
+        /// <param name="length">Accounted file length in bytes.</param>
         private void RegisterColdSegment(uint segmentId, string coldPath, string volumeId, long length)
         {
             _coldPaths[segmentId] = coldPath;
@@ -2450,8 +2846,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             int SegmentCount,
             uint? OldestSegmentId);
 
+        /// <summary>Mutable cold-tier registration for capacity measurement and oldest-first eviction.</summary>
         private sealed class ColdSegmentRegistration
         {
+            /// <summary>Creates a live (non-pending-delete) registration.</summary>
+            /// <param name="path">Absolute cold <c>.hsg</c> path.</param>
+            /// <param name="volumeId">Owning JBOD volume id.</param>
+            /// <param name="length">Accounted file length.</param>
             public ColdSegmentRegistration(string path, string volumeId, long length)
             {
                 Path = path;
@@ -2459,9 +2860,16 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 Length = length;
             }
 
+            /// <summary>Absolute cold segment path (may be updated by reconcile).</summary>
             public string Path;
+
+            /// <summary>JBOD volume id for this registration.</summary>
             public string VolumeId;
+
+            /// <summary>Accounted length (typically SQLite <c>FileLengthBytes</c>).</summary>
             public long Length;
+
+            /// <summary>Non-zero when eviction has marked the segment pending physical delete.</summary>
             public int PendingDelete;
         }
 
@@ -2748,6 +3156,10 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Throws when a dump fault is latched, blocking further publishes until process restart.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">Dump fault is latched.</exception>
         private void ThrowIfDumpFaulted()
         {
             var fault = Volatile.Read(ref _dumpFault);
@@ -2757,6 +3169,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Locator helper for non-ARTICLE paths (e.g. <see cref="TryGetLocator"/>): loads from SQLite
+        /// and may install into the RAM index. Not used by <see cref="OpenReadAsync"/>.
+        /// </summary>
+        /// <param name="id">Article key.</param>
+        /// <param name="entry">Resolved locator when found.</param>
+        /// <returns>True when SQLite had a published row.</returns>
         private bool TryResolveArticleFromSqlite(HashedMessageId id, out SegmentIndexEntry entry)
         {
             entry = default;
@@ -2770,6 +3189,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return true;
         }
 
+        /// <summary>
+        /// Installs hot/cold path maps and hot retention inventory from SQLite published segment rows.
+        /// Retention lengths use each row's <c>FileLengthBytes</c> — no <see cref="FileInfo"/> reads of
+        /// <c>.hsg</c> content on this path.
+        /// </summary>
+        /// <param name="hotRoot">Absolute hot root for resolving relative hot paths.</param>
+        /// <param name="publishedSegments">SQLite published segment rows.</param>
+        /// <param name="jbodOverride">Optional JBOD map; defaults to constructor cold destinations.</param>
         private void InstallPublishedLocationsFromSqlite(
             string hotRoot,
             IReadOnlyList<IndexedSegmentRow> publishedSegments,
@@ -2821,6 +3248,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             _retention.ReplaceInventory(hotEntries);
         }
 
+        /// <summary>
+        /// After a disk open I/O fault for an indexed article: drops path maps, unindexes articles,
+        /// and marks the segment missing in SQLite when open.
+        /// </summary>
+        /// <param name="segmentId">Faulted segment.</param>
+        /// <param name="path">Path that failed.</param>
+        /// <param name="ex">I/O exception (type name logged; payload never logged).</param>
         private void MarkSegmentUnavailable(uint segmentId, string path, Exception ex)
         {
             _diskPaths.TryRemove(segmentId, out _);
@@ -2872,6 +3306,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Commits a newly published hot segment to SQLite with relative path, measured
+        /// <paramref name="fileLengthBytes"/>, and all in-memory articles for the segment.
+        /// No-op when the index is disabled.
+        /// </summary>
+        /// <param name="segmentId">Published segment id.</param>
+        /// <param name="finalPath">Absolute final <c>.hsg</c> path after rename.</param>
+        /// <param name="fileLengthBytes">Actual file length accounted by retention and SQLite.</param>
         private void CommitHotSegmentToSqlite(uint segmentId, string finalPath, long fileLengthBytes)
         {
             if (!_sqlite.IsOpen)
@@ -2890,6 +3332,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 DateTimeOffset.UtcNow);
         }
 
+        /// <summary>Enumerates RAM-index entries belonging to <paramref name="segmentId"/> for SQLite commit.</summary>
+        /// <param name="segmentId">Segment to collect.</param>
+        /// <returns>Key/entry pairs for the segment.</returns>
         private List<(HashedMessageId Key, SegmentIndexEntry Entry)> CollectArticlesForSegment(uint segmentId)
         {
             var list = new List<(HashedMessageId, SegmentIndexEntry)>();
@@ -2904,6 +3349,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return list;
         }
 
+        /// <summary>Builds an AlreadyExists publish result for an existing locator.</summary>
+        /// <param name="entry">Existing index entry.</param>
+        /// <returns>AlreadyExists with locator and payload length.</returns>
         private static HotArticlePublishResult AlreadyExists(SegmentIndexEntry entry) =>
             new(
                 HotArticlePublishStatus.AlreadyExists,

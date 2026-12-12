@@ -17,11 +17,14 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
         /// <summary>Environment variable containing the PID expected to send watchdog keep-alives.</summary>
         public const string WatchdogPidVariable = "WATCHDOG_PID";
 
+        /// <summary>Runtime detection logger.</summary>
         private readonly ILogger<SystemdRuntime> _logger;
 
         /// <summary>
-        /// Initializes a new instance of the <see cref="SystemdRuntime"/> class.
+        /// Detects Linux/systemd/notify/watchdog state once at construction.
         /// </summary>
+        /// <param name="systemdNotifiers">Registered notifiers used to observe notify enablement.</param>
+        /// <param name="logger">Runtime detection logger.</param>
         public SystemdRuntime(
             IEnumerable<ISystemdNotifier> systemdNotifiers,
             ILogger<SystemdRuntime> logger)
@@ -67,6 +70,11 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
         /// <inheritdoc />
         public bool IsWatchdogConfigured { get; }
 
+        /// <summary>
+        /// Parses <c>WATCHDOG_USEC</c> / <c>WATCHDOG_PID</c> and returns the deadline when applicable to this process.
+        /// </summary>
+        /// <param name="reason">Human-readable accept/reject reason for diagnostics.</param>
+        /// <returns>Watchdog deadline, or <see langword="null"/> when not configured for this process.</returns>
         private TimeSpan? TryReadWatchdogTimeout(out string reason)
         {
             if (!IsLinux)

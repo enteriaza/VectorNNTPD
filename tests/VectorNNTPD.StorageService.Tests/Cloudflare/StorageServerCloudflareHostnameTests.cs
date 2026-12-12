@@ -10,9 +10,16 @@ using VectorNNTPD.Common.Configuration;
 
 namespace VectorNNTPD.StorageService.Tests.Cloudflare
 {
-
+    /// <summary>
+    /// Cache FQDN hostname shape and Cloudflare A/AAAA reconcile behavior for Storage.
+    /// </summary>
     public sealed class StorageServerCloudflareHostnameTests
     {
+        /// <summary>
+        /// Options-derived FQDN matches the <c>cache{id}.{DnsSuffix}</c> contract.
+        /// </summary>
+        /// <param name="serverId">Server identifier used in the hostname.</param>
+        /// <param name="expected">Expected cache FQDN.</param>
         [Theory]
         [InlineData(1, "cache01.usenet.ninja")]
         [InlineData(9, "cache09.usenet.ninja")]
@@ -24,6 +31,9 @@ namespace VectorNNTPD.StorageService.Tests.Cloudflare
             Assert.Equal(expected, source.Fqdn);
         }
 
+        /// <summary>
+        /// Reconciler creates DNS-only A and AAAA records for the cache FQDN only.
+        /// </summary>
         [Fact]
         public async Task Reconciler_creates_a_aaaa_dns_only_for_cache_fqdn()
         {
@@ -62,6 +72,9 @@ namespace VectorNNTPD.StorageService.Tests.Cloudflare
             Assert.All(snapshot, r => Assert.False(r.Proxied));
         }
 
+        /// <summary>
+        /// Duplicate desired addresses collapse to a single A record.
+        /// </summary>
         [Fact]
         public async Task Reconciler_normalizes_duplicate_desired_addresses()
         {

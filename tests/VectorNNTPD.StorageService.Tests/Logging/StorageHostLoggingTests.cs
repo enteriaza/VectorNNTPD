@@ -20,6 +20,9 @@ namespace VectorNNTPD.StorageService.Tests.Logging
     public sealed class StorageHostLoggingTests
     {
         [Fact]
+        /// <summary>
+        /// ConfigureStorageServerLogging registers a single Serilog factory and no console/debug providers.
+        /// </summary>
         public void ConfigureStorageServerLogging_RegistersExclusiveSerilogFactory()
         {
             using var host = CreateLoggingHost();
@@ -32,6 +35,9 @@ namespace VectorNNTPD.StorageService.Tests.Logging
         }
 
         [Fact]
+        /// <summary>
+        /// Shipped production JSON uses StorageServer:Logging and omits a top-level Serilog section.
+        /// </summary>
         public void ProductionJson_UsesStorageServerLogging_NotSerilogSection()
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(FindProductionJson()));
@@ -49,6 +55,9 @@ namespace VectorNNTPD.StorageService.Tests.Logging
         }
 
         [Fact]
+        /// <summary>
+        /// Omitted LogLevel defaults to Information; explicit Debug enables Debug.
+        /// </summary>
         public void LogLevel_OmittedUsesInformation_ExplicitDebugEnablesDebug()
         {
             Assert.Equal(LogEventLevel.Debug, HostFileLogging.SinkMinimumLevel);
@@ -86,6 +95,9 @@ namespace VectorNNTPD.StorageService.Tests.Logging
         }
 
         [Fact]
+        /// <summary>
+        /// File sink writes under the configured LogDir and uses the shared async drop backpressure constants.
+        /// </summary>
         public void FileSink_WritesUnderConfiguredLogDir_WithDroppingAsyncBackpressure()
         {
             var logDir = CreateTempLogDir();
@@ -117,6 +129,9 @@ namespace VectorNNTPD.StorageService.Tests.Logging
         }
 
         [Fact]
+        /// <summary>
+        /// Console sink is off by default and emits when the console command-line switch is set.
+        /// </summary>
         public void Console_IsOffByDefault_AndEnabledWithConsoleSwitch()
         {
             var logDir = CreateTempLogDir();
@@ -162,6 +177,9 @@ namespace VectorNNTPD.StorageService.Tests.Logging
         }
 
         [Fact]
+        /// <summary>
+        /// A Serilog JSON MinimumLevel section does not override StorageServer:Logging levels.
+        /// </summary>
         public void SerilogJsonSection_IsIgnored()
         {
             var logDir = CreateTempLogDir();
@@ -187,6 +205,9 @@ namespace VectorNNTPD.StorageService.Tests.Logging
         }
 
         [Fact]
+        /// <summary>
+        /// WriteLoggingInitialized emits the structured Application logging initialized event.
+        /// </summary>
         public void WriteLoggingInitialized_EmitsStructuredEvent()
         {
             var sink = new CollectingSink();
@@ -202,6 +223,9 @@ namespace VectorNNTPD.StorageService.Tests.Logging
         }
 
         [Fact]
+        /// <summary>
+        /// Bootstrap logger uses the entry-assembly application name (not the legacy NNTPD assembly).
+        /// </summary>
         public void BootstrapLogger_UsesEntryAssemblyApplicationProperty()
         {
             var previous = Log.Logger;
@@ -217,6 +241,14 @@ namespace VectorNNTPD.StorageService.Tests.Logging
             }
         }
 
+        /// <summary>
+        /// Builds a host with Storage logging configured from in-memory settings.
+        /// </summary>
+        /// <param name="logDir">Optional file LogDir; defaults inside BuildSettings.</param>
+        /// <param name="settings">Optional overlay configuration pairs.</param>
+        /// <param name="configure">Optional extra Serilog configuration.</param>
+        /// <param name="commandLine">Host logging command-line switches.</param>
+        /// <returns>Built host with Storage logging registered.</returns>
         private static IHost CreateLoggingHost(
             string? logDir = null,
             IReadOnlyDictionary<string, string?>? settings = null,
@@ -233,6 +265,12 @@ namespace VectorNNTPD.StorageService.Tests.Logging
             return builder.Build();
         }
 
+        /// <summary>
+        /// Builds an IConfiguration for direct HostFileLogging.ConfigureLogger calls.
+        /// </summary>
+        /// <param name="logDir">File LogDir.</param>
+        /// <param name="settings">Optional overlay pairs.</param>
+        /// <returns>Configuration root.</returns>
         private static IConfiguration BuildConfiguration(string logDir, IReadOnlyDictionary<string, string?>? settings = null)
         {
             var configuration = new ConfigurationManager();
@@ -240,6 +278,12 @@ namespace VectorNNTPD.StorageService.Tests.Logging
             return configuration;
         }
 
+        /// <summary>
+        /// Builds the baseline StorageServer:Logging key map for tests.
+        /// </summary>
+        /// <param name="logDir">Optional file LogDir.</param>
+        /// <param name="settings">Optional overlays merged into the map.</param>
+        /// <returns>Mutable configuration dictionary.</returns>
         private static Dictionary<string, string?> BuildSettings(string? logDir, IReadOnlyDictionary<string, string?>? settings)
         {
             var map = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
@@ -263,6 +307,10 @@ namespace VectorNNTPD.StorageService.Tests.Logging
             return map;
         }
 
+        /// <summary>
+        /// Creates a unique temporary directory for file-sink tests.
+        /// </summary>
+        /// <returns>Absolute directory path.</returns>
         private static string CreateTempLogDir()
         {
             var path = Path.Combine(Path.GetTempPath(), "vectornntpd-storage-logging-" + Guid.NewGuid().ToString("N"));
@@ -270,6 +318,10 @@ namespace VectorNNTPD.StorageService.Tests.Logging
             return path;
         }
 
+        /// <summary>
+        /// Best-effort recursive delete of a temporary log directory.
+        /// </summary>
+        /// <param name="path">Directory to delete.</param>
         private static void TryDelete(string path)
         {
             try
@@ -284,6 +336,11 @@ namespace VectorNNTPD.StorageService.Tests.Logging
             }
         }
 
+        /// <summary>
+        /// Locates shipped VectorNNTPD.StorageService.json by walking parents from the test base directory.
+        /// </summary>
+        /// <returns>Absolute path to the production JSON file.</returns>
+        /// <exception cref="FileNotFoundException">Thrown when the file cannot be found.</exception>
         private static string FindProductionJson()
         {
             for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)

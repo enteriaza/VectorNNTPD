@@ -5,28 +5,35 @@ namespace VectorNNTPD.StorageService.Configuration
     /// </summary>
     public sealed class StorageSmartOptions
     {
-        /// <summary>Configuration section name.</summary>
+        /// <summary>JSON / options section name bound by the host.</summary>
         public const string SectionName = "StorageSmart";
 
-        /// <summary>Default monitoring interval.</summary>
+        /// <summary>Default device poll interval (5 minutes).</summary>
         public static readonly TimeSpan DefaultMonitoringInterval = TimeSpan.FromMinutes(5);
 
-        /// <summary>Default per-device collection timeout.</summary>
+        /// <summary>Default per-device collection timeout (15 seconds).</summary>
         public static readonly TimeSpan DefaultDeviceCollectionTimeout = TimeSpan.FromSeconds(15);
 
-        /// <summary>When false, the SMART service starts but performs no collections.</summary>
+        /// <summary>
+        /// When <see langword="false"/>, the SMART service starts but performs no collections.
+        /// </summary>
+        /// <value>Default <see langword="true"/>.</value>
         public bool Enabled { get; set; } = true;
 
-        /// <summary>How often devices are polled.</summary>
+        /// <summary>Interval between device poll cycles.</summary>
+        /// <value>Default <see cref="DefaultMonitoringInterval"/>.</value>
         public TimeSpan MonitoringInterval { get; set; } = DefaultMonitoringInterval;
 
-        /// <summary>Per-device collection timeout.</summary>
+        /// <summary>Per-device collection timeout within a poll cycle.</summary>
+        /// <value>Default <see cref="DefaultDeviceCollectionTimeout"/>.</value>
         public TimeSpan DeviceCollectionTimeout { get; set; } = DefaultDeviceCollectionTimeout;
 
-        /// <summary>Maximum concurrent device collections.</summary>
+        /// <summary>Maximum concurrent device collections within a poll cycle.</summary>
+        /// <value>Default 2.</value>
         public int MaxConcurrentCollections { get; set; } = 2;
 
         /// <summary>Maximum retained observations per physical durable key.</summary>
+        /// <value>Default 64.</value>
         public int ObservationRetention { get; set; } = 64;
 
         /// <summary>

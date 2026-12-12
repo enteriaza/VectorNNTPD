@@ -14,12 +14,19 @@ using VectorNNTPD.StorageService.Tests.TestDoubles;
 namespace VectorNNTPD.StorageService.Tests.Storage.Hot
 {
     /// <summary>
-    /// Proves unified ARTICLE / OpenRead / presence across live RAM, published hot, and published cold.
+    /// Unified ARTICLE / OpenRead / presence across live RAM, published hot <c>.hsg</c>, and published
+    /// cold: exact stored wire octets, sequential ARTICLE body drain, and cache.requests hit while still
+    /// RAM-only.
     /// </summary>
     public sealed class ArticleUnifiedRetrievalTests
     {
+        /// <summary>
+        /// Upper bound for WaitAsync on dump/idle waits in this fixture.
+        /// </summary>
         private static readonly TimeSpan Safety = TimeSpan.FromSeconds(20);
-
+        /// <summary>
+        /// After PublishAsync, OpenRead and ContainsPublished succeed before any <c>.hsg</c> exists on disk.
+        /// </summary>
         [Fact]
         public async Task Publish_ReadableAndPresent_BeforeAnyHsgFile()
         {
@@ -45,12 +52,17 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             Assert.Empty(SegmentPathLayout.EnumerateHotSegmentFiles(h.Root));
         }
 
+        /// <summary>
+        /// Verifies take this then article before .hsg returns exact bytes.
+        /// </summary>
         [Fact]
         public async Task TakeThis_ThenArticle_BeforeHsg_ReturnsExactBytes()
         {
             await using var h = await StoreHarness.CreateAsync();
             var messageId = "<nntp-ram@example>"u8.ToArray();
             var article = "Message-ID: <nntp-ram@example>\r\nSubject: r\r\n\r\n..stuffed\r\n"u8.ToArray();
+            var expectedStored =
+                "Message-ID: <nntp-ram@example>\r\nSubject: r\r\nPath: news.usenet.ninja!cache01.test\r\n\r\n..stuffed\r\n"u8.ToArray();
             await using var transport = new DuplexPipeStorageListenerTransport();
             var inbox = new ClientInbox();
             var session = CreateSession(transport, h.Store);
@@ -63,7 +75,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
 
             await WriteAsync(transport, "ARTICLE <nntp-ram@example>\r\n"u8.ToArray());
             Assert.Equal("220 0 <nntp-ram@example> article follows", await ReadLineAsync(transport, inbox));
-            Assert.Equal(article, await ReadMultilinePayloadAsync(transport, inbox));
+            Assert.Equal(expectedStored, await ReadMultilinePayloadAsync(transport, inbox));
             Assert.Empty(SegmentPathLayout.EnumerateHotSegmentFiles(h.Root));
 
             await WriteAsync(transport, "QUIT\r\n"u8.ToArray());
@@ -71,6 +83,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             await run.WaitAsync(Safety);
         }
 
+        /// <summary>
+        /// Verifies after hot dump open read returns exact bytes from disk.
+        /// </summary>
         [Fact]
         public async Task AfterHotDump_OpenRead_ReturnsExactBytesFromDisk()
         {
@@ -96,6 +111,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             }
         }
 
+        /// <summary>
+        /// Verifies after cold publish open read and article return exact bytes.
+        /// </summary>
         [Fact]
         public async Task AfterColdPublish_OpenReadAndArticle_ReturnExactBytes()
         {
@@ -144,6 +162,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             await run.WaitAsync(Safety);
         }
 
+        /// <summary>
+        /// Verifies article commands are sequential second waits for first body.
+        /// </summary>
         [Fact]
         public async Task Article_CommandsAreSequential_SecondWaitsForFirstBody()
         {
@@ -176,6 +197,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             await run.WaitAsync(Safety);
         }
 
+        /// <summary>
+        /// Verifies cache requests hit when article only in RAM before dump.
+        /// </summary>
         [Fact]
         public async Task CacheRequests_Hit_WhenArticleOnlyInRam_BeforeDump()
         {
@@ -236,6 +260,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             Assert.Empty(SegmentPathLayout.EnumerateHotSegmentFiles(h.Root));
         }
 
+        /// <summary>
+        /// Verifies readable while sealed buffer dumping then from hot.
+        /// </summary>
         [Fact]
         public async Task Readable_WhileSealedBufferDumping_ThenFromHot()
         {
@@ -281,6 +308,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             }
         }
 
+        /// <summary>
+        /// Supports CreateSession.
+        /// </summary>
+        /// <param name="transport">The transport argument.</param>
+        /// <param name="store">Store under test.</param>
         private static StorageNntpFeedSession CreateSession(
             IStorageListenerTransport transport,
             IHotArticleStore store) =>
@@ -296,6 +328,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
                 NullLogger.Instance,
                 "cache01.test");
 
+        /// <summary>
+        /// Parses the segment id from a hot .hsg file name.
+        /// </summary>
+        /// <param name="path">Hot segment file path.</param>
+        /// <returns>Parsed segment id.</returns>
         private static uint ParseSegmentId(string path)
         {
             var name = Path.GetFileNameWithoutExtension(path);
@@ -303,6 +340,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             return uint.Parse(name.AsSpan(4));
         }
 
+        /// <summary>
+        /// Verifies expect greeting.
+        /// </summary>
+        /// <param name="transport">The transport argument.</param>
+        /// <param name="inbox">The inbox argument.</param>
         private static async Task ExpectGreetingAsync(
             DuplexPipeStorageListenerTransport transport,
             ClientInbox inbox)
@@ -311,6 +353,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             Assert.StartsWith("200 ", greeting, StringComparison.Ordinal);
         }
 
+        /// <summary>
+        /// Verifies write take this.
+        /// </summary>
+        /// <param name="transport">The transport argument.</param>
+        /// <param name="messageId">Message-ID octets or text.</param>
+        /// <param name="articleWithoutTerminator">The articleWithoutTerminator argument.</param>
         private static async Task WriteTakeThisAsync(
             DuplexPipeStorageListenerTransport transport,
             byte[] messageId,
@@ -321,6 +369,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             await WriteAsync(transport, articleWithoutTerminator.Concat(".\r\n"u8.ToArray()).ToArray());
         }
 
+        /// <summary>
+        /// Verifies write.
+        /// </summary>
+        /// <param name="transport">The transport argument.</param>
+        /// <param name="bytes">The bytes argument.</param>
         private static async Task WriteAsync(DuplexPipeStorageListenerTransport transport, byte[] bytes)
         {
             var memory = transport.ClientWriter.GetMemory(bytes.Length);
@@ -329,11 +382,22 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             await transport.ClientWriter.FlushAsync().ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// ClientInbox test support type.
+        /// </summary>
         private sealed class ClientInbox
         {
+            /// <summary>
+            /// Pending for the harness.
+            /// </summary>
             public List<byte> Pending { get; } = [];
         }
 
+        /// <summary>
+        /// Verifies read line.
+        /// </summary>
+        /// <param name="transport">The transport argument.</param>
+        /// <param name="inbox">The inbox argument.</param>
         private static async Task<string> ReadLineAsync(
             DuplexPipeStorageListenerTransport transport,
             ClientInbox inbox)
@@ -356,6 +420,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             }
         }
 
+        /// <summary>
+        /// Verifies read multiline payload.
+        /// </summary>
+        /// <param name="transport">The transport argument.</param>
+        /// <param name="inbox">The inbox argument.</param>
         private static async Task<byte[]> ReadMultilinePayloadAsync(
             DuplexPipeStorageListenerTransport transport,
             ClientInbox inbox)
@@ -381,6 +450,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             }
         }
 
+        /// <summary>
+        /// Verifies read more.
+        /// </summary>
+        /// <param name="transport">The transport argument.</param>
+        /// <param name="pending">The pending argument.</param>
+        /// <param name="cancellationToken">The cancellationToken argument.</param>
         private static async Task ReadMoreAsync(
             DuplexPipeStorageListenerTransport transport,
             List<byte> pending,
@@ -400,8 +475,17 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             transport.ClientReader.AdvanceTo(result.Buffer.End);
         }
 
+        /// <summary>
+        /// Temp multi-tier store harness (hot, cold JBOD paths, optional IoGate set) for OpenRead policy tests.
+        /// </summary>
         private sealed class StoreHarness : IAsyncDisposable
         {
+            /// <summary>
+            /// Creates a harness owning temporary directories and the opened store under test.
+            /// </summary>
+            /// <param name="tempRoot">The tempRoot argument.</param>
+            /// <param name="root">The root argument.</param>
+            /// <param name="store">The store argument.</param>
             private StoreHarness(string tempRoot, string root, MemoryDumpSegmentStore store)
             {
                 TempRoot = tempRoot;
@@ -409,12 +493,28 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
                 Store = store;
             }
 
+            /// <summary>
+            /// TempRoot for the harness.
+            /// </summary>
             public string TempRoot { get; }
 
+            /// <summary>
+            /// Temporary filesystem root owned by the harness.
+            /// </summary>
+            /// <value>Temporary filesystem root owned by the harness.</value>
             public string Root { get; }
 
+            /// <summary>
+            /// Opened MemoryDumpSegmentStore under test.
+            /// </summary>
+            /// <value>Opened MemoryDumpSegmentStore under test.</value>
             public MemoryDumpSegmentStore Store { get; }
 
+            /// <summary>
+            /// Creates and opens the scenario harness under a unique temp root.
+            /// </summary>
+            /// <param name="capacityBytes">The capacityBytes argument.</param>
+            /// <returns>Async result for the helper.</returns>
             public static async Task<StoreHarness> CreateAsync(int capacityBytes = 4 * 1024 * 1024)
             {
                 var temp = Path.Combine(Path.GetTempPath(), "article-unified-" + Guid.NewGuid().ToString("N"));
@@ -431,6 +531,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
                 return new StoreHarness(temp, root, store);
             }
 
+            /// <summary>
+            /// Releases owned store/index resources and deletes temporary directories when configured.
+            /// </summary>
             public async ValueTask DisposeAsync()
             {
                 await Store.DisposeAsync();

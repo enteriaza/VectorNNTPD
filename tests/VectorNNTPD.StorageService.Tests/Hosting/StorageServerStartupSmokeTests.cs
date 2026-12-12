@@ -10,6 +10,10 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
     /// </summary>
     public sealed class StorageServerStartupSmokeTests
     {
+        /// <summary>
+        /// Values other than the exact enabled token do not request startup smoke.
+        /// </summary>
+        /// <param name="value">Environment-style enable token under test.</param>
         [Theory]
         [InlineData(null)]
         [InlineData("")]
@@ -20,12 +24,18 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             Assert.False(StorageServerStartupSmoke.IsRequested(value));
         }
 
+        /// <summary>
+        /// The canonical enabled value requests startup smoke.
+        /// </summary>
         [Fact]
         public void Smoke_is_requested_for_the_enabled_value()
         {
             Assert.True(StorageServerStartupSmoke.IsRequested(StorageServerStartupSmoke.EnabledValue));
         }
 
+        /// <summary>
+        /// Isolated smoke configuration binds the fixture and writes the serverId/FQDN checkpoint.
+        /// </summary>
         [Fact]
         public void Isolated_configuration_binds_and_writes_the_checkpoint()
         {
@@ -56,6 +66,9 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                 StringComparison.Ordinal);
         }
 
+        /// <summary>
+        /// A missing smoke configuration path fails with FileNotFoundException before host construction.
+        /// </summary>
         [Fact]
         public void Missing_smoke_configuration_file_fails_before_host_construction()
         {
@@ -115,6 +128,13 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             Assert.Contains("win-x64 and linux-x64", rejected.Output, StringComparison.Ordinal);
         }
 
+        /// <summary>
+        /// Evaluates an MSBuild property for the StorageService project (optionally under a RID).
+        /// </summary>
+        /// <param name="project">Absolute path to the StorageService csproj.</param>
+        /// <param name="property">MSBuild property name.</param>
+        /// <param name="runtimeIdentifier">Optional runtime identifier for RID-conditioned properties.</param>
+        /// <returns>Trimmed property value from <c>dotnet msbuild -getProperty</c>.</returns>
         private static string Evaluate(string project, string property, string? runtimeIdentifier = null)
         {
             var arguments = new List<string>
@@ -136,6 +156,12 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             return result.Output.Trim();
         }
 
+        /// <summary>
+        /// Runs a process under the repository root and captures combined stdout/stderr.
+        /// </summary>
+        /// <param name="fileName">Executable file name.</param>
+        /// <param name="arguments">Argument list.</param>
+        /// <returns>Exit code and combined output text.</returns>
         private static (int ExitCode, string Output) Run(string fileName, IReadOnlyList<string> arguments)
         {
             using var process = new Process();
@@ -157,6 +183,11 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             return (process.ExitCode, stdout + stderr);
         }
 
+        /// <summary>
+        /// Locates <c>Fixtures/startup-smoke.json</c> by walking parents from the test base directory.
+        /// </summary>
+        /// <returns>Absolute path to the smoke fixture JSON.</returns>
+        /// <exception cref="InvalidOperationException">Thrown when the fixture is not found.</exception>
         private static string FindFixture()
         {
             var directory = new DirectoryInfo(AppContext.BaseDirectory);
@@ -179,6 +210,11 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             throw new InvalidOperationException("startup-smoke.json was not found.");
         }
 
+        /// <summary>
+        /// Locates <c>VectorNNTPD.StorageService.csproj</c> by walking parents from the test base directory.
+        /// </summary>
+        /// <returns>Absolute path to the StorageService project file.</returns>
+        /// <exception cref="InvalidOperationException">Thrown when the project file is not found.</exception>
         private static string FindProjectFile()
         {
             var directory = new DirectoryInfo(AppContext.BaseDirectory);
@@ -196,6 +232,10 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             throw new InvalidOperationException("VectorNNTPD.StorageService.csproj was not found.");
         }
 
+        /// <summary>
+        /// Derives the repository root from the StorageService project path.
+        /// </summary>
+        /// <returns>Absolute repository root directory.</returns>
         private static string FindRepositoryRoot() =>
             Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(FindProjectFile())))!;
     }

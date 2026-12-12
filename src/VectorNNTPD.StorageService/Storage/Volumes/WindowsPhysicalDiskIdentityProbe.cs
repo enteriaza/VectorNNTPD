@@ -31,6 +31,10 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
         /// Opens the volume root for <paramref name="fullPath"/>, reads the storage device number,
         /// then queries the corresponding physical drive for serial/model when possible.
         /// </summary>
+        /// <param name="fullPath">Fully qualified volume path (drive root or volume mount).</param>
+        /// <param name="result">Filled on success.</param>
+        /// <param name="error">Non-secret failure reason when the method returns <see langword="false"/>.</param>
+        /// <returns><see langword="true"/> when the device number was obtained.</returns>
         internal static bool TryResolveFromVolumePath(string fullPath, out Result result, out string? error)
         {
             result = default;
@@ -105,6 +109,11 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
         /// <summary>
         /// Builds a <see cref="PhysicalDeviceIdentity"/> from a probe result (serial-based durable key).
         /// </summary>
+        /// <param name="probe">Successful probe result.</param>
+        /// <returns>
+        /// <see cref="PhysicalIdentityAvailability.Available"/> when a serial is present; otherwise
+        /// <see cref="PhysicalDeviceIdentity.PlatformUnavailable"/>.
+        /// </returns>
         internal static PhysicalDeviceIdentity ToPhysicalIdentity(in Result probe)
         {
             if (string.IsNullOrWhiteSpace(probe.SerialNumber))
@@ -121,6 +130,12 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                 ControllerId: null);
         }
 
+        /// <summary>
+        /// Best-effort serial/model query on <paramref name="physicalDrivePath"/>; leaves outputs null on failure.
+        /// </summary>
+        /// <param name="physicalDrivePath"><c>\\.\PhysicalDriveN</c> path.</param>
+        /// <param name="serial">Hardware serial when returned by the driver.</param>
+        /// <param name="model">Product identifier when returned by the driver.</param>
         private static void TryQuerySerial(string physicalDrivePath, out string? serial, out string? model)
         {
             serial = null;
@@ -183,26 +198,52 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             }
         }
 
+        /// <summary><c>IOCTL_STORAGE_GET_DEVICE_NUMBER</c>.</summary>
         private const uint IOCTL_STORAGE_GET_DEVICE_NUMBER = 0x002d1080;
+
+        /// <summary><c>IOCTL_STORAGE_QUERY_PROPERTY</c>.</summary>
         private const uint IOCTL_STORAGE_QUERY_PROPERTY = 0x002d1400;
+
+        /// <summary><c>StorageDeviceProperty</c> property id.</summary>
         private const uint StorageDeviceProperty = 0;
 
+        /// <summary>Native <c>STORAGE_DEVICE_NUMBER</c>.</summary>
         [StructLayout(LayoutKind.Sequential)]
         private struct STORAGE_DEVICE_NUMBER
         {
+            /// <summary>Device type.</summary>
             public uint DeviceType;
+
+            /// <summary>Physical drive number.</summary>
             public uint DeviceNumber;
+
+            /// <summary>Partition number on that drive.</summary>
             public uint PartitionNumber;
         }
 
+        /// <summary>Native <c>STORAGE_PROPERTY_QUERY</c> header (variable tail unused here).</summary>
         [StructLayout(LayoutKind.Sequential)]
         private struct STORAGE_PROPERTY_QUERY
         {
+            /// <summary>Property identifier.</summary>
             public uint PropertyId;
+
+            /// <summary>Query type (0 = PropertyStandardQuery).</summary>
             public uint QueryType;
+
+            /// <summary>First additional-parameters byte.</summary>
             public byte AdditionalParameters;
         }
 
+        /// <summary>Opens a device via <c>CreateFileW</c>.</summary>
+        /// <param name="lpFileName">Device path.</param>
+        /// <param name="dwDesiredAccess">Desired access.</param>
+        /// <param name="dwShareMode">Share mode.</param>
+        /// <param name="lpSecurityAttributes">Security attributes (usually null).</param>
+        /// <param name="dwCreationDisposition">Creation disposition.</param>
+        /// <param name="dwFlagsAndAttributes">Flags and attributes.</param>
+        /// <param name="hTemplateFile">Template handle (usually null).</param>
+        /// <returns>Safe handle; check <see cref="SafeFileHandle.IsInvalid"/>.</returns>
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "CreateFileW")]
         private static extern SafeFileHandle NativeCreateFile(
             string lpFileName,
@@ -213,6 +254,16 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             int dwFlagsAndAttributes,
             IntPtr hTemplateFile);
 
+        /// <summary>Sends a control code to a device handle.</summary>
+        /// <param name="hDevice">Open device handle.</param>
+        /// <param name="dwIoControlCode">IOCTL code.</param>
+        /// <param name="lpInBuffer">Optional input buffer.</param>
+        /// <param name="nInBufferSize">Input size in bytes.</param>
+        /// <param name="lpOutBuffer">Optional output buffer.</param>
+        /// <param name="nOutBufferSize">Output size in bytes.</param>
+        /// <param name="lpBytesReturned">Bytes written to the output buffer.</param>
+        /// <param name="lpOverlapped">Overlapped pointer (null for synchronous).</param>
+        /// <returns><see langword="true"/> on success.</returns>
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool DeviceIoControl(
             SafeFileHandle hDevice,

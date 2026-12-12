@@ -24,10 +24,20 @@ namespace VectorNNTPD.StorageService.Storage
     public interface IFileSystemCapacityProbe
     {
         /// <summary>Attempts to measure the volume that contains <paramref name="path"/>.</summary>
+        /// <param name="path">Configured directory or file path on the volume to measure.</param>
+        /// <returns>
+        /// A <see cref="FileSystemCapacity"/> with <see cref="FileSystemCapacity.Available"/> true on
+        /// success, or a zeroed unavailable result with a non-secret <see cref="FileSystemCapacity.Error"/>.
+        /// </returns>
         FileSystemCapacity Probe(string path);
     }
 
     /// <summary><see cref="DriveInfo"/>-based probe for Windows and Linux.</summary>
+    /// <remarks>
+    /// Uses <see cref="Path.GetPathRoot(string?)"/> then <see cref="DriveInfo"/>; does not create
+    /// directories and does not recurse into article content. Negative capacity reports and unreadiness
+    /// map to unavailable results rather than throwing.
+    /// </remarks>
     public sealed class DriveInfoFileSystemCapacityProbe : IFileSystemCapacityProbe
     {
         /// <inheritdoc />
@@ -72,6 +82,11 @@ namespace VectorNNTPD.StorageService.Storage
             }
         }
 
+        /// <summary>Builds an unavailable capacity result for <paramref name="path"/>.</summary>
+        /// <param name="path">Configured path that failed measurement.</param>
+        /// <param name="error">Non-secret failure reason.</param>
+        /// <param name="volumeKey">Optional volume identity when known despite failure.</param>
+        /// <returns>Zeroed unavailable <see cref="FileSystemCapacity"/>.</returns>
         private static FileSystemCapacity Unavailable(string path, string error, string? volumeKey = null) =>
             new(path, Available: false, 0, 0, 0, volumeKey ?? string.Empty, error);
     }

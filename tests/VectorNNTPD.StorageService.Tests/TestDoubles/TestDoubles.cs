@@ -12,8 +12,16 @@ using VectorNNTPD.Common.Networking.Certificates;
 namespace VectorNNTPD.StorageService.Tests.TestDoubles
 {
 
+    /// <summary>
+    /// Self-signed certificate helpers for Storage TLS listener tests.
+    /// </summary>
     internal static class TestListenerCertificates
     {
+        /// <summary>
+        /// Creates an exportable self-signed certificate for TLS listener tests.
+        /// </summary>
+        /// <param name="test">The test argument.</param>
+        /// <returns>Result used by the surrounding StorageService test.</returns>
         internal static X509Certificate2 CreateSelfSigned(string commonName = "cache.test")
         {
             using var rsa = RSA.Create(2048);
@@ -46,6 +54,11 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
                 X509KeyStorageFlags.Exportable | X509KeyStorageFlags.UserKeySet);
         }
 
+        /// <summary>
+        /// Creates a TLS certificate provider published from a self-signed test PFX.
+        /// </summary>
+        /// <param name="test">The test argument.</param>
+        /// <returns>Result used by the surrounding StorageService test.</returns>
         internal static TlsCertificateContextProvider CreatePublishedProvider(string commonName = "cache.test")
         {
             var provider = new TlsCertificateContextProvider(NullLogger<TlsCertificateContextProvider>.Instance);
@@ -54,15 +67,33 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             return provider;
         }
 
+        /// <summary>
+        /// Creates a TLS certificate provider with no published certificate.
+        /// </summary>
+        /// <returns>Result used by the surrounding StorageService test.</returns>
         internal static TlsCertificateContextProvider CreateUnavailableProvider() =>
             new(NullLogger<TlsCertificateContextProvider>.Instance);
     }
 
+    /// <summary>
+    /// Application service that publishes a test cert and marks ACME ready on start.
+    /// </summary>
     internal sealed class ImmediateAcmeReadyApplicationService : IApplicationService
     {
+        /// <summary>
+        /// ACME readiness signal marked ready after publish.
+        /// </summary>
         private readonly IAcmeCertificateReadiness _readiness;
+        /// <summary>
+        /// ACME certificate publisher receiving the test PFX.
+        /// </summary>
         private readonly IAcmeCertificatePublisher _publisher;
 
+        /// <summary>
+        /// Creates a ImmediateAcmeReadyApplicationService instance for the surrounding test scenario.
+        /// </summary>
+        /// <param name="readiness">ACME readiness signal to mark ready after publish.</param>
+        /// <param name="publisher">ACME certificate publisher receiving the test PFX.</param>
         public ImmediateAcmeReadyApplicationService(
             IAcmeCertificateReadiness readiness,
             IAcmeCertificatePublisher publisher)
@@ -73,10 +104,13 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             _publisher = publisher;
         }
 
+        /// <inheritdoc />
         public string Name => "AcmeCertificate";
 
+        /// <inheritdoc />
         public Task? Execution => null;
 
+        /// <inheritdoc />
         public Task StartAsync(CancellationToken cancellationToken)
         {
             using var certificate = TestListenerCertificates.CreateSelfSigned();
@@ -85,11 +119,16 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             return Task.CompletedTask;
         }
 
+        /// <inheritdoc />
         public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
+    /// <summary>
+    /// No-op Cloudflare DNS reconciler for hosting tests that ignore DNS side effects.
+    /// </summary>
     internal sealed class NoOpCloudflareDnsReconciler : ICloudflareDnsReconciler
     {
+        /// <inheritdoc />
         public Task ReconcileAsync(
             string zoneId,
             string fqdn,
@@ -97,8 +136,10 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             CancellationToken cancellationToken) =>
             Task.CompletedTask;
 
+        /// <inheritdoc />
         public bool DeletedPreExistingDuringLastReconcile => false;
 
+        /// <inheritdoc />
         public Task RemoveAllRecordsForFqdnAsync(
             string zoneId,
             string fqdn,
@@ -106,12 +147,14 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             TimeSpan? operationTimeout = null) =>
             Task.CompletedTask;
 
+        /// <inheritdoc />
         public Task<IReadOnlyList<string>> ListRecordIdsAsync(
             string zoneId,
             string fqdn,
             CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<string>>([]);
 
+        /// <inheritdoc />
         public Task DeleteRecordIdsAsync(
             string zoneId,
             string fqdn,
@@ -121,11 +164,24 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             Task.CompletedTask;
     }
 
+    /// <summary>
+    /// Counting IApplicationService for lifecycle order assertions.
+    /// </summary>
     internal sealed class FakeApplicationService : IApplicationService
     {
+        /// <summary>
+        /// Optional start callback for the fake service.
+        /// </summary>
         private readonly Func<CancellationToken, Task>? _onStart;
+        /// <summary>
+        /// Optional stop callback for the fake service.
+        /// </summary>
         private readonly Func<CancellationToken, Task>? _onStop;
 
+        /// <summary>
+        /// Creates a FakeApplicationService instance for the surrounding test scenario.
+        /// </summary>
+        /// <param name="name">Application service name for lifecycle ordering assertions.</param>
         public FakeApplicationService(
             string name,
             Func<CancellationToken, Task>? onStart = null,
@@ -136,20 +192,30 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             _onStop = onStop;
         }
 
+        /// <inheritdoc />
         public string Name { get; }
 
+        /// <inheritdoc />
         public Task? Execution => null;
 
+        /// <summary>
+        /// Exposes StartCount for test assertions and scripting.
+        /// </summary>
         public int StartCount { get; private set; }
 
+        /// <summary>
+        /// Exposes StopCount for test assertions and scripting.
+        /// </summary>
         public int StopCount { get; private set; }
 
+        /// <inheritdoc />
         public Task StartAsync(CancellationToken cancellationToken)
         {
             StartCount++;
             return _onStart?.Invoke(cancellationToken) ?? Task.CompletedTask;
         }
 
+        /// <inheritdoc />
         public Task StopAsync(CancellationToken cancellationToken)
         {
             StopCount++;

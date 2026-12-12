@@ -8,10 +8,19 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
     /// </summary>
     internal sealed class RandomAccessBoundedReadStream : Stream
     {
+        /// <summary>Shared handle owned by <see cref="SegmentReadHandleCache"/> (not disposed here).</summary>
         private readonly SafeFileHandle _handle;
+
+        /// <summary>Absolute file offset of the payload start.</summary>
         private readonly long _start;
+
+        /// <summary>Payload length in octets.</summary>
         private readonly long _length;
+
+        /// <summary>Logical position within <c>[0, length]</c>.</summary>
         private long _position;
+
+        /// <summary>True after dispose (handle remains owned by the cache).</summary>
         private bool _disposed;
 
         /// <summary>Creates a bounded view starting at <paramref name="start"/> for <paramref name="length"/> octets.</summary>

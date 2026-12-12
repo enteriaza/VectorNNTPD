@@ -2,10 +2,18 @@ using Microsoft.Extensions.Options;
 
 namespace VectorNNTPD.StorageService.Configuration
 {
-    /// <summary>Validates <see cref="StorageSpoolOptions"/> without requiring paths to exist.</summary>
+    /// <summary>
+    /// Validates <see cref="StorageSpoolOptions"/> without requiring paths to exist or be mounted.
+    /// </summary>
     public sealed class StorageSpoolOptionsValidator : IValidateOptions<StorageSpoolOptions>
     {
-        /// <inheritdoc />
+        /// <summary>
+        /// Validates hot/JBOD layout, monitor interval, inventory directory, I/O gate bounds,
+        /// volume ids, hot≠JBOD path uniqueness, and nested migration settings.
+        /// </summary>
+        /// <param name="name">Options instance name; unused.</param>
+        /// <param name="options">Bound spool options.</param>
+        /// <returns>Success, or a failure listing each violated constraint.</returns>
         public ValidateOptionsResult Validate(string? name, StorageSpoolOptions options)
         {
             ArgumentNullException.ThrowIfNull(options);
@@ -168,7 +176,13 @@ namespace VectorNNTPD.StorageService.Configuration
     /// <summary>Normalizes storage paths for duplicate detection without creating directories.</summary>
     internal static class StoragePathNormalization
     {
-        /// <summary>Trims, optionally expands rooted paths, and strips trailing separators.</summary>
+        /// <summary>
+        /// Trims whitespace, expands rooted paths via
+        /// <see cref="Path.GetFullPath(string)"/> when possible,
+        /// and strips trailing directory separators for case-insensitive comparison keys.
+        /// </summary>
+        /// <param name="path">Non-empty candidate path.</param>
+        /// <returns>Comparison key; keeps the trimmed form when the OS cannot expand the path.</returns>
         internal static string NormalizeForComparison(string path)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(path);

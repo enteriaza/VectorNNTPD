@@ -5,9 +5,16 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
     /// <summary>In-memory <see cref="ISmartObservationStore"/> for health-gate unit tests.</summary>
     internal sealed class InMemorySmartObservationStore : ISmartObservationStore
     {
+        /// <summary>
+        /// Lock protecting in-memory observation history.
+        /// </summary>
         private readonly Lock _sync = new();
+        /// <summary>
+        /// Observations keyed by durable device key.
+        /// </summary>
         private readonly Dictionary<string, List<SmartObservation>> _byKey = new(StringComparer.Ordinal);
 
+        /// <inheritdoc />
         public void Append(SmartObservation observation)
         {
             ArgumentNullException.ThrowIfNull(observation);
@@ -23,9 +30,11 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             }
         }
 
+        /// <inheritdoc />
         public SmartObservation? GetLatestSuccessful(string deviceKey) =>
             GetLatestSuccessful(deviceKey, volumeId: null, generation: null);
 
+        /// <inheritdoc />
         public SmartObservation? GetLatestSuccessful(string deviceKey, string? volumeId, int? generation)
         {
             lock (_sync)
@@ -61,6 +70,7 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             }
         }
 
+        /// <inheritdoc />
         public IReadOnlyList<SmartObservation> GetHistory(string deviceKey)
         {
             lock (_sync)
@@ -71,6 +81,7 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             }
         }
 
+        /// <inheritdoc />
         public void MarkStale(string deviceKey)
         {
             lock (_sync)

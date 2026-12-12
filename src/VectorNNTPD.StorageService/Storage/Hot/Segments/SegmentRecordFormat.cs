@@ -96,7 +96,16 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return true;
         }
 
-        /// <summary>Encodes the fixed record header (payload not included).</summary>
+        /// <summary>
+        /// Encodes the fixed <c>REC1</c> record header (payload and <c>END1</c> trailer not included).
+        /// <paramref name="payloadCrc32"/> must be the IEEE CRC-32 of the stored payload octets.
+        /// </summary>
+        /// <param name="destination">At least <see cref="RecordHeaderSize"/> octets.</param>
+        /// <param name="digest32">32-octet BLAKE3 message-id digest.</param>
+        /// <param name="payloadLength">Stuffed payload length in octets.</param>
+        /// <param name="payloadCrc32">IEEE CRC-32 of the payload bytes that follow this header.</param>
+        /// <exception cref="ArgumentException">Destination too short or digest length wrong.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="payloadLength"/> is negative.</exception>
         public static void WriteRecordHeader(
             Span<byte> destination,
             ReadOnlySpan<byte> digest32,

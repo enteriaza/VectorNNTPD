@@ -15,10 +15,19 @@ using VectorNNTPD.StorageService.Tests.TestDoubles;
 
 namespace VectorNNTPD.StorageService.Tests.Listener
 {
+    /// <summary>
+    /// Lifecycle and admission regressions for <see cref="StorageNntpListenerService"/>: ACME/certificate
+    /// readiness gates, clean start/stop, bind failure cleanup, certificate lease across rotation, peer
+    /// disconnect admission release, and drain of unexpected faulted connection tasks.
+    /// </summary>
     public sealed class StorageNntpListenerServiceTests
     {
+        /// <summary>Safety bound for polling active-connection transitions.</summary>
         private static readonly TimeSpan Safety = TimeSpan.FromSeconds(10);
 
+        /// <summary>
+        /// Asserts StartAsync fails closed when ACME readiness is unset, leaving the listener Stopped with no endpoints.
+        /// </summary>
         [Fact]
         public async Task Listener_refuses_start_without_acme_readiness()
         {
@@ -36,6 +45,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             Assert.Empty(service.LocalEndPoints);
         }
 
+        /// <summary>
+        /// Asserts StartAsync fails when ACME is ready but no TLS certificate is published.
+        /// </summary>
         [Fact]
         public async Task Listener_refuses_start_without_certificate()
         {
@@ -53,6 +65,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             Assert.Equal(StorageNntpListenerState.Stopped, service.State);
         }
 
+        /// <summary>
+        /// Asserts a ready listener binds the configured TLS port, reaches Running, and Stop/Dispose leave Stopped.
+        /// </summary>
         [Fact]
         public async Task Listener_starts_when_ready_and_shuts_down_cleanly()
         {
@@ -80,6 +95,10 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             Assert.Equal(StorageNntpListenerState.Stopped, service.State);
         }
 
+        /// <summary>
+        /// Asserts a bind collision fails StartAsync, leaves State Stopped, and publishes no local endpoints
+        /// (partial sockets are disposed rather than left listening).
+        /// </summary>
         [Fact]
         public async Task Bind_failure_disposes_the_partial_socket_and_leaves_the_listener_stopped()
         {
@@ -106,6 +125,10 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             Assert.Empty(service.LocalEndPoints);
         }
 
+        /// <summary>
+        /// Asserts an established TLS session keeps the original certificate subject after ACME rotation,
+        /// while a new connection observes the renewed certificate.
+        /// </summary>
         [Fact]
         public async Task Existing_connection_keeps_certificate_lease_after_rotation()
         {
@@ -157,6 +180,10 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             await service.StopAsync(CancellationToken.None);
         }
 
+        /// <summary>
+        /// Asserts peer RST releases admission (ActiveConnections returns to zero), logs peer disconnect
+        /// rather than connection failed, and the listener still accepts a subsequent TLS client.
+        /// </summary>
         [Fact]
         public async Task Peer_disconnect_releases_admission_and_keeps_the_listener_accepting()
         {
@@ -213,6 +240,10 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             Assert.Equal(0, service.ActiveConnections);
         }
 
+        /// <summary>
+        /// Asserts StopAsync drains injected completed and faulted connection tasks, logs the unexpected
+        /// fault, and still reaches Stopped.
+        /// </summary>
         [Fact]
         public async Task Drain_logs_unexpected_faulted_connection_tasks_and_still_completes()
         {
@@ -242,6 +273,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             Assert.Contains("injected-drain-fault", logger.Text, StringComparison.Ordinal);
         }
 
+        /// <summary>Reflects the private connection-task map used during drain.</summary>
+        /// <param name="service">Listener under test.</param>
+        /// <returns>Live <c>_connections</c> dictionary.</returns>
         private static ConcurrentDictionary<Task, byte> GetConnectionMap(StorageNntpListenerService service)
         {
             var field = typeof(StorageNntpListenerService).GetField(
@@ -253,6 +287,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             return map;
         }
 
+        /// <summary>Polls <paramref name="condition"/> until true or <see cref="Safety"/> elapses.</summary>
+        /// <param name="condition">Predicate observed on the listener.</param>
+        /// <exception cref="TimeoutException">Condition never became true within the safety bound.</exception>
         private static async Task WaitUntilAsync(Func<bool> condition)
         {
             var deadline = DateTime.UtcNow + Safety;
@@ -267,6 +304,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             }
         }
 
+        /// <summary>Builds loopback runtime options for a free TLS port.</summary>
+        /// <param name="tlsPort">Port bound by the listener under test.</param>
+        /// <returns>Canonical <see cref="StorageServerRuntimeOptions"/> snapshot.</returns>
         private static StorageServerRuntimeOptions CreateRuntime(int tlsPort)
         {
             var identity = StorageServerTestOptions.CreateValid();
@@ -278,10 +318,13 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             return StorageServerRuntimeOptionsFactory.Create(identity, acme);
         }
 
+        /// <summary>Logger that captures formatted lines (and exceptions) for admission/drain assertions.</summary>
         private sealed class CapturingListenerLogger : ILogger<StorageNntpListenerService>
         {
+            /// <summary>Thread-safe buffer of formatted log lines.</summary>
             private readonly List<string> _messages = [];
 
+            /// <summary>Joined captured log text separated by newlines.</summary>
             public string Text
             {
                 get
@@ -293,10 +336,19 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                 }
             }
 
+            /// <inheritdoc />
             public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
+            /// <inheritdoc />
             public bool IsEnabled(LogLevel logLevel) => true;
 
+            /// <summary>Appends the formatted message and optional exception text under the lock.</summary>
+            /// <typeparam name="TState">Logger state type.</typeparam>
+            /// <param name="logLevel">Severity (ignored; all levels are captured).</param>
+            /// <param name="eventId">Event id (ignored for capture).</param>
+            /// <param name="state">Formatter state.</param>
+            /// <param name="exception">Optional exception appended after the message.</param>
+            /// <param name="formatter">Message formatter.</param>
             public void Log<TState>(
                 LogLevel logLevel,
                 EventId eventId,

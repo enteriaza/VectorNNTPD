@@ -18,6 +18,7 @@ using VectorNNTPD.StorageService.Storage;
 using VectorNNTPD.StorageService.Storage.Hot;
 using VectorNNTPD.StorageService.Storage.Hot.Segments;
 using VectorNNTPD.StorageService.Storage.Index;
+using VectorNNTPD.StorageService.Storage.Reconciliation;
 using VectorNNTPD.StorageService.Storage.Volumes;
 using VectorNNTPD.StorageService.Storage.Smart;
 using VectorNNTPD.StorageService.RabbitMq;
@@ -39,10 +40,13 @@ namespace VectorNNTPD.StorageService.Hosting
         /// NntpDB → nntpsharedconfig → Cloudflare DNS → RabbitMQ (connectivity) →
         /// shared cache consumer (<c>cache.{fqdn}</c> bound to requests+broadcast) →
         /// StorageVolumeHealthMonitor → SmartMonitoring → StorageCapacityMonitor →
-        /// HotArticleDatastore → ACME → NNTP feed listener → AdvertisementPublisher.
-        /// Shutdown is that order reversed.
-        /// The previous spool/index/SQLite/segment-pool subsystem is not registered.
+        /// HotArticleDatastore → HotSegmentMigration → StorageReconciliation →
+        /// ACME → NNTP feed listener → AdvertisementPublisher.
+        /// Shutdown is that order reversed. Hot persistence uses
+        /// <see cref="MemoryDumpSegmentStore"/> with the SQLite article index for startup recovery.
         /// </remarks>
+        /// <param name="builder">Host application builder receiving Storage DI registrations.</param>
+        /// <returns>The same <paramref name="builder"/> for chaining.</returns>
         public static HostApplicationBuilder AddStorageServerHosting(this HostApplicationBuilder builder)
         {
             ArgumentNullException.ThrowIfNull(builder);
@@ -210,6 +214,12 @@ namespace VectorNNTPD.StorageService.Hosting
             builder.Services.TryAddSingleton<IColdJbodCapacityCoordinator, ColdJbodCapacityCoordinator>();
             builder.Services.TryAddSingleton<HotSegmentMigrationMetrics>();
             builder.Services.TryAddSingleton<HotSegmentMigrationService>();
+            builder.Services
+                .AddOptions<StorageReconciliationOptions>()
+                .BindConfiguration(StorageReconciliationOptions.SectionName)
+                .ValidateOnStart();
+            builder.Services.AddSingleton<IValidateOptions<StorageReconciliationOptions>, StorageReconciliationOptionsValidator>();
+            builder.Services.TryAddSingleton<StorageReconciliationCoordinatorService>();
             builder.Services.TryAddSingleton<StorageServerAdvertisementPublisherService>();
             builder.Services.TryAddSingleton<StorageCacheRequestsConsumerService>();
 
@@ -221,7 +231,8 @@ namespace VectorNNTPD.StorageService.Hosting
 
             // Startup order: NntpDB → nntpsharedconfig → Cloudflare → RabbitMQ →
             // shared cache consumer (requests+broadcast) → VolumeHealthMonitor → SmartMonitoring →
-            // CapacityMonitor → HotArticleDatastore → ACME → Listener → AdvertisementPublisher.
+            // CapacityMonitor → HotArticleDatastore → HotSegmentMigration → StorageReconciliation →
+            // ACME → Listener → AdvertisementPublisher.
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, NntpDbService>(static provider =>
                     provider.GetRequiredService<NntpDbService>()));
@@ -251,6 +262,9 @@ namespace VectorNNTPD.StorageService.Hosting
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, HotSegmentMigrationService>(static sp =>
                     sp.GetRequiredService<HotSegmentMigrationService>()));
+            builder.Services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<IApplicationService, StorageReconciliationCoordinatorService>(static sp =>
+                    sp.GetRequiredService<StorageReconciliationCoordinatorService>()));
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, AcmeCertificateApplicationService>());
             builder.Services.AddSingleton(static provider =>
@@ -296,6 +310,13 @@ namespace VectorNNTPD.StorageService.Hosting
         /// <summary>
         /// Registers Windows Service and systemd lifetime support and keeps console formatting on Serilog.
         /// </summary>
+        /// <param name="builder">Host application builder.</param>
+        /// <returns>The same <paramref name="builder"/> for chaining.</returns>
+        /// <remarks>
+        /// Also registers <c>VECTOR__*</c> environment variables and aligns
+        /// <see cref="HostOptions.ShutdownTimeout"/> with <c>StorageServer:GracefulShutdownTimeout</c>
+        /// when that key is present.
+        /// </remarks>
         public static HostApplicationBuilder ConfigureStorageServerPlatformHosting(this HostApplicationBuilder builder)
         {
             ArgumentNullException.ThrowIfNull(builder);
@@ -326,8 +347,10 @@ namespace VectorNNTPD.StorageService.Hosting
         }
 
         /// <summary>
-        /// Removes Microsoft console formatter options that <c>AddSystemd()</c> may register.
+        /// Removes Microsoft console formatter options that <c>AddSystemd()</c> may register
+        /// so Serilog remains the sole console formatter.
         /// </summary>
+        /// <param name="services">Service collection to scrub.</param>
         public static void RemoveObsoleteMicrosoftConsoleFormatterConfiguration(IServiceCollection services)
         {
             ArgumentNullException.ThrowIfNull(services);
@@ -342,8 +365,14 @@ namespace VectorNNTPD.StorageService.Hosting
         }
 
         /// <summary>
-        /// Returns whether a service descriptor configures Microsoft console logger options.
+        /// Returns whether a service descriptor configures Microsoft <see cref="ConsoleLoggerOptions"/>.
         /// </summary>
+        /// <param name="descriptor">Candidate DI descriptor.</param>
+        /// <returns>
+        /// <see langword="true"/> for <see cref="IConfigureOptions{TOptions}"/>,
+        /// <see cref="IPostConfigureOptions{TOptions}"/>, or <see cref="IValidateOptions{TOptions}"/>
+        /// closed over <see cref="ConsoleLoggerOptions"/>.
+        /// </returns>
         public static bool IsMicrosoftConsoleLoggerOptionsConfiguration(ServiceDescriptor descriptor)
         {
             ArgumentNullException.ThrowIfNull(descriptor);

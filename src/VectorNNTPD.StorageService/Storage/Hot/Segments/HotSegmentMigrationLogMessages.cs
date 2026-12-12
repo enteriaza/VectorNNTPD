@@ -3,6 +3,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
     /// <summary>Source-generated migration logs (no article payloads).</summary>
     internal static partial class HotSegmentMigrationLogMessages
     {
+        /// <summary>Information: migration workers started.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7601,
             Level = LogLevel.Information,
@@ -13,6 +15,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             int CopyBufferBytes,
             bool FlushBeforePublish);
 
+        /// <summary>Information: JBOD path bound to a physical disk identity.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7602,
             Level = LogLevel.Information,
@@ -24,6 +28,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             string PhysicalKey,
             string Detail);
 
+        /// <summary>Information: segment copy published on cold and hot source deleted.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7603,
             Level = LogLevel.Information,
@@ -38,6 +44,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             double FlushMs,
             double DeleteMs);
 
+        /// <summary>Error: segment migration attempt failed.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7604,
             Level = LogLevel.Warning,
@@ -48,6 +56,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             string VolumeId,
             string ErrorType);
 
+        /// <summary>Warning: destination temporarily unavailable.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7605,
             Level = LogLevel.Warning,
@@ -58,6 +68,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             string Path,
             string ErrorType);
 
+        /// <summary>Warning: destination failed health eligibility.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7606,
             Level = LogLevel.Warning,
@@ -72,6 +84,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             bool SmartFresh,
             string Detail);
 
+        /// <summary>Information: destination became eligible again.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7607,
             Level = LogLevel.Information,
@@ -83,6 +97,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             string VolumeState,
             string SmartHealth);
 
+        /// <summary>Error: in-flight migration aborted for destination health.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7608,
             Level = LogLevel.Warning,
@@ -94,6 +110,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             string Reason,
             string Detail);
 
+        /// <summary>Error: bound physical identity changed under a path.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7609,
             Level = LogLevel.Error,
@@ -105,6 +123,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             string BoundKey,
             string CurrentKey);
 
+        /// <summary>Warning: worker paused waiting for cold capacity.</summary>
+        /// <remarks>Emitted only when the logger level enables the declared severity; filtering may suppress it.</remarks>
         [LoggerMessage(
             EventId = 7610,
             Level = LogLevel.Warning,

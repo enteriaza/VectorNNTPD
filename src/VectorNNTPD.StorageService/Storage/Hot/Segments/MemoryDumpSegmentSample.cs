@@ -226,9 +226,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>Handoff channel publish elapsed in milliseconds.</summary>
         public double HandoffPublishMilliseconds => TicksToMs(HandoffPublishStopwatchTicks);
 
+        /// <summary>Converts stopwatch ticks to milliseconds.</summary>
         private static double TicksToMs(long ticks) =>
             ticks <= 0 ? 0 : ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 
+        /// <summary>MiB/s from bytes and stopwatch ticks.</summary>
         private static double RateMibPerSec(long bytes, long ticks)
         {
             if (bytes <= 0 || ticks <= 0)

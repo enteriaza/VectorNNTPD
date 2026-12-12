@@ -11,11 +11,22 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
     /// </summary>
     internal sealed class HotSegmentRetention
     {
+        /// <summary>Serialises inventory mutations and byte totals.</summary>
         private readonly object _gate = new();
+
+        /// <summary>Published hot segments ordered by id (oldest-first eviction/migration).</summary>
         private readonly SortedDictionary<uint, RetainedSegment> _segments = new();
+
+        /// <summary>Segment ids selected for retention eviction but not yet physically removed.</summary>
         private readonly HashSet<uint> _pendingDelete = new();
+
+        /// <summary>Segment ids claimed for hot→cold migration (skipped by retention victims).</summary>
         private readonly HashSet<uint> _migrating = new();
+
+        /// <summary>Configured retention target (<c>StorageSpool:Hot:MaxBytes</c> / logical max).</summary>
         private readonly long _maxBytes;
+
+        /// <summary>Sum of accounted hot file lengths (SQLite <c>FileLengthBytes</c> or measured).</summary>
         private long _retainedBytes;
 
         /// <summary>Creates retention accounting targeting <paramref name="maxBytes"/>.</summary>
@@ -250,6 +261,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>Inventory entry for one published hot segment.</summary>
+        /// <param name="Path">Absolute hot <c>.hsg</c> path.</param>
+        /// <param name="Length">Accounted file length (not payload-sum).</param>
         private readonly record struct RetainedSegment(string Path, long Length);
     }
 

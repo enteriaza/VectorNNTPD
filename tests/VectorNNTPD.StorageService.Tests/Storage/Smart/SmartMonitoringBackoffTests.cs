@@ -7,8 +7,14 @@ using VectorNNTPD.StorageService.Storage.Volumes;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Smart
 {
+    /// <summary>
+    /// Regresses SMART monitoring backoff after transport and collection failures.
+    /// </summary>
     public sealed class SmartMonitoringBackoffTests
     {
+        /// <summary>
+        /// Verifies backoff skips collection until eligible then resets on success.
+        /// </summary>
         [Fact]
         public async Task Backoff_SkipsCollection_UntilEligible_ThenResetsOnSuccess()
         {
@@ -39,7 +45,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             await harness.Service.PollOnceAsync(CancellationToken.None);
             Assert.Equal(3, collector.Calls); // fresh sequence after success → initial 30s again
         }
-
+        /// <summary>
+        /// Verifies backoff is per device and replacement key is fresh.
+        /// </summary>
         [Fact]
         public async Task Backoff_IsPerDevice_AndReplacementKeyIsFresh()
         {
@@ -71,7 +79,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal(4, collector.Calls);
             Assert.Equal("serial:disk-new", collector.LastDurableKey);
         }
-
+        /// <summary>
+        /// Verifies cancellation stops in flight poll.
+        /// </summary>
         [Fact]
         public async Task Cancellation_StopsInFlightPoll()
         {
@@ -88,7 +98,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             await cts.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await poll);
         }
-
+        /// <summary>
+        /// Verifies no overlapping collection for same device.
+        /// </summary>
         [Fact]
         public async Task NoOverlappingCollection_ForSameDevice()
         {
@@ -110,6 +122,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal(1, collector.Calls); // second poll saw in-flight and skipped
         }
 
+        /// <summary>
+        /// Supports Device for the surrounding StorageService test.
+        /// </summary>
+        /// <param name="durableKey">The durableKey argument.</param>
+        /// <param name="path">Filesystem path under test.</param>
         private static SmartDevice Device(string durableKey, string path) =>
             new(
                 new SmartDeviceIdentity(
@@ -125,17 +142,52 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 CorrelatedVolumeId: null,
                 CorrelatedGeneration: null);
 
+        /// <summary>
+        /// CountingCollector test support type.
+        /// </summary>
         private sealed class CountingCollector : ISmartDeviceCollector
         {
+            /// <summary>
+            /// Exposes Calls for test assertions and scripting.
+            /// </summary>
             public int Calls;
+            /// <summary>
+            /// Exposes Failures for test assertions and scripting.
+            /// </summary>
             public int Failures;
+            /// <summary>
+            /// Exposes Successes for test assertions and scripting.
+            /// </summary>
             public int Successes;
+            /// <summary>
+            /// Exposes SucceedNext for test assertions and scripting.
+            /// </summary>
             public bool SucceedNext;
+            /// <summary>
+            /// Exposes BlockUntilCancelled for test assertions and scripting.
+            /// </summary>
             public bool BlockUntilCancelled;
+            /// <summary>
+            /// Verifies hold gate.
+            /// </summary>
             public TaskCompletionSource? HoldGate;
+            /// <summary>
+            /// Verifies entered.
+            /// </summary>
+            /// <param name="RunContinuationsAsynchronously">The RunContinuationsAsynchronously argument.</param>
             public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            /// <summary>
+            /// Exposes LastDurableKey for test assertions and scripting.
+            /// </summary>
             public string? LastDurableKey;
 
+            /// <summary>
+            /// Verifies collect.
+            /// </summary>
+            /// <param name="device">The device argument.</param>
+            /// <param name="previousSnapshot">The previousSnapshot argument.</param>
+            /// <param name="timeout">Maximum time to wait before failing the wait helper.</param>
+            /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
             public async Task<SmartCollectionResult> CollectAsync(
                 SmartDevice device,
                 SmartHealthSnapshot? previousSnapshot,
@@ -186,31 +238,74 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             }
         }
 
+        /// <summary>
+        /// MutableDiscovery test support type.
+        /// </summary>
         private sealed class MutableDiscovery : ISmartDeviceDiscovery
         {
+            /// <summary>
+            /// Verifies devices.
+            /// </summary>
             private IReadOnlyList<SmartDevice> _devices;
 
+            /// <summary>
+            /// Creates a MutableDiscovery instance for the surrounding test scenario.
+            /// </summary>
+            /// <param name="devices">The devices argument.</param>
             public MutableDiscovery(IReadOnlyList<SmartDevice> devices) => _devices = devices;
 
+            /// <inheritdoc />
             public string PlatformName => "test";
 
+            /// <summary>
+            /// Verifies set devices.
+            /// </summary>
+            /// <param name="devices">The devices argument.</param>
             public void SetDevices(IReadOnlyList<SmartDevice> devices) => _devices = devices;
 
+            /// <summary>
+            /// Supports Discover for the surrounding StorageService test.
+            /// </summary>
+            /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
             public IReadOnlyList<SmartDevice> Discover(CancellationToken cancellationToken) => _devices;
         }
 
+        /// <summary>
+        /// FixedDiscovery test support type.
+        /// </summary>
+        /// <param name="devices">The devices argument.</param>
         private sealed class FixedDiscovery(IReadOnlyList<SmartDevice> devices) : ISmartDeviceDiscovery
         {
+            /// <inheritdoc />
             public string PlatformName => "test";
 
+            /// <summary>
+            /// Supports Discover for the surrounding StorageService test.
+            /// </summary>
+            /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
             public IReadOnlyList<SmartDevice> Discover(CancellationToken cancellationToken) => devices;
         }
 
+        /// <summary>
+        /// MonitoringHarness test support type.
+        /// </summary>
         private sealed class MonitoringHarness : IAsyncDisposable
         {
+            /// <summary>
+            /// Verifies inventory.
+            /// </summary>
             private readonly string _inventory;
+            /// <summary>
+            /// Verifies history.
+            /// </summary>
             private readonly string _history;
 
+            /// <summary>
+            /// Creates a MonitoringHarness instance for the surrounding test scenario.
+            /// </summary>
+            /// <param name="inventory">The inventory argument.</param>
+            /// <param name="history">The history argument.</param>
+            /// <param name="service">The service argument.</param>
             private MonitoringHarness(
                 string inventory,
                 string history,
@@ -221,14 +316,29 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 Service = service;
             }
 
+            /// <summary>
+            /// Exposes Service for test assertions and scripting.
+            /// </summary>
             public SmartMonitoringService Service { get; }
 
+            /// <summary>
+            /// Verifies create.
+            /// </summary>
+            /// <param name="time">The time argument.</param>
+            /// <param name="collector">The collector argument.</param>
+            /// <param name="devices">The devices argument.</param>
             public static Task<MonitoringHarness> CreateAsync(
                 TimeProvider time,
                 ISmartDeviceCollector collector,
                 IReadOnlyList<SmartDevice> devices) =>
                 CreateAsync(time, collector, new FixedDiscovery(devices));
 
+            /// <summary>
+            /// Verifies create.
+            /// </summary>
+            /// <param name="time">The time argument.</param>
+            /// <param name="collector">The collector argument.</param>
+            /// <param name="discovery">The discovery argument.</param>
             public static Task<MonitoringHarness> CreateAsync(
                 TimeProvider time,
                 ISmartDeviceCollector collector,
@@ -271,6 +381,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 return Task.FromResult(new MonitoringHarness(inventory, history, service));
             }
 
+            /// <summary>
+            /// Releases owned resources and deletes temporary directories when configured.
+            /// </summary>
             public ValueTask DisposeAsync()
             {
                 try

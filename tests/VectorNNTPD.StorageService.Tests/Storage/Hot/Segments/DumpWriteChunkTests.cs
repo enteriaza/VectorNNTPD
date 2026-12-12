@@ -6,6 +6,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
     /// <summary>Dump WriteAsync chunking defaults and publication under NoForcedFlush.</summary>
     public sealed class DumpWriteChunkTests
     {
+        /// <summary>
+        /// Verifies default dump write chunk bytes is4 mi b.
+        /// </summary>
         [Fact]
         public void DefaultDumpWriteChunkBytes_Is4MiB()
         {
@@ -17,6 +20,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal(4 * 1024 * 1024, options.DumpBufferBytes);
         }
 
+        /// <summary>
+        /// Verifies chunked and single write publish dump and read.
+        /// </summary>
+        /// <param name="chunkBytes">Dump write chunk size under test (0 means single write).</param>
         [Theory]
         [InlineData(0)]
         [InlineData(64 * 1024)]

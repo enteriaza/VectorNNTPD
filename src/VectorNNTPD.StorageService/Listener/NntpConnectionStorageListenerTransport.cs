@@ -14,11 +14,21 @@ namespace VectorNNTPD.StorageService.Listener
     /// </remarks>
     public sealed class NntpConnectionStorageListenerTransport : IStorageListenerTransport
     {
+        /// <summary>Underlying TLS NNTP connection supplying the duplex pipes.</summary>
         private readonly INntpConnection _connection;
+
+        /// <summary>When <see langword="true"/>, <see cref="DisposeAsync"/> disposes <see cref="_connection"/>.</summary>
         private readonly bool _ownsConnection;
+
+        /// <summary>1 after dispose has run.</summary>
         private int _disposed;
 
         /// <summary>Initializes a transport over an established NNTP connection.</summary>
+        /// <param name="connection">Established Common NNTP connection.</param>
+        /// <param name="ownsConnection">
+        /// When <see langword="true"/>, disposing this transport disposes <paramref name="connection"/>.
+        /// Production listener passes <see langword="false"/> and retains connection lifetime.
+        /// </param>
         public NntpConnectionStorageListenerTransport(INntpConnection connection, bool ownsConnection = false)
         {
             ArgumentNullException.ThrowIfNull(connection);
