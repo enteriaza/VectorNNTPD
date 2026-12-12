@@ -83,9 +83,10 @@ Documented in code remarks and registration order:
 8. Storage capacity monitor (initial measurement before advertisements)  
 9. Hot article datastore (opens `MemoryDumpSegmentStore`; failure fails startup)  
 10. Hot segment migration (mandatory; validates distinct physical disk identity and destination usability for every JBOD entry, recovers interrupted migrations, then starts one worker per entry; each worker gates new writes on fresh Healthy volume + SMART classifications from the existing monitors)  
-11. ACME certificates  
-12. NNTP feed listener  
-13. Advertisement publisher  
+11. Background storage reconciliation (Phase 1 read-only; one worker per JBOD; `StartAsync` returns after spawn; never blocks listener readiness on a full scan)  
+12. ACME certificates  
+13. NNTP feed listener  
+14. Advertisement publisher  
 
 Shutdown is the reverse. Hot-path unavailability fails startup. Migration startup fails closed when a
 JBOD physical disk identity cannot be resolved, two entries share one physical disk, or a destination
@@ -142,6 +143,8 @@ Lifecycle states: `Published` (readable), `PendingDelete` (lookups hidden; physi
 
 **Normal startup** loads published segment metadata and article locators from SQLite only. It does **not** enumerate, open, parse, or CRC-check published `.hsg` files to rebuild the article index. Hot retention inventory and path maps are reconstructed from SQLite `FileLengthBytes` / relative paths. Incomplete dump/migration temp files (`*.hsg.tmp`, migration temps) may still be deleted. Interrupted migration-index records are reconciled with `File.Exists` on known paths. Orphan published files without SQLite rows are left for an explicit `StorageIndexRebuilder` maintenance pass (not automatic). A missing or corrupt SQLite database fails datastore open with a clear error — there is no silent full-pool scan fallback.
 
+Background **read-only** reconciliation (`StorageReconciliationCoordinatorService`, one worker per JBOD) may later discover the same orphan class online; Phase 1 **does not** import or repair. See [Background reconciliation (Phase 1)](#background-reconciliation-phase-1).
+
 #### Hot `.hsg` rename-before-SQLite failure window and orphan recovery
 
 Hot dump publication order (intentional):
@@ -182,6 +185,33 @@ If step 4 fails after step 3 succeeds (SQLite exception or process crash), the f
 7. If rebuild fails or SQLite will not open: preserve all `.hsg` files and the database; repair or restore the database from backup, then retry rebuild. Do not enable automatic startup import.
 
 There is no committed command-line wrapper for this API yet; invoke it from an operator maintenance host that references `VectorNNTPD.StorageService`, or from the regression coverage under `HotSegmentOrphanRecoveryTests`.
+
+#### Background reconciliation (Phase 1)
+
+`StorageReconciliationCoordinatorService` is an `IApplicationService` registered **after**
+`HotSegmentMigrationService` and **before** ACME / NNTP listener. `StartAsync` opens a sidecar
+progress database and starts one independent worker per configured `StorageSpool:Jbod` entry, then
+returns without waiting for any scan to finish. NNTP readiness therefore never depends on a full
+JBOD traversal.
+
+| Property | Phase 1 behaviour |
+|----------|-------------------|
+| Startup | SQLite-only index load; reconciliation is asynchronous |
+| Workers | One per JBOD; isolated cancel, progress, and failures |
+| Authority | SQLite article/segment tables remain authoritative |
+| Mutations | **None** against the index or `.hsg` files (progress sidecar only) |
+| Class A | SQLite Published segment → expected file missing (on a readable volume) |
+| Class B | Physical `.hsg` with no Published SQLite segment/articles (orphan; validated, not imported) |
+| Class C | Physical vs SQLite article set / offset / length conflicts |
+| Skips | `PendingDelete`, `Missing`, migration temps; recorded as lifecycle skips |
+| Checkpoint | Sidecar SQLite keyed by durable physical key (falls back to `VolumeId`); resume by relative path within a scan generation |
+| Completion | A finished generation means a full **traversal** completed; skipped/corrupt/failed items are counted separately and do **not** imply every segment was validated |
+| Repair | Still requires stopped-service `StorageIndexRebuilder` (or future Phase 2 automation) |
+| Config | Section `StorageReconciliation` (`Enabled`, `MaxBytesPerSecond` **per worker**, `PauseBetweenFiles`, `ProgressDirectory`, …) |
+
+Defaults (8 MiB/s soft budget **per JBOD worker**, 5 ms pause) are conservative operator starting points, **not** measured SATA baselines. Fourteen workers imply a theoretical aggregate configured budget of 112 MiB/s; that figure is not observed pool throughput. Use the harness under `.artifacts/storage-reconciliation-phase1-design/` on real JBOD hardware before tightening production knobs. Structured worker summaries (EventId 7802) expose per-JBOD generation, checkpoint, bytes, discrepancy counters, retries, and `fullTraversal` (traversal finished ≠ every segment validated ≠ discrepancies repaired).
+
+A corrupt segment or worker fault is contained, logged, and retried; it must not terminate StorageService. An unusable authoritative SQLite database remains a startup/open failure (process may stay alive; service is not ready to serve a trusted published index).
 
 #### Complete in-memory index
 

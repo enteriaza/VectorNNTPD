@@ -56,7 +56,7 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                 host.Services.GetRequiredService<IRabbitMqService>());
 
             var application = host.Services.GetServices<IApplicationService>().ToArray();
-            Assert.Equal(13, application.Length);
+            Assert.Equal(14, application.Length);
             Assert.IsType<NntpDbService>(application[0]);
             Assert.IsType<StorageServerSharedConfigurationService>(application[1]);
             Assert.IsType<CloudflareDnsReconciliationApplicationService>(application[2]);
@@ -67,9 +67,10 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             Assert.IsType<StorageCapacityMonitorService>(application[7]);
             Assert.IsType<VectorNNTPD.StorageService.Storage.Hot.HotArticleDatastoreService>(application[8]);
             Assert.IsType<VectorNNTPD.StorageService.Storage.Hot.HotSegmentMigrationService>(application[9]);
-            Assert.IsType<AcmeCertificateApplicationService>(application[10]);
-            Assert.Same(host.Services.GetRequiredService<StorageNntpListenerService>(), application[11]);
-            Assert.IsType<StorageServerAdvertisementPublisherService>(application[12]);
+            Assert.IsType<VectorNNTPD.StorageService.Storage.Reconciliation.StorageReconciliationCoordinatorService>(application[10]);
+            Assert.IsType<AcmeCertificateApplicationService>(application[11]);
+            Assert.Same(host.Services.GetRequiredService<StorageNntpListenerService>(), application[12]);
+            Assert.IsType<StorageServerAdvertisementPublisherService>(application[13]);
             Assert.IsType<StorageNntpListenerService>(host.Services.GetRequiredService<StorageNntpListenerService>());
             Assert.IsType<StorageCapacitySnapshotState>(host.Services.GetRequiredService<IStorageCapacityReader>());
             Assert.NotNull(host.Services.GetRequiredService<StorageServerAdvertisementPublisherService>());
@@ -191,7 +192,7 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                     ApplicationState.Running,
                     host.Services.GetRequiredService<ApplicationLifecycle>().State);
                 var application = host.Services.GetServices<IApplicationService>().ToArray();
-                Assert.Equal(13, application.Length);
+                Assert.Equal(14, application.Length);
                 Assert.IsType<NntpDbService>(application[0]);
                 Assert.IsType<StorageServerSharedConfigurationService>(application[1]);
                 Assert.IsType<CloudflareDnsReconciliationApplicationService>(application[2]);
@@ -204,10 +205,11 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                 Assert.IsType<VectorNNTPD.StorageService.Storage.Hot.HotArticleDatastoreService>(application[8]);
                 var migration = Assert.IsType<VectorNNTPD.StorageService.Storage.Hot.HotSegmentMigrationService>(application[9]);
                 Assert.Equal(1, migration.WorkerCount);
-                Assert.IsType<ImmediateAcmeReadyApplicationService>(application[10]);
+                Assert.IsType<VectorNNTPD.StorageService.Storage.Reconciliation.StorageReconciliationCoordinatorService>(application[10]);
+                Assert.IsType<ImmediateAcmeReadyApplicationService>(application[11]);
                 var listener = host.Services.GetRequiredService<StorageNntpListenerService>();
-                Assert.Same(listener, application[11]);
-                Assert.IsType<StorageServerAdvertisementPublisherService>(application[12]);
+                Assert.Same(listener, application[12]);
+                Assert.IsType<StorageServerAdvertisementPublisherService>(application[13]);
                 Assert.Equal(StorageNntpListenerState.Running, listener.State);
                 Assert.True(host.Services.GetRequiredService<IRabbitMqService>().IsReady);
             }

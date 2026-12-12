@@ -18,6 +18,7 @@ using VectorNNTPD.StorageService.Storage;
 using VectorNNTPD.StorageService.Storage.Hot;
 using VectorNNTPD.StorageService.Storage.Hot.Segments;
 using VectorNNTPD.StorageService.Storage.Index;
+using VectorNNTPD.StorageService.Storage.Reconciliation;
 using VectorNNTPD.StorageService.Storage.Volumes;
 using VectorNNTPD.StorageService.Storage.Smart;
 using VectorNNTPD.StorageService.RabbitMq;
@@ -210,6 +211,12 @@ namespace VectorNNTPD.StorageService.Hosting
             builder.Services.TryAddSingleton<IColdJbodCapacityCoordinator, ColdJbodCapacityCoordinator>();
             builder.Services.TryAddSingleton<HotSegmentMigrationMetrics>();
             builder.Services.TryAddSingleton<HotSegmentMigrationService>();
+            builder.Services
+                .AddOptions<StorageReconciliationOptions>()
+                .BindConfiguration(StorageReconciliationOptions.SectionName)
+                .ValidateOnStart();
+            builder.Services.AddSingleton<IValidateOptions<StorageReconciliationOptions>, StorageReconciliationOptionsValidator>();
+            builder.Services.TryAddSingleton<StorageReconciliationCoordinatorService>();
             builder.Services.TryAddSingleton<StorageServerAdvertisementPublisherService>();
             builder.Services.TryAddSingleton<StorageCacheRequestsConsumerService>();
 
@@ -251,6 +258,9 @@ namespace VectorNNTPD.StorageService.Hosting
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, HotSegmentMigrationService>(static sp =>
                     sp.GetRequiredService<HotSegmentMigrationService>()));
+            builder.Services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<IApplicationService, StorageReconciliationCoordinatorService>(static sp =>
+                    sp.GetRequiredService<StorageReconciliationCoordinatorService>()));
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, AcmeCertificateApplicationService>());
             builder.Services.AddSingleton(static provider =>
