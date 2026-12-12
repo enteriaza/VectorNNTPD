@@ -333,6 +333,52 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         }
 
         /// <summary>
+        /// A transient retention delete failure after async lease drain must re-arm the single-flight
+        /// sweep so convergence does not wait for the next publish.
+        /// </summary>
+        [Fact]
+        public async Task RetentionDeleteFailure_AfterLeaseDrain_RearmsSweep_WithoutNextPublish()
+        {
+            await using var h = await CreateAsync(maxBytes: 280 * 1024, capacity: 256 * 1024);
+            var firstId = await PublishAsync(h.Store, "rearm-first-0", 24 * 1024);
+            for (var i = 1; i < 8; i++)
+            {
+                await PublishAsync(h.Store, "rearm-first-" + i, 24 * 1024);
+            }
+
+            await h.Store.SealActiveAsync();
+            await h.Store.WaitForIdleDumpAsync();
+
+            var open = await h.Store.OpenReadAsync(firstId, CancellationToken.None);
+            Assert.Equal(HotArticleOpenStatus.Found, open.Status);
+            Assert.NotNull(open.Stream);
+
+            for (var i = 0; i < 8; i++)
+            {
+                await PublishAsync(h.Store, "rearm-second-" + i, 24 * 1024);
+            }
+
+            await h.Store.SealActiveAsync();
+            await h.Store.WaitForIdleDumpAsync();
+
+            // Sweep should have tombstoned the leased oldest segment; inject one delete failure
+            // for the async onDrained path after the sweep task has likely exited.
+            h.Store.TestRetentionDeleteFailuresRemaining = 1;
+            await open.Stream!.DisposeAsync();
+
+            // Do not publish again — re-arm alone must finish convergence.
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (DateTime.UtcNow < deadline
+                   && (h.Store.IsRetentionOverTarget || h.Store.TestRetentionDeleteFailuresRemaining > 0))
+            {
+                await Task.Delay(5);
+            }
+
+            Assert.Equal(0, h.Store.TestRetentionDeleteFailuresRemaining);
+            Assert.False(h.Store.IsRetentionOverTarget);
+        }
+
+        /// <summary>
         /// Verifies publish then evict order incoming visible before oldest gone.
         /// </summary>
         [Fact]

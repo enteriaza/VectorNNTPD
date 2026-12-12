@@ -114,6 +114,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>1 when another sweep is requested while one is in flight.</summary>
         private int _retentionSweepNeeded;
 
+        /// <summary>Test-only remaining injected retention delete failures.</summary>
+        private int _testRetentionDeleteFailuresRemaining;
+
         /// <summary>Single-slot channel from rotation handoff to the dump worker.</summary>
         private readonly Channel<DumpJob> _dumpChannel = Channel.CreateBounded<DumpJob>(
             new BoundedChannelOptions(1)
@@ -222,6 +225,16 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// Throwing fails the dump closed (no rename, no SQLite commit).
         /// </summary>
         internal Action<FileStream>? TestForceFlushToDisk { get; set; }
+
+        /// <summary>
+        /// Test-only: next N retention physical deletes throw before <c>File.Delete</c>, then succeed.
+        /// Zero in production. Used to prove delete-failure re-arms the single-flight sweep.
+        /// </summary>
+        internal int TestRetentionDeleteFailuresRemaining
+        {
+            get => Volatile.Read(ref _testRetentionDeleteFailuresRemaining);
+            set => Volatile.Write(ref _testRetentionDeleteFailuresRemaining, value);
+        }
 
         /// <summary>Gets whether a dump fault is latched (admits blocked until process restart).</summary>
         internal bool HasDumpFault => Volatile.Read(ref _dumpFault) is not null;
@@ -2585,10 +2598,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 victim.SegmentId,
                 onDrained: () =>
                 {
-                    if (TryDeleteVictim(victim, reason))
-                    {
-                        RequestRetentionSweep(reason);
-                    }
+                    // Always re-arm: success continues convergence; failure must not leave
+                    // _retentionSweepNeeded set while no sweep task is running (async drain after
+                    // the single-flight loop has already exited).
+                    _ = TryDeleteVictim(victim, reason);
+                    RequestRetentionSweep(reason);
                 });
 
             // Tombstone may have invoked onDrained synchronously when refs were already zero.
@@ -2609,6 +2623,12 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             var retainedBefore = _retention.RetainedBytes;
             try
             {
+                if (Volatile.Read(ref _testRetentionDeleteFailuresRemaining) > 0
+                    && Interlocked.Decrement(ref _testRetentionDeleteFailuresRemaining) >= 0)
+                {
+                    throw new IOException("injected retention delete failure");
+                }
+
                 _readHandles?.Remove(victim.SegmentId);
                 if (File.Exists(victim.Path))
                 {
@@ -2638,7 +2658,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 _retention.ClearPendingDelete(victim.SegmentId);
                 // Keep tombstone + absent index/path so readers stay rejected; retry later.
                 // SQLite remains PendingDelete until a successful physical delete.
-                Volatile.Write(ref _retentionSweepNeeded, 1);
+                // Re-arm even when the caller is an async onDrained after the sweep task exited.
+                RequestRetentionSweep(reason);
                 return false;
             }
         }

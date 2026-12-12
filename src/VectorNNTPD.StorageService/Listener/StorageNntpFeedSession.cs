@@ -29,8 +29,9 @@ namespace VectorNNTPD.StorageService.Listener
     /// <c>ARTICLE &lt;message-id&gt;</c> is sequential (awaited before the next command): it opens
     /// the unified RAM / hot / cold path via <see cref="IHotArticleStore.OpenReadAsync"/> and
     /// returns exact stored stuffed wire octets. Production ARTICLE writes materialise the payload
-    /// before acquiring the shared response-writer gate so a slow disk read cannot stall TAKETHIS
-    /// replies on the same connection.
+    /// and release the storage read lease before acquiring the shared response-writer gate so a
+    /// slow disk read cannot stall TAKETHIS replies and a slow client cannot hold segment leases
+    /// for the network transfer.
     /// </para>
     /// </remarks>
     public sealed partial class StorageNntpFeedSession : IAsyncDisposable

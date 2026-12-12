@@ -16,10 +16,13 @@ namespace VectorNNTPD.StorageService.Listener
     /// </para>
     /// <para>
     /// Production ARTICLE path (<see cref="WriteArticleAsync"/> mode 0): materialise the stored
-    /// <see cref="HotArticlePayloadFormat.NntpWireStuffedV1"/> payload into memory before acquiring
-    /// the write gate, then emit status + body + <c>.\r\n</c> under one hold. Materialising before
-    /// the gate prevents a slow disk read from stalling TAKETHIS <c>239</c>/<c>439</c> replies that
-    /// share this writer. The body is copied as stored stuffed octets; it is not destuffed.
+    /// <see cref="HotArticlePayloadFormat.NntpWireStuffedV1"/> payload into memory, release the
+    /// storage read lease by disposing the payload stream, then acquire the write gate and emit
+    /// status + body + <c>.\r\n</c> under one hold. Materialising before the gate prevents a slow
+    /// disk read from stalling TAKETHIS <c>239</c>/<c>439</c> replies that share this writer.
+    /// Disposing the payload before the gate/network write keeps segment leases tied to storage
+    /// read time, not client network speed. The body is copied as stored stuffed octets; it is not
+    /// destuffed.
     /// </para>
     /// </remarks>
     internal sealed class StorageNntpResponseWriter : IAsyncDisposable
@@ -32,6 +35,12 @@ namespace VectorNNTPD.StorageService.Listener
 
         /// <summary>1 after <see cref="DisposeAsync"/> has disposed the gate.</summary>
         private int _disposed;
+
+        /// <summary>
+        /// Test seam: when set, awaited after production materialise + payload dispose and before
+        /// the write-gate wait so lease-release timing can be asserted deterministically.
+        /// </summary>
+        internal Func<Task>? TestDelayBeforeGateAsync { get; set; }
 
         /// <summary>Initializes a response writer over the connection output pipe.</summary>
         /// <param name="output">Session <see cref="PipeWriter"/>.</param>
@@ -65,13 +74,17 @@ namespace VectorNNTPD.StorageService.Listener
         /// <c>.CRLF</c> under one write gate so ARTICLE cannot interleave with TAKETHIS replies.
         /// </summary>
         /// <remarks>
-        /// Default mode materialises <paramref name="payload"/> before waiting on the gate
-        /// (materialise-before-response-gate). Diagnostic modes may ArrayPool-materialise or stream
-        /// under the gate; streaming under the gate can stall TAKETHIS replies and is not production.
+        /// Default mode materialises <paramref name="payload"/> and disposes it before waiting on the
+        /// gate (materialise-before-response-gate). That releases storage reader leases before gate
+        /// wait and network transmission. Diagnostic modes may ArrayPool-materialise (also dispose
+        /// before gate) or stream under the gate; streaming under the gate can stall TAKETHIS
+        /// replies and is not production.
         /// </remarks>
         /// <param name="statusLine">Complete status line including CRLF (for example <c>220 0 &lt;id&gt;\r\n</c>).</param>
         /// <param name="payload">
         /// Stored <see cref="HotArticlePayloadFormat.NntpWireStuffedV1"/> octets (terminator omitted; not destuffed).
+        /// Ownership transfers for modes 0/1: this method disposes <paramref name="payload"/> after
+        /// materialisation. Mode 2 leaves disposal to the caller.
         /// </param>
         /// <param name="terminator">Multiline terminator (<c>.\r\n</c>).</param>
         /// <param name="cancellationToken">Cancels the write.</param>
@@ -125,6 +138,15 @@ namespace VectorNNTPD.StorageService.Listener
                         StorageArticleWriteDiagnostics.Phase.Materialize,
                         Stopwatch.GetTimestamp() - materializeStart);
                 }
+            }
+
+            // Release storage leases (disk/memory reader refs) before gate wait / network write.
+            // Idempotent with the caller's await-using dispose.
+            await payload.DisposeAsync().ConfigureAwait(false);
+
+            if (TestDelayBeforeGateAsync is { } delayBeforeGate)
+            {
+                await delayBeforeGate().ConfigureAwait(false);
             }
 
             long gateWaitStart = 0;
