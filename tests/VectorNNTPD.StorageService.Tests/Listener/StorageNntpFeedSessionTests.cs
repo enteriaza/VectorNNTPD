@@ -4,6 +4,7 @@ using VectorNNTPD.Common.Core;
 using VectorNNTPD.StorageService.Configuration;
 using VectorNNTPD.StorageService.Listener;
 using VectorNNTPD.StorageService.Storage.Hot;
+using VectorNNTPD.StorageService.Tests.TestDoubles;
 
 namespace VectorNNTPD.StorageService.Tests.Listener
 {
@@ -18,6 +19,58 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             await using var harness = await Harness.StartAsync();
             var status = await harness.CommandAsync("ARTICLE <want@seg.test>\r\n").WaitAsync(Safety);
             Assert.Equal("500 Storage unavailable", status);
+        }
+
+        [Fact]
+        public async Task Article_OpenStatus_Unavailable_Returns500_WithoutBody()
+        {
+            var store = new ScriptableOpenHotArticleStore();
+            store.SetOpenResult(new HotArticleOpenResult(HotArticleOpenStatus.Unavailable, null, null));
+            await using var harness = await Harness.StartAsync(store);
+
+            var status = await harness.CommandAsync("ARTICLE <unavail@map.test>\r\n").WaitAsync(Safety);
+            Assert.Equal("500 Storage unavailable", status);
+            Assert.Equal(1, store.OpenReadCalls);
+
+            // No multiline body / terminator was emitted; next command must still frame.
+            Assert.Equal(
+                "205 Connection closing",
+                await harness.CommandAsync("QUIT\r\n").WaitAsync(Safety));
+        }
+
+        [Fact]
+        public async Task Article_OpenStatus_StorageError_Returns403_WithoutBody()
+        {
+            var store = new ScriptableOpenHotArticleStore();
+            store.SetOpenResult(new HotArticleOpenResult(HotArticleOpenStatus.StorageError, null, null));
+            await using var harness = await Harness.StartAsync(store);
+
+            var status = await harness.CommandAsync("ARTICLE <storage-err@map.test>\r\n").WaitAsync(Safety);
+            Assert.Equal("403 Article not available", status);
+            Assert.Equal(1, store.OpenReadCalls);
+
+            Assert.Equal(
+                "205 Connection closing",
+                await harness.CommandAsync("QUIT\r\n").WaitAsync(Safety));
+        }
+
+        [Fact]
+        public async Task Article_OpenStatus_Unavailable_And_StorageError_AreDistinct()
+        {
+            var store = new ScriptableOpenHotArticleStore();
+            await using var harness = await Harness.StartAsync(store);
+
+            store.SetOpenResult(new HotArticleOpenResult(HotArticleOpenStatus.Unavailable, null, null));
+            Assert.Equal(
+                "500 Storage unavailable",
+                await harness.CommandAsync("ARTICLE <a@map.test>\r\n").WaitAsync(Safety));
+
+            store.SetOpenResult(new HotArticleOpenResult(HotArticleOpenStatus.StorageError, null, null));
+            Assert.Equal(
+                "403 Article not available",
+                await harness.CommandAsync("ARTICLE <b@map.test>\r\n").WaitAsync(Safety));
+
+            Assert.Equal(2, store.OpenReadCalls);
         }
 
         [Fact]
@@ -123,7 +176,10 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                 _run = session.RunAsync(_cts.Token);
             }
 
-            public static async Task<Harness> StartAsync()
+            public static Task<Harness> StartAsync() =>
+                StartAsync(UnavailableHotArticleStore.Instance);
+
+            public static async Task<Harness> StartAsync(IHotArticleStore hotStore)
             {
                 var transport = new DuplexPipeStorageListenerTransport();
                 var session = new StorageNntpFeedSession(
@@ -134,7 +190,7 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                         TimeSpan.FromSeconds(30),
                         8,
                         TimeSpan.FromSeconds(300)),
-                    UnavailableHotArticleStore.Instance,
+                    hotStore,
                     NullLogger.Instance,
                     CacheFqdn);
                 var harness = new Harness(transport, session);

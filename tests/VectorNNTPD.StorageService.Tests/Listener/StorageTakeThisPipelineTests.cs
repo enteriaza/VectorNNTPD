@@ -194,6 +194,175 @@ namespace VectorNNTPD.StorageService.Tests.Listener
         }
 
         [Fact]
+        public async Task ByteBudget_Fits_ProceedsWithoutWaiting()
+        {
+            await using var harness = await PipelineHarness.StartAsync(configure: pipeline =>
+            {
+                pipeline.TestMaxInFlightPayloadBytesOverride = 4096;
+            });
+
+            await harness.WriteAsync("TAKETHIS <fit@b.test>\r\nfit-body\r\n.\r\n"u8.ToArray());
+            Assert.Equal("239 <fit@b.test>", await harness.ReadLineAsync());
+            Assert.Equal(0, harness.Pipeline!.Occupied);
+            Assert.Equal(0, harness.Pipeline.InFlightPayloadBytes);
+            Assert.Equal(0, harness.Pipeline.BackpressureWaitTicks);
+            await harness.AssertStoredAsync("<fit@b.test>", "fit-body\r\n"u8.ToArray());
+        }
+
+        [Fact]
+        public async Task ByteBudget_Exhausted_WaitsUntilReleaseThenProceeds()
+        {
+            var releasePublishes = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var firstDetached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var secondFramed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var secondDetached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var receives = 0;
+
+            // First payload is 64 octets; second is identical → second must wait on byte budget.
+            const int budget = 100;
+            var body = new string('a', 62) + "\r\n";
+            var bodyBytes = Encoding.ASCII.GetBytes(body);
+
+            await using var harness = await PipelineHarness.StartAsync(configure: pipeline =>
+            {
+                pipeline.TestMaxInFlightPayloadBytesOverride = budget;
+                pipeline.HoldPublish = async _ => await releasePublishes.Task.WaitAsync(Safety);
+                pipeline.AfterReceiveCompleted = () =>
+                {
+                    if (Interlocked.Increment(ref receives) == 2)
+                    {
+                        secondFramed.TrySetResult();
+                    }
+                };
+                pipeline.AfterArticleDetached = _ =>
+                {
+                    if (!firstDetached.Task.IsCompleted)
+                    {
+                        firstDetached.TrySetResult();
+                    }
+                    else
+                    {
+                        secondDetached.TrySetResult();
+                    }
+                };
+            });
+
+            await harness.WriteAsync(
+                Encoding.ASCII.GetBytes("TAKETHIS <b1@budget.test>\r\n" + body + ".\r\n"));
+            await firstDetached.Task.WaitAsync(Safety);
+            Assert.Equal(bodyBytes.Length, harness.Pipeline!.InFlightPayloadBytes);
+
+            await harness.WriteAsync(
+                Encoding.ASCII.GetBytes("TAKETHIS <b2@budget.test>\r\n" + body + ".\r\n"));
+            await secondFramed.Task.WaitAsync(Safety);
+
+            // Framed but not detached: waiting on WaitForByteBudgetAsync (not depth-16).
+            Assert.False(secondDetached.Task.IsCompleted);
+            Assert.Equal(2, harness.Pipeline.Occupied);
+            Assert.Equal(bodyBytes.Length, harness.Pipeline.InFlightPayloadBytes);
+            Assert.False(harness.Pipeline.IsFull);
+
+            releasePublishes.TrySetResult();
+            await secondDetached.Task.WaitAsync(Safety);
+
+            Assert.Equal("239 <b1@budget.test>", await harness.ReadLineAsync());
+            Assert.Equal("239 <b2@budget.test>", await harness.ReadLineAsync());
+            Assert.Equal(0, harness.Pipeline.Occupied);
+            Assert.Equal(0, harness.Pipeline.InFlightPayloadBytes);
+            Assert.True(harness.Pipeline.BackpressureWaitTicks > 0);
+        }
+
+        [Fact]
+        public async Task ByteBudget_CancelWhileWaiting_ReleasesAccounting()
+        {
+            var holdPublishes = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var firstDetached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var secondFramed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var receives = 0;
+            var body = new string('b', 62) + "\r\n";
+
+            await using var harness = await PipelineHarness.StartAsync(configure: pipeline =>
+            {
+                pipeline.TestMaxInFlightPayloadBytesOverride = 100;
+                pipeline.HoldPublish = async _ => await holdPublishes.Task.WaitAsync(Safety);
+                pipeline.AfterReceiveCompleted = () =>
+                {
+                    if (Interlocked.Increment(ref receives) == 2)
+                    {
+                        secondFramed.TrySetResult();
+                    }
+                };
+                pipeline.AfterArticleDetached = _ => firstDetached.TrySetResult();
+            });
+
+            await harness.WriteAsync(
+                Encoding.ASCII.GetBytes("TAKETHIS <c1@budget.test>\r\n" + body + ".\r\n"));
+            await firstDetached.Task.WaitAsync(Safety);
+            await harness.WriteAsync(
+                Encoding.ASCII.GetBytes("TAKETHIS <c2@budget.test>\r\n" + body + ".\r\n"));
+            await secondFramed.Task.WaitAsync(Safety);
+            var pipeline = harness.Pipeline!;
+            Assert.Equal(2, pipeline.Occupied);
+
+            await harness.CancelSessionAsync();
+            await harness.WaitForSessionEndAsync().WaitAsync(Safety);
+
+            // Session finally clears TakeThisPipeline; accounting was drained during dispose.
+            Assert.Equal(0, pipeline.Occupied);
+            Assert.Equal(0, pipeline.InFlightPayloadBytes);
+        }
+
+        [Fact]
+        public async Task ByteBudget_ReleasedOnPublishFailure_AllowsNextArticle()
+        {
+            var firstDetached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var secondDetached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var body = new string('c', 62) + "\r\n";
+
+            await using var harness = await PipelineHarness.StartAsync(
+                configure: pipeline =>
+                {
+                    pipeline.TestMaxInFlightPayloadBytesOverride = 100;
+                    pipeline.AfterArticleDetached = _ =>
+                    {
+                        if (!firstDetached.Task.IsCompleted)
+                        {
+                            firstDetached.TrySetResult();
+                        }
+                        else
+                        {
+                            secondDetached.TrySetResult();
+                        }
+                    };
+                },
+                configureStore: store =>
+                {
+                    store.PublishOverride = async (call, id, payload, ct) =>
+                    {
+                        if (call == 1)
+                        {
+                            throw new InvalidOperationException("injected-publish-failure");
+                        }
+
+                        return await store.PublishThroughInnerAsync(id, payload, ct);
+                    };
+                });
+
+            await harness.WriteAsync(
+                Encoding.ASCII.GetBytes("TAKETHIS <fail@budget.test>\r\n" + body + ".\r\n"));
+            Assert.Equal("439 <fail@budget.test>", await harness.ReadLineAsync());
+            await firstDetached.Task.WaitAsync(Safety);
+            Assert.Equal(0, harness.Pipeline!.InFlightPayloadBytes);
+
+            await harness.WriteAsync(
+                Encoding.ASCII.GetBytes("TAKETHIS <ok@budget.test>\r\n" + body + ".\r\n"));
+            await secondDetached.Task.WaitAsync(Safety);
+            Assert.Equal("239 <ok@budget.test>", await harness.ReadLineAsync());
+            Assert.Equal(0, harness.Pipeline.Occupied);
+            Assert.Equal(0, harness.Pipeline.InFlightPayloadBytes);
+        }
+
+        [Fact]
         public async Task Terminator_excluded_and_dot_stuffing_preserved()
         {
             await using var harness = await PipelineHarness.StartAsync();
@@ -510,6 +679,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             public Task CompleteClientAsync() => _transport.ClientWriter.CompleteAsync().AsTask();
 
             public Task WaitForSessionEndAsync() => _run;
+
+            /// <summary>Cancels the session run without disposing the harness yet (budget-cancel tests).</summary>
+            public Task CancelSessionAsync() => _cts.CancelAsync();
 
             public async Task<string> ReadLineAsync()
             {

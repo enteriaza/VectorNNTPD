@@ -174,8 +174,20 @@ namespace VectorNNTPD.StorageService.Listener
         /// </summary>
         internal Func<ValueTask>? AfterStatusWrittenProbe { get; set; }
 
+        /// <summary>
+        /// Test-only override for the aggregate in-flight stuffed-byte limit used by
+        /// <see cref="WaitForCapacityAsync"/> and <see cref="WaitForByteBudgetAsync"/>.
+        /// When ≤ 0, <see cref="MaxInFlightPayloadBytes"/> applies (production default).
+        /// </summary>
+        internal long TestMaxInFlightPayloadBytesOverride { get; set; }
+
         /// <summary>Gets whether the pipeline has fail-closed the connection due to settlement failure.</summary>
         internal bool ConnectionFailed => Volatile.Read(ref _connectionFailed) == 1;
+
+        private long EffectiveMaxInFlightPayloadBytes =>
+            TestMaxInFlightPayloadBytesOverride > 0
+                ? TestMaxInFlightPayloadBytesOverride
+                : MaxInFlightPayloadBytes;
 
         /// <summary>
         /// Waits until a slot is free and aggregate in-flight bytes leave headroom for another transfer.
@@ -191,7 +203,7 @@ namespace VectorNNTPD.StorageService.Listener
                     ThrowIfShutDown();
                     // Require a free slot and at least one byte of budget headroom so a zero-length
                     // empty article can still be admitted; large articles wait again after framing.
-                    if (_count < Depth && _inFlightBytes < MaxInFlightPayloadBytes)
+                    if (_count < Depth && _inFlightBytes < EffectiveMaxInFlightPayloadBytes)
                     {
                         return;
                     }
@@ -437,7 +449,7 @@ namespace VectorNNTPD.StorageService.Listener
                 lock (_gate)
                 {
                     ThrowIfShutDown();
-                    if (_inFlightBytes + payloadBytes <= MaxInFlightPayloadBytes)
+                    if (_inFlightBytes + payloadBytes <= EffectiveMaxInFlightPayloadBytes)
                     {
                         return;
                     }
