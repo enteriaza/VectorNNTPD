@@ -120,7 +120,8 @@ identity only). Records larger than an empty reusable buffer publish via a tempo
 through the same dump worker. Sealed segments become durable after sequential chunked write
 (default 4 MiB) plus atomic rename to `{Hot:Directory}/seg-NNNNNNNN.hsg`.
 `StorageSpool:Hot:MaxBytes` is a **retention target** (publish first, then evict oldest; temporary
-overage allowed). `FlushToDiskOnPublish=false` (default) skips forced device flush before rename.
+overage allowed). Hot publication durability defaults to page-cache (`FlushToDiskOnPublish=false`);
+operators may opt into stronger forced flush — see [Hot publication durability](#hot-publication-durability).
 Mandatory `Hot:Migration` copies sealed hot `.hsg` files under each JBOD’s configured `Path` into a
 256-way hex shard layout `{Jbod:Path}/{00…ff}/seg-*.hsg` (shard = low 8 bits of segment id) with
 **one concurrent migration per JBOD entry** (concurrency equals the number of distinct physical JBOD
@@ -176,16 +177,61 @@ Lifecycle states: `Published` (readable), `PendingDelete` (lookups hidden; physi
 
 Background **read-only** reconciliation (`StorageReconciliationCoordinatorService`, one worker per JBOD) may later discover the same orphan class online; Phase 1 **does not** import or repair. See [Background reconciliation (Phase 1)](#background-reconciliation-phase-1).
 
+### Hot publication durability
+
+Sealed hot segments dump on a background worker. Logical TAKETHIS success (`239`) means the article
+is in the in-memory active/sealed buffer and index — **not** that a `.hsg` exists yet, and **not**
+that bytes have been forced to stable storage.
+
+| Layer | Meaning |
+|-------|---------|
+| OS page cache | Bytes accepted by the kernel after write/close; may be lost on sudden power loss |
+| Forced flush (`Flush(flushToDisk: true)`) | Request that the OS push file data toward the storage device before rename |
+| Device power-loss survival | Depends on filesystem, controller, and drive firmware; **not** proven by this host |
+
+**Default (`Hot:ArticleStore:FlushToDiskOnPublish=false`)** maps to
+`MemoryDumpPersistenceMode.NoForcedFlush`: write temp → close → atomic rename → SQLite commit.
+Published `.hsg` content may initially live only in the page cache. This is the intentional
+performance/durability trade-off for existing deployments.
+
+**Stronger opt-in (`FlushToDiskOnPublish=true`)** maps to
+`MemoryDumpPersistenceMode.FlushBeforePublish`. Exact order:
+
+1. Write `{Hot:Directory}/seg-NNNNNNNN.hsg.tmp` (chunked sequential write).
+2. Managed buffer flush (`FileStream.FlushAsync`).
+3. Forced flush through the OS (`FileStream.Flush(flushToDisk: true)`).
+4. Close the temporary file.
+5. Atomically rename temp → `{Hot:Directory}/seg-NNNNNNNN.hsg` (same-volume rename).
+6. Commit the segment + article locators to SQLite in one transaction.
+
+Flush failure fails **closed**: dump fault latched, temp deleted when present, **no** final rename,
+**no** SQLite commit, and no silent fallback to page-cache-only publication for that dump.
+SQLite commit failure **after** rename retains the existing orphan window (final `.hsg` without
+index rows) — see below. The host does **not** fsync the parent directory after rename on a
+portable API path; directory-entry durability after rename is filesystem/OS-dependent and is not
+claimed here.
+
+**Operator guidance:** leave the default `false` unless losing recently dumped sealed segments on
+sudden power loss is unacceptable for the hot tier. Setting `true` increases dump latency (runtime
+cost not re-measured in this change). Stronger flush does **not** replace backups, filesystem
+checks, or protection against hardware that incorrectly acknowledges flush requests. Active RAM
+segments remain volatile across process death regardless of this setting. SQLite
+`synchronous=NORMAL` (default) is independent of segment-file flush policy.
+
+`DeferredFlush` exists as an in-process persistence mode for benches/tests; production configuration
+only exposes the boolean above (true/false → FlushBeforePublish / NoForcedFlush).
+
 #### Hot `.hsg` rename-before-SQLite failure window and orphan recovery
 
 Hot dump publication order (intentional):
 
 1. Write `{Hot:Directory}/seg-NNNNNNNN.hsg.tmp`.
-2. Finalise and close the temp file (optional `Flush(true)` when `FlushToDiskOnPublish=true`).
-3. Atomically rename the temp to `{Hot:Directory}/seg-NNNNNNNN.hsg`.
-4. Commit the segment row and article locators to SQLite in one transaction.
+2. When `FlushToDiskOnPublish=true`: managed flush + `Flush(true)`; otherwise skip forced flush.
+3. Close the temporary file.
+4. Atomically rename the temp to `{Hot:Directory}/seg-NNNNNNNN.hsg`.
+5. Commit the segment row and article locators to SQLite in one transaction.
 
-If step 4 fails after step 3 succeeds (SQLite exception or process crash), the final `.hsg` can remain on disk without authoritative SQLite rows. That file is an **orphan**. Consequences:
+If step 5 fails after step 4 succeeds (SQLite exception or process crash), the final `.hsg` can remain on disk without authoritative SQLite rows. That file is an **orphan**. Consequences:
 
 | State | Behaviour |
 |-------|-----------|
@@ -320,7 +366,7 @@ disk, registered JSON source names, and the effective hot/JBOD values once.
 |-----|---------|
 | `Hot:Directory` | Hot spool root (Windows or Linux path); must be available/writable at hot-datastore startup |
 | `Hot:MaxBytes` | Retention target for aggregate retained hot segment files (default `1099511627776` = 1 TiB). Publish first, then evict oldest until usage converges (temporary overage allowed). Not the physical disk size |
-| `Hot:ArticleStore:FlushToDiskOnPublish` | When true, dump worker `Flush(true)` before atomic segment publish; default `false` (`NoForcedFlush`) |
+| `Hot:ArticleStore:FlushToDiskOnPublish` | Opt-in stronger hot dump durability: when true, dump worker `FlushAsync` + `Flush(true)` on `.hsg.tmp` before close/rename/SQLite (`FlushBeforePublish`). Default `false` (`NoForcedFlush`, page-cache). See [Hot publication durability](#hot-publication-durability) |
 | `Hot:Migration:CopyBufferBytes` | Async migration copy buffer (default `4194304` = 4 MiB). Migration itself is always on |
 | `Hot:Migration:FlushDestinationBeforePublish` | When true, `Flush(true)` cold temp before rename; default `false` |
 | `Hot:Migration:PollInterval` | Idle poll when no eligible hot segment (default `00:00:05`) |

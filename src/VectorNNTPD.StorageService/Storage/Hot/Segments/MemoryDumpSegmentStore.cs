@@ -24,9 +24,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
     /// Articles are logically published when their complete record is in the active buffer and the
     /// index entry is installed. The active RAM segment is intentionally volatile across process
     /// death. Sealed segments become disk-backed only after sequential write + atomic rename.
-    /// Persistence after rename is controlled by <see cref="MemoryDumpPersistenceMode"/>:
-    /// forced <c>Flush(true)</c> before publish, no forced flush, or bounded deferred flush of
-    /// already-published paths (does not hold a segment buffer or the dump slot).
+    /// <see cref="MemoryDumpPersistenceMode"/> controls durability of the sealed segment file:
+    /// <see cref="MemoryDumpPersistenceMode.FlushBeforePublish"/> force-flushes the temp file
+    /// (<c>FlushAsync</c> then <c>Flush(true)</c>) before close/rename/SQLite;
+    /// <see cref="MemoryDumpPersistenceMode.NoForcedFlush"/> relies on OS page cache until later
+    /// writeback; <see cref="MemoryDumpPersistenceMode.DeferredFlush"/> may <c>Flush(true)</c>
+    /// already-published paths in the background (does not hold a segment buffer or the dump slot).
+    /// Forced flush requests durable writeback through the OS; it does not prove the storage device
+    /// will survive power loss if the hardware incorrectly acknowledges the flush.
     /// </para>
     /// <para>
     /// Retention toward <see cref="MemoryDumpSegmentOptions.LogicalMaxBytes"/> runs oldest-first
@@ -104,6 +109,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// (reader drain / live-buffer release). Used for the commit-success boundary.
         /// </summary>
         internal Func<Task>? TestAfterSqliteCommitAsync { get; set; }
+
+        /// <summary>
+        /// Test-only seam replacing <c>FileStream.Flush(flushToDisk: true)</c> when
+        /// <see cref="MemoryDumpPersistenceMode.FlushBeforePublish"/> is active. Must remain null
+        /// in production. Invoked after managed <c>FlushAsync</c> and before close / rename / SQLite.
+        /// Throwing fails the dump closed (no rename, no SQLite commit).
+        /// </summary>
+        internal Action<FileStream>? TestForceFlushToDisk { get; set; }
 
         /// <summary>Gets whether a dump fault is latched (admits blocked until process restart).</summary>
         internal bool HasDumpFault => Volatile.Read(ref _dumpFault) is not null;
@@ -1646,7 +1659,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
                         flushToDiskStartedUtcTicks = DateTime.UtcNow.Ticks;
                         phase = Stopwatch.GetTimestamp();
-                        fs.Flush(flushToDisk: true);
+                        ForceFlushSegmentToDisk(fs);
                         flushToDiskTicks = Stopwatch.GetTimestamp() - phase;
                         flushToDiskCompletedUtcTicks = DateTime.UtcNow.Ticks;
                     }
@@ -1742,6 +1755,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 _metrics.AddDumpFailure();
                 Volatile.Write(ref _dumpFault, ex);
                 SignalPendingRotationFault(ex);
+                MemoryDumpRetentionLogMessages.SegmentDumpFailed(
+                    _logger,
+                    ex,
+                    sealedBuf.SegmentId,
+                    tempPath,
+                    finalPath,
+                    _options.PersistenceMode.ToString());
                 try
                 {
                     if (File.Exists(tempPath))
@@ -1765,6 +1785,28 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
                 _dumpSlot.Release();
             }
+        }
+
+        /// <summary>
+        /// Forces the sealed-segment temp file through the OS toward stable storage when
+        /// <see cref="MemoryDumpPersistenceMode.FlushBeforePublish"/> is selected.
+        /// </summary>
+        /// <remarks>
+        /// Uses <see cref="FileStream.Flush(bool)"/> with <c>flushToDisk: true</c> (or the test seam).
+        /// This requests durable writeback through the operating system; it does not guarantee
+        /// power-loss survival if the device incorrectly acknowledges the flush, and it does not
+        /// fsync the parent directory after the subsequent rename.
+        /// </remarks>
+        private void ForceFlushSegmentToDisk(FileStream fs)
+        {
+            var inject = TestForceFlushToDisk;
+            if (inject is not null)
+            {
+                inject(fs);
+                return;
+            }
+
+            fs.Flush(flushToDisk: true);
         }
 
         private async Task WriteSealedBytesAsync(FileStream fs, MemorySegmentBuffer sealedBuf)

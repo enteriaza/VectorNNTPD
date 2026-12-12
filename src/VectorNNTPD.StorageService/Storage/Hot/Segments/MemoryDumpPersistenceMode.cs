@@ -4,14 +4,21 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
     public enum MemoryDumpPersistenceMode
     {
         /// <summary>
-        /// Write → managed flush → <c>Flush(true)</c> → close → rename → release buffer.
-        /// Strongest of the three modes for the sealed segment at publish time.
+        /// Write → managed <c>FlushAsync</c> → <c>Flush(true)</c> → close → atomic rename → SQLite
+        /// commit → release buffer. Strongest of the three modes for the sealed segment at publish
+        /// time. Selected when <c>Hot:ArticleStore:FlushToDiskOnPublish=true</c>.
         /// </summary>
+        /// <remarks>
+        /// Requests durable writeback through the OS before the segment is considered published to
+        /// SQLite. Does not fsync directory metadata after rename, and does not guarantee power-loss
+        /// survival if the storage device incorrectly acknowledges the flush.
+        /// </remarks>
         FlushBeforePublish = 0,
 
         /// <summary>
-        /// Write → close → rename → release buffer. No <c>Flush(true)</c>.
-        /// Published files may remain dirty in the OS cache after rename.
+        /// Write → close → rename → SQLite commit → release buffer. No <c>Flush(true)</c>.
+        /// Published files may remain only in the OS page cache after rename (default production
+        /// mapping when <c>Hot:ArticleStore:FlushToDiskOnPublish=false</c>).
         /// </summary>
         NoForcedFlush = 1,
 

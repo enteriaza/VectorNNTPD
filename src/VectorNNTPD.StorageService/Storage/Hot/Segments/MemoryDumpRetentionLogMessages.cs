@@ -67,5 +67,17 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             long RetainedBytes,
             int RetainedSegments,
             int EvictedCount);
+
+        [LoggerMessage(
+            EventId = 7510,
+            Level = LogLevel.Error,
+            Message = "Hot segment dump failed (segmentId={SegmentId} tempPath={TempPath} finalPath={FinalPath} persistenceMode={PersistenceMode})")]
+        internal static partial void SegmentDumpFailed(
+            ILogger logger,
+            Exception ex,
+            uint SegmentId,
+            string TempPath,
+            string FinalPath,
+            string PersistenceMode);
     }
 }
