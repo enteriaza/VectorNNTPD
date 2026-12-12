@@ -40,7 +40,8 @@ namespace VectorNNTPD.StorageService.Hosting
         /// NntpDB → nntpsharedconfig → Cloudflare DNS → RabbitMQ (connectivity) →
         /// shared cache consumer (<c>cache.{fqdn}</c> bound to requests+broadcast) →
         /// StorageVolumeHealthMonitor → SmartMonitoring → StorageCapacityMonitor →
-        /// HotArticleDatastore → ACME → NNTP feed listener → AdvertisementPublisher.
+        /// HotArticleDatastore → HotSegmentMigration → StorageReconciliation →
+        /// ACME → NNTP feed listener → AdvertisementPublisher.
         /// Shutdown is that order reversed.
         /// The previous spool/index/SQLite/segment-pool subsystem is not registered.
         /// </remarks>
@@ -228,7 +229,8 @@ namespace VectorNNTPD.StorageService.Hosting
 
             // Startup order: NntpDB → nntpsharedconfig → Cloudflare → RabbitMQ →
             // shared cache consumer (requests+broadcast) → VolumeHealthMonitor → SmartMonitoring →
-            // CapacityMonitor → HotArticleDatastore → ACME → Listener → AdvertisementPublisher.
+            // CapacityMonitor → HotArticleDatastore → HotSegmentMigration → StorageReconciliation →
+            // ACME → Listener → AdvertisementPublisher.
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, NntpDbService>(static provider =>
                     provider.GetRequiredService<NntpDbService>()));
