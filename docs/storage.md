@@ -133,14 +133,55 @@ lookups; SQLite is the authority for **published** `.hsg` content across process
 | Article identity | BLAKE3-256 of NNTP command Message-ID octets (`article_key` BLOB PK) |
 | Article locator | `segment_id`, `record_offset`, `record_length`, `payload_offset`, `payload_length` |
 | Segment location | One authoritative row: `storage_volume_id` (`hot` or `jbod-NNNN`), `storage_tier`, path relative to that volume root, `file_name`, `file_length_bytes`, lifecycle `segment_state` |
-| When written | After atomic hot `.hsg` rename (segment + articles in one transaction); after cold publish (location update only — article rows unchanged); on eviction pending-delete then cascade delete after successful physical delete; startup reconciliation imports missing file→DB rows |
-| Hot-path TAKETHIS | Does **not** round-trip SQLite per article; install happens on dump publish |
-| WAL | `PRAGMA journal_mode=WAL`; default `synchronous=NORMAL`; busy timeout configurable. WAL protects committed index transactions against process crash; it is **not** a substitute for segment-file durability. Ordering: publish `.hsg` first, then commit SQLite. Crash before index commit → startup scan imports the file. Index never silently points at a missing readable segment for `Published` lookups |
+| When written | After atomic hot `.hsg` rename (segment + articles in one transaction); after cold publish (location update only — article rows unchanged); on eviction pending-delete then cascade delete after successful physical delete. **Normal startup does not import orphan files into SQLite** |
+| Hot-path TAKETHIS | Does **not** round-trip SQLite per article; in-memory index install happens at record commit (before `.hsg` dump / SQLite) |
+| WAL | `PRAGMA journal_mode=WAL`; default `synchronous=NORMAL`; busy timeout configurable. WAL protects committed index transactions against process crash; it is **not** a substitute for segment-file durability. Ordering: publish `.hsg` first, then commit SQLite. Crash or SQLite failure after rename and before index commit → orphan `.hsg` on disk until explicit `StorageIndexRebuilder` maintenance (not automatic startup import) |
 | Volume identity | Reuses the existing volume registry / `jbod-NNNN` ids; SQLite does not invent physical-disk identity |
 
 Lifecycle states: `Published` (readable), `PendingDelete` (lookups hidden; physical delete pending), `Missing` (file absent at read-time / maintenance). Migration updates only the segment row’s volume/tier/path; article offsets stay stable. Source hot deletion after migration does not rewrite article rows.
 
-**Normal startup** loads published segment metadata and article locators from SQLite only. It does **not** enumerate, open, parse, or CRC-check published `.hsg` files to rebuild the article index. Hot retention inventory and path maps are reconstructed from SQLite `FileLengthBytes` / relative paths. Incomplete dump/migration temp files may still be deleted. Interrupted migration-index records are reconciled with `File.Exists` on known paths. Orphan published files without SQLite rows are left for an explicit `StorageIndexRebuilder` maintenance pass (not automatic). A missing or corrupt SQLite database fails datastore open with a clear error — there is no silent full-pool scan fallback.
+**Normal startup** loads published segment metadata and article locators from SQLite only. It does **not** enumerate, open, parse, or CRC-check published `.hsg` files to rebuild the article index. Hot retention inventory and path maps are reconstructed from SQLite `FileLengthBytes` / relative paths. Incomplete dump/migration temp files (`*.hsg.tmp`, migration temps) may still be deleted. Interrupted migration-index records are reconciled with `File.Exists` on known paths. Orphan published files without SQLite rows are left for an explicit `StorageIndexRebuilder` maintenance pass (not automatic). A missing or corrupt SQLite database fails datastore open with a clear error — there is no silent full-pool scan fallback.
+
+#### Hot `.hsg` rename-before-SQLite failure window and orphan recovery
+
+Hot dump publication order (intentional):
+
+1. Write `{Hot:Directory}/seg-NNNNNNNN.hsg.tmp`.
+2. Finalise and close the temp file (optional `Flush(true)` when `FlushToDiskOnPublish=true`).
+3. Atomically rename the temp to `{Hot:Directory}/seg-NNNNNNNN.hsg`.
+4. Commit the segment row and article locators to SQLite in one transaction.
+
+If step 4 fails after step 3 succeeds (SQLite exception or process crash), the final `.hsg` can remain on disk without authoritative SQLite rows. That file is an **orphan**. Consequences:
+
+| State | Behaviour |
+|-------|-----------|
+| Same process, after SQLite failure | Dump fault latched; further admits blocked via `ThrowIfDumpFaulted`. Sealed buffer retained in live maps. Final `.hsg` kept; temp deleted if still present. In-memory article locators from TAKETHIS may still answer until restart; SQLite does not. |
+| Process restart / normal `OpenAsync` | Dump fault cleared (process-local). SQLite-only load: orphan is **not** imported. Articles from the orphan are absent from the published index until maintenance recovery. Unrelated SQLite-indexed segments are unaffected. Temp `*.hsg.tmp` files are deleted. |
+| SQLite commit succeeded, later dump bookkeeping failed | Not an orphan: SQLite already has the segment/articles. Restart loads them normally. |
+
+**Recovery contract**
+
+- SQLite remains the authoritative durable published index.
+- Normal startup never scans/imports orphan `.hsg` files.
+- Supported recovery is the explicit maintenance API `StorageIndexRebuilder.Rebuild` (library; no dedicated CLI is shipped in this repository).
+- **Stop StorageService** before rebuilding. Concurrent dump, migration, eviction, or publication against the same files/index is not coordinated with the rebuilder.
+- The rebuilder enumerates published hot (and configured cold) `seg-*.hsg` files only — not `*.hsg.tmp` / migration temps. It validates headers/CRC via `SegmentFileArticleScanner`, upserts segment rows, and inserts missing article keys with first-wins `INSERT OR IGNORE`.
+- Corrupt, short/empty, or record-incomplete files are **skipped and left on disk** (notes in the rebuild report). Operators must inspect or quarantine them manually; the rebuilder does not delete them.
+- Rebuild is idempotent for already-indexed segments (orphan count goes to zero on a clean repeat).
+- After a successful rebuild, **reopen** the datastore (restart the service) so the in-memory published index is rebuilt from SQLite. Do not clear dump-fault expectations by continuing a faulted process: restart after recovery.
+- Retained sealed buffers from a latched dump fault are process-local; after stop/restart they are gone. Recovered durability comes from the on-disk `.hsg` + SQLite rows after rebuild.
+
+**Operator runbook (maintenance)**
+
+1. Confirm the service is stopped (no live dump/migration/eviction).
+2. Identify orphans: published `seg-*.hsg` under the hot root (and cold shards if applicable) that have no matching Published SQLite segment/article rows. Leave corrupt/temp files for inspection; do not delete potentially recoverable data until validated.
+3. Open the StorageIndex SQLite database with `StorageSqliteIndex` (`StorageIndex:Directory` / `FileName`).
+4. Call `StorageIndexRebuilder.Rebuild(index, hotRoot, jbodDestinations)` and retain the `Report` (orphan/corrupt/incomplete counts and notes).
+5. Verify: orphan segment id and article keys appear in SQLite; unrelated segments unchanged; corrupt/temp paths still present if they were skipped.
+6. Start StorageService and confirm `OpenAsync` loads from SQLite with zero `.hsg` content scan metrics; probe recovered Message-IDs via `ARTICLE` / `ContainsPublished` as appropriate.
+7. If rebuild fails or SQLite will not open: preserve all `.hsg` files and the database; repair or restore the database from backup, then retry rebuild. Do not enable automatic startup import.
+
+There is no committed command-line wrapper for this API yet; invoke it from an operator maintenance host that references `VectorNNTPD.StorageService`, or from the regression coverage under `HotSegmentOrphanRecoveryTests`.
 
 #### Complete in-memory index
 

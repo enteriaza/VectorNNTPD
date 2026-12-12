@@ -92,6 +92,22 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// </summary>
         internal Func<Task>? TestDumpBeforeWriteAsync { get; set; }
 
+        /// <summary>
+        /// Test-only hook after the final <c>.hsg</c> rename and in-memory path/retention updates,
+        /// immediately before <see cref="CommitHotSegmentToSqlite"/>. Used to inject the
+        /// rename-before-SQLite failure window without process timing.
+        /// </summary>
+        internal Func<Task>? TestAfterHotRenameBeforeSqliteAsync { get; set; }
+
+        /// <summary>
+        /// Test-only hook after a successful SQLite hot-segment commit and before dump bookkeeping
+        /// (reader drain / live-buffer release). Used for the commit-success boundary.
+        /// </summary>
+        internal Func<Task>? TestAfterSqliteCommitAsync { get; set; }
+
+        /// <summary>Gets whether a dump fault is latched (admits blocked until process restart).</summary>
+        internal bool HasDumpFault => Volatile.Read(ref _dumpFault) is not null;
+
         // Active-segment fill accounting (reset on ActivateNewSegment; captured at seal).
         private long _activeActivatedUtcTicks;
         private long _activeFirstRecordUtcTicks;
@@ -1656,7 +1672,20 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 _diskPaths[sealedBuf.SegmentId] = finalPath;
                 _retention.AddPublished(sealedBuf.SegmentId, finalPath, incomingBytes);
                 Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
+
+                var afterRename = TestAfterHotRenameBeforeSqliteAsync;
+                if (afterRename is not null)
+                {
+                    await afterRename().ConfigureAwait(false);
+                }
+
                 CommitHotSegmentToSqlite(sealedBuf.SegmentId, finalPath, incomingBytes);
+
+                var afterSqlite = TestAfterSqliteCommitAsync;
+                if (afterSqlite is not null)
+                {
+                    await afterSqlite().ConfigureAwait(false);
+                }
 
                 // Prefer disk for new readers; drain memory readers then reuse buffer.
                 var releaseStart = Stopwatch.GetTimestamp();
