@@ -1,9 +1,10 @@
 namespace VectorNNTPD.StorageService.Storage.Index
 {
-    /// <summary>Durable segment location row.</summary>
+    /// <summary>Durable segment location row in the authoritative SQLite index.</summary>
     /// <param name="SegmentId">Existing uint segment identity.</param>
     /// <param name="StorageVolumeId">
-    /// Logical volume id: <c>hot</c> for the NVMe root, or a <c>jbod-NNNN</c> id.
+    /// Logical volume id: <see cref="StorageIndexConstants.HotVolumeId"/> for the NVMe root, or a
+    /// <c>jbod-NNNN</c> id.
     /// </param>
     /// <param name="Tier">Hot or Cold.</param>
     /// <param name="RelativePath">
@@ -14,7 +15,10 @@ namespace VectorNNTPD.StorageService.Storage.Index
     /// <param name="State">Lifecycle state.</param>
     /// <param name="CreatedUtc">First index insertion time.</param>
     /// <param name="PublishedUtc">Last successful publish/location commit.</param>
-    /// <param name="LastVerifiedUtc">Last reconciliation verification.</param>
+    /// <param name="LastVerifiedUtc">
+    /// Last mutating maintenance verification timestamp when recorded; read-only background
+    /// discrepancy detection does not update this field.
+    /// </param>
     public readonly record struct IndexedSegmentRow(
         uint SegmentId,
         string StorageVolumeId,

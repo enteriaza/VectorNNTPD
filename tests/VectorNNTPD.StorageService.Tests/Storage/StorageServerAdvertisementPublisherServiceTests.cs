@@ -17,8 +17,14 @@ using VectorNNTPD.StorageService.Tests.TestDoubles;
 namespace VectorNNTPD.StorageService.Tests.Storage
 {
 
+    /// <summary>
+    /// Regresses cache.broadcast advertisement publication, draining lifecycle announcements, and shutdown bounds.
+    /// </summary>
     public sealed class StorageServerAdvertisementPublisherServiceTests
     {
+        /// <summary>
+        /// Verifies start declares broadcast exchange and publishes expected payload.
+        /// </summary>
         [Fact]
         public async Task StartAsync_DeclaresBroadcastExchange_AndPublishesExpectedPayload()
         {
@@ -81,7 +87,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             AssertLifecyclePublication(draining, runtime);
             Assert.True(LifecycleTimestamp(draining) > advertisement!.Timestamp);
         }
-
+        /// <summary>
+        /// Verifies no spool capacity publishes zero bytes on cache broadcast with the placement port.
+        /// </summary>
         [Fact]
         public async Task NoSpoolCapacity_PublishesZeroBytes_OnCacheBroadcast_WithThePlacementPort()
         {
@@ -117,7 +125,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             Assert.Equal(runtime.ServerId, advertisement.ServerId);
             Assert.Equal(runtime.Fqdn, advertisement.Fqdn);
         }
-
+        /// <summary>
+        /// Verifies stop ends publish loop without orphaned execution.
+        /// </summary>
         [Fact]
         public async Task StopAsync_EndsPublishLoop_WithoutOrphanedExecution()
         {
@@ -143,7 +153,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             var channel = Assert.Single(factory.LastConnection!.PublishChannels);
             Assert.Single(channel.Publications, static publication => IsLifecycle(publication, StorageServerLifecycleState.Draining));
         }
-
+        /// <summary>
+        /// Verifies startup publishes advertisements and no ready then one draining.
+        /// </summary>
         [Fact]
         public async Task Startup_PublishesAdvertisements_AndNoReady_ThenOneDraining()
         {
@@ -175,7 +187,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage
                 static publication => System.Text.Encoding.UTF8.GetString(publication.Body.Span).Contains("\"state\":\"Ready\"", StringComparison.Ordinal));
             Assert.Single(sink.Events, static log => IsEvent(log, 2904) && log.Level == LogEventLevel.Information);
         }
-
+        /// <summary>
+        /// Verifies draining publish failure does not block shutdown.
+        /// </summary>
         [Fact]
         public async Task DrainingPublishFailure_DoesNotBlockShutdown()
         {
@@ -204,7 +218,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             Assert.Contains(sink.Events, static log => IsEvent(log, 2905));
             Assert.DoesNotContain(sink.Events, static log => IsEvent(log, 2904));
         }
-
+        /// <summary>
+        /// Verifies draining publish hang stops within the announcement bound.
+        /// </summary>
         [Fact]
         public async Task DrainingPublishHang_StopsWithinTheAnnouncementBound()
         {
@@ -229,6 +245,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             Assert.Null(publisher.Execution);
         }
 
+        /// <summary>
+        /// Creates a RabbitMqService wired to the recording factory.
+        /// </summary>
+        /// <param name="factory">Recording or fake RabbitMQ connection factory.</param>
+        /// <returns>Result used by the surrounding StorageService test.</returns>
         private static RabbitMqService CreateRabbitMq(IRabbitMqConnectionFactory factory)
         {
             var options = new RabbitMqOptions
@@ -249,6 +270,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage
                 NullLogger<RabbitMqService>.Instance);
         }
 
+        /// <summary>
+        /// Asserts draining lifecycle wire fields match the runtime placement identity.
+        /// </summary>
+        /// <param name="publication">Confirmed AMQP publication under inspection.</param>
+        /// <param name="runtime">Canonical StorageServer runtime options.</param>
         private static void AssertLifecyclePublication(RabbitMqConfirmedPublication publication, StorageServerRuntimeOptions runtime)
         {
             Assert.Equal(CacheFleetTopology.BroadcastExchangeName, publication.Exchange);
@@ -268,9 +294,20 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             Assert.Equal(runtime.BindPortTls, announcement.ListenerPort);
         }
 
+        /// <summary>
+        /// Returns whether the publication body is a recognized lifecycle announcement.
+        /// </summary>
+        /// <param name="publication">Confirmed AMQP publication under inspection.</param>
+        /// <param name="state">Expected lifecycle announcement state.</param>
+        /// <returns>True when the condition under test holds.</returns>
         private static bool IsLifecycle(RabbitMqConfirmedPublication publication, StorageServerLifecycleState state) =>
             LifecycleState(publication) == state;
 
+        /// <summary>
+        /// Returns whether the publication body is a recognized lifecycle announcement.
+        /// </summary>
+        /// <param name="publication">Confirmed AMQP publication under inspection.</param>
+        /// <returns>True when the condition under test holds.</returns>
         private static bool IsLifecycle(RabbitMqConfirmedPublication publication) =>
             StorageServerLifecycleWireProtocol.TryParseV1(
                 publication.Body.Span,
@@ -279,6 +316,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage
                 out var recognized)
             && recognized;
 
+        /// <summary>
+        /// Parses the lifecycle state from the publication, or null if not lifecycle.
+        /// </summary>
+        /// <param name="publication">Confirmed AMQP publication under inspection.</param>
+        /// <returns>Result used by the surrounding StorageService test.</returns>
         private static StorageServerLifecycleState? LifecycleState(RabbitMqConfirmedPublication publication)
         {
             if (!StorageServerLifecycleWireProtocol.TryParseV1(
@@ -293,6 +335,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             return announcement!.State;
         }
 
+        /// <summary>
+        /// Reads the lifecycle announcement timestamp from the publication.
+        /// </summary>
+        /// <param name="publication">Confirmed AMQP publication under inspection.</param>
+        /// <returns>Result used by the surrounding StorageService test.</returns>
         private static DateTimeOffset LifecycleTimestamp(RabbitMqConfirmedPublication publication)
         {
             Assert.True(StorageServerLifecycleWireProtocol.TryParseV1(
@@ -303,16 +350,33 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             return announcement!.Timestamp;
         }
 
+        /// <summary>
+        /// Builds a Serilog-backed logger factory that forwards events to the sink.
+        /// </summary>
+        /// <param name="sink">Collecting Serilog sink under assertion.</param>
+        /// <returns>Result used by the surrounding StorageService test.</returns>
         private static SerilogLoggerFactory CreateLoggerFactory(ILogEventSink sink)
         {
             var logger = new LoggerConfiguration().MinimumLevel.Verbose().WriteTo.Sink(sink).CreateLogger();
             return new SerilogLoggerFactory(logger, dispose: true);
         }
 
+        /// <summary>
+        /// Returns whether the log event carries the given structured EventId.
+        /// </summary>
+        /// <param name="logEvent">Captured Serilog event.</param>
+        /// <param name="eventId">Expected numeric EventId.</param>
+        /// <returns>True when the condition under test holds.</returns>
         private static bool IsEvent(LogEvent logEvent, int eventId) =>
             logEvent.Properties.TryGetValue("EventId", out var value)
             && value.ToString().Contains(eventId.ToString(), StringComparison.Ordinal);
 
+        /// <summary>
+        /// Polls the condition until true or the timeout elapses.
+        /// </summary>
+        /// <param name="condition">Condition polled until true.</param>
+        /// <param name="timeout">Maximum time to wait before failing the wait helper.</param>
+        /// <returns>Task that completes when the helper finishes.</returns>
         private static async Task WaitForAsync(Func<bool> condition, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;
@@ -328,13 +392,26 @@ namespace VectorNNTPD.StorageService.Tests.Storage
         }
     }
 
+    /// <summary>
+    /// Fixed-capacity IStorageCapacityReader for advertisement publisher tests.
+    /// </summary>
     internal sealed class FixedStorageCapacityReader : IStorageCapacityReader
     {
+        /// <summary>
+        /// Fixed capacity snapshot returned by Read.
+        /// </summary>
         private readonly StorageCapacitySnapshot _snapshot;
 
+        /// <summary>
+        /// Creates a FixedStorageCapacityReader instance for the surrounding test scenario.
+        /// </summary>
+        /// <param name="total">Advertised total bytes.</param>
+        /// <param name="used">Advertised used bytes.</param>
+        /// <param name="available">Advertised available bytes.</param>
         public FixedStorageCapacityReader(long total, long used, long available) =>
             _snapshot = new StorageCapacitySnapshot(total, used, available);
 
+        /// <inheritdoc />
         public StorageCapacitySnapshot Read() => _snapshot;
     }
 }

@@ -31,6 +31,9 @@ namespace VectorNNTPD.StorageService.NntpDb
             + "FROM nntpsharedconfig LIMIT 2";
 
         /// <summary>Reads one StorageServer <c>nntpsharedconfig</c> row and validates the columns this host applies.</summary>
+        /// <param name="session">Open NntpDB session or row-source test double.</param>
+        /// <param name="cancellationToken">Cancels the query.</param>
+        /// <returns>Validated shared configuration snapshot.</returns>
         internal static async ValueTask<NntpSharedConfiguration> ReadAsync(
             INntpDbSession session,
             CancellationToken cancellationToken)
@@ -58,6 +61,8 @@ namespace VectorNNTPD.StorageService.NntpDb
         }
 
         /// <summary>Validates one candidate after discarding <c>maxartsize</c> and <c>sitename</c>.</summary>
+        /// <param name="rows">Candidate rows (empty, one, or more than one).</param>
+        /// <returns>Validated shared configuration, or the Common validator's multi-row failure path.</returns>
         internal static NntpSharedConfiguration Accept(IReadOnlyList<NntpSharedConfigurationCandidate> rows)
         {
             ArgumentNullException.ThrowIfNull(rows);
@@ -69,6 +74,12 @@ namespace VectorNNTPD.StorageService.NntpDb
             return NntpSharedConfigurationReader.Validate([DiscardUnusedColumns(rows[0])]);
         }
 
+        /// <summary>Maps the Storage-selected ordinal layout into a shared-configuration candidate.</summary>
+        /// <param name="reader">Open data reader positioned on a <c>nntpsharedconfig</c> row.</param>
+        /// <returns>
+        /// Candidate with placeholder <c>maxartsize</c>/<c>sitename</c>/<c>prometheusurl</c> values that
+        /// <see cref="DiscardUnusedColumns"/> / validation replace.
+        /// </returns>
         private static NntpSharedConfigurationCandidate ReadRow(MySqlDataReader reader)
         {
             var connectivity = new NntpSharedRabbitMqConnectivity(
@@ -126,6 +137,11 @@ namespace VectorNNTPD.StorageService.NntpDb
                 RabbitMqWorkload: workload);
         }
 
+        /// <summary>
+        /// Replaces unused NNTPD/BackFiller columns with inert placeholders so shared validation still runs.
+        /// </summary>
+        /// <param name="row">Candidate row from MySQL or a test source.</param>
+        /// <returns>Candidate with <c>maxartsize</c>/<c>sitename</c>/<c>prometheusurl</c> discarded.</returns>
         private static NntpSharedConfigurationCandidate DiscardUnusedColumns(NntpSharedConfigurationCandidate row) =>
             row with
             {
@@ -134,6 +150,10 @@ namespace VectorNNTPD.StorageService.NntpDb
                 PrometheusUrl = null,
             };
 
+        /// <summary>Reads a 32-bit integer column, returning <paramref name="missing"/> for null or out-of-range values.</summary>
+        /// <param name="reader">Open data reader.</param>
+        /// <param name="ordinal">Zero-based column ordinal.</param>
+        /// <param name="missing">Value used when the column is null or out of <see cref="int"/> range.</param>
         private static int ReadInt32(MySqlDataReader reader, int ordinal, int missing = 0)
         {
             if (reader.IsDBNull(ordinal))
@@ -145,6 +165,10 @@ namespace VectorNNTPD.StorageService.NntpDb
             return value is < int.MinValue or > int.MaxValue ? missing : (int)value;
         }
 
+        /// <summary>Reads optional consumer prefetch, parsing through the shared RabbitMQ validator.</summary>
+        /// <param name="reader">Open data reader.</param>
+        /// <param name="ordinal">Zero-based column ordinal.</param>
+        /// <returns>Parsed prefetch, or <see langword="null"/> when the column is null.</returns>
         private static ushort? ReadPrefetch(MySqlDataReader reader, int ordinal)
         {
             if (reader.IsDBNull(ordinal))

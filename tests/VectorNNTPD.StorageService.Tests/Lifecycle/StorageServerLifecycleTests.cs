@@ -11,9 +11,15 @@ using VectorNNTPD.StorageService.Tests.TestDoubles;
 namespace VectorNNTPD.StorageService.Tests.Lifecycle
 {
 
+    /// <summary>
+    /// Common ApplicationLifecycle / ApplicationServiceManager and systemd READY/watchdog contracts for Storage.
+    /// </summary>
     public sealed class StorageServerLifecycleTests
     {
         [Fact]
+        /// <summary>
+        /// Startup failure rolls back already-started services in reverse registration order.
+        /// </summary>
         public async Task ApplicationServiceManager_starts_in_registration_order_and_rolls_back()
         {
             var started = new List<string>();
@@ -63,6 +69,9 @@ namespace VectorNNTPD.StorageService.Tests.Lifecycle
         }
 
         [Fact]
+        /// <summary>
+        /// Graceful lifecycle stop stops services in reverse order and reaches Stopped.
+        /// </summary>
         public async Task Graceful_shutdown_stops_in_reverse_order()
         {
             var stopped = new List<string>();
@@ -84,6 +93,9 @@ namespace VectorNNTPD.StorageService.Tests.Lifecycle
         }
 
         [Fact]
+        /// <summary>
+        /// READY is sent only after lifecycle Running and host ApplicationStarted.
+        /// </summary>
         public async Task Systemd_READY_only_after_Running_and_ApplicationStarted()
         {
             var notify = new FakeSystemdNotifyBridge { IsEnabled = true };
@@ -127,6 +139,9 @@ namespace VectorNNTPD.StorageService.Tests.Lifecycle
         }
 
         [Fact]
+        /// <summary>
+        /// READY is not attempted while ApplicationStarted has not been signaled.
+        /// </summary>
         public async Task Systemd_READY_is_not_sent_before_ApplicationStarted()
         {
             var notify = new FakeSystemdNotifyBridge();
@@ -145,6 +160,9 @@ namespace VectorNNTPD.StorageService.Tests.Lifecycle
         }
 
         [Fact]
+        /// <summary>
+        /// Transient READY notify failure is retried after ReadyRetryInterval.
+        /// </summary>
         public async Task Systemd_READY_retries_after_transient_notify_failure()
         {
             var notify = new FakeSystemdNotifyBridge { ReadyFailuresRemaining = 1 };
@@ -169,6 +187,9 @@ namespace VectorNNTPD.StorageService.Tests.Lifecycle
         }
 
         [Fact]
+        /// <summary>
+        /// ApplicationStopping suppresses an armed READY retry and records STOPPING.
+        /// </summary>
         public async Task Systemd_shutdown_suppresses_armed_READY_retry()
         {
             var notify = new FakeSystemdNotifyBridge { ReadyFailuresRemaining = 1 };
@@ -194,6 +215,9 @@ namespace VectorNNTPD.StorageService.Tests.Lifecycle
         }
 
         [Fact]
+        /// <summary>
+        /// Watchdog notify failures are swallowed and subsequent ticks continue without stopping the host.
+        /// </summary>
         public async Task Systemd_watchdog_notify_failure_is_swallowed_and_next_tick_continues()
         {
             var notify = new FakeSystemdNotifyBridge { WatchdogFailuresRemaining = 1 };
@@ -232,6 +256,15 @@ namespace VectorNNTPD.StorageService.Tests.Lifecycle
             }
         }
 
+        /// <summary>
+        /// Creates a SystemdLifecycleNotifier with Linux/notify-enabled fake runtime.
+        /// </summary>
+        /// <param name="lifecycle">Application lifecycle under test.</param>
+        /// <param name="lifetime">Host application lifetime double.</param>
+        /// <param name="notify">Fake notify bridge.</param>
+        /// <param name="options">Storage options snapshot.</param>
+        /// <param name="time">Time provider for READY retry.</param>
+        /// <returns>Configured notifier.</returns>
         private static SystemdLifecycleNotifier CreateNotifier(
             ApplicationLifecycle lifecycle,
             IHostApplicationLifetime lifetime,
@@ -249,43 +282,97 @@ namespace VectorNNTPD.StorageService.Tests.Lifecycle
                 time);
     }
 
+    /// <summary>
+    /// Controllable systemd notify bridge for READY/STOPPING/watchdog assertions.
+    /// </summary>
     internal sealed class FakeSystemdNotifyBridge : VectorNNTPD.StorageService.Hosting.Systemd.ISystemdNotifyBridge
     {
+        /// <summary>
+        /// Recorded notify payloads for diagnostics.
+        /// </summary>
         private readonly List<string> _notifications = [];
+        /// <summary>
+        /// Successful READY notifications.
+        /// </summary>
         private int _readyCount;
+        /// <summary>
+        /// READY attempt count including failures.
+        /// </summary>
         private int _readyAttemptCount;
+        /// <summary>
+        /// Remaining intentional READY failures before success.
+        /// </summary>
         private int _readyFailuresRemaining;
+        /// <summary>
+        /// STOPPING notification count.
+        /// </summary>
         private int _stoppingCount;
+        /// <summary>
+        /// Watchdog notify attempt count.
+        /// </summary>
         private int _watchdogAttemptCount;
+        /// <summary>
+        /// Remaining intentional watchdog failures before success.
+        /// </summary>
         private int _watchdogFailuresRemaining;
 
+        /// <summary>
+        /// Whether notify is treated as enabled.
+        /// </summary>
         public bool IsEnabled { get; set; } = true;
 
+        /// <summary>
+        /// Successful READY count.
+        /// </summary>
         public int ReadyCount => Volatile.Read(ref _readyCount);
 
+        /// <summary>
+        /// READY attempts including failures.
+        /// </summary>
         public int ReadyAttemptCount => Volatile.Read(ref _readyAttemptCount);
 
+        /// <summary>
+        /// Configurable remaining READY failures.
+        /// </summary>
         public int ReadyFailuresRemaining
         {
             get => Volatile.Read(ref _readyFailuresRemaining);
             set => Volatile.Write(ref _readyFailuresRemaining, value);
         }
 
+        /// <summary>
+        /// STOPPING notification count.
+        /// </summary>
         public int StoppingCount => Volatile.Read(ref _stoppingCount);
 
+        /// <summary>
+        /// Watchdog attempt count.
+        /// </summary>
         public int WatchdogAttemptCount => Volatile.Read(ref _watchdogAttemptCount);
 
+        /// <summary>
+        /// Configurable remaining watchdog failures.
+        /// </summary>
         public int WatchdogFailuresRemaining
         {
             get => Volatile.Read(ref _watchdogFailuresRemaining);
             set => Volatile.Write(ref _watchdogFailuresRemaining, value);
         }
 
+        /// <summary>
+        /// Completed on the first successful watchdog notify.
+        /// </summary>
         public TaskCompletionSource WatchdogSucceeded { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        /// <summary>
+        /// Snapshot of recorded notify payloads.
+        /// </summary>
         public IReadOnlyList<string> Notifications => _notifications.ToArray();
 
+        /// <summary>
+        /// Records a READY attempt; throws while failures remain.
+        /// </summary>
         public void NotifyReady()
         {
             Interlocked.Increment(ref _readyAttemptCount);
@@ -298,14 +385,24 @@ namespace VectorNNTPD.StorageService.Tests.Lifecycle
             _notifications.Add("READY=1");
         }
 
+        /// <summary>
+        /// Records a STOPPING notification.
+        /// </summary>
         public void NotifyStopping()
         {
             Interlocked.Increment(ref _stoppingCount);
             _notifications.Add("STOPPING=1");
         }
 
+        /// <summary>
+        /// Records a STATUS notification.
+        /// </summary>
+        /// <param name="status">Status text.</param>
         public void NotifyStatus(string status) => _notifications.Add("STATUS=" + status);
 
+        /// <summary>
+        /// Records a watchdog attempt; throws while failures remain, then signals success.
+        /// </summary>
         public void NotifyWatchdog()
         {
             Interlocked.Increment(ref _watchdogAttemptCount);
@@ -319,37 +416,82 @@ namespace VectorNNTPD.StorageService.Tests.Lifecycle
         }
     }
 
+    /// <summary>
+    /// Mutable ISystemdRuntime double for notifier and watchdog tests.
+    /// </summary>
     internal sealed class FakeSystemdRuntime : VectorNNTPD.StorageService.Hosting.Systemd.ISystemdRuntime
     {
+        /// <summary>
+        /// Simulated Linux host flag.
+        /// </summary>
         public bool IsLinux { get; set; }
 
+        /// <summary>
+        /// Simulated systemd service flag.
+        /// </summary>
         public bool IsSystemdService { get; set; }
 
+        /// <summary>
+        /// Simulated sd_notify enablement.
+        /// </summary>
         public bool IsNotifyEnabled { get; set; }
 
+        /// <summary>
+        /// Configured watchdog timeout when enabled.
+        /// </summary>
         public TimeSpan? WatchdogTimeout { get; set; }
 
+        /// <summary>
+        /// Whether watchdog is configured.
+        /// </summary>
         public bool IsWatchdogConfigured { get; set; }
     }
 
+    /// <summary>
+    /// Controllable IHostApplicationLifetime for READY gating tests.
+    /// </summary>
     internal sealed class TestHostApplicationLifetime : IHostApplicationLifetime
     {
+        /// <summary>
+        /// Source for ApplicationStarted.
+        /// </summary>
         private readonly CancellationTokenSource _started = new();
+        /// <summary>
+        /// Source for ApplicationStopping.
+        /// </summary>
         private readonly CancellationTokenSource _stopping = new();
+        /// <summary>
+        /// Source for ApplicationStopped.
+        /// </summary>
         private readonly CancellationTokenSource _stopped = new();
 
+        /// <inheritdoc />
         public CancellationToken ApplicationStarted => _started.Token;
 
+        /// <inheritdoc />
         public CancellationToken ApplicationStopping => _stopping.Token;
 
+        /// <inheritdoc />
         public CancellationToken ApplicationStopped => _stopped.Token;
 
+        /// <summary>
+        /// True after StopApplication is called.
+        /// </summary>
         public bool StopRequested { get; private set; }
 
+        /// <summary>
+        /// Signals ApplicationStarted.
+        /// </summary>
         public void SignalStarted() => _started.Cancel();
 
+        /// <summary>
+        /// Signals ApplicationStopping.
+        /// </summary>
         public void SignalStopping() => _stopping.Cancel();
 
+        /// <summary>
+        /// Marks stop requested and signals ApplicationStopping.
+        /// </summary>
         public void StopApplication()
         {
             StopRequested = true;

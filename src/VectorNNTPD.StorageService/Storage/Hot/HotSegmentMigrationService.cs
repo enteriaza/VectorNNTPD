@@ -14,19 +14,47 @@ namespace VectorNNTPD.StorageService.Storage.Hot
     /// </summary>
     public sealed class HotSegmentMigrationService : IApplicationService, IAsyncDisposable
     {
+        /// <summary>Spool options including JBOD destinations and migration knobs.</summary>
         private readonly IOptions<StorageSpoolOptions> _options;
+
+        /// <summary>Hot/cold segment store that owns claims, cold publish, and source deletion.</summary>
         private readonly MemoryDumpSegmentStore _store;
+
+        /// <summary>Resolves and validates distinct physical disk identities per JBOD path.</summary>
         private readonly IJbodPhysicalDiskIdentityResolver _diskIdentity;
+
+        /// <summary>Evaluates volume + SMART eligibility for cold destination writes.</summary>
         private readonly IJbodMigrationDestinationHealth _destinationHealth;
+
+        /// <summary>Coordinates cold fill budget and oldest-first eviction before temp creation.</summary>
         private readonly IColdJbodCapacityCoordinator _coldCapacity;
+
+        /// <summary>Shared migration counters.</summary>
         private readonly HotSegmentMigrationMetrics _metrics;
+
+        /// <summary>Structured logger.</summary>
         private readonly ILogger<HotSegmentMigrationService> _logger;
+
+        /// <summary>One worker per JBOD entry (concurrency 1 each).</summary>
         private readonly List<Worker> _workers = new();
+
+        /// <summary>Linked cancellation for all workers; disposed on stop.</summary>
         private CancellationTokenSource? _cts;
+
+        /// <summary>0 = not started; 1 = start completed or in progress.</summary>
         private int _started;
+
+        /// <summary>0 = live; 1 = dispose begun.</summary>
         private int _disposed;
 
         /// <summary>Creates the migration application service.</summary>
+        /// <param name="options">Spool options.</param>
+        /// <param name="store">Opened hot datastore (must be ready before <see cref="StartAsync"/>).</param>
+        /// <param name="diskIdentity">Physical disk identity resolver.</param>
+        /// <param name="destinationHealth">Migration destination health gate.</param>
+        /// <param name="coldCapacity">Cold JBOD capacity coordinator.</param>
+        /// <param name="metrics">Shared metrics.</param>
+        /// <param name="logger">Structured logger.</param>
         public HotSegmentMigrationService(
             IOptions<StorageSpoolOptions> options,
             MemoryDumpSegmentStore store,
@@ -59,9 +87,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot
         public Task? Execution => null;
 
         /// <summary>Shared migration metrics.</summary>
+        /// <value>Process-wide migration counters.</value>
         public HotSegmentMigrationMetrics Metrics => _metrics;
 
         /// <summary>Number of started JBOD migration workers (0 until <see cref="StartAsync"/> succeeds).</summary>
+        /// <value>Count of <see cref="Worker"/> instances after a successful start.</value>
         public int WorkerCount => _workers.Count;
 
         /// <inheritdoc />
@@ -196,6 +226,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             }
         }
 
+        /// <summary>
+        /// Ensures cold shard directories exist and the destination accepts a write probe, or fails startup.
+        /// </summary>
+        /// <param name="dest">JBOD destination under validation.</param>
+        /// <exception cref="InvalidOperationException">Thrown when the path is unusable for migration.</exception>
         private static void PrepareDestinationOrThrow(Destination dest)
         {
             try
@@ -252,25 +287,67 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             _cts?.Dispose();
         }
 
+        /// <summary>Resolved JBOD destination bound at migration start.</summary>
+        /// <param name="VolumeId">Logical volume id (<c>jbod-NNNN</c>).</param>
+        /// <param name="JbodPath">Absolute JBOD root path.</param>
+        /// <param name="BoundPhysicalKey">Physical durable key captured at start.</param>
         private readonly record struct Destination(string VolumeId, string JbodPath, string BoundPhysicalKey);
 
+        /// <summary>Single-threaded migration loop for one JBOD destination.</summary>
         private sealed class Worker
         {
+            /// <summary>Bound destination for this worker.</summary>
             private readonly Destination _destination;
+
+            /// <summary>Migration timing and copy options.</summary>
             private readonly HotSegmentMigrationOptions _options;
+
+            /// <summary>Segment store for claims and cold publish.</summary>
             private readonly MemoryDumpSegmentStore _store;
+
+            /// <summary>Physical identity resolver for mid-flight identity checks.</summary>
             private readonly IJbodPhysicalDiskIdentityResolver _diskIdentity;
+
+            /// <summary>Destination health gate.</summary>
             private readonly IJbodMigrationDestinationHealth _destinationHealth;
+
+            /// <summary>Cold capacity coordinator.</summary>
             private readonly IColdJbodCapacityCoordinator _coldCapacity;
+
+            /// <summary>Shared metrics.</summary>
             private readonly HotSegmentMigrationMetrics _metrics;
+
+            /// <summary>Structured logger.</summary>
             private readonly ILogger _logger;
+
+            /// <summary>Worker cancellation token.</summary>
             private readonly CancellationToken _cancellationToken;
+
+            /// <summary>Serializes migrate attempts (concurrency 1).</summary>
             private readonly SemaphoreSlim _gate = new(1, 1);
+
+            /// <summary>Background loop task.</summary>
             private Task? _loop;
+
+            /// <summary>Observed pending claim depth (0 or 1).</summary>
             private int _queueDepth;
+
+            /// <summary>Last logged ineligible reason (dedupe).</summary>
             private string? _lastIneligibleReason;
+
+            /// <summary>Last logged capacity pause reason (dedupe).</summary>
             private string? _lastCapacityReason;
 
+            /// <summary>Creates a worker for one destination.</summary>
+            /// <param name="destination">Bound JBOD destination.</param>
+            /// <param name="options">Migration options.</param>
+            /// <param name="store">Segment store.</param>
+            /// <param name="diskIdentity">Physical identity resolver.</param>
+            /// <param name="destinationHealth">Destination health gate.</param>
+            /// <param name="coldCapacity">Cold capacity coordinator.</param>
+            /// <param name="metrics">Shared metrics.</param>
+            /// <param name="logger">Structured logger.</param>
+            /// <param name="cancellationToken">Worker cancellation.</param>
             public Worker(
                 Destination destination,
                 HotSegmentMigrationOptions options,
@@ -294,10 +371,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             }
 
             /// <summary>Observed pending claim attempts (0 or 1 while active).</summary>
+            /// <value>0 when idle; 1 while a migrate attempt holds the gate.</value>
             public int QueueDepth => Volatile.Read(ref _queueDepth);
 
+            /// <summary>Starts the background migration loop on the thread pool.</summary>
             public void Start() => _loop = Task.Run(RunAsync);
 
+            /// <summary>Awaits loop completion after cancellation.</summary>
+            /// <param name="cancellationToken">Cancels the wait (not the worker loop).</param>
             public async Task StopAsync(CancellationToken cancellationToken)
             {
                 if (_loop is null)
@@ -314,6 +395,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                 }
             }
 
+            /// <summary>Polls for oldest-hot claims and migrates one segment at a time.</summary>
             private async Task RunAsync()
             {
                 while (!_cancellationToken.IsCancellationRequested)
@@ -359,6 +441,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                 }
             }
 
+            /// <summary>
+            /// Attempts one oldest-first hot→cold migration when the destination is eligible.
+            /// </summary>
+            /// <returns>
+            /// <see langword="true"/> when work was attempted (success, retryable failure, or capacity pause);
+            /// <see langword="false"/> when idle (ineligible or nothing to claim).
+            /// </returns>
             private async Task<bool> TryMigrateOneAsync()
             {
                 if (!TryEnsureEligibleForNewWork(out _))
@@ -543,6 +632,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                 }
             }
 
+            /// <summary>Evaluates destination health before starting new migration work.</summary>
+            /// <param name="verdict">Latest health verdict.</param>
+            /// <returns><see langword="true"/> when eligible to claim a segment.</returns>
             private bool TryEnsureEligibleForNewWork(out JbodMigrationDestinationHealthVerdict verdict)
             {
                 verdict = _destinationHealth.Evaluate(
@@ -569,6 +661,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                 return false;
             }
 
+            /// <summary>Logs and metrics an ineligible pause once per distinct reason.</summary>
+            /// <param name="verdict">Ineligible health verdict.</param>
             private void RecordIneligiblePause(JbodMigrationDestinationHealthVerdict verdict)
             {
                 if (string.Equals(_lastIneligibleReason, verdict.Reason, StringComparison.Ordinal))
@@ -589,6 +683,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                 _lastIneligibleReason = verdict.Reason;
             }
 
+            /// <summary>Fails closed when destination health drops mid-migration.</summary>
+            /// <param name="checkpoint">Human-readable stage name for the exception message.</param>
+            /// <exception cref="MigrationDestinationHealthException">Thrown when ineligible.</exception>
             private void RequireEligible(string checkpoint)
             {
                 var verdict = _destinationHealth.Evaluate(
@@ -608,6 +705,10 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                     + verdict.Detail);
             }
 
+            /// <summary>Ensures the live physical key still matches the key bound at start.</summary>
+            /// <exception cref="MigrationDestinationHealthException">
+            /// Thrown when the resolved physical identity changed.
+            /// </exception>
             private void EnsureBoundPhysicalIdentity()
             {
                 var current = _diskIdentity.ResolveRequired(_destination.JbodPath);
@@ -628,6 +729,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                 }
             }
 
+            /// <summary>Ensures the cold shard directory exists and accepts a write probe.</summary>
+            /// <param name="segmentId">Segment whose shard directory is probed.</param>
             private void EnsureDestinationWritable(uint segmentId)
             {
                 var shardDir = SegmentPathLayout.GetColdShardDirectory(_destination.JbodPath, segmentId);
@@ -637,6 +740,12 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                 File.Delete(probe);
             }
 
+            /// <summary>
+            /// Copies <paramref name="source"/> to <paramref name="destination"/> with periodic health checks.
+            /// </summary>
+            /// <param name="source">Hot published segment path.</param>
+            /// <param name="destination">Cold migration temp path.</param>
+            /// <param name="cancellationToken">Cancels the copy.</param>
             private async Task CopyFileAsync(string source, string destination, CancellationToken cancellationToken)
             {
                 var bufferSize = _options.CopyBufferBytes;
@@ -677,6 +786,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                 }
             }
 
+            /// <summary>Verifies hot and cold temp lengths match the claimed segment length.</summary>
+            /// <param name="hotPath">Hot source path.</param>
+            /// <param name="coldTemp">Cold temp path.</param>
+            /// <param name="expected">Expected byte length from the claim.</param>
+            /// <exception cref="IOException">Thrown on length mismatch.</exception>
             private static void VerifyLength(string hotPath, string coldTemp, long expected)
             {
                 var hotLen = new FileInfo(hotPath).Length;
@@ -693,6 +807,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                 }
             }
 
+            /// <summary>Best-effort delete of the cold migration temp after abort or failure.</summary>
+            /// <param name="segmentId">Segment whose migration temp is removed.</param>
             private void CleanupTemp(uint segmentId)
             {
                 var coldTemp = SegmentPathLayout.GetColdSegmentMigrationTempPath(
@@ -710,6 +826,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                 }
             }
 
+            /// <summary>Converts Stopwatch ticks to milliseconds.</summary>
+            /// <param name="ticks">Elapsed ticks; non-positive values yield zero.</param>
+            /// <returns>Milliseconds as a double.</returns>
             private static double TicksToMs(long ticks) =>
                 ticks <= 0 ? 0 : ticks * 1000.0 / Stopwatch.Frequency;
         }
@@ -717,12 +836,17 @@ namespace VectorNNTPD.StorageService.Storage.Hot
         /// <summary>Thrown when destination health or physical identity blocks migration.</summary>
         internal sealed class MigrationDestinationHealthException : Exception
         {
+            /// <summary>Creates a fail-closed migration health fault.</summary>
+            /// <param name="reason">Stable reason token for metrics/logs.</param>
+            /// <param name="message">Non-secret detail message.</param>
             public MigrationDestinationHealthException(string reason, string message)
                 : base(message)
             {
                 Reason = reason;
             }
 
+            /// <summary>Stable reason token (for example <c>physical-identity-changed</c>).</summary>
+            /// <value>Machine-oriented reason string.</value>
             public string Reason { get; }
         }
     }

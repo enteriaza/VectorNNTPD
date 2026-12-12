@@ -15,6 +15,10 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
     /// </remarks>
     internal sealed class RecordingExclusiveQueueOwnershipTable
     {
+        /// <summary>
+        /// Verifies owners.
+        /// </summary>
+        /// <param name="Ordinal">The Ordinal argument.</param>
         private readonly ConcurrentDictionary<string, RecordingStorageServerRabbitMqConnection> _owners =
             new(StringComparer.Ordinal);
 
@@ -64,6 +68,9 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
     /// <summary>Recording RabbitMQ factory for StorageServer advertisement publisher tests.</summary>
     internal sealed class RecordingStorageServerRabbitMqConnectionFactory : IRabbitMqConnectionFactory
     {
+        /// <summary>
+        /// Verifies connections.
+        /// </summary>
         private readonly List<RecordingStorageServerRabbitMqConnection> _connections = [];
 
         /// <summary>Creates a factory with a private exclusive-ownership table.</summary>
@@ -89,8 +96,17 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         /// <summary>All connections created by this factory, in order.</summary>
         public IReadOnlyList<RecordingStorageServerRabbitMqConnection> Connections => _connections;
 
+        /// <summary>
+        /// Exposes ConnectCount for test assertions and scripting.
+        /// </summary>
         public int ConnectCount { get; private set; }
 
+        /// <summary>
+        /// Verifies connect.
+        /// </summary>
+        /// <param name="runtime">Canonical StorageServer runtime options.</param>
+        /// <param name="connectionName">The connectionName argument.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task<IRabbitMqConnection> ConnectAsync(
             RabbitMqRuntimeOptions runtime,
             string connectionName,
@@ -111,6 +127,12 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
                 cancellationToken);
         }
 
+        /// <summary>
+        /// Verifies connect.
+        /// </summary>
+        /// <param name="options">The options argument.</param>
+        /// <param name="connectionName">The connectionName argument.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task<IRabbitMqConnection> ConnectAsync(
             RabbitMqOptions options,
             string connectionName,
@@ -132,11 +154,27 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         }
     }
 
+    /// <summary>
+    /// RecordingStorageServerRabbitMqConnection test support type.
+    /// </summary>
     internal sealed class RecordingStorageServerRabbitMqConnection : IRabbitMqConnection
     {
+        /// <summary>
+        /// Verifies exclusive queues.
+        /// </summary>
         private readonly RecordingExclusiveQueueOwnershipTable _exclusiveQueues;
+        /// <summary>
+        /// Verifies disposed.
+        /// </summary>
         private int _disposed;
 
+        /// <summary>
+        /// Creates a RecordingStorageServerRabbitMqConnection instance for the surrounding test scenario.
+        /// </summary>
+        /// <param name="host">The host argument.</param>
+        /// <param name="port">The port argument.</param>
+        /// <param name="virtualHost">The virtualHost argument.</param>
+        /// <param name="clientProvidedName">The clientProvidedName argument.</param>
         public RecordingStorageServerRabbitMqConnection(
             string host,
             int port,
@@ -151,43 +189,80 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             _exclusiveQueues = exclusiveQueues ?? new RecordingExclusiveQueueOwnershipTable();
         }
 
+        /// <summary>
+        /// Exposes IsOpen for test assertions and scripting.
+        /// </summary>
         public bool IsOpen { get; set; } = true;
 
+        /// <summary>
+        /// Exposes Host for test assertions and scripting.
+        /// </summary>
         public string Host { get; }
 
+        /// <summary>
+        /// Exposes Port for test assertions and scripting.
+        /// </summary>
         public int Port { get; }
 
+        /// <summary>
+        /// Exposes VirtualHost for test assertions and scripting.
+        /// </summary>
         public string VirtualHost { get; }
 
+        /// <summary>
+        /// Exposes ClientProvidedName for test assertions and scripting.
+        /// </summary>
         public string ClientProvidedName { get; }
 
+        /// <summary>
+        /// Exposes TopologyChannels for test assertions and scripting.
+        /// </summary>
         public List<RecordingTopologyChannel> TopologyChannels { get; } = [];
 
+        /// <summary>
+        /// Exposes ManualAckChannels for test assertions and scripting.
+        /// </summary>
         public List<RecordingManualAckChannel> ManualAckChannels { get; } = [];
 
+        /// <summary>
+        /// Exposes PublishChannels for test assertions and scripting.
+        /// </summary>
         public List<RecordingPublishChannel> PublishChannels { get; } = [];
 
         /// <summary>Invoked before a confirmed publish is recorded. May throw or wait.</summary>
         public Func<RabbitMqConfirmedPublication, CancellationToken, Task>? BeforePublish { get; set; }
 
+        /// <summary>
+        /// Supports ConnectionLost for the surrounding StorageService test.
+        /// </summary>
         public event EventHandler<RabbitMqConnectionLostEventArgs>? ConnectionLost
         {
             add { }
             remove { }
         }
 
+        /// <summary>
+        /// Supports ConnectionBlocked for the surrounding StorageService test.
+        /// </summary>
         public event EventHandler<RabbitMqConnectionBlockedEventArgs>? ConnectionBlocked
         {
             add { }
             remove { }
         }
 
+        /// <summary>
+        /// Supports ConnectionUnblocked for the surrounding StorageService test.
+        /// </summary>
         public event EventHandler? ConnectionUnblocked
         {
             add { }
             remove { }
         }
 
+        /// <summary>
+        /// Verifies create topology channel.
+        /// </summary>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task<IRabbitMqTopologyChannel> CreateTopologyChannelAsync(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -196,9 +271,19 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             return Task.FromResult<IRabbitMqTopologyChannel>(channel);
         }
 
+        /// <summary>
+        /// Verifies create rpc channel.
+        /// </summary>
+        /// <param name="generation">Volume generation correlated to inventory.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task<IRabbitMqRpcChannel> CreateRpcChannelAsync(long generation, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
+        /// <summary>
+        /// Verifies create manual ack channel.
+        /// </summary>
+        /// <param name="generation">Volume generation correlated to inventory.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task<IRabbitMqManualAckChannel> CreateManualAckChannelAsync(long generation, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -207,6 +292,11 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             return Task.FromResult<IRabbitMqManualAckChannel>(channel);
         }
 
+        /// <summary>
+        /// Verifies create publish channel.
+        /// </summary>
+        /// <param name="generation">Volume generation correlated to inventory.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task<IRabbitMqPublishChannel> CreatePublishChannelAsync(long generation, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -215,11 +305,19 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             return Task.FromResult<IRabbitMqPublishChannel>(channel);
         }
 
+        /// <summary>
+        /// Verifies create confirm publish channel.
+        /// </summary>
+        /// <param name="generation">Volume generation correlated to inventory.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task<IRabbitMqAsyncConfirmPublishChannel> CreateAsyncConfirmPublishChannelAsync(
             long generation,
             CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
+        /// <summary>
+        /// Releases owned resources and deletes temporary directories when configured.
+        /// </summary>
         public ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 1)
@@ -233,11 +331,23 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         }
     }
 
+    /// <summary>
+    /// RecordingTopologyChannel test support type.
+    /// </summary>
     internal sealed class RecordingTopologyChannel : IRabbitMqTopologyChannel
     {
+        /// <summary>
+        /// Verifies connection.
+        /// </summary>
         private readonly RecordingStorageServerRabbitMqConnection? _connection;
+        /// <summary>
+        /// Verifies exclusive queues.
+        /// </summary>
         private readonly RecordingExclusiveQueueOwnershipTable? _exclusiveQueues;
 
+        /// <summary>
+        /// Creates a RecordingTopologyChannel instance for the surrounding test scenario.
+        /// </summary>
         public RecordingTopologyChannel(
             RecordingStorageServerRabbitMqConnection? connection = null,
             RecordingExclusiveQueueOwnershipTable? exclusiveQueues = null)
@@ -246,12 +356,26 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             _exclusiveQueues = exclusiveQueues;
         }
 
+        /// <summary>Recorded exchange declare calls on this topology channel.</summary>
         public List<(string Name, string Type, bool Durable, bool AutoDelete)> Exchanges { get; } = [];
 
+        /// <summary>Recorded queue declare calls on this topology channel.</summary>
         public List<(string Name, bool Durable, bool Exclusive, bool AutoDelete)> Queues { get; } = [];
 
+        /// <summary>
+        /// Exposes DisposeCount for test assertions and scripting.
+        /// </summary>
         public int DisposeCount { get; private set; }
 
+        /// <summary>
+        /// Verifies exchange declare.
+        /// </summary>
+        /// <param name="exchange">The exchange argument.</param>
+        /// <param name="type">The type argument.</param>
+        /// <param name="durable">The durable argument.</param>
+        /// <param name="autoDelete">The autoDelete argument.</param>
+        /// <param name="arguments">The arguments argument.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task ExchangeDeclareAsync(
             string exchange,
             string type,
@@ -265,6 +389,15 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             return Task.CompletedTask;
         }
 
+        /// <summary>
+        /// Verifies queue declare.
+        /// </summary>
+        /// <param name="queue">The queue argument.</param>
+        /// <param name="durable">The durable argument.</param>
+        /// <param name="exclusive">The exclusive argument.</param>
+        /// <param name="autoDelete">The autoDelete argument.</param>
+        /// <param name="arguments">The arguments argument.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task QueueDeclareAsync(
             string queue,
             bool durable,
@@ -283,6 +416,14 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             return Task.CompletedTask;
         }
 
+        /// <summary>
+        /// Verifies queue bind.
+        /// </summary>
+        /// <param name="queue">The queue argument.</param>
+        /// <param name="exchange">The exchange argument.</param>
+        /// <param name="routingKey">The routingKey argument.</param>
+        /// <param name="arguments">The arguments argument.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task QueueBindAsync(
             string queue,
             string exchange,
@@ -294,12 +435,20 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             return Task.CompletedTask;
         }
 
+        /// <summary>
+        /// Verifies queue declare passive.
+        /// </summary>
+        /// <param name="queue">The queue argument.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task<RabbitMqQueueStats> QueueDeclarePassiveAsync(string queue, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             return Task.FromResult(new RabbitMqQueueStats(MessageCount: 0, ConsumerCount: 0));
         }
 
+        /// <summary>
+        /// Releases owned resources and deletes temporary directories when configured.
+        /// </summary>
         public ValueTask DisposeAsync()
         {
             DisposeCount++;
@@ -307,30 +456,65 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         }
     }
 
+    /// <summary>
+    /// RecordingPublishChannel test support type.
+    /// </summary>
     internal sealed class RecordingPublishChannel : IRabbitMqPublishChannel
     {
+        /// <summary>
+        /// Verifies connection.
+        /// </summary>
         private readonly RecordingStorageServerRabbitMqConnection? _connection;
 
+        /// <summary>
+        /// Creates a RecordingPublishChannel instance for the surrounding test scenario.
+        /// </summary>
+        /// <param name="generation">Volume generation correlated to inventory.</param>
         public RecordingPublishChannel(long generation, RecordingStorageServerRabbitMqConnection? connection = null)
         {
             Generation = generation;
             _connection = connection;
         }
 
+        /// <summary>
+        /// Exposes Generation for test assertions and scripting.
+        /// </summary>
         public long Generation { get; }
 
+        /// <summary>
+        /// Exposes IsOpen for test assertions and scripting.
+        /// </summary>
         public bool IsOpen { get; set; } = true;
 
+        /// <summary>
+        /// Supports ChannelFaulted for the surrounding StorageService test.
+        /// </summary>
         public event EventHandler<RabbitMqChannelFaultedEventArgs>? ChannelFaulted
         {
             add { }
             remove { }
         }
 
+        /// <summary>
+        /// Exposes DisposeCount for test assertions and scripting.
+        /// </summary>
         public int DisposeCount { get; private set; }
 
+        /// <summary>
+        /// Exposes Publications for test assertions and scripting.
+        /// </summary>
         public List<RabbitMqConfirmedPublication> Publications { get; } = [];
 
+        /// <summary>
+        /// Verifies publish confirmed.
+        /// </summary>
+        /// <param name="exchange">The exchange argument.</param>
+        /// <param name="routingKey">The routingKey argument.</param>
+        /// <param name="messageId">The messageId argument.</param>
+        /// <param name="appId">The appId argument.</param>
+        /// <param name="expiration">The expiration argument.</param>
+        /// <param name="body">The body argument.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task PublishConfirmedAsync(
             string exchange,
             string routingKey,
@@ -354,6 +538,11 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
                     body),
                 cancellationToken);
 
+        /// <summary>
+        /// Verifies publish confirmed.
+        /// </summary>
+        /// <param name="publication">Confirmed AMQP publication under inspection.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public async Task PublishConfirmedAsync(
             RabbitMqConfirmedPublication publication,
             CancellationToken cancellationToken)
@@ -369,6 +558,9 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             Publications.Add(publication with { Body = publication.Body.ToArray() });
         }
 
+        /// <summary>
+        /// Releases owned resources and deletes temporary directories when configured.
+        /// </summary>
         public ValueTask DisposeAsync()
         {
             IsOpen = false;
@@ -377,11 +569,24 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         }
     }
 
+    /// <summary>
+    /// RecordingManualAckChannel test support type.
+    /// </summary>
     internal sealed class RecordingManualAckChannel : IRabbitMqManualAckChannel
     {
+        /// <summary>
+        /// Verifies connection.
+        /// </summary>
         private readonly RecordingStorageServerRabbitMqConnection? _connection;
+        /// <summary>
+        /// Verifies exclusive queues.
+        /// </summary>
         private readonly RecordingExclusiveQueueOwnershipTable? _exclusiveQueues;
 
+        /// <summary>
+        /// Creates a RecordingManualAckChannel instance for the surrounding test scenario.
+        /// </summary>
+        /// <param name="generation">Volume generation correlated to inventory.</param>
         public RecordingManualAckChannel(
             long generation,
             RecordingStorageServerRabbitMqConnection? connection = null,
@@ -392,34 +597,69 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             _exclusiveQueues = exclusiveQueues;
         }
 
+        /// <summary>
+        /// Exposes Generation for test assertions and scripting.
+        /// </summary>
         public long Generation { get; }
 
+        /// <summary>
+        /// Exposes IsOpen for test assertions and scripting.
+        /// </summary>
         public bool IsOpen { get; set; } = true;
 
+        /// <summary>
+        /// Exposes ChannelFaulted for test assertions and scripting.
+        /// </summary>
         public event EventHandler<RabbitMqChannelFaultedEventArgs>? ChannelFaulted;
 
+        /// <summary>Recorded exchange declare calls on this consumer channel.</summary>
         public List<(string Name, string Type, bool Durable, bool AutoDelete)> Exchanges { get; } = [];
 
+        /// <summary>Recorded queue declare calls on this consumer channel.</summary>
         public List<(string Name, bool Durable, bool Exclusive, bool AutoDelete, IReadOnlyDictionary<string, object?>? Arguments)> Queues { get; } = [];
 
+        /// <summary>Recorded queue-to-exchange bindings on this consumer channel.</summary>
         public List<(string Queue, string Exchange, string RoutingKey)> Bindings { get; } = [];
 
+        /// <summary>
+        /// Exposes Acks for test assertions and scripting.
+        /// </summary>
         public List<ulong> Acks { get; } = [];
 
+        /// <summary>Recorded basic.reject calls with delivery tag and requeue flag.</summary>
         public List<(ulong DeliveryTag, bool Requeue)> Rejects { get; } = [];
 
+        /// <summary>Recorded basic.nack calls with delivery tag and requeue flag.</summary>
         public List<(ulong DeliveryTag, bool Requeue)> Nacks { get; } = [];
 
+        /// <summary>
+        /// Verifies delivery handler.
+        /// </summary>
         public Func<RabbitMqManualAckDelivery, Task>? DeliveryHandler { get; private set; }
 
+        /// <summary>
+        /// Exposes ConsumedQueue for test assertions and scripting.
+        /// </summary>
         public string? ConsumedQueue { get; private set; }
 
+        /// <summary>
+        /// Exposes PrefetchCount for test assertions and scripting.
+        /// </summary>
         public ushort? PrefetchCount { get; private set; }
 
+        /// <summary>
+        /// Exposes ConsumeCount for test assertions and scripting.
+        /// </summary>
         public int ConsumeCount { get; private set; }
 
+        /// <summary>
+        /// Exposes CancelCount for test assertions and scripting.
+        /// </summary>
         public int CancelCount { get; private set; }
 
+        /// <summary>
+        /// Exposes DisposeCount for test assertions and scripting.
+        /// </summary>
         public int DisposeCount { get; private set; }
 
         /// <summary>Raises <see cref="ChannelFaulted"/> for worker-failure tests.</summary>
@@ -430,6 +670,15 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
                 new RabbitMqChannelFaultedEventArgs(RabbitMqChannelFaultKind.ChannelShutdown, reason));
         }
 
+        /// <summary>
+        /// Verifies exchange declare.
+        /// </summary>
+        /// <param name="exchange">The exchange argument.</param>
+        /// <param name="type">The type argument.</param>
+        /// <param name="durable">The durable argument.</param>
+        /// <param name="autoDelete">The autoDelete argument.</param>
+        /// <param name="arguments">The arguments argument.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task ExchangeDeclareAsync(
             string exchange,
             string type,
@@ -443,6 +692,15 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             return Task.CompletedTask;
         }
 
+        /// <summary>
+        /// Verifies queue declare.
+        /// </summary>
+        /// <param name="queue">The queue argument.</param>
+        /// <param name="durable">The durable argument.</param>
+        /// <param name="exclusive">The exclusive argument.</param>
+        /// <param name="autoDelete">The autoDelete argument.</param>
+        /// <param name="arguments">The arguments argument.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task QueueDeclareAsync(
             string queue,
             bool durable,
@@ -461,6 +719,14 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             return Task.CompletedTask;
         }
 
+        /// <summary>
+        /// Verifies queue bind.
+        /// </summary>
+        /// <param name="queue">The queue argument.</param>
+        /// <param name="exchange">The exchange argument.</param>
+        /// <param name="routingKey">The routingKey argument.</param>
+        /// <param name="arguments">The arguments argument.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task QueueBindAsync(
             string queue,
             string exchange,
@@ -473,6 +739,13 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             return Task.CompletedTask;
         }
 
+        /// <summary>
+        /// Verifies basic consume.
+        /// </summary>
+        /// <param name="queue">The queue argument.</param>
+        /// <param name="prefetchCount">The prefetchCount argument.</param>
+        /// <param name="onDelivery">The onDelivery argument.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task<string> BasicConsumeAsync(
             string queue,
             ushort prefetchCount,
@@ -487,6 +760,11 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             return Task.FromResult("recording-manual-ack-consumer-" + ConsumeCount.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
 
+        /// <summary>
+        /// Verifies basic cancel.
+        /// </summary>
+        /// <param name="consumerTag">The consumerTag argument.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task BasicCancelAsync(string consumerTag, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -494,30 +772,59 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             return Task.CompletedTask;
         }
 
+        /// <summary>
+        /// Verifies basic ack.
+        /// </summary>
+        /// <param name="deliveryTag">The deliveryTag argument.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task BasicAckAsync(ulong deliveryTag, CancellationToken cancellationToken)
         {
             Acks.Add(deliveryTag);
             return Task.CompletedTask;
         }
 
+        /// <summary>
+        /// Verifies basic nack.
+        /// </summary>
+        /// <param name="deliveryTag">The deliveryTag argument.</param>
+        /// <param name="requeue">The requeue argument.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task BasicNackAsync(ulong deliveryTag, bool requeue, CancellationToken cancellationToken)
         {
             Nacks.Add((deliveryTag, requeue));
             return Task.CompletedTask;
         }
 
+        /// <summary>
+        /// Verifies basic reject.
+        /// </summary>
+        /// <param name="deliveryTag">The deliveryTag argument.</param>
+        /// <param name="requeue">The requeue argument.</param>
+        /// <param name="cancellationToken">Propagates cancellation into the awaited operation.</param>
         public Task BasicRejectAsync(ulong deliveryTag, bool requeue, CancellationToken cancellationToken)
         {
             Rejects.Add((deliveryTag, requeue));
             return Task.CompletedTask;
         }
 
+        /// <summary>
+        /// Verifies abort.
+        /// </summary>
+        /// <param name="reason">The reason argument.</param>
         public void Abort(string reason)
         {
             _ = reason;
             IsOpen = false;
         }
 
+        /// <summary>
+        /// Verifies deliver.
+        /// </summary>
+        /// <param name="deliveryTag">The deliveryTag argument.</param>
+        /// <param name="body">The body argument.</param>
+        /// <param name="correlationId">The correlationId argument.</param>
+        /// <param name="replyTo">The replyTo argument.</param>
+        /// <param name="JsonContentType">The JsonContentType argument.</param>
         public Task DeliverAsync(
             ulong deliveryTag,
             ReadOnlyMemory<byte> body,
@@ -545,6 +852,9 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
                 Generation));
         }
 
+        /// <summary>
+        /// Releases owned resources and deletes temporary directories when configured.
+        /// </summary>
         public ValueTask DisposeAsync()
         {
             IsOpen = false;

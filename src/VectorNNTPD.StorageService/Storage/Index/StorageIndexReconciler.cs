@@ -4,12 +4,15 @@ using VectorNNTPD.StorageService.Storage.Hot.Segments;
 namespace VectorNNTPD.StorageService.Storage.Index
 {
     /// <summary>
-    /// Maintenance helper that imports published <c>.hsg</c> files into SQLite.
+    /// Offline maintenance helper that imports published <c>.hsg</c> files into SQLite and loads RAM.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Not used on the normal StorageService critical startup path. Prefer
-    /// <see cref="StorageIndexRebuilder"/> for operator-driven full rebuilds with progress.
+    /// Not used on the normal StorageService critical startup path (SQLite-only load; no
+    /// <c>.hsg</c> content scan). Prefer <see cref="StorageIndexRebuilder"/> for operator-driven
+    /// full rebuilds with progress. This helper <b>mutates</b> SQLite (import / mark Missing) and
+    /// must not be confused with background read-only discrepancy detection under
+    /// <c>Storage.Reconciliation</c>, which never imports, repairs, or deletes.
     /// </para>
     /// <para>
     /// Ordering: load SQLite into RAM first, then ensure every on-disk published segment is
@@ -19,7 +22,7 @@ namespace VectorNNTPD.StorageService.Storage.Index
     /// </remarks>
     internal static class StorageIndexReconciler
     {
-        /// <summary>Result of one reconciliation pass.</summary>
+        /// <summary>Result of one mutating maintenance import pass.</summary>
         /// <param name="SegmentsImported">Segment files inserted into SQLite.</param>
         /// <param name="ArticlesImported">Article rows inserted from scans.</param>
         /// <param name="SegmentsMarkedMissing">DB rows marked Missing.</param>
@@ -31,9 +34,15 @@ namespace VectorNNTPD.StorageService.Storage.Index
             IReadOnlyList<string> Notes);
 
         /// <summary>
-        /// Reconciles <paramref name="index"/> with hot and cold published files, then loads
-        /// Published articles into <paramref name="memoryIndex"/>. Maintenance only.
+        /// Imports missing published files into <paramref name="index"/>, marks absent rows Missing,
+        /// then loads Published articles into <paramref name="memoryIndex"/>. Maintenance only.
         /// </summary>
+        /// <param name="index">Open SQLite index (mutated).</param>
+        /// <param name="memoryIndex">In-memory article index rebuilt from SQLite then imports.</param>
+        /// <param name="hotRoot">Hot NVMe root.</param>
+        /// <param name="jbodDestinations">Cold volume destinations.</param>
+        /// <param name="utcNow">Timestamp for inserted/marked rows.</param>
+        /// <returns>Import and missing-mark counts with notes.</returns>
         public static Report ReconcileAndLoad(
             IStorageSqliteIndex index,
             SegmentArticleIndex memoryIndex,
@@ -121,6 +130,19 @@ namespace VectorNNTPD.StorageService.Storage.Index
             return new Report(importedSeg, importedArt, missing, notes);
         }
 
+        /// <summary>
+        /// Ensures one published file is represented in SQLite and the memory index, importing when absent.
+        /// </summary>
+        /// <param name="index">SQLite index (may be mutated).</param>
+        /// <param name="memoryIndex">In-memory index updated with locators.</param>
+        /// <param name="path">Absolute published segment path.</param>
+        /// <param name="volumeId">Logical volume id.</param>
+        /// <param name="tier">Hot or Cold.</param>
+        /// <param name="volumeRoot">Volume root for relative-path computation.</param>
+        /// <param name="utcNow">Timestamp for imported rows.</param>
+        /// <param name="importedSeg">Running count of imported segments.</param>
+        /// <param name="notes">Diagnostic notes.</param>
+        /// <returns>Number of article keys newly added to <paramref name="memoryIndex"/>.</returns>
         private static int EnsureFileIndexed(
             IStorageSqliteIndex index,
             SegmentArticleIndex memoryIndex,

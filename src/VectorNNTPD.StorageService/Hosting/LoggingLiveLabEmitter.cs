@@ -16,16 +16,27 @@ namespace VectorNNTPD.StorageService.Hosting
     /// </remarks>
     internal sealed class LoggingLiveLabEmitter : IHostedService
     {
-        /// <summary>Environment variable that enables this emitter.</summary>
+        /// <summary>Environment variable that enables this emitter when set to <c>1</c>.</summary>
         internal const string EnvironmentVariable = "VECTORNNTPD_LOGGING_LIVE_LAB";
 
-        /// <summary>Stable marker token written into each lab event message.</summary>
+        /// <summary>Stable marker token written into each lab event message template.</summary>
         internal const string MarkerPrefix = "STORAGE_LOGGING_LIVE_LAB";
 
+        /// <summary>Logger that flows through the host Serilog pipeline.</summary>
         private readonly ILogger<LoggingLiveLabEmitter> _logger;
+
+        /// <summary>Host lifetime used to stop the process when a stop file appears.</summary>
         private readonly IHostApplicationLifetime _lifetime;
+
+        /// <summary>
+        /// Correlation id from <c>VECTORNNTPD_LOGGING_LIVE_LAB_ID</c>, or a UTC timestamp when unset.
+        /// </summary>
         private readonly string _markerId;
+
+        /// <summary>Linked CTS cancelled on hosted-service stop.</summary>
         private CancellationTokenSource? _cts;
+
+        /// <summary>Background emit loop task.</summary>
         private Task? _run;
 
         /// <summary>Creates the lab emitter.</summary>
@@ -41,7 +52,8 @@ namespace VectorNNTPD.StorageService.Hosting
                 ?? DateTime.UtcNow.ToString("yyyyMMddHHmmssfff");
         }
 
-        /// <inheritdoc />
+        /// <summary>Starts the background marker emit loop without blocking host start.</summary>
+        /// <param name="cancellationToken">Linked into the emit-loop CTS.</param>
         public Task StartAsync(CancellationToken cancellationToken)
         {
             _cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -49,7 +61,8 @@ namespace VectorNNTPD.StorageService.Hosting
             return Task.CompletedTask;
         }
 
-        /// <inheritdoc />
+        /// <summary>Cancels the emit loop and waits for it to observe cancellation.</summary>
+        /// <param name="cancellationToken">Deadline for waiting on the emit loop.</param>
         public async Task StopAsync(CancellationToken cancellationToken)
         {
             if (_cts is null)
@@ -81,6 +94,11 @@ namespace VectorNNTPD.StorageService.Hosting
                 "1",
                 StringComparison.Ordinal);
 
+        /// <summary>
+        /// Emits the initial and recovery marker bursts, then optionally waits for a stop file
+        /// before calling <see cref="IHostApplicationLifetime.StopApplication"/>.
+        /// </summary>
+        /// <param name="cancellationToken">Cancels delays and the stop-file wait.</param>
         private async Task EmitAsync(CancellationToken cancellationToken)
         {
             try

@@ -34,9 +34,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>Target maximum load factor before grow.</summary>
         private const double MaxLoadFactor = 0.70;
 
+        /// <summary>Serialises all mutating index operations.</summary>
         private readonly object _writeGate = new();
+        /// <summary>Open-addressing bucket array (stable under lock-free readers via volatile publish).</summary>
         private Slot[] _slots;
+        /// <summary>Occupied entry count.</summary>
         private int _count;
+        /// <summary>Occupied plus tombstone count (load-factor numerator).</summary>
         private int _used; // occupied + tombstone
 
         /// <summary>Creates an empty index with a small initial capacity.</summary>
@@ -318,6 +322,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return buckets * SlotSizeBytes;
         }
 
+        /// <summary>Inserts under the write lock without capacity checks; returns false on duplicate.</summary>
         private bool TryInsert_NoLock(HashedMessageId id, uint segmentId, uint recordOffset, int payloadLength)
         {
             var slots = _slots;
@@ -389,6 +394,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             throw new InvalidOperationException("Compact article index is full.");
         }
 
+        /// <summary>Grows the table when load factor would exceed <see cref="MaxLoadFactor"/>.</summary>
         private void EnsureCapacityForInsert_NoLock()
         {
             if (_used + 1 <= (int)(_slots.Length * MaxLoadFactor))
@@ -399,6 +405,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             Grow_NoLock();
         }
 
+        /// <summary>Allocates a larger bucket array and rehashes occupied slots (write lock held).</summary>
         private void Grow_NoLock()
         {
             var old = _slots;
@@ -426,6 +433,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>Computes initial bucket count from a capacity hint and max load factor.</summary>
         private static int ComputeBucketCount(int capacityHint)
         {
             var hint = Math.Max(16, capacityHint);
@@ -439,6 +447,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return (int)aligned;
         }
 
+        /// <summary>Rounds needed bucket count up to a multiple of 64.</summary>
         private static long AlignBucketCount(long needed)
         {
             if (needed < 16)
@@ -449,7 +458,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             // Round up to a multiple of 64 for predictable sizing without power-of-two waste.
             return (needed + 63) & ~63L;
         }
-
+        /// <summary>Maps a hash to the starting probe index for a table of <paramref name="length"/>.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static int StartIndex(int hash, int length)
         {
@@ -469,26 +478,43 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         [StructLayout(LayoutKind.Sequential, Pack = 1)]
         internal struct Slot
         {
+            /// <summary>BLAKE3 digest lanes 0..7 (little-endian).</summary>
             public ulong W0;
+            /// <summary>BLAKE3 digest lanes 8..15.</summary>
             public ulong W1;
+            /// <summary>BLAKE3 digest lanes 16..23.</summary>
             public ulong W2;
+            /// <summary>BLAKE3 digest lanes 24..31.</summary>
             public ulong W3;
+            /// <summary>Published segment id.</summary>
             public uint SegmentId;
+            /// <summary>Record byte offset within the segment (compact uint range).</summary>
             public uint RecordOffset;
+            /// <summary>Stuffed payload length.</summary>
             public int PayloadLength;
+            /// <summary>Empty / occupied / tombstone state byte.</summary>
             public byte State;
+            /// <summary>Padding for alignment.</summary>
             public byte Pad0;
+            /// <summary>Padding for alignment.</summary>
             public byte Pad1;
+            /// <summary>Padding for alignment.</summary>
             public byte Pad2;
         }
 
+        /// <summary>Four little-endian ulong lanes of a 32-byte BLAKE3 digest for probe compare.</summary>
         private readonly struct DigestLanes
         {
+            /// <summary>Digest octets 0..7.</summary>
             public readonly ulong W0;
+            /// <summary>Digest octets 8..15.</summary>
             public readonly ulong W1;
+            /// <summary>Digest octets 16..23.</summary>
             public readonly ulong W2;
+            /// <summary>Digest octets 24..31.</summary>
             public readonly ulong W3;
 
+            /// <summary>Creates lanes from four ulongs.</summary>
             private DigestLanes(ulong w0, ulong w1, ulong w2, ulong w3)
             {
                 W0 = w0;
@@ -497,6 +523,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 W3 = w3;
             }
 
+            /// <summary>Splits a <see cref="HashedMessageId"/> into four ulong lanes.</summary>
+            /// <param name="id">Article key digest.</param>
+            /// <returns>Lane tuple for probe equality.</returns>
             public static DigestLanes From(HashedMessageId id)
             {
                 Span<byte> dig = stackalloc byte[HashedMessageId.Length];
@@ -508,6 +537,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     BinaryPrimitives.ReadUInt64LittleEndian(dig[24..]));
             }
 
+            /// <summary>Reconstructs a <see cref="HashedMessageId"/> from four ulong lanes.</summary>
             public static HashedMessageId ToHashedMessageId(ulong w0, ulong w1, ulong w2, ulong w3)
             {
                 Span<byte> dig = stackalloc byte[HashedMessageId.Length];

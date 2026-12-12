@@ -10,6 +10,9 @@ namespace VectorNNTPD.StorageService.RabbitMq
     /// <remarks>
     /// Reader-compatible: self advertisements ignored, malformed payloads ACK-dropped (no DLX),
     /// processing failures NACK without requeue. ACK occurs only after successful handling.
+    /// Capacity advertisements carry Reader contract fields
+    /// <c>totalBytes</c> / <c>usedBytes</c> / <c>availableBytes</c> plus identity and
+    /// <c>listenerPort</c>; lifecycle Draining announcements are applied separately.
     /// </remarks>
     internal static class StorageCacheBroadcastProcessor
     {
@@ -29,6 +32,16 @@ namespace VectorNNTPD.StorageService.RabbitMq
         /// <summary>
         /// Deserializes and applies one fleet advertisement or Draining announcement, then settles.
         /// </summary>
+        /// <param name="delivery">Manual-ack delivery from the exclusive shared cache queue.</param>
+        /// <param name="consumeChannel">Channel that owns ACK/NACK for <paramref name="delivery"/>.</param>
+        /// <param name="registry">In-memory peer registry updated on successful apply.</param>
+        /// <param name="localFqdn">This instance's FQDN; matching peer FQDNs are ignored.</param>
+        /// <param name="timeProvider">UTC clock used as the registry receive timestamp.</param>
+        /// <param name="logger">Structured broadcast diagnostic logger.</param>
+        /// <param name="cancellationToken">Cancels before ACK/NACK; leaves the delivery unsettled.</param>
+        /// <returns>Settlement outcome for the worker; see <see cref="Settlement"/> members.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when a required dependency is null.</exception>
+        /// <exception cref="ArgumentException">Thrown when <paramref name="localFqdn"/> is null or whitespace.</exception>
         internal static async Task<Settlement> ProcessAsync(
             RabbitMqManualAckDelivery delivery,
             IRabbitMqManualAckChannel consumeChannel,
@@ -153,6 +166,12 @@ namespace VectorNNTPD.StorageService.RabbitMq
             }
         }
 
+        /// <summary>
+        /// Returns whether <paramref name="fqdn"/> names this StorageService instance.
+        /// </summary>
+        /// <param name="fqdn">Peer or self FQDN from the wire payload.</param>
+        /// <param name="localFqdn">This instance's generated FQDN.</param>
+        /// <returns><see langword="true"/> when the two FQDNs match case-insensitively after trim.</returns>
         private static bool IsSelf(string fqdn, string localFqdn) =>
             !string.IsNullOrWhiteSpace(localFqdn)
             && string.Equals(fqdn.Trim(), localFqdn.Trim(), StringComparison.OrdinalIgnoreCase);

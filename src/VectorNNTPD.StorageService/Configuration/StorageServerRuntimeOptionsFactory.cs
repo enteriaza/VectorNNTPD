@@ -11,8 +11,18 @@ namespace VectorNNTPD.StorageService.Configuration
     public static class StorageServerRuntimeOptionsFactory
     {
         /// <summary>
-        /// Projects validated options into the immutable runtime snapshot.
+        /// Projects validated <see cref="StorageServerOptions"/> into the immutable runtime snapshot,
+        /// synthesizing a temporary <see cref="AcmeCloudflareOptions"/> for bind/ACME path projection.
         /// </summary>
+        /// <param name="options">Validated StorageServer options (identity and listener required).</param>
+        /// <param name="contentRootPath">
+        /// Optional application base for resolving relative log and certificate directories;
+        /// <see langword="null"/> uses <see cref="AppContext.BaseDirectory"/>.
+        /// </param>
+        /// <returns>Immutable runtime snapshot for application services.</returns>
+        /// <exception cref="InvalidOperationException">
+        /// Identity, TLS port, or listener bounds are missing or out of range.
+        /// </exception>
         public static StorageServerRuntimeOptions Create(
             StorageServerOptions options,
             string? contentRootPath = null)
@@ -38,7 +48,22 @@ namespace VectorNNTPD.StorageService.Configuration
             return Create(options, acme, contentRootPath);
         }
 
-        /// <inheritdoc cref="Create(StorageServerOptions,string?)"/>
+        /// <summary>
+        /// Projects validated Storage and ACME options into the immutable runtime snapshot.
+        /// </summary>
+        /// <param name="options">Validated StorageServer options (identity and listener required).</param>
+        /// <param name="acme">
+        /// ACME/Cloudflare options supplying bind tokens, TLS port, and ACME state directory
+        /// (secrets may be empty when projecting paths only).
+        /// </param>
+        /// <param name="contentRootPath">
+        /// Optional application base for resolving relative directories;
+        /// <see langword="null"/> uses <see cref="AppContext.BaseDirectory"/>.
+        /// </param>
+        /// <returns>Immutable runtime snapshot for application services.</returns>
+        /// <exception cref="InvalidOperationException">
+        /// Identity, TLS port, or listener bounds are missing or out of range.
+        /// </exception>
         public static StorageServerRuntimeOptions Create(
             StorageServerOptions options,
             AcmeCloudflareOptions acme,

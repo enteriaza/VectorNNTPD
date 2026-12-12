@@ -7,8 +7,14 @@ using VectorNNTPD.StorageService.Storage.Index;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Index
 {
+    /// <summary>
+    /// Regresses StorageSqliteIndex schema, uniqueness, cold location, pending-delete, transactions, and store integration.
+    /// </summary>
     public sealed class StorageSqliteIndexTests
     {
+        /// <summary>
+        /// Verifies open creates schema and survives reopen.
+        /// </summary>
         [Fact]
         public async Task Open_CreatesSchema_AndSurvivesReopen()
         {
@@ -39,7 +45,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
             Assert.Equal(entry.RecordLength, art.RecordLength);
             Assert.Equal(entry.PayloadLength, art.PayloadLength);
         }
-
+        /// <summary>
+        /// Verifies article key is unique first wins.
+        /// </summary>
         [Fact]
         public async Task ArticleKey_IsUnique_FirstWins()
         {
@@ -57,7 +65,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
             Assert.Single(db.Index.ListArticlesForSegment(1));
             Assert.Empty(db.Index.ListArticlesForSegment(2));
         }
-
+        /// <summary>
+        /// Verifies commit cold location updates segment leaves articles.
+        /// </summary>
         [Fact]
         public async Task CommitColdLocation_UpdatesSegment_LeavesArticles()
         {
@@ -75,7 +85,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
             Assert.True(db.Index.TryGetArticle(id, out var art));
             Assert.Equal(entry.RecordOffset, art.RecordOffset);
         }
-
+        /// <summary>
+        /// Verifies pending delete hides article lookup cascade removes rows.
+        /// </summary>
         [Fact]
         public async Task PendingDelete_HidesArticleLookup_CascadeRemovesRows()
         {
@@ -93,7 +105,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
             Assert.False(db.Index.TryGetSegment(3, out _));
             Assert.Empty(db.Index.ListArticlesForSegment(3));
         }
-
+        /// <summary>
+        /// Verifies transaction rollback does not persist partial segment.
+        /// </summary>
         [Fact]
         public async Task TransactionRollback_DoesNotPersistPartialSegment()
         {
@@ -122,7 +136,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
 
             Assert.False(db.Index.TryGetSegment(99, out _));
         }
-
+        /// <summary>
+        /// Verifies list published article entries skips pending delete.
+        /// </summary>
         [Fact]
         public async Task ListPublishedArticleEntries_SkipsPendingDelete()
         {
@@ -148,7 +164,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
             Assert.Single(published);
             Assert.Equal(keep, published[0].Key);
         }
-
+        /// <summary>
+        /// Verifies reconciler imports missing file and marks absent rows missing.
+        /// </summary>
         [Fact]
         public async Task Reconciler_ImportsMissingFile_AndMarksAbsentRowsMissing()
         {
@@ -229,7 +247,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
                 }
             }
         }
-
+        /// <summary>
+        /// Verifies store publish dump reopen resolves from SQLite.
+        /// </summary>
         [Fact]
         public async Task Store_PublishDump_Reopen_ResolvesFromSqlite()
         {
@@ -309,7 +329,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
                 TryDelete(indexDir);
             }
         }
-
+        /// <summary>
+        /// Verifies store cold publish updates SQLite location.
+        /// </summary>
         [Fact]
         public async Task Store_ColdPublish_UpdatesSqliteLocation()
         {
@@ -373,7 +395,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
                 TryDelete(indexDir);
             }
         }
-
+        /// <summary>
+        /// Verifies store hot eviction cascades SQLite after delete.
+        /// </summary>
         [Fact]
         public async Task Store_HotEviction_CascadesSqliteAfterDelete()
         {
@@ -451,6 +475,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
             }
         }
 
+        /// <summary>
+        /// Creates a StorageSqliteIndex bound to the given directory for the test.
+        /// </summary>
+        /// <param name="directory">Directory that holds the temporary index or inventory.</param>
+        /// <param name="db">The db argument.</param>
+        /// <returns>Result used by the surrounding StorageService test.</returns>
         private static StorageSqliteIndex CreateIndex(string directory, string fileName = "articles.db") =>
             new(Options.Create(new StorageIndexOptions
             {
@@ -461,6 +491,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
                 BusyTimeoutMs = 5_000,
             }));
 
+        /// <summary>
+        /// Creates and opens a temporary SQLite index harness.
+        /// </summary>
+        /// <returns>Completed task producing the helper result for the scenario.</returns>
         private static async Task<TempDb> OpenTempAsync()
         {
             var dir = Path.Combine(Path.GetTempPath(), "sqlite-idx-" + Guid.NewGuid().ToString("N"));
@@ -470,6 +504,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
             return new TempDb(dir, "articles.db", index);
         }
 
+        /// <summary>
+        /// Opens a SQLite index harness at the given directory and file name.
+        /// </summary>
+        /// <param name="directory">Directory that holds the temporary index or inventory.</param>
+        /// <param name="fileName">SQLite database file name.</param>
+        /// <returns>Completed task producing the helper result for the scenario.</returns>
         private static async Task<TempDb> OpenAtAsync(string directory, string fileName)
         {
             var index = CreateIndex(directory, fileName);
@@ -477,6 +517,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
             return new TempDb(directory, fileName, index);
         }
 
+        /// <summary>
+        /// Best-effort recursive delete that swallows cleanup failures.
+        /// </summary>
+        /// <param name="path">Filesystem path under test.</param>
         private static void TryDelete(string path)
         {
             try
@@ -491,14 +535,32 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
             }
         }
 
+        /// <summary>
+        /// Temporary SQLite index harness that deletes its directory on dispose.
+        /// </summary>
+        /// <param name="directory">Directory that holds the temporary index or inventory.</param>
+        /// <param name="fileName">SQLite database file name.</param>
+        /// <param name="index">Opened SQLite article index for the scenario.</param>
         private sealed class TempDb(string directory, string fileName, StorageSqliteIndex index) : IAsyncDisposable
         {
+            /// <summary>
+            /// Exposes Directory for test assertions and scripting.
+            /// </summary>
             public string Directory { get; } = directory;
 
+            /// <summary>
+            /// Exposes FileName for test assertions and scripting.
+            /// </summary>
             public string FileName { get; } = fileName;
 
+            /// <summary>
+            /// Exposes Index for test assertions and scripting.
+            /// </summary>
             public StorageSqliteIndex Index { get; } = index;
 
+            /// <summary>
+            /// Releases owned resources and deletes temporary directories when configured.
+            /// </summary>
             public async ValueTask DisposeAsync()
             {
                 await Index.DisposeAsync().ConfigureAwait(false);

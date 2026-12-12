@@ -15,7 +15,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
     /// retained while StorageService is offline. Queue arguments are classic only (exclusive queues
     /// cannot be quorum) and reuse Article Work <c>x-max-length</c> / <c>x-message-ttl</c> knobs.
     /// Declaration is idempotent for compatible entities on the owning connection; a second live
-    /// connection fails closed at declare.
+    /// connection fails closed at declare. There is no DLX: terminal NACK without requeue discards.
     /// </remarks>
     internal static class StorageCacheRequestsTopology
     {
@@ -31,13 +31,16 @@ namespace VectorNNTPD.StorageService.RabbitMq
         /// <summary>Broker argument that expires ready messages retained on the instance queue.</summary>
         internal const string MessageTtlArgumentName = "x-message-ttl";
 
-        /// <summary>Fanout exchange that carries fleet article-presence lookups.</summary>
+        /// <summary>Fanout exchange that carries fleet article-presence lookups (<c>cache.requests</c>).</summary>
         internal const string RequestsExchangeName = CacheFleetTopology.RequestsExchangeName;
 
-        /// <summary>Fanout exchange that carries StorageService capacity advertisements.</summary>
+        /// <summary>Fanout exchange that carries StorageService capacity advertisements (<c>cache.broadcast</c>).</summary>
         internal const string BroadcastExchangeName = CacheFleetTopology.BroadcastExchangeName;
 
         /// <summary>Normalizes an FQDN the same way request-queue naming does.</summary>
+        /// <param name="storageServerFqdn">Raw StorageService FQDN (trimmed and lower-cased).</param>
+        /// <returns>Normalized FQDN used inside <c>cache.{fqdn}</c> queue naming.</returns>
+        /// <exception cref="ArgumentException">Thrown when <paramref name="storageServerFqdn"/> is null or whitespace.</exception>
         internal static string NormalizeFqdn(string storageServerFqdn)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(storageServerFqdn);
@@ -45,16 +48,20 @@ namespace VectorNNTPD.StorageService.RabbitMq
         }
 
         /// <summary>Builds the exclusive per-instance queue name for <paramref name="storageServerFqdn"/>.</summary>
+        /// <param name="storageServerFqdn">Generated StorageService FQDN (normalized by Common naming).</param>
+        /// <returns>Queue name of the form <c>cache.{normalized-fqdn}</c>.</returns>
         internal static string BuildQueueName(string storageServerFqdn) =>
             CacheFleetTopology.BuildStorageServerRequestQueueName(storageServerFqdn);
 
         /// <summary>
-        /// Declares both durable fanout exchanges, the exclusive per-instance queue, and both empty-key bindings.
+        /// Declares both durable fanout exchanges, the exclusive auto-delete per-instance queue, and both empty-key bindings.
         /// </summary>
         /// <param name="channel">Caller-owned topology or manual-ack channel on the owning connection.</param>
         /// <param name="storageServerFqdn">Generated StorageService FQDN (for example <c>cache01.usenet.ninja</c>).</param>
         /// <param name="rabbitMq">Live RabbitMQ options supplying Article Work queue length/TTL knobs.</param>
         /// <param name="cancellationToken">Token passed to each declare and bind call.</param>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="channel"/> or <paramref name="rabbitMq"/> is null.</exception>
+        /// <exception cref="ArgumentException">Thrown when <paramref name="storageServerFqdn"/> is null or whitespace.</exception>
         /// <exception cref="InvalidOperationException">
         /// Thrown when the exclusive queue cannot be claimed (another live owner or broker rejection).
         /// </exception>
@@ -132,7 +139,8 @@ namespace VectorNNTPD.StorageService.RabbitMq
         /// Builds classic exclusive-queue arguments from configured Article Work length/TTL knobs.
         /// </summary>
         /// <param name="rabbitMq">Live RabbitMQ options. Article Work knobs are reused for this queue.</param>
-        /// <returns>Argument dictionary for <c>Queue.Declare</c>.</returns>
+        /// <returns>Argument dictionary for <c>Queue.Declare</c> (<c>x-queue-type</c>, <c>x-max-length</c>, <c>x-message-ttl</c>).</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="rabbitMq"/> is null.</exception>
         internal static Dictionary<string, object?> BuildQueueArguments(RabbitMqOptions rabbitMq)
         {
             ArgumentNullException.ThrowIfNull(rabbitMq);

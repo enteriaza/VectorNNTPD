@@ -27,9 +27,15 @@ using VectorNNTPD.Common.Configuration;
 namespace VectorNNTPD.StorageService.Tests.Hosting
 {
 
+    /// <summary>
+    /// DI composition and startup-order contracts for AddStorageServerHosting.
+    /// </summary>
     public sealed class StorageServerHostCompositionTests
     {
         [Fact]
+        /// <summary>
+        /// Registers the expected hosted services, Common lifecycle stack, and ordered IApplicationService graph.
+        /// </summary>
         public void AddStorageServerHosting_registers_expected_service_graph()
         {
             using var host = CreateHost(replaceAcme: false, replaceRabbitMq: true);
@@ -110,6 +116,9 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
         }
 
         [Fact]
+        /// <summary>
+        /// StorageSpool:Hot:MaxBytes configuration reaches MemoryDumpSegmentStore.RetentionMaxBytes.
+        /// </summary>
         public void HotMaxBytes_EnvironmentOverride_ReachesMemoryDumpStore()
         {
             using var host = CreateHost(
@@ -132,6 +141,9 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
         }
 
         [Fact]
+        /// <summary>
+        /// RabbitMQ infrastructure registration does not open connections during DI Build.
+        /// </summary>
         public void AddRabbitMqInfrastructure_does_not_connect_during_registration()
         {
             var factory = new FakeStorageServerRabbitMqConnectionFactory();
@@ -155,6 +167,9 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
         }
 
         [Fact]
+        /// <summary>
+        /// Published runtime options is a singleton whose FQDN and shutdown timeout match host options.
+        /// </summary>
         public async Task Runtime_options_snapshot_is_singleton_with_cache_fqdn()
         {
             using var host = CreateHost();
@@ -182,6 +197,9 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
         }
 
         [Fact]
+        /// <summary>
+        /// With ACME/RabbitMQ stubbed, the host reaches Running with listener after ACME and stops cleanly.
+        /// </summary>
         public async Task Host_starts_application_services_in_order_when_acme_and_rabbitmq_are_stubbed()
         {
             using var host = CreateHost(replaceAcme: true, replaceRabbitMq: true);
@@ -227,6 +245,9 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
         }
 
         [Fact]
+        /// <summary>
+        /// Common retains CacheFleetTopology exchange names and excludes legacy NNTPD / backfiller.storage topology types.
+        /// </summary>
         public void Common_assembly_contains_shared_cache_fleet_contract_not_nntpd_topology_types()
         {
             var common = typeof(RabbitMqService).Assembly;
@@ -292,6 +313,9 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
         }
 
         [Fact]
+        /// <summary>
+        /// StorageService assembly does not reference VectorNNTP.NNTPD.
+        /// </summary>
         public void StorageServer_assembly_does_not_reference_NNTPD()
         {
             var referenced = typeof(StorageServerServiceCollectionExtensions).Assembly
@@ -301,6 +325,13 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             Assert.DoesNotContain("VectorNNTP.NNTPD", referenced);
         }
 
+        /// <summary>
+        /// Builds a Storage test host with optional ACME/RabbitMQ replacements and configuration overlays.
+        /// </summary>
+        /// <param name="replaceAcme">When true, swaps ACME for ImmediateAcmeReadyApplicationService.</param>
+        /// <param name="replaceRabbitMq">When true, registers FakeStorageServerRabbitMqConnectionFactory.</param>
+        /// <param name="configure">Optional extra HostApplicationBuilder configuration.</param>
+        /// <returns>Built host instance.</returns>
         private static IHost CreateHost(
             bool replaceAcme = true,
             bool replaceRabbitMq = true,
@@ -333,6 +364,10 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             return builder.Build();
         }
 
+        /// <summary>
+        /// Replaces AcmeCertificateApplicationService registration with ImmediateAcmeReadyApplicationService.
+        /// </summary>
+        /// <param name="services">Service collection after AddStorageServerHosting.</param>
         private static void ReplaceAcmeApplicationServiceWithImmediateReady(IServiceCollection services)
         {
             for (var i = 0; i < services.Count; i++)
@@ -345,6 +380,10 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             }
         }
 
+        /// <summary>
+        /// Reserves an ephemeral loopback TCP port for BindPortTls.
+        /// </summary>
+        /// <returns>Unused local TCP port.</returns>
         private static int GetFreePort()
         {
             using var listener = new TcpListener(IPAddress.Loopback, 0);

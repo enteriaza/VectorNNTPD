@@ -23,18 +23,43 @@ namespace VectorNNTPD.StorageService.NntpDb
         /// <summary>Refresh interval after a successful initial load.</summary>
         public static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(60);
 
+        /// <summary>Started NntpDB service used to open read sessions.</summary>
         private readonly NntpDbService _nntpDb;
+
+        /// <summary>Live StorageServer options; shared fields are replaced from each snapshot.</summary>
         private readonly IOptions<StorageServerOptions> _options;
+
+        /// <summary>Live ACME/Cloudflare options; shared fields are replaced from each snapshot.</summary>
         private readonly IOptions<AcmeCloudflareOptions> _acme;
+
+        /// <summary>Live RabbitMQ options; shared connectivity and credentials are replaced from each snapshot.</summary>
         private readonly IOptions<RabbitMqOptions> _rabbitMq;
+
+        /// <summary>Connection owner notified when shared AMQP connectivity changes; optional in tests.</summary>
         private readonly IRabbitMqService? _rabbitMqService;
+
+        /// <summary>Receives the immutable runtime snapshot from the initial load only.</summary>
         private readonly StorageServerRuntimeOptionsSource _runtime;
+
+        /// <summary>Lifecycle logger for load/refresh outcomes.</summary>
         private readonly ILogger<StorageServerSharedConfigurationService> _logger;
+
+        /// <summary>Clock used by the refresh delay.</summary>
         private readonly TimeProvider _timeProvider;
+
+        /// <summary>Delay between refreshes after the initial load.</summary>
         private readonly TimeSpan _interval;
+
+        /// <summary>Cancels the refresh loop on stop.</summary>
         private readonly CancellationTokenSource _runCts = new();
+
+        /// <summary>Last published known-good shared-configuration snapshot.</summary>
         private PublishedSnapshot? _current;
+
+        /// <summary>Background refresh-loop task started after a successful initial load.</summary>
         private Task? _execution;
+
+        /// <summary>1 after <see cref="StartAsync"/> has begun (idempotent start).</summary>
         private int _started;
 
         /// <summary>Initializes a new instance of the <see cref="StorageServerSharedConfigurationService"/> class.</summary>
@@ -160,6 +185,8 @@ namespace VectorNNTPD.StorageService.NntpDb
             }
         }
 
+        /// <summary>Periodic refresh loop; failures keep the last known-good snapshot.</summary>
+        /// <param name="cancellationToken">Cancelled by <see cref="StopAsync"/>.</param>
         private async Task RunAsync(CancellationToken cancellationToken)
         {
             try
@@ -183,6 +210,8 @@ namespace VectorNNTPD.StorageService.NntpDb
             StorageServerSharedConfigurationLogMessages.RefreshLoopStopped(_logger);
         }
 
+        /// <summary>Loads and publishes a refresh snapshot; logs and retains prior state on non-fatal failure.</summary>
+        /// <param name="cancellationToken">Refresh cancellation.</param>
         private async Task TryRefreshAsync(CancellationToken cancellationToken)
         {
             try
@@ -200,12 +229,23 @@ namespace VectorNNTPD.StorageService.NntpDb
             }
         }
 
+        /// <summary>Opens an NntpDB session and reads the Storage <c>nntpsharedconfig</c> projection.</summary>
+        /// <param name="cancellationToken">Load cancellation.</param>
+        /// <returns>Validated shared configuration.</returns>
         private async Task<NntpSharedConfiguration> LoadAsync(CancellationToken cancellationToken)
         {
             await using var session = await _nntpDb.OpenAsync(cancellationToken).ConfigureAwait(false);
             return await StorageServerSharedConfigurationReader.ReadAsync(session, cancellationToken).ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// Applies shared ACME/DNS/RabbitMQ fields to live options, updates <see cref="_current"/>,
+        /// and optionally publishes the immutable listener runtime snapshot.
+        /// </summary>
+        /// <param name="snapshot">Validated shared configuration.</param>
+        /// <param name="publishRuntime">
+        /// When <see langword="true"/> (initial load), publishes <see cref="StorageServerRuntimeOptions"/> once.
+        /// </param>
         private void Publish(NntpSharedConfiguration snapshot, bool publishRuntime)
         {
             var options = _options.Value;
@@ -240,10 +280,14 @@ namespace VectorNNTPD.StorageService.NntpDb
             StorageServerSharedConfigurationLogMessages.SnapshotPublished(_logger, fqdn);
         }
 
+        /// <summary>Immutable wrapper so <see cref="_current"/> can be published with a single volatile write.</summary>
         private sealed class PublishedSnapshot
         {
+            /// <summary>Creates a published snapshot wrapper.</summary>
+            /// <param name="value">Validated shared configuration.</param>
             internal PublishedSnapshot(NntpSharedConfiguration value) => Value = value;
 
+            /// <summary>Gets the published shared configuration.</summary>
             internal NntpSharedConfiguration Value { get; }
         }
     }

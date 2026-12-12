@@ -8,11 +8,13 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
     /// </summary>
     public sealed class ApplicationHealth : IApplicationHealth
     {
+        /// <summary>Application lifecycle whose Running / shutdown / unexpected-termination state drives health.</summary>
         private readonly ApplicationLifecycle _lifecycle;
 
         /// <summary>
-        /// Initializes a new instance of the <see cref="ApplicationHealth"/> class.
+        /// Creates a health view over <paramref name="lifecycle"/>.
         /// </summary>
+        /// <param name="lifecycle">Supervised application lifecycle.</param>
         public ApplicationHealth(ApplicationLifecycle lifecycle)
         {
             ArgumentNullException.ThrowIfNull(lifecycle);

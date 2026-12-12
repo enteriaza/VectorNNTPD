@@ -15,10 +15,14 @@ namespace VectorNNTPD.StorageService.Configuration
     /// </remarks>
     public sealed class StorageServerOptionsValidator : IValidateOptions<StorageServerOptions>
     {
+        /// <summary>
+        /// Optional application base used to resolve relative paths; <see langword="null"/> means
+        /// <see cref="AppContext.BaseDirectory"/>.
+        /// </summary>
         private readonly string? _applicationBaseDirectory;
 
         /// <summary>
-        /// Validates options. Relative directories resolve against <see cref="AppContext.BaseDirectory"/>.
+        /// Creates a validator that resolves relative directories against <see cref="AppContext.BaseDirectory"/>.
         /// </summary>
         public StorageServerOptionsValidator()
             : this(applicationBaseDirectory: null)
@@ -26,9 +30,9 @@ namespace VectorNNTPD.StorageService.Configuration
         }
 
         /// <summary>
-        /// Validates options. Relative directories resolve against
+        /// Creates a validator that resolves relative directories against
         /// <paramref name="applicationBaseDirectory"/>, or <see cref="AppContext.BaseDirectory"/> when
-        /// that argument is null or whitespace. This is the same rule as
+        /// that argument is null or whitespace. Matches
         /// <see cref="ApplicationLocalPath.ResolveApplicationLocalPath"/>.
         /// </summary>
         /// <param name="applicationBaseDirectory">Application binary directory. Not the process working directory.</param>
@@ -37,7 +41,12 @@ namespace VectorNNTPD.StorageService.Configuration
             _applicationBaseDirectory = applicationBaseDirectory;
         }
 
-        /// <inheritdoc />
+        /// <summary>
+        /// Validates logging, identity, ports, ACME state path, directories, lifecycle, listener, and systemd bounds.
+        /// </summary>
+        /// <param name="name">Options instance name; unused.</param>
+        /// <param name="options">Bound StorageServer options.</param>
+        /// <returns>Success, or a failure listing each violated constraint (never includes secrets).</returns>
         public ValidateOptionsResult Validate(string? name, StorageServerOptions options)
         {
             ArgumentNullException.ThrowIfNull(options);
@@ -61,6 +70,9 @@ namespace VectorNNTPD.StorageService.Configuration
                 : ValidateOptionsResult.Success;
         }
 
+        /// <summary>Appends failures when systemd options are missing or the watchdog fraction is out of range.</summary>
+        /// <param name="options">Bound options.</param>
+        /// <param name="failures">Failure message accumulator.</param>
         private static void ValidateSystemd(StorageServerOptions options, List<string> failures)
         {
             if (options.Systemd is null)
@@ -82,6 +94,9 @@ namespace VectorNNTPD.StorageService.Configuration
             }
         }
 
+        /// <summary>Appends failures when <see cref="StorageServerOptions.ServerId"/> is missing or the generated host label is invalid.</summary>
+        /// <param name="options">Bound options.</param>
+        /// <param name="failures">Failure message accumulator.</param>
         private static void ValidateIdentity(StorageServerOptions options, List<string> failures)
         {
             if (options.ServerId is not { } serverId)
@@ -104,6 +119,12 @@ namespace VectorNNTPD.StorageService.Configuration
             }
         }
 
+        /// <summary>
+        /// Appends failures when cleartext <see cref="StorageServerOptions.BindPort"/> is out of range
+        /// or required TLS <see cref="StorageServerOptions.BindPortTls"/> is missing or invalid.
+        /// </summary>
+        /// <param name="options">Bound options.</param>
+        /// <param name="failures">Failure message accumulator.</param>
         private static void ValidateBindPorts(StorageServerOptions options, List<string> failures)
         {
             if (options.BindPort is < 0 or > 65535)
@@ -118,6 +139,12 @@ namespace VectorNNTPD.StorageService.Configuration
             }
         }
 
+        /// <summary>
+        /// Appends a failure when both ACME state and certificate directories are blank.
+        /// Shared ACME directory URL and credentials come from <c>nntpsharedconfig</c> and are not validated here.
+        /// </summary>
+        /// <param name="options">Bound options.</param>
+        /// <param name="failures">Failure message accumulator.</param>
         private static void ValidateAcme(StorageServerOptions options, List<string> failures)
         {
             // Directory URL, renewal days, zone id, and DNS suffix come from nntpsharedconfig.
@@ -127,6 +154,10 @@ namespace VectorNNTPD.StorageService.Configuration
             }
         }
 
+        /// <summary>Validates the resolved file-log directory path shape without creating it.</summary>
+        /// <param name="options">Bound options.</param>
+        /// <param name="failures">Failure message accumulator.</param>
+        /// <param name="applicationBaseDirectory">Optional base for relative path resolution.</param>
         private static void ValidateDirectories(
             StorageServerOptions options,
             List<string> failures,
@@ -139,6 +170,14 @@ namespace VectorNNTPD.StorageService.Configuration
                 applicationBaseDirectory);
         }
 
+        /// <summary>
+        /// Appends failures when <paramref name="path"/> is empty, contains invalid characters,
+        /// or cannot be resolved as an application-local path.
+        /// </summary>
+        /// <param name="path">Candidate filesystem path.</param>
+        /// <param name="configurationKey">Configuration key used in failure messages.</param>
+        /// <param name="failures">Failure message accumulator.</param>
+        /// <param name="applicationBaseDirectory">Optional base for relative path resolution.</param>
         private static void ValidateFilesystemPath(
             string? path,
             string configurationKey,
@@ -168,6 +207,11 @@ namespace VectorNNTPD.StorageService.Configuration
             }
         }
 
+        /// <summary>
+        /// Appends failures for application name, shutdown/startup timeouts, and cache-request worker count.
+        /// </summary>
+        /// <param name="options">Bound options.</param>
+        /// <param name="failures">Failure message accumulator.</param>
         private static void ValidateLifecycle(StorageServerOptions options, List<string> failures)
         {
             if (string.IsNullOrWhiteSpace(options.ApplicationName))
@@ -210,6 +254,9 @@ namespace VectorNNTPD.StorageService.Configuration
             }
         }
 
+        /// <summary>Appends failures when listener byte/timeout/connection bounds are out of range.</summary>
+        /// <param name="options">Bound options.</param>
+        /// <param name="failures">Failure message accumulator.</param>
         private static void ValidateListener(StorageServerOptions options, List<string> failures)
         {
             var listener = options.Listener ?? new StorageServerListenerOptions();

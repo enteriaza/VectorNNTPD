@@ -8,19 +8,37 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
     /// </summary>
     internal sealed class ControllablePublishHotArticleStore : IHotArticleStore
     {
+        /// <summary>
+        /// Inner store that receives delegated calls.
+        /// </summary>
         private readonly IHotArticleStore _inner;
+        /// <summary>
+        /// Optional framed-publish override callback.
+        /// </summary>
         private Func<int, HashedMessageId, ReadOnlyMemory<byte>, CancellationToken, ValueTask<HotArticlePublishResult>>?
             _publishOverride;
+        /// <summary>
+        /// Invocation counter for framed PublishAsync.
+        /// </summary>
         private int _publishCalls;
 
+        /// <summary>
+        /// Creates a ControllablePublishHotArticleStore instance for the surrounding test scenario.
+        /// </summary>
+        /// <param name="inner">Inner store that receives delegated calls.</param>
         public ControllablePublishHotArticleStore(IHotArticleStore inner)
         {
             ArgumentNullException.ThrowIfNull(inner);
             _inner = inner;
         }
 
+        /// <inheritdoc />
         public bool IsReady => _inner.IsReady;
 
+        /// <summary>
+        /// Supports PublishCalls for the surrounding StorageService test.
+        /// </summary>
+        /// <param name="_publishCalls">The _publishCalls argument.</param>
         public int PublishCalls => Volatile.Read(ref _publishCalls);
 
         /// <summary>
@@ -34,8 +52,10 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             set => _publishOverride = value;
         }
 
+        /// <inheritdoc />
         public bool ContainsPublished(HashedMessageId id) => _inner.ContainsPublished(id);
 
+        /// <inheritdoc />
         public ValueTask<HotArticlePublishResult> PublishAsync(
             HashedMessageId id,
             Stream content,
@@ -43,12 +63,14 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             CancellationToken cancellationToken) =>
             _inner.PublishAsync(id, content, knownLength, cancellationToken);
 
+        /// <inheritdoc />
         public ValueTask<HotArticlePublishResult> PublishAsync(
             HashedMessageId id,
             Func<Stream, CancellationToken, ValueTask> writeContent,
             CancellationToken cancellationToken) =>
             _inner.PublishAsync(id, writeContent, cancellationToken);
 
+        /// <inheritdoc />
         public ValueTask<HotArticlePublishResult> PublishAsync(
             HashedMessageId id,
             ReadOnlyMemory<byte> stuffedPayload,
@@ -71,6 +93,7 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             CancellationToken cancellationToken) =>
             _inner.PublishAsync(id, stuffedPayload, cancellationToken);
 
+        /// <inheritdoc />
         public ValueTask<HotArticleOpenResult> OpenReadAsync(
             HashedMessageId id,
             CancellationToken cancellationToken) =>

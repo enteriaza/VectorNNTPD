@@ -11,8 +11,16 @@ using VectorNNTPD.StorageService.Tests.TestDoubles;
 
 namespace VectorNNTPD.StorageService.Tests.RabbitMq
 {
+    /// <summary>
+    /// Regresses shared-queue delivery dispatch: <c>cache.requests</c> hit publish+ACK,
+    /// <c>cache.broadcast</c> fleet registry updates, self-broadcast ignore, unroutable reply
+    /// NACK-without-requeue, and ACK-drop of unknown/malformed traffic.
+    /// </summary>
     public sealed class StorageCacheDeliveryDispatcherTests
     {
+        /// <summary>
+        /// Asserts a requests-exchange hit publishes a mandatory reply then ACKs the delivery without mutating the fleet registry.
+        /// </summary>
         [Fact]
         public async Task RequestsExchange_Hit_PublishesAndAcks()
         {
@@ -55,6 +63,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.Empty(registry.Snapshot());
         }
 
+        /// <summary>
+        /// Asserts a peer advertisement on the broadcast exchange updates the fleet registry and ACKs without publishing a reply.
+        /// </summary>
         [Fact]
         public async Task BroadcastExchange_UpdatesRegistry_AndAcks()
         {
@@ -97,6 +108,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.Empty(publish.Publications);
         }
 
+        /// <summary>
+        /// Asserts an advertisement for this instance's FQDN is ACKed but not inserted into the fleet registry.
+        /// </summary>
         [Fact]
         public async Task SelfBroadcast_IsIgnored_ButAcked()
         {
@@ -136,6 +150,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.False(registry.TryGet("cache01.usenet.ninja", out _));
         }
 
+        /// <summary>
+        /// Asserts a confirmed-unroutable reply maps to NACK without requeue and does not ACK the request delivery.
+        /// </summary>
         [Fact]
         public async Task RequestsExchange_UnroutableReply_MapsToNackNoRequeue()
         {
@@ -179,6 +196,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.Equal([(44UL, false)], channel.Nacks);
         }
 
+        /// <summary>
+        /// Asserts deliveries from an unknown exchange are ACK-dropped with no registry update or reply publish.
+        /// </summary>
         [Fact]
         public async Task UnknownExchange_IsAckDropped_WithoutRegistryUpdate()
         {
@@ -209,6 +229,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.Empty(registry.Snapshot());
         }
 
+        /// <summary>
+        /// Asserts a malformed broadcast body is ACK-dropped without NACK or registry mutation.
+        /// </summary>
         [Fact]
         public async Task MalformedBroadcast_IsAckDropped()
         {
@@ -240,6 +263,14 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.Empty(registry.Snapshot());
         }
 
+        /// <summary>Builds a manual-ack delivery stamped with the given exchange and optional RPC fields.</summary>
+        /// <param name="tag">Delivery tag recorded in ACK/NACK assertions.</param>
+        /// <param name="body">Wire body octets.</param>
+        /// <param name="exchange">AMQP exchange name used for dispatch routing.</param>
+        /// <param name="correlationId">Optional RPC correlation id.</param>
+        /// <param name="replyTo">Optional reply queue name.</param>
+        /// <param name="contentType">Optional content type (advertisement JSON when set).</param>
+        /// <returns>Delivery consumed by <see cref="StorageCacheDeliveryDispatcher.DispatchAsync"/>.</returns>
         private static RabbitMqManualAckDelivery CreateDelivery(
             ulong tag,
             byte[] body,

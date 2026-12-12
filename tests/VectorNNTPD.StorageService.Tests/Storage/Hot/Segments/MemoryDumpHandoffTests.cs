@@ -9,6 +9,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
     /// </summary>
     public sealed class MemoryDumpHandoffTests
     {
+        /// <summary>
+        /// Verifies dump worker does not run under append gate publish continues while dump blocked.
+        /// </summary>
         [Fact]
         public async Task DumpWorker_DoesNotRunUnderAppendGate_PublishContinuesWhileDumpBlocked()
         {
@@ -56,6 +59,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies handoff is single slot second seal waits for dump completion.
+        /// </summary>
         [Fact]
         public async Task Handoff_IsSingleSlot_SecondSealWaitsForDumpCompletion()
         {
@@ -115,6 +121,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies dump failure propagates and rejects further publish.
+        /// </summary>
         [Fact]
         public async Task DumpFailure_PropagatesAndRejectsFurtherPublish()
         {
@@ -154,6 +163,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies dispose seals active and drains pending dump.
+        /// </summary>
         [Fact]
         public async Task Dispose_SealsActiveAndDrainsPendingDump()
         {
@@ -188,6 +200,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies dispose with dump in progress completes without losing segment.
+        /// </summary>
         [Fact]
         public async Task Dispose_WithDumpInProgress_CompletesWithoutLosingSegment()
         {
@@ -227,6 +242,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies reader refs prevent premature buffer reuse.
+        /// </summary>
         [Fact]
         public async Task ReaderRefs_PreventPrematureBufferReuse()
         {
@@ -270,6 +288,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies concurrent publishers first wins and all distinct succeed.
+        /// </summary>
         [Fact]
         public async Task ConcurrentPublishers_FirstWins_AndAllDistinctSucceed()
         {
@@ -301,6 +322,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies handoff metrics record schedule delay separate from gate hold.
+        /// </summary>
         [Fact]
         public async Task HandoffMetrics_RecordScheduleDelaySeparateFromGateHold()
         {
@@ -339,6 +363,13 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Publishes the given Message-ID and payload through stream PublishAsync.
+        /// </summary>
+        /// <param name="store">Store under test.</param>
+        /// <param name="messageId">Message-ID octets or text.</param>
+        /// <param name="payload">Article payload octets.</param>
+        /// <returns>Async result for the helper.</returns>
         private static async Task<HotArticlePublishResult> PublishAsync(
             MemoryDumpSegmentStore store,
             string messageId,
@@ -348,6 +379,13 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             return await PublishAsync(store, id, payload);
         }
 
+        /// <summary>
+        /// Publishes the given Message-ID and payload through stream PublishAsync.
+        /// </summary>
+        /// <param name="store">Store under test.</param>
+        /// <param name="id">Hashed Message-ID.</param>
+        /// <param name="payload">Article payload octets.</param>
+        /// <returns>Async result for the helper.</returns>
         private static async Task<HotArticlePublishResult> PublishAsync(
             MemoryDumpSegmentStore store,
             HashedMessageId id,
@@ -357,6 +395,13 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             return await store.PublishAsync(id, input, payload.Length, CancellationToken.None);
         }
 
+        /// <summary>
+        /// Creates and opens a MemoryDumpSegmentStore under the given root.
+        /// </summary>
+        /// <param name="root">Filesystem root directory.</param>
+        /// <param name="capacity">SegmentCapacityBytes.</param>
+        /// <param name="FlushBeforePublish">The FlushBeforePublish argument.</param>
+        /// <returns>Async result for the helper.</returns>
         private static async Task<MemoryDumpSegmentStore> OpenAsync(
             string root,
             int capacity,
@@ -372,9 +417,18 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             return store;
         }
 
+        /// <summary>
+        /// Allocates a unique temporary directory for the scenario label.
+        /// </summary>
+        /// <param name="label">Short scenario tag.</param>
+        /// <returns>Computed string.</returns>
         private static string NewRoot(string label) =>
             Path.Combine(Path.GetTempPath(), "memdump-hf-" + label + "-" + Guid.NewGuid().ToString("N"));
 
+        /// <summary>
+        /// Best-effort recursive delete of a temporary directory.
+        /// </summary>
+        /// <param name="root">Filesystem root directory.</param>
         private static void TryDelete(string root)
         {
             try

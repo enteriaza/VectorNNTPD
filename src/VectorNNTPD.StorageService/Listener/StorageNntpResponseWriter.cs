@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Diagnostics;
 using System.IO.Pipelines;
+using VectorNNTPD.StorageService.Storage.Hot;
 
 namespace VectorNNTPD.StorageService.Listener
 {
@@ -8,17 +9,32 @@ namespace VectorNNTPD.StorageService.Listener
     /// Single coordinated response writer for one Storage NNTP connection.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// Multiple TAKETHIS completion workers must not write concurrently into the same
     /// <see cref="PipeWriter"/>. All status lines pass through this gate so wire order matches
     /// command order (RFC 3977 §3.5; RFC 4644 §2.5 Message-ID correlation).
+    /// </para>
+    /// <para>
+    /// Production ARTICLE path (<see cref="WriteArticleAsync"/> mode 0): materialise the stored
+    /// <see cref="HotArticlePayloadFormat.NntpWireStuffedV1"/> payload into memory before acquiring
+    /// the write gate, then emit status + body + <c>.\r\n</c> under one hold. Materialising before
+    /// the gate prevents a slow disk read from stalling TAKETHIS <c>239</c>/<c>439</c> replies that
+    /// share this writer. The body is copied as stored stuffed octets; it is not destuffed.
+    /// </para>
     /// </remarks>
     internal sealed class StorageNntpResponseWriter : IAsyncDisposable
     {
+        /// <summary>Connection output pipe shared with TAKETHIS status emission.</summary>
         private readonly PipeWriter _output;
+
+        /// <summary>Mutual exclusion for all writes on this connection.</summary>
         private readonly SemaphoreSlim _gate = new(1, 1);
+
+        /// <summary>1 after <see cref="DisposeAsync"/> has disposed the gate.</summary>
         private int _disposed;
 
         /// <summary>Initializes a response writer over the connection output pipe.</summary>
+        /// <param name="output">Session <see cref="PipeWriter"/>.</param>
         public StorageNntpResponseWriter(PipeWriter output)
         {
             ArgumentNullException.ThrowIfNull(output);
@@ -28,6 +44,8 @@ namespace VectorNNTPD.StorageService.Listener
         /// <summary>
         /// Writes one complete response line (already including CRLF) and flushes.
         /// </summary>
+        /// <param name="wireLine">Complete status or control line including CRLF.</param>
+        /// <param name="cancellationToken">Cancels the gated write.</param>
         public async ValueTask WriteLineAsync(ReadOnlyMemory<byte> wireLine, CancellationToken cancellationToken)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
@@ -46,8 +64,15 @@ namespace VectorNNTPD.StorageService.Listener
         /// Writes a status line, then copies <paramref name="payload"/> and a terminating
         /// <c>.CRLF</c> under one write gate so ARTICLE cannot interleave with TAKETHIS replies.
         /// </summary>
+        /// <remarks>
+        /// Default mode materialises <paramref name="payload"/> before waiting on the gate
+        /// (materialise-before-response-gate). Diagnostic modes may ArrayPool-materialise or stream
+        /// under the gate; streaming under the gate can stall TAKETHIS replies and is not production.
+        /// </remarks>
         /// <param name="statusLine">Complete status line including CRLF (for example <c>220 0 &lt;id&gt;\r\n</c>).</param>
-        /// <param name="payload">Stored NNTP wire-stuffed article octets (terminator omitted).</param>
+        /// <param name="payload">
+        /// Stored <see cref="HotArticlePayloadFormat.NntpWireStuffedV1"/> octets (terminator omitted; not destuffed).
+        /// </param>
         /// <param name="terminator">Multiline terminator (<c>.\r\n</c>).</param>
         /// <param name="cancellationToken">Cancels the write.</param>
         public async ValueTask WriteArticleAsync(
@@ -141,6 +166,14 @@ namespace VectorNNTPD.StorageService.Listener
             }
         }
 
+        /// <summary>
+        /// Diagnostic ARTICLE path that holds the write gate across payload reads (mode 2).
+        /// Can stall TAKETHIS replies on the same connection; not the production default.
+        /// </summary>
+        /// <param name="statusLine">Complete ARTICLE status line including CRLF.</param>
+        /// <param name="payload">Article stream to copy under the gate.</param>
+        /// <param name="terminator">Multiline terminator.</param>
+        /// <param name="cancellationToken">Cancels the gated write.</param>
         private async ValueTask WriteArticleStreamingUnderGateAsync(
             ReadOnlyMemory<byte> statusLine,
             Stream payload,
@@ -235,6 +268,14 @@ namespace VectorNNTPD.StorageService.Listener
             }
         }
 
+        /// <summary>
+        /// Copies status, materialised body, and terminator into one pipe Advance then flushes.
+        /// Caller must already hold <see cref="_gate"/>.
+        /// </summary>
+        /// <param name="statusLine">Complete ARTICLE status line including CRLF.</param>
+        /// <param name="body">Materialised stuffed article octets.</param>
+        /// <param name="terminator">Multiline terminator.</param>
+        /// <param name="cancellationToken">Cancels the flush.</param>
         private async ValueTask WriteFramedUnlockedAsync(
             ReadOnlyMemory<byte> statusLine,
             ReadOnlyMemory<byte> body,
@@ -286,6 +327,11 @@ namespace VectorNNTPD.StorageService.Listener
             }
         }
 
+        /// <summary>
+        /// Advances <paramref name="wire"/> into the output pipe without flushing.
+        /// Caller must already hold <see cref="_gate"/>.
+        /// </summary>
+        /// <param name="wire">Octets to copy.</param>
         private ValueTask WriteUnlockedNoFlushAsync(ReadOnlyMemory<byte> wire)
         {
             var memory = _output.GetMemory(wire.Length);
@@ -294,6 +340,11 @@ namespace VectorNNTPD.StorageService.Listener
             return ValueTask.CompletedTask;
         }
 
+        /// <summary>
+        /// Flushes the output pipe. Caller must already hold <see cref="_gate"/>.
+        /// </summary>
+        /// <param name="cancellationToken">Cancels the flush.</param>
+        /// <exception cref="IOException">The response pipe completed while writing.</exception>
         private async ValueTask FlushUnlockedAsync(CancellationToken cancellationToken)
         {
             var flush = await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
@@ -308,6 +359,12 @@ namespace VectorNNTPD.StorageService.Listener
             }
         }
 
+        /// <summary>
+        /// Diagnostic materialisation into an ArrayPool buffer (write mode 1) before the gate.
+        /// </summary>
+        /// <param name="payload">Article stream to copy.</param>
+        /// <param name="cancellationToken">Cancels the copy.</param>
+        /// <returns>Body memory and the rented array the caller must return.</returns>
         private static async ValueTask<(ReadOnlyMemory<byte> Body, byte[] Rented)> MaterializeToArrayPoolAsync(
             Stream payload,
             CancellationToken cancellationToken)
@@ -341,6 +398,11 @@ namespace VectorNNTPD.StorageService.Listener
             return (copy.AsMemory(0, n), copy);
         }
 
+        /// <summary>
+        /// Writes one buffer and flushes. Caller must already hold <see cref="_gate"/>.
+        /// </summary>
+        /// <param name="wire">Complete response line including CRLF.</param>
+        /// <param name="cancellationToken">Cancels the flush.</param>
         private async ValueTask WriteAndFlushUnlockedAsync(
             ReadOnlyMemory<byte> wire,
             CancellationToken cancellationToken)

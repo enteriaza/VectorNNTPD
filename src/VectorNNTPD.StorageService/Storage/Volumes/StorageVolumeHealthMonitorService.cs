@@ -13,15 +13,25 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
     /// </remarks>
     public sealed class StorageVolumeHealthMonitorService : IApplicationService
     {
+        /// <summary>Spool/volume monitoring options.</summary>
         private readonly IOptions<StorageSpoolOptions> _options;
+        /// <summary>Authoritative volume registry.</summary>
         private readonly StorageVolumeRegistry _registry;
+        /// <summary>Platform device/filesystem discovery.</summary>
         private readonly IStorageDeviceDiscovery _discovery;
+        /// <summary>Bounded staged recovery coordinator.</summary>
         private readonly StorageVolumeRecoveryCoordinator _recovery;
+        /// <summary>Structured logger.</summary>
         private readonly ILogger<StorageVolumeHealthMonitorService> _logger;
+        /// <summary>Clock for state timestamps (injectable in tests).</summary>
         private readonly TimeProvider _time;
+        /// <summary>Consecutive transient failures before Suspect to Missing.</summary>
         private readonly int _transientFailureThreshold;
+        /// <summary>Cancels the monitor loop on stop.</summary>
         private CancellationTokenSource? _shutdownCts;
+        /// <summary>Background evaluation loop task.</summary>
         private Task? _loop;
+        /// <summary>Start-once flag (0/1).</summary>
         private int _started;
 
         /// <summary>Creates the health monitor.</summary>
@@ -133,6 +143,8 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
         /// <summary>Forces one evaluation cycle (tests).</summary>
         internal void EvaluateOnce() => EvaluateAll();
 
+        /// <summary>Periodic evaluation loop until cancellation.</summary>
+        /// <param name="cancellationToken">Shutdown token.</param>
         private async Task RunAsync(CancellationToken cancellationToken)
         {
             var interval = _options.Value.MonitorInterval;
@@ -149,6 +161,7 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             }
         }
 
+        /// <summary>Evaluates every volume and controller domain once.</summary>
         private void EvaluateAll()
         {
             var utcNow = _time.GetUtcNow();
@@ -202,6 +215,9 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                 metrics.RejectedIo);
         }
 
+        /// <summary>Discovers, recovers, or validates one volume.</summary>
+        /// <param name="runtime">Volume runtime.</param>
+        /// <param name="utcNow">Evaluation timestamp.</param>
         private void EvaluateVolume(StorageVolumeRuntime runtime, DateTimeOffset utcNow)
         {
             if (runtime.State is StorageVolumeState.Offline or StorageVolumeState.Provisioning)
@@ -267,6 +283,9 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             }
         }
 
+        /// <summary>Live discovery/validation for Present through Healthy (and related) states.</summary>
+        /// <param name="runtime">Volume runtime.</param>
+        /// <param name="utcNow">Evaluation timestamp.</param>
         private void ValidateLive(StorageVolumeRuntime runtime, DateTimeOffset utcNow)
         {
             if (runtime.State is StorageVolumeState.Discovering)
@@ -409,6 +428,9 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             _registry.Persist();
         }
 
+        /// <summary>Observes the device at the volume configured path against inventory expectations.</summary>
+        /// <param name="runtime">Volume runtime.</param>
+        /// <returns>Platform observation.</returns>
         private StorageDeviceObservation Observe(StorageVolumeRuntime runtime) =>
             _discovery.Observe(
                 runtime.ConfiguredPath,
@@ -416,6 +438,11 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                 runtime.ExpectedSerial,
                 runtime.ExpectedFilesystemUuid);
 
+        /// <summary>Validates mount, filesystem, and physical identity against inventory bindings.</summary>
+        /// <param name="runtime">Volume runtime with expected identities.</param>
+        /// <param name="observation">Live observation.</param>
+        /// <param name="failure">Classified failure when validation fails.</param>
+        /// <returns><see langword="true"/> when the observation matches inventory.</returns>
         private static bool ValidateAgainstInventory(
             StorageVolumeRuntime runtime,
             StorageDeviceObservation observation,
@@ -485,6 +512,11 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             return true;
         }
 
+        /// <summary>Applies a registry transition and logs when the state changes.</summary>
+        /// <param name="runtime">Volume runtime.</param>
+        /// <param name="to">Target state.</param>
+        /// <param name="utcNow">Transition timestamp.</param>
+        /// <param name="detail">Non-secret transition detail.</param>
         private void TransitionLogged(
             StorageVolumeRuntime runtime,
             StorageVolumeState to,

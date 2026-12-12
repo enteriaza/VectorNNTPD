@@ -42,11 +42,16 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
     /// <summary>Default in-memory registry synchronized with inventory.</summary>
     public sealed class StorageVolumeRegistry : IStorageVolumeRegistry
     {
+        /// <summary>Runtimes keyed by volume id text.</summary>
         private readonly ConcurrentDictionary<string, StorageVolumeRuntime> _volumes =
             new(StringComparer.Ordinal);
+        /// <summary>Per-volume I/O admission gates (not used by the ARTICLE OpenRead path).</summary>
         private readonly StorageVolumeIoGateSet _gates;
+        /// <summary>Controller/failure-domain monitor.</summary>
         private readonly StorageControllerMonitor _controllers;
+        /// <summary>Authoritative inventory persistence.</summary>
         private readonly IStorageVolumeInventoryStore _inventoryStore;
+        /// <summary>Serializes inventory persist operations.</summary>
         private readonly Lock _persistSync = new();
 
         /// <summary>Creates the registry.</summary>

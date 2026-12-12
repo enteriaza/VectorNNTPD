@@ -4,8 +4,14 @@ using VectorNNTPD.StorageService.Storage.Smart;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Smart
 {
+    /// <summary>
+    /// Regresses SMART health evaluation thresholds and state transitions.
+    /// </summary>
     public sealed class SmartHealthEvaluatorTests
     {
+        /// <summary>
+        /// Verifies ata healthy when no errors.
+        /// </summary>
         [Fact]
         public void Ata_Healthy_WhenNoErrors()
         {
@@ -18,7 +24,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             var snap = evaluator.EvaluateAta(attrs, overallHealthPassed: true, DateTimeOffset.UtcNow, previous: null);
             Assert.Equal(SmartHealthState.Healthy, snap.Health);
         }
-
+        /// <summary>
+        /// Verifies ata critical on return status failure.
+        /// </summary>
         [Fact]
         public void Ata_Critical_OnReturnStatusFailure()
         {
@@ -28,7 +36,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.True(snap.MediaFailureConfirmed);
             Assert.Equal(SmartConditionCategory.MediaReliability, snap.ConditionCategory);
         }
-
+        /// <summary>
+        /// Verifies ata warning on pending sectors.
+        /// </summary>
         [Fact]
         public void Ata_Warning_OnPendingSectors()
         {
@@ -41,7 +51,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal(SmartHealthState.Critical, snap.Health); // pending >= critical threshold (1)
             Assert.True(snap.MediaFailureConfirmed);
         }
-
+        /// <summary>
+        /// Verifies ata warning on reallocated sectors above configured threshold.
+        /// </summary>
         [Fact]
         public void Ata_Warning_OnReallocatedSectors_AboveConfiguredThreshold()
         {
@@ -62,7 +74,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.False(snap.MediaFailureConfirmed);
             Assert.Contains(snap.Reasons, static r => r.StartsWith("ReallocatedSector raw=569", StringComparison.Ordinal));
         }
-
+        /// <summary>
+        /// Verifies ata temperature critical is environmental not media.
+        /// </summary>
         [Fact]
         public void Ata_TemperatureCritical_IsEnvironmental_NotMedia()
         {
@@ -77,7 +91,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.True(snap.EnvironmentalCondition);
             Assert.Equal(SmartConditionCategory.Environmental, snap.ConditionCategory);
         }
-
+        /// <summary>
+        /// Verifies nvme percentage used critical is environmental.
+        /// </summary>
         [Fact]
         public void Nvme_PercentageUsedCritical_IsEnvironmental()
         {
@@ -95,7 +111,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal(SmartConditionCategory.Environmental, snap.ConditionCategory);
             Assert.False(snap.MediaFailureConfirmed);
         }
-
+        /// <summary>
+        /// Verifies ata increasing counter warns.
+        /// </summary>
         [Fact]
         public void Ata_IncreasingCounter_Warns()
         {
@@ -112,7 +130,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 previous);
             Assert.Equal(SmartHealthState.Warning, current.Health);
         }
-
+        /// <summary>
+        /// Verifies nvme critical warning reliability.
+        /// </summary>
         [Fact]
         public void Nvme_CriticalWarning_Reliability()
         {
@@ -128,7 +148,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             var snap = evaluator.EvaluateNvme(fields, DateTimeOffset.UtcNow, null);
             Assert.Equal(SmartHealthState.Critical, snap.Health);
         }
-
+        /// <summary>
+        /// Verifies missing attributes are not treated as zero counters.
+        /// </summary>
         [Fact]
         public void MissingAttributes_AreNotTreatedAsZeroCounters()
         {
@@ -141,7 +163,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal(SmartHealthState.Healthy, snap.Health);
             Assert.DoesNotContain(snap.Reasons, static r => r.Contains("Pending", StringComparison.Ordinal));
         }
-
+        /// <summary>
+        /// Verifies temperature crosses warning entry.
+        /// </summary>
         [Fact]
         public void Temperature_CrossesWarningEntry()
         {
@@ -156,7 +180,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.False(snap.MediaFailureConfirmed);
             Assert.Contains(snap.Reasons, static r => r.Contains("warning", StringComparison.Ordinal));
         }
-
+        /// <summary>
+        /// Verifies temperature fluctuates around entry remains warning until recovery.
+        /// </summary>
         [Fact]
         public void Temperature_FluctuatesAroundEntry_RemainsWarningUntilRecovery()
         {
@@ -185,7 +211,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal(SmartHealthState.Healthy, recovered.Health);
             Assert.DoesNotContain(recovered.Reasons, static r => r.StartsWith("Temperature ", StringComparison.Ordinal));
         }
-
+        /// <summary>
+        /// Verifies temperature escalates to critical immediately.
+        /// </summary>
         [Fact]
         public void Temperature_EscalatesToCriticalImmediately()
         {
@@ -204,7 +232,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal(SmartConditionCategory.Environmental, critical.ConditionCategory);
             Assert.False(critical.MediaFailureConfirmed);
         }
-
+        /// <summary>
+        /// Verifies temperature missing retains prior alert does not clear media.
+        /// </summary>
         [Fact]
         public void Temperature_Missing_RetainsPriorAlert_DoesNotClearMedia()
         {
@@ -228,7 +258,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Contains(missingTemp.Reasons, static r => r.Contains("retaining prior temperature", StringComparison.Ordinal));
             Assert.True(missingTemp.EnvironmentalCondition);
         }
-
+        /// <summary>
+        /// Verifies temperature missing without prior does not invent alert.
+        /// </summary>
         [Fact]
         public void Temperature_MissingWithoutPrior_DoesNotInventAlert()
         {
@@ -242,6 +274,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.DoesNotContain(snap.Reasons, static r => r.Contains("Temperature", StringComparison.Ordinal));
         }
 
+        /// <summary>
+        /// Supports Create for the surrounding StorageService test.
+        /// </summary>
         private static SmartHealthEvaluator Create() =>
             new(Options.Create(new StorageSmartOptions()));
     }

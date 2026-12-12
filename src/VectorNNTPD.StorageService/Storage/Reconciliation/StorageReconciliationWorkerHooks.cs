@@ -10,18 +10,21 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
     internal sealed class StorageReconciliationWorkerHooks
     {
         /// <summary>Invoked immediately before validating a physical segment path.</summary>
+        /// <value>Optional async callback; <see langword="null"/> in production.</value>
         public Func<string, CancellationToken, ValueTask>? BeforeValidateAsync { get; init; }
 
         /// <summary>
         /// Invoked after a file attempt (including lifecycle skips and I/O races), before throttle pacing.
         /// </summary>
+        /// <value>Optional async callback receiving the live snapshot and relative path.</value>
         public Func<StorageReconciliationWorkerSnapshot, string, CancellationToken, ValueTask>? AfterFileAttemptAsync
         {
             get;
             init;
         }
 
-        /// <summary>Peak concurrent validations observed (must remain 1 for Phase 1).</summary>
+        /// <summary>Peak concurrent validations observed (must remain 1; workers validate sequentially).</summary>
+        /// <value>High-water mark of overlapping <see cref="EnterValidation"/> calls.</value>
         public int MaxObservedConcurrentValidations => Volatile.Read(ref _maxConcurrent);
 
         /// <summary>Tracks one validation entering the critical section.</summary>
@@ -41,7 +44,10 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         /// <summary>Tracks one validation leaving the critical section.</summary>
         public void ExitValidation() => Interlocked.Decrement(ref _active);
 
+        /// <summary>Current nested/overlapping validation count.</summary>
         private int _active;
+
+        /// <summary>Peak overlapping validation count observed.</summary>
         private int _maxConcurrent;
     }
 }

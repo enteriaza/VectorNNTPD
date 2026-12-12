@@ -8,15 +8,23 @@ using VectorNNTPD.StorageService.Configuration;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Index
 {
+    /// <summary>
+    /// Regresses CompactArticleIndex packing, first-wins inserts, atomic PublishFrom, and SQLite-backed load.
+    /// </summary>
     public sealed class CompactArticleIndexTests
     {
+        /// <summary>
+        /// Verifies slot size is48 bytes packed.
+        /// </summary>
         [Fact]
         public void SlotSize_Is48Bytes_Packed()
         {
             Assert.Equal(48, CompactArticleIndex.SlotSizeBytes);
             Assert.Equal(48, Unsafe.SizeOf<CompactArticleIndex.Slot>());
         }
-
+        /// <summary>
+        /// Verifies try add try get first wins.
+        /// </summary>
         [Fact]
         public void TryAdd_TryGet_FirstWins()
         {
@@ -30,7 +38,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
             Assert.Equal(10, entry.PayloadLength);
             Assert.Equal(1, index.Count);
         }
-
+        /// <summary>
+        /// Verifies remove keys removes only listed.
+        /// </summary>
         [Fact]
         public void RemoveKeys_RemovesOnlyListed()
         {
@@ -44,7 +54,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
             Assert.False(index.Contains(a));
             Assert.True(index.Contains(b));
         }
-
+        /// <summary>
+        /// Verifies publish from transfers table atomically.
+        /// </summary>
         [Fact]
         public void PublishFrom_TransfersTableAtomically()
         {
@@ -57,7 +69,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
             Assert.Equal(9u, entry.SegmentId);
             Assert.Equal(0, builder.Count);
         }
-
+        /// <summary>
+        /// Verifies store loads complete index from SQLite without partial visibility.
+        /// </summary>
         [Fact]
         public async Task Store_LoadsCompleteIndexFromSqlite_WithoutPartialVisibility()
         {
@@ -125,7 +139,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
                 TryDelete(indexDir);
             }
         }
-
+        /// <summary>
+        /// Verifies multi volume hot and cold load into memory.
+        /// </summary>
         [Fact]
         public async Task MultiVolume_HotAndCold_LoadIntoMemory()
         {
@@ -181,7 +197,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
                 TryDelete(indexDir);
             }
         }
-
+        /// <summary>
+        /// Verifies measure allocated bytes per article at100k.
+        /// </summary>
         [Fact]
         public void Measure_AllocatedBytesPerArticle_At100k()
         {
@@ -224,6 +242,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
             _ = bucketBytes;
         }
 
+        /// <summary>
+        /// Builds a deterministic 32-byte digest from the seed for compact-index tests.
+        /// </summary>
+        /// <param name="seed">Deterministic seed for synthetic digests.</param>
+        /// <returns>Result used by the surrounding StorageService test.</returns>
         private static byte[] CreateDigest(int seed)
         {
             var bytes = new byte[32];
@@ -234,6 +257,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
             return bytes;
         }
 
+        /// <summary>
+        /// Creates a StorageSqliteIndex bound to the given directory.
+        /// </summary>
+        /// <param name="directory">Directory that holds the temporary index or inventory.</param>
+        /// <returns>Result used by the surrounding StorageService test.</returns>
         private static StorageSqliteIndex CreateSqlite(string directory) =>
             new(Options.Create(new StorageIndexOptions
             {
@@ -242,6 +270,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
                 Enabled = true,
             }));
 
+        /// <summary>
+        /// Best-effort recursive delete that swallows cleanup failures.
+        /// </summary>
+        /// <param name="path">Filesystem path under test.</param>
         private static void TryDelete(string path)
         {
             try

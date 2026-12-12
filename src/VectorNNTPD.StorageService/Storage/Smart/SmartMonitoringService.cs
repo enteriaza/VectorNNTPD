@@ -17,19 +17,33 @@ namespace VectorNNTPD.StorageService.Storage.Smart
     /// </remarks>
     public sealed class SmartMonitoringService : IApplicationService
     {
+        /// <summary>SMART monitoring options.</summary>
         private readonly IOptions<StorageSmartOptions> _options;
+        /// <summary>Platform physical-disk discovery.</summary>
         private readonly ISmartDeviceDiscovery _discovery;
+        /// <summary>Native SMART/NVMe collector.</summary>
         private readonly ISmartDeviceCollector _collector;
+        /// <summary>Persisted observation history (system volume).</summary>
         private readonly ISmartObservationStore _history;
+        /// <summary>Maps SMART conditions onto volume state.</summary>
         private readonly SmartVolumeHealthPolicy _volumePolicy;
+        /// <summary>Volume registry for correlation and epoch revalidation.</summary>
         private readonly StorageVolumeRegistry _volumes;
+        /// <summary>Structured logger.</summary>
         private readonly ILogger<SmartMonitoringService> _logger;
+        /// <summary>Clock for collection timestamps.</summary>
         private readonly TimeProvider _time;
+        /// <summary>Per-device transport failure backoff.</summary>
         private readonly SmartTransportFailureBackoff _backoff;
+        /// <summary>History keys with an in-flight collection (dedupe).</summary>
         private readonly ConcurrentDictionary<string, byte> _inFlight = new(StringComparer.Ordinal);
+        /// <summary>Cancels the poll loop on stop.</summary>
         private CancellationTokenSource? _shutdownCts;
+        /// <summary>Background monitoring loop task.</summary>
         private Task? _loop;
+        /// <summary>Start-once flag (0/1).</summary>
         private int _started;
+        /// <summary>Last emitted health per history key (change detection).</summary>
         private readonly Dictionary<string, SmartHealthState> _lastHealth = new(StringComparer.Ordinal);
 
         /// <summary>Creates the monitoring service.</summary>
@@ -126,6 +140,8 @@ namespace VectorNNTPD.StorageService.Storage.Smart
         /// <summary>Forces one collection cycle (tests).</summary>
         internal Task PollOnceAsync(CancellationToken cancellationToken) => PollAsync(cancellationToken);
 
+        /// <summary>Poll loop respecting Enabled and MonitoringInterval.</summary>
+        /// <param name="cancellationToken">Shutdown token.</param>
         private async Task RunAsync(CancellationToken cancellationToken)
         {
             var options = _options.Value;
@@ -152,6 +168,8 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             }
         }
 
+        /// <summary>One discover + bounded concurrent collect cycle.</summary>
+        /// <param name="cancellationToken">Cancellation token.</param>
         private async Task PollAsync(CancellationToken cancellationToken)
         {
             IReadOnlyList<SmartDevice> devices;
@@ -191,6 +209,10 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             await Task.WhenAll(tasks).ConfigureAwait(false);
         }
 
+        /// <summary>Collects one device under the concurrency gate with epoch revalidation.</summary>
+        /// <param name="device">Discovered device.</param>
+        /// <param name="gate">Shared concurrency limiter.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
         private async Task CollectOneAsync(
             SmartDevice device,
             SemaphoreSlim gate,
@@ -380,6 +402,10 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             }
         }
 
+        /// <summary>Ensures the in-flight epoch still matches the current volume/identity.</summary>
+        /// <param name="epoch">Immutable collection epoch.</param>
+        /// <param name="runtime">Correlated volume runtime when present.</param>
+        /// <returns><see langword="true"/> when results may be applied.</returns>
         private bool TryRevalidateEpoch(CollectionEpoch epoch, out StorageVolumeRuntime? runtime)
         {
             runtime = null;
@@ -406,6 +432,10 @@ namespace VectorNNTPD.StorageService.Storage.Smart
                 epoch.VolumeId);
         }
 
+        /// <summary>Projects a collection result into a persistable observation.</summary>
+        /// <param name="epoch">Collection epoch.</param>
+        /// <param name="result">Collection result.</param>
+        /// <returns>Observation ready for history append.</returns>
         private static SmartObservation ToObservation(CollectionEpoch epoch, SmartCollectionResult result)
         {
             Dictionary<string, ulong>? counters = null;
@@ -439,6 +469,9 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             };
         }
 
+        /// <summary>Maps stored ATA counter names back to attribute ids for trend rebuild.</summary>
+        /// <param name="name">Attribute name or idN form.</param>
+        /// <returns>Attribute id, or 0 when unknown.</returns>
         private static byte ParseAttributeId(string name) => name switch
         {
             "ReallocatedSectorCount" => AtaSmartParser.AttributeIds.ReallocatedSectorCount,
@@ -451,6 +484,13 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             _ => 0,
         };
 
+        /// <summary>Immutable identity/generation snapshot for one in-flight collection.</summary>
+        /// <param name="HistoryKey">Observation history key.</param>
+        /// <param name="DurableKey">Physical durable key at collect start.</param>
+        /// <param name="Confidence">Identity confidence at collect start.</param>
+        /// <param name="VolumeId">Correlated volume id when known.</param>
+        /// <param name="Generation">Correlated generation when known.</param>
+        /// <param name="DevicePath">Transport locator at collect start.</param>
         private readonly record struct CollectionEpoch(
             string HistoryKey,
             string? DurableKey,

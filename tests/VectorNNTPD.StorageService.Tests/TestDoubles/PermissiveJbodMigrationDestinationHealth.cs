@@ -9,6 +9,12 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
     /// </summary>
     internal sealed class PermissiveJbodMigrationDestinationHealth : IJbodMigrationDestinationHealth
     {
+        /// <summary>
+        /// Supports Evaluate for the surrounding StorageService test.
+        /// </summary>
+        /// <param name="volumeId">Configured JBOD volume id.</param>
+        /// <param name="jbodPath">Configured JBOD filesystem path.</param>
+        /// <param name="boundPhysicalKey">Startup-bound physical disk key for the destination.</param>
         public JbodMigrationDestinationHealthVerdict Evaluate(
             string volumeId,
             string jbodPath,

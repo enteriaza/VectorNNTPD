@@ -6,8 +6,14 @@ using VectorNNTPD.StorageService.Storage.Smart.Windows;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Smart
 {
+    /// <summary>
+    /// Regresses native ATA/NVMe structure layouts and offsets used by the Windows collector.
+    /// </summary>
     public sealed class SmartNativeLayoutTests
     {
+        /// <summary>
+        /// Verifies linux nvme iowr encoding is portable.
+        /// </summary>
         [Fact]
         public void Linux_NvmeIowrEncoding_IsPortable()
         {
@@ -18,7 +24,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal((UIntPtr)0xC0484E41UL, encoded);
             Assert.Equal(SmartNativeLayoutContracts.LinuxNvmeAdminIoctl, encoded);
         }
-
+        /// <summary>
+        /// Verifies ata sense extracts smart cylinders.
+        /// </summary>
         [Fact]
         public void AtaSense_ExtractsSmartCylinders()
         {
@@ -35,7 +43,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal(0x2C, high);
             Assert.Equal(64, SmartNativeLayoutContracts.LinuxSgIoSenseBufferLength);
         }
-
+        /// <summary>
+        /// Verifies linux struct sizes when running on linux.
+        /// </summary>
         [Fact]
         [SupportedOSPlatform("linux")]
         public void Linux_StructSizes_WhenRunningOnLinux()
@@ -58,7 +68,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 SmartNativeLayoutContracts.LinuxSgIoSenseBufferLength,
                 LinuxSmartNative.SenseBufferLength);
         }
-
+        /// <summary>
+        /// Verifies windows ata pass through requires read write desired access.
+        /// </summary>
         [Fact]
         [SupportedOSPlatform("windows")]
         public void Windows_AtaPassThrough_RequiresReadWriteDesiredAccess()
@@ -70,7 +82,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 WindowsSmartNative.GenericRead | WindowsSmartNative.GenericWrite,
                 WindowsSmartNative.GenericReadWrite);
         }
-
+        /// <summary>
+        /// Verifies windows ata pass through ex explicit x64 layout when running on windows.
+        /// </summary>
         [Fact]
         [SupportedOSPlatform("windows")]
         public void Windows_AtaPassThroughEx_ExplicitX64Layout_WhenRunningOnWindows()

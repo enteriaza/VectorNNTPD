@@ -9,8 +9,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
     /// </summary>
     internal sealed class SegmentReadHandleCache : IDisposable
     {
+        /// <summary>Cached open <see cref="FileStream"/> instances keyed by segment id.</summary>
         private readonly ConcurrentDictionary<uint, FileStream> _handles = new();
+        /// <summary>Maximum retained open handles before callers must open ephemerally.</summary>
         private readonly int _maxHandles;
+        /// <summary>1 after <see cref="Dispose"/>.</summary>
         private int _disposed;
 
         /// <summary>Creates a cache that retains at most <paramref name="maxHandles"/> open files.</summary>
@@ -83,6 +86,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             _handles.Clear();
         }
 
+        /// <summary>Opens a read-shared asynchronous random-access stream for caching.</summary>
+        /// <param name="absolutePath">Absolute <c>.hsg</c> path.</param>
+        /// <returns>Owned <see cref="FileStream"/> (buffer size 1; position unused by RandomAccess).</returns>
         private static FileStream Open(string absolutePath) =>
             new(
                 absolutePath,

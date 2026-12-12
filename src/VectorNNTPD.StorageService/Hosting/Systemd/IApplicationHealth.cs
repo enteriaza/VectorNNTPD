@@ -5,17 +5,19 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
     /// Application health view used for systemd watchdog keep-alives.
     /// </summary>
     /// <remarks>
-    /// Phase 0.1 health is lifecycle-based only. NNTP/data-plane checks are intentionally deferred.
+    /// Health is lifecycle-based only: NNTP session, spool, and RabbitMQ data-plane checks are not
+    /// consulted. Keep-alives stop when the process is no longer in a steady running state.
     /// </remarks>
     public interface IApplicationHealth
     {
         /// <summary>
-        /// Gets a value indicating whether the application is healthy enough to send watchdog keep-alives.
+        /// Gets whether the process may send systemd watchdog keep-alives.
         /// </summary>
-        /// <remarks>
-        /// Healthy means: lifecycle state is <c>Running</c>, required services have initialized,
-        /// no fatal supervised service failure has been observed, and shutdown has not started.
-        /// </remarks>
+        /// <value>
+        /// <see langword="true"/> when lifecycle state is
+        /// <see cref="VectorNNTPD.Common.Core.ApplicationState.Running"/>,
+        /// no unexpected supervised-service termination has completed, and shutdown has not been requested.
+        /// </value>
         bool IsHealthyForWatchdog { get; }
     }
 }

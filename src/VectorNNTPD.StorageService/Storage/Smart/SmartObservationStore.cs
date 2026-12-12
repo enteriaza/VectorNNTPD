@@ -81,11 +81,16 @@ namespace VectorNNTPD.StorageService.Storage.Smart
     /// <summary>JSON file-backed observation store.</summary>
     public sealed class FileSmartObservationStore : ISmartObservationStore
     {
+        /// <summary>Resolved history directory on the system volume.</summary>
         private readonly string _directory;
+        /// <summary>Max observations retained per device key.</summary>
         private readonly int _retention;
+        /// <summary>Serializes cache load/persist.</summary>
         private readonly Lock _sync = new();
+        /// <summary>In-memory observation lists by device key.</summary>
         private readonly Dictionary<string, List<SmartObservation>> _cache = new(StringComparer.Ordinal);
 
+        /// <summary>Compact camelCase JSON options for observation files.</summary>
         private static readonly JsonSerializerOptions JsonOptions = new()
         {
             WriteIndented = false,
@@ -206,6 +211,9 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             }
         }
 
+        /// <summary>Loads or returns the cached observation list (caller holds lock).</summary>
+        /// <param name="deviceKey">History key.</param>
+        /// <returns>Mutable list (never null).</returns>
         private List<SmartObservation> LoadLocked(string deviceKey)
         {
             if (_cache.TryGetValue(deviceKey, out var cached))
@@ -243,6 +251,9 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             }
         }
 
+        /// <summary>Atomically writes the observation list (caller holds lock).</summary>
+        /// <param name="deviceKey">History key.</param>
+        /// <param name="list">Observations to persist.</param>
         private void PersistLocked(string deviceKey, List<SmartObservation> list)
         {
             Directory.CreateDirectory(_directory);
@@ -269,6 +280,9 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             }
         }
 
+        /// <summary>Maps a device key to a hex-hashed JSON path under the history directory.</summary>
+        /// <param name="deviceKey">History key.</param>
+        /// <returns>Absolute file path.</returns>
         private string FilePath(string deviceKey)
         {
             var safe = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(

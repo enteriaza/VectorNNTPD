@@ -7,9 +7,15 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
     /// </summary>
     internal sealed class ScriptableOpenHotArticleStore : IHotArticleStore
     {
+        /// <summary>
+        /// Scripted OpenReadAsync result.
+        /// </summary>
         private HotArticleOpenResult _openResult =
             new(HotArticleOpenStatus.NotFound, null, null);
 
+        /// <summary>
+        /// Invocation counter for OpenReadAsync.
+        /// </summary>
         private int _openCalls;
 
         /// <inheritdoc />

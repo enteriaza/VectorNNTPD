@@ -2,8 +2,14 @@ using VectorNNTPD.StorageService.Storage.Hot;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Hot
 {
+    /// <summary>
+    /// Verifies NntpWireArticlePayloadWriter keeps NNTP wire-stuffed article octets (including stuffed leading dots) and stops before the lone .CRLF terminator.
+    /// </summary>
     public sealed class NntpWirePayloadAndHeaderWriteGateTests
     {
+        /// <summary>
+        /// Verifies wire writer preserves stuffing dots and omits terminator.
+        /// </summary>
         [Fact]
         public async Task WireWriter_PreservesStuffingDots_AndOmitsTerminator()
         {
@@ -25,6 +31,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             Assert.Equal("NEXT"u8.ToArray(), leftover.AsSpan(0, leftoverLength).ToArray());
         }
 
+        /// <summary>
+        /// Verifies wire writer fragmented reads preserve exact payload.
+        /// </summary>
         [Fact]
         public async Task WireWriter_FragmentedReads_PreserveExactPayload()
         {

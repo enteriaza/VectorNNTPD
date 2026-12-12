@@ -10,12 +10,19 @@ using VectorNNTPD.StorageService.Tests.TestDoubles;
 namespace VectorNNTPD.StorageService.Tests.Listener
 {
     /// <summary>
-    /// Protocol-level TAKETHIS pipeline tests over the real pipe-based Storage session.
+    /// Protocol-level TAKETHIS pipeline regressions over the real pipe-based Storage session:
+    /// pipelining depth and byte-budget backpressure, command-ordered responses, Path ingest,
+    /// publish/settlement faults, and multi-connection independence.
     /// </summary>
     public sealed class StorageTakeThisPipelineTests
     {
+        /// <summary>Per-await safety bound for held publishes and session teardown.</summary>
         private static readonly TimeSpan Safety = TimeSpan.FromSeconds(20);
 
+        /// <summary>Counts non-overlapping occurrences of <paramref name="needle"/> in <paramref name="haystack"/>.</summary>
+        /// <param name="haystack">Stored Path text under assertion.</param>
+        /// <param name="needle">Substring expected once (FQDN hop).</param>
+        /// <returns>Occurrence count.</returns>
         private static int CountOccurrences(string haystack, string needle)
         {
             var count = 0;
@@ -27,12 +34,17 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             return count;
         }
 
+        /// <summary>Locks the production pipelining depth constant at sixteen outstanding TAKETHIS slots.</summary>
         [Fact]
         public void PipelineDepth_IsSixteen()
         {
             Assert.Equal(16, StorageTakeThisPipeline.Depth);
         }
 
+        /// <summary>
+        /// Asserts three TAKETHIS transfers written without awaiting responses settle ordered <c>239</c>
+        /// lines and persist each framed body in the hot store.
+        /// </summary>
         [Fact]
         public async Task Pipelined_multiple_takethis_without_waiting_for_responses()
         {
@@ -59,6 +71,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             await harness.AssertStoredAsync("<c@p.test>", "c\r\n"u8.ToArray());
         }
 
+        /// <summary>
+        /// Asserts a single client write carrying two complete TAKETHIS transfers still yields two ordered <c>239</c> responses.
+        /// </summary>
         [Fact]
         public async Task Coalesced_single_write_of_multiple_takethis()
         {
@@ -70,6 +85,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             Assert.Equal("239 <two@c.test>", await harness.ReadLineAsync());
         }
 
+        /// <summary>
+        /// Asserts command, body, and terminator octets split across multiple writes reassemble into one successful TAKETHIS.
+        /// </summary>
         [Fact]
         public async Task Fragmented_command_and_body_and_terminator()
         {
@@ -83,6 +101,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             await harness.AssertStoredAsync("<frag@t.test>", "body-line\r\n"u8.ToArray());
         }
 
+        /// <summary>
+        /// Asserts a held first publish does not block framing/detach of a second article on the receive path.
+        /// </summary>
         [Fact]
         public async Task Delayed_first_publish_does_not_block_subsequent_receive()
         {
@@ -127,6 +148,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             Assert.True(harness.Pipeline!.MaxActivePublishes >= 1);
         }
 
+        /// <summary>
+        /// Asserts when a later publish finishes while the head is held, status lines still emit in command order (RFC 3977 §3.5).
+        /// </summary>
         [Fact]
         public async Task Out_of_order_publish_completion_keeps_command_ordered_responses()
         {
@@ -162,6 +186,10 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             Assert.Equal("239 <tail@o.test>", await harness.ReadLineAsync());
         }
 
+        /// <summary>
+        /// Asserts filling all sixteen slots marks the pipeline full, applies backpressure to a seventeenth transfer,
+        /// then resumes and settles every article after publishes release.
+        /// </summary>
         [Fact]
         public async Task Depth_full_applies_backpressure_then_resumes()
         {
@@ -204,6 +232,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             }
         }
 
+        /// <summary>
+        /// Asserts a payload within the in-flight byte budget publishes without recording backpressure wait ticks.
+        /// </summary>
         [Fact]
         public async Task ByteBudget_Fits_ProceedsWithoutWaiting()
         {
@@ -220,6 +251,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             await harness.AssertStoredAsync("<fit@b.test>", "fit-body\r\n"u8.ToArray());
         }
 
+        /// <summary>
+        /// Asserts a second article that would exceed the byte budget frames but waits to detach until the first publish releases.
+        /// </summary>
         [Fact]
         public async Task ByteBudget_Exhausted_WaitsUntilReleaseThenProceeds()
         {
@@ -283,6 +317,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             Assert.True(harness.Pipeline.BackpressureWaitTicks > 0);
         }
 
+        /// <summary>
+        /// Asserts cancelling the session while a second article waits on the byte budget drains occupied slots and in-flight bytes to zero.
+        /// </summary>
         [Fact]
         public async Task ByteBudget_CancelWhileWaiting_ReleasesAccounting()
         {
@@ -323,6 +360,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             Assert.Equal(0, pipeline.InFlightPayloadBytes);
         }
 
+        /// <summary>
+        /// Asserts a publish failure that settles <c>439</c> releases in-flight bytes so a following article can succeed.
+        /// </summary>
         [Fact]
         public async Task ByteBudget_ReleasedOnPublishFailure_AllowsNextArticle()
         {
@@ -373,6 +413,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             Assert.Equal(0, harness.Pipeline.InFlightPayloadBytes);
         }
 
+        /// <summary>
+        /// Asserts the multiline terminator is excluded from storage while leading-dot stuffing and Path insert are preserved.
+        /// </summary>
         [Fact]
         public async Task Terminator_excluded_and_dot_stuffing_preserved()
         {
@@ -387,6 +430,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                     "Message-ID: <dot@t.test>\r\nPath: news.usenet.ninja!cache01.test\r\n\r\n..line\r\n"));
         }
 
+        /// <summary>
+        /// Asserts ingest prepends the session FQDN onto an existing Path chain before the article is published.
+        /// </summary>
         [Fact]
         public async Task Ingest_prepends_configured_fqdn_to_existing_Path_before_publish()
         {
@@ -413,6 +459,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             await harness.AssertStoredAsync("<path@p.test>", expected);
         }
 
+        /// <summary>
+        /// Asserts pipelined Path rewrite inserts the FQDN hop once per article and still settles both transfers as <c>239</c>.
+        /// </summary>
         [Fact]
         public async Task Ingest_Path_transform_applies_once_and_preserves_pipelined_settlement()
         {
@@ -442,6 +491,7 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             Assert.Equal(1, CountOccurrences(stored, "cache01.test"));
         }
 
+        /// <summary>Asserts an invalid Path settles <c>439</c> for the command Message-ID without a successful publish.</summary>
         [Fact]
         public async Task Invalid_Path_settles_439_without_publish()
         {
@@ -453,6 +503,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             Assert.Equal("439 <bad@p.test>", await harness.ReadLineAsync());
         }
 
+        /// <summary>
+        /// Asserts no <c>239</c> status is readable until a held publish completes.
+        /// </summary>
         [Fact]
         public async Task No_success_before_publish_completes()
         {
@@ -479,6 +532,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             Assert.Equal("239 <late@p.test>", await responseTask.WaitAsync(Safety));
         }
 
+        /// <summary>
+        /// Asserts a second connection can settle TAKETHIS while another connection's publish remains held.
+        /// </summary>
         [Fact]
         public async Task Independent_connections_progress_while_one_is_held()
         {
@@ -496,6 +552,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             Assert.Equal("239 <a@m.test>", await a.ReadLineAsync());
         }
 
+        /// <summary>
+        /// Asserts client disconnect mid-article ends the session without emitting a TAKETHIS status line.
+        /// </summary>
         [Fact]
         public async Task Disconnect_during_article_ends_without_status()
         {
@@ -505,6 +564,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             await harness.WaitForSessionEndAsync().WaitAsync(Safety);
         }
 
+        /// <summary>
+        /// Asserts an unexpected publish exception settles exactly one <c>439</c>, clears occupancy, and leaves the session usable.
+        /// </summary>
         [Fact]
         public async Task Unexpected_publish_exception_settles_exactly_one_439()
         {
@@ -525,6 +587,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             await harness.AssertStoredAsync("<ok@p.test>", "ok\r\n"u8.ToArray());
         }
 
+        /// <summary>
+        /// Asserts a dump-fault-shaped publish exception settles one <c>439</c> without marking the connection failed.
+        /// </summary>
         [Fact]
         public async Task Dump_fault_shaped_publish_throw_settles_exactly_one_439()
         {
@@ -542,6 +607,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             Assert.False(harness.Pipeline.ConnectionFailed);
         }
 
+        /// <summary>
+        /// Asserts a fault while enqueueing the status response fail-closes the connection (no further readable lines).
+        /// </summary>
         [Fact]
         public async Task Exception_during_response_emission_fail_closes_connection()
         {
@@ -560,6 +628,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             await harness.WaitForSessionEndAsync().WaitAsync(Safety);
         }
 
+        /// <summary>
+        /// Asserts a fault after the status octets are written still delivers exactly one status line, then fail-closes.
+        /// </summary>
         [Fact]
         public async Task Exception_after_status_written_does_not_emit_duplicate_status()
         {
@@ -583,6 +654,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             Assert.True(pipeline.ConnectionFailed);
         }
 
+        /// <summary>
+        /// Asserts a later successful publish that finishes first still emits after an earlier held publish settles <c>439</c>.
+        /// </summary>
         [Fact]
         public async Task Earlier_publish_throw_keeps_command_order_with_later_success()
         {
@@ -628,6 +702,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             await harness.AssertStoredAsync("<tail@o.test>", "tail\r\n"u8.ToArray());
         }
 
+        /// <summary>
+        /// Asserts three outstanding slots each emit exactly one ordered status when the middle publish throws.
+        /// </summary>
         [Fact]
         public async Task Outstanding_slots_each_settle_when_one_publish_throws()
         {
@@ -673,17 +750,42 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             Assert.False(harness.Pipeline.ConnectionFailed);
         }
 
+        /// <summary>
+        /// Duplex-pipe session harness with a real <see cref="MemoryDumpSegmentStore"/> and controllable publish store
+        /// for coordinating held publishes, byte-budget probes, and stored-payload assertions.
+        /// </summary>
         private sealed class PipelineHarness : IAsyncDisposable
         {
+            /// <summary>Cancels the session run on dispose or explicit cancel tests.</summary>
             private readonly CancellationTokenSource _cts = new();
+
+            /// <summary>Background <see cref="StorageNntpFeedSession.RunAsync"/> task.</summary>
             private readonly Task _run;
+
+            /// <summary>Client/server duplex pipe under the session.</summary>
             private readonly DuplexPipeStorageListenerTransport _transport;
+
+            /// <summary>Hot segment store used for OpenRead assertions.</summary>
             private readonly MemoryDumpSegmentStore _store;
+
+            /// <summary>Publish façade that can inject hold/fault behavior.</summary>
             private readonly ControllablePublishHotArticleStore _publishStore;
+
+            /// <summary>Temporary root directory deleted on dispose.</summary>
             private readonly string _root;
+
+            /// <summary>Buffered server octets awaiting CRLF extraction.</summary>
             private readonly List<byte> _pending = [];
+
+            /// <summary>Live session reference cleared on dispose.</summary>
             private StorageNntpFeedSession? _session;
 
+            /// <summary>Binds dependencies and starts the session run.</summary>
+            /// <param name="transport">Duplex pipe transport.</param>
+            /// <param name="session">Feed session already constructed.</param>
+            /// <param name="store">Opened memory-dump segment store.</param>
+            /// <param name="publishStore">Controllable publish wrapper around <paramref name="store"/>.</param>
+            /// <param name="root">Temp directory owning segment files.</param>
             private PipelineHarness(
                 DuplexPipeStorageListenerTransport transport,
                 StorageNntpFeedSession session,
@@ -699,10 +801,19 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                 _run = session.RunAsync(_cts.Token);
             }
 
+            /// <summary>Exposes the session TAKETHIS pipeline for occupancy and probe assertions.</summary>
             public StorageTakeThisPipeline? Pipeline => _session?.TakeThisPipeline;
 
+            /// <summary>Exposes the controllable publish store so tests can clear overrides mid-session.</summary>
             public ControllablePublishHotArticleStore? PublishStore => _publishStore;
 
+            /// <summary>
+            /// Opens a temp hot store, starts a feed session, consumes the <c>200</c> greeting, then optionally
+            /// configures pipeline probes or publish overrides.
+            /// </summary>
+            /// <param name="configure">Optional pipeline probe hooks after greeting.</param>
+            /// <param name="configureStore">Optional publish-store overrides before the session starts.</param>
+            /// <returns>Harness ready for client TAKETHIS writes.</returns>
             public static async Task<PipelineHarness> StartAsync(
                 Action<StorageTakeThisPipeline>? configure = null,
                 Action<ControllablePublishHotArticleStore>? configureStore = null)
@@ -746,6 +857,8 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                 return harness;
             }
 
+            /// <summary>Writes and flushes client octets into the server pipe.</summary>
+            /// <param name="bytes">Command or body octets.</param>
             public async Task WriteAsync(byte[] bytes)
             {
                 var memory = _transport.ClientWriter.GetMemory(bytes.Length);
@@ -754,13 +867,18 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                 await _transport.ClientWriter.FlushAsync().ConfigureAwait(false);
             }
 
+            /// <summary>Completes the client writer to simulate peer disconnect.</summary>
             public Task CompleteClientAsync() => _transport.ClientWriter.CompleteAsync().AsTask();
 
+            /// <summary>Awaitable that completes when the session run finishes.</summary>
             public Task WaitForSessionEndAsync() => _run;
 
             /// <summary>Cancels the session run without disposing the harness yet (budget-cancel tests).</summary>
             public Task CancelSessionAsync() => _cts.CancelAsync();
 
+            /// <summary>Reads one CRLF-terminated server line with the harness safety timeout.</summary>
+            /// <returns>Line text without CRLF.</returns>
+            /// <exception cref="EndOfStreamException">Server closed before a complete line arrived.</exception>
             public async Task<string> ReadLineAsync()
             {
                 using var timeout = new CancellationTokenSource(Safety);
@@ -806,6 +924,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                 }
             }
 
+            /// <summary>Opens the stored article by Message-ID and asserts exact payload octets.</summary>
+            /// <param name="messageId">Angle-bracket Message-ID.</param>
+            /// <param name="expectedPayload">Expected stored stuffed octets (terminator excluded).</param>
             public async Task AssertStoredAsync(string messageId, byte[] expectedPayload)
             {
                 var id = HashedMessageId.FromMessageId(Encoding.ASCII.GetBytes(messageId));
@@ -819,6 +940,7 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                 }
             }
 
+            /// <summary>Cancels the session, awaits completion, and deletes the temp segment root.</summary>
             public async ValueTask DisposeAsync()
             {
                 await _cts.CancelAsync();

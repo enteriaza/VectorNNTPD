@@ -6,17 +6,33 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
     /// <summary>
     /// Sidecar SQLite store for per-volume reconciliation checkpoints (not the authoritative article index).
     /// </summary>
+    /// <remarks>
+    /// Progress persistence is independent of article/segment durability. Closing or losing this
+    /// database does not affect the authoritative index; workers simply restart from defaults.
+    /// </remarks>
     internal sealed class StorageReconciliationProgressStore : IAsyncDisposable
     {
+        /// <summary>Serializes all SQLite access.</summary>
         private readonly object _gate = new();
+
+        /// <summary>Open connection when the store is open.</summary>
         private SqliteConnection? _connection;
+
+        /// <summary>Resolved database path after open.</summary>
         private string? _databasePath;
+
+        /// <summary>0 = closed; 1 = open.</summary>
         private int _open;
 
         /// <summary>Resolved database path when open.</summary>
+        /// <value>Absolute path, or <see langword="null"/> when closed.</value>
         public string? DatabasePath => _databasePath;
 
         /// <summary>Opens or creates the progress database.</summary>
+        /// <param name="directory">Directory for the sidecar database.</param>
+        /// <param name="fileName">Database file name.</param>
+        /// <param name="cancellationToken">Cancels open.</param>
+        /// <returns>A completed task when open finishes.</returns>
         public Task OpenAsync(string directory, string fileName, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -91,6 +107,9 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         }
 
         /// <summary>Loads checkpoint for <paramref name="durableVolumeKey"/>, or defaults when absent.</summary>
+        /// <param name="durableVolumeKey">Durable progress key.</param>
+        /// <param name="volumeId">Logical volume id used when creating defaults.</param>
+        /// <returns>Persisted or default progress row.</returns>
         public ProgressRow LoadOrCreate(string durableVolumeKey, string volumeId)
         {
             EnsureOpen();
@@ -138,6 +157,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         }
 
         /// <summary>Upserts a progress row.</summary>
+        /// <param name="row">Row to persist.</param>
         public void Save(ProgressRow row)
         {
             EnsureOpen();
@@ -219,6 +239,8 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             return ValueTask.CompletedTask;
         }
 
+        /// <summary>Throws when the store is not open.</summary>
+        /// <exception cref="InvalidOperationException">Thrown when closed.</exception>
         private void EnsureOpen()
         {
             if (Volatile.Read(ref _open) == 0 || _connection is null)
@@ -227,6 +249,9 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             }
         }
 
+        /// <summary>Maps the current reader row to a <see cref="ProgressRow"/>.</summary>
+        /// <param name="reader">Positioned data reader.</param>
+        /// <returns>Mapped progress row.</returns>
         private static ProgressRow ReadRow(SqliteDataReader reader) =>
             new(
                 reader.GetString(0),
@@ -252,7 +277,27 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                     ? null
                     : DateTimeOffset.Parse(reader.GetString(19), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind));
 
-        /// <summary>One persisted progress row.</summary>
+        /// <summary>One persisted progress row for a durable volume key.</summary>
+        /// <param name="DurableVolumeKey">Checkpoint primary key.</param>
+        /// <param name="VolumeId">Logical volume id.</param>
+        /// <param name="ScanGeneration">Current scan generation.</param>
+        /// <param name="LastCompletedRelativePath">Resume checkpoint.</param>
+        /// <param name="CurrentPath">Path under validation when saved.</param>
+        /// <param name="WorkerState">Worker state name.</param>
+        /// <param name="FilesDiscovered">Files discovered counter.</param>
+        /// <param name="SegmentsValidated">Segments validated counter.</param>
+        /// <param name="ArticlesExamined">Articles examined counter.</param>
+        /// <param name="BytesRead">Bytes read counter.</param>
+        /// <param name="MissingPhysical">Missing physical segment counter.</param>
+        /// <param name="OrphanPhysical">Orphan physical segment counter.</param>
+        /// <param name="MissingSqliteArticles">Missing SQLite article counter.</param>
+        /// <param name="StaleSqliteArticles">Stale SQLite article counter.</param>
+        /// <param name="ArticleConflicts">Article conflict counter.</param>
+        /// <param name="CorruptIncomplete">Corrupt/incomplete counter.</param>
+        /// <param name="SkippedLifecycle">Lifecycle skip counter.</param>
+        /// <param name="FullTraversalCompleted">Whether the generation finished its listing.</param>
+        /// <param name="LastError">Last error text.</param>
+        /// <param name="LastSuccessUtc">Last successful progress timestamp.</param>
         internal readonly record struct ProgressRow(
             string DurableVolumeKey,
             string VolumeId,

@@ -89,6 +89,9 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             return false;
         }
 
+        /// <summary>Trims and lowercases identity strings; empty becomes null.</summary>
+        /// <param name="value">Raw identity text.</param>
+        /// <returns>Normalized text, or null when blank.</returns>
         private static string? Normalize(string? value) =>
             string.IsNullOrWhiteSpace(value) ? null : value.Trim().ToLowerInvariant();
     }

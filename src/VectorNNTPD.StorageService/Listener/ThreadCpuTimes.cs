@@ -68,6 +68,12 @@ namespace VectorNNTPD.StorageService.Listener
         private static partial nint GetCurrentThread();
 
         /// <summary>Reads creation, exit, kernel, and user times. Kernel and user are 100 ns units.</summary>
+        /// <param name="thread">Thread handle (typically the current-thread pseudo-handle).</param>
+        /// <param name="creation">Creation time (unused by callers).</param>
+        /// <param name="exit">Exit time (unused by callers).</param>
+        /// <param name="kernel">Kernel time in 100 ns units.</param>
+        /// <param name="user">User time in 100 ns units.</param>
+        /// <returns><see langword="true"/> when the times were retrieved.</returns>
         [LibraryImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         [SupportedOSPlatform("windows")]

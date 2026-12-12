@@ -31,6 +31,9 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
     public sealed class StorageServerFleetLifecycleOrderTests
     {
         [Fact]
+        /// <summary>
+        /// While the listener start is held, the advertisement publisher has not started or published.
+        /// </summary>
         public async Task AdvertisementPublisher_DoesNotStartBeforeNntpListener()
         {
             await using var session = await FleetSession.StartHeldAtListenerAsync();
@@ -43,6 +46,9 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
         }
 
         [Fact]
+        /// <summary>
+        /// After full start, the publisher emits advertisements and not draining announcements.
+        /// </summary>
         public async Task AdvertisementPublisher_StartsAfterNntpListener()
         {
             await using var session = await FleetSession.StartAsync();
@@ -54,6 +60,9 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
         }
 
         [Fact]
+        /// <summary>
+        /// On shutdown, the publisher stop completes before the listener stop begins and publication freezes.
+        /// </summary>
         public async Task AdvertisementPublisher_StopsBeforeNntpListener()
         {
             await using var session = await FleetSession.StartAsync(traceStops: true);
@@ -68,6 +77,9 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
         }
 
         [Fact]
+        /// <summary>
+        /// Listener bind failure during startup prevents advertisement publisher start.
+        /// </summary>
         public async Task StartupFailure_DoesNotAdvertise()
         {
             var port = GetFreePort();
@@ -86,6 +98,9 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
         }
 
         [Fact]
+        /// <summary>
+        /// After stop, the publisher execution loop completes and Execution is cleared.
+        /// </summary>
         public async Task Shutdown_DoesNotLeaveAdvertisementLoop()
         {
             await using var session = await FleetSession.StartAsync();
@@ -97,6 +112,12 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             Assert.Null(session.Publisher.Execution);
         }
 
+        /// <summary>
+        /// Polls a condition until true or timeout.
+        /// </summary>
+        /// <param name="condition">Condition to satisfy.</param>
+        /// <param name="timeout">Maximum wait.</param>
+        /// <exception cref="TimeoutException">Thrown when the condition is not met in time.</exception>
         private static async Task WaitForAsync(Func<bool> condition, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;
@@ -111,14 +132,28 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             }
         }
 
+        /// <summary>
+        /// Returns whether a publication body parses as a capacity advertisement.
+        /// </summary>
+        /// <param name="publication">Confirmed RabbitMQ publication.</param>
+        /// <returns>True when the body is advertisement V1.</returns>
         private static bool IsAdvertisement(RabbitMqConfirmedPublication publication) =>
             StorageServerAdvertisementWireProtocol.TryParseV1(publication.Body.Span, out var advertisement, out _)
             && advertisement is not null;
 
+        /// <summary>
+        /// Returns whether a publication body is a draining lifecycle announcement.
+        /// </summary>
+        /// <param name="publication">Confirmed RabbitMQ publication.</param>
+        /// <returns>True when the announcement state is Draining.</returns>
         private static bool IsDraining(RabbitMqConfirmedPublication publication) =>
             StorageServerLifecycleWireProtocol.TryParseV1(publication.Body.Span, out var announcement, out _, out _)
             && announcement!.State == StorageServerLifecycleState.Draining;
 
+        /// <summary>
+        /// Reserves an ephemeral loopback TCP port.
+        /// </summary>
+        /// <returns>Unused local TCP port.</returns>
         private static int GetFreePort()
         {
             using var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -128,15 +163,30 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             return port;
         }
 
+        /// <summary>
+        /// Owns a Storage host/manager session for advertisement-vs-listener lifecycle assertions.
+        /// </summary>
         private sealed class FleetSession : IAsyncDisposable
         {
+            /// <summary>Recording RabbitMQ factory used by the session host.</summary>
             private readonly RecordingStorageServerRabbitMqConnectionFactory _factory;
+            /// <summary>Signals HoldListener to continue starting the real listener.</summary>
             private readonly TaskCompletionSource<bool> _releaseListener =
                 new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+            /// <summary>True when startup is held at the listener gate.</summary>
             private readonly bool _held;
+            /// <summary>True after StopAsync has run.</summary>
             private bool _stopped;
 
+            /// <summary>
+            /// Creates a session over an already-built host and resolved listener/publisher services.
+            /// </summary>
+            /// <param name="host">Built Storage host.</param>
+            /// <param name="listener">NNTP listener service.</param>
+            /// <param name="publisher">Advertisement publisher service.</param>
+            /// <param name="factory">Recording RabbitMQ factory.</param>
+            /// <param name="held">Whether listener start is held.</param>
             private FleetSession(
                 IHost host,
                 StorageNntpListenerService listener,
@@ -151,32 +201,50 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                 _held = held;
             }
 
+            /// <summary>Underlying Generic Host.</summary>
             public IHost AppHost { get; }
 
+            /// <summary>Application service manager driving ordered start/stop.</summary>
             public ApplicationServiceManager Manager { get; private set; } = null!;
 
+            /// <summary>NNTP listener under observation.</summary>
             public StorageNntpListenerService Listener { get; }
 
+            /// <summary>Advertisement publisher under observation.</summary>
             public StorageServerAdvertisementPublisherService Publisher { get; }
 
+            /// <summary>Last recording connection created by the factory.</summary>
             public RecordingStorageServerRabbitMqConnection Connection =>
                 _factory.LastConnection
                 ?? throw new InvalidOperationException("RabbitMQ connection was not created.");
 
+            /// <summary>Ordered begin/end stop trace events when stop tracing is enabled.</summary>
             public List<string> StopEvents { get; } = [];
 
+            /// <summary>Publisher PublishedCount captured when listener stop began.</summary>
             public long PublishedCountWhenListenerStopBegan { get; private set; }
 
+            /// <summary>Draining publication count captured when listener stop began.</summary>
             public int DrainingCountWhenListenerStopBegan { get; private set; }
 
+            /// <summary>Signaled when HoldListener enters StartAsync before releasing the real start.</summary>
             public TaskCompletionSource ListenerEntered { get; } =
                 new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+            /// <summary>In-flight Manager.StartAsync when held at the listener.</summary>
             private Task Starting { get; set; } = Task.CompletedTask;
 
+            /// <summary>Starts a session held after entering listener StartAsync but before bind completes.</summary>
+            /// <returns>Held fleet session.</returns>
             public static Task<FleetSession> StartHeldAtListenerAsync() =>
                 StartAsync(holdListener: true, traceStops: false);
 
+            /// <summary>
+            /// Creates and optionally starts a fleet session.
+            /// </summary>
+            /// <param name="holdListener">When true, holds at listener start.</param>
+            /// <param name="traceStops">When true, wraps services to record stop order.</param>
+            /// <returns>Fleet session.</returns>
             public static async Task<FleetSession> StartAsync(bool holdListener = false, bool traceStops = false)
             {
                 var session = await CreateAsync(GetFreePort(), holdListener, traceStops);
@@ -191,9 +259,13 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                 return session;
             }
 
+            /// <summary>Creates an unstarted session bound to the given TLS port.</summary>
+            /// <param name="port">BindPortTls value.</param>
+            /// <returns>Unstarted fleet session.</returns>
             public static Task<FleetSession> CreateAsync(int port) =>
                 CreateAsync(port, holdListener: false, traceStops: false);
 
+            /// <summary>Releases a held listener if needed, then stops the manager once.</summary>
             public async Task StopAsync()
             {
                 if (_stopped)
@@ -220,6 +292,7 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                 await Manager.StopAsync(CancellationToken.None);
             }
 
+            /// <summary>Stops the session and disposes the host.</summary>
             public async ValueTask DisposeAsync()
             {
                 try
@@ -232,6 +305,13 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                 }
             }
 
+            /// <summary>
+            /// Builds the host, asserts production order, and wraps listener/stop tracing as requested.
+            /// </summary>
+            /// <param name="port">TLS bind port.</param>
+            /// <param name="holdListener">Whether to wrap the listener with HoldListener.</param>
+            /// <param name="traceStops">Whether to wrap services with StopTrace.</param>
+            /// <returns>Configured fleet session.</returns>
             private static Task<FleetSession> CreateAsync(int port, bool holdListener, bool traceStops)
             {
                 var factory = new RecordingStorageServerRabbitMqConnectionFactory();
@@ -268,6 +348,8 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                 return Task.FromResult(session);
             }
 
+            /// <summary>Asserts the 14-service production registration order for Storage hosting.</summary>
+            /// <param name="ordered">Resolved IApplicationService sequence.</param>
             private static void AssertProductionOrder(IApplicationService[] ordered)
             {
                 Assert.Equal(14, ordered.Length);
@@ -287,6 +369,10 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                 Assert.IsType<StorageServerAdvertisementPublisherService>(ordered[13]);
             }
 
+            /// <summary>Builds a Storage host with fakes suitable for fleet lifecycle tests.</summary>
+            /// <param name="port">TLS bind port.</param>
+            /// <param name="factory">Recording RabbitMQ connection factory.</param>
+            /// <returns>Built host.</returns>
             private static IHost CreateHost(int port, RecordingStorageServerRabbitMqConnectionFactory factory)
             {
                 var builder = Host.CreateApplicationBuilder([]);
@@ -305,6 +391,8 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                 return builder.Build();
             }
 
+            /// <summary>Replaces ACME application service with ImmediateAcmeReadyApplicationService.</summary>
+            /// <param name="services">Service collection after hosting registration.</param>
             private static void ReplaceAcme(IServiceCollection services)
             {
                 for (var i = 0; i < services.Count; i++)
@@ -318,12 +406,22 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             }
         }
 
+        /// <summary>
+        /// Decorator that signals entry then waits for release before starting the real listener.
+        /// </summary>
         private sealed class HoldListener : IApplicationService
         {
+            /// <summary>Real NNTP listener being held.</summary>
             private readonly StorageNntpListenerService _inner;
+            /// <summary>Signaled when StartAsync is entered.</summary>
             private readonly TaskCompletionSource _entered;
+            /// <summary>Released by the session to continue listener start.</summary>
             private readonly TaskCompletionSource<bool> _release;
 
+            /// <summary>Creates a hold decorator around the listener.</summary>
+            /// <param name="inner">Real listener.</param>
+            /// <param name="entered">Signaled on StartAsync entry.</param>
+            /// <param name="release">Gate released before inner start.</param>
             public HoldListener(
                 StorageNntpListenerService inner,
                 TaskCompletionSource entered,
@@ -334,10 +432,13 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                 _release = release;
             }
 
+            /// <inheritdoc />
             public string Name => _inner.Name;
 
+            /// <inheritdoc />
             public Task? Execution => _inner.Execution;
 
+            /// <inheritdoc />
             public async Task StartAsync(CancellationToken cancellationToken)
             {
                 _entered.TrySetResult();
@@ -345,15 +446,26 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                 await _inner.StartAsync(cancellationToken).ConfigureAwait(false);
             }
 
+            /// <inheritdoc />
             public Task StopAsync(CancellationToken cancellationToken) => _inner.StopAsync(cancellationToken);
         }
 
+        /// <summary>
+        /// Decorator that records begin/end stop events and optional pre-stop snapshots.
+        /// </summary>
         private sealed class StopTrace : IApplicationService
         {
+            /// <summary>Wrapped application service.</summary>
             private readonly IApplicationService _inner;
+            /// <summary>Shared stop-event log.</summary>
             private readonly List<string> _events;
+            /// <summary>Optional callback invoked at the start of StopAsync.</summary>
             private readonly Action? _onStopBegin;
 
+            /// <summary>Creates a stop-tracing decorator.</summary>
+            /// <param name="inner">Service to wrap.</param>
+            /// <param name="events">Shared event list.</param>
+            /// <param name="onStopBegin">Optional pre-stop callback.</param>
             public StopTrace(IApplicationService inner, List<string> events, Action? onStopBegin)
             {
                 _inner = inner;
@@ -361,12 +473,16 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                 _onStopBegin = onStopBegin;
             }
 
+            /// <inheritdoc />
             public string Name => _inner.Name;
 
+            /// <inheritdoc />
             public Task? Execution => _inner.Execution;
 
+            /// <inheritdoc />
             public Task StartAsync(CancellationToken cancellationToken) => _inner.StartAsync(cancellationToken);
 
+            /// <inheritdoc />
             public async Task StopAsync(CancellationToken cancellationToken)
             {
                 _onStopBegin?.Invoke();

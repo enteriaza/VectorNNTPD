@@ -25,8 +25,11 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
     /// </summary>
     public sealed class StorageServerBindAddressPropagationTests
     {
+        /// <summary>Production IPv4 bind address asserted across JSON, runtime, and Cloudflare paths.</summary>
         private const string ExplicitIpv4 = "198.18.0.66";
+        /// <summary>Production IPv6 bind address asserted across JSON, runtime, and Cloudflare paths.</summary>
         private const string ExplicitIpv6 = "2c0f:f030:1442:502:198:18:0:66";
+        /// <summary>Shipped production JSON declares the two explicit BindAddress entries and TLS-only ports.</summary>
 
         [Fact]
         public void Production_appsettings_declares_explicit_bind_addresses()
@@ -39,6 +42,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Equal(0, doc.RootElement.GetProperty("StorageServer").GetProperty("BindPort").GetInt32());
             Assert.Equal(1191, doc.RootElement.GetProperty("StorageServer").GetProperty("BindPortTls").GetInt32());
         }
+        /// <summary>Development JSON must not set BindAddress (array index merge would corrupt production).</summary>
 
         [Fact]
         public void Development_appsettings_does_not_override_BindAddress()
@@ -49,6 +53,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 && storage.TryGetProperty("BindAddress", out _),
                 "VectorNNTPD.StorageService.Development.json must not set StorageServer:BindAddress; JSON config merges arrays by index and a Development '*' at [0] leaves production [1] in place, producing wildcard listener/Cloudflare expansion.");
         }
+        /// <summary>Layered production+Development binding keeps both explicit addresses and BindPort zero.</summary>
 
         [Fact]
         public void Layered_appsettings_preserve_explicit_BindAddress_under_Development()
@@ -67,6 +72,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Equal(1191, bound.BindPortTls);
             Assert.DoesNotContain(bound.BindAddress, StorageServerOptions.IsBindAddressWildcard);
         }
+        /// <summary>Documents the historical index-0 wildcard overlay that leaves production IPv6 at index 1.</summary>
 
         [Fact]
         public void Development_index0_wildcard_overlay_would_corrupt_BindAddress_array()
@@ -87,6 +93,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.NotNull(bound.BindAddress);
             Assert.Equal(["*", ExplicitIpv6], bound.BindAddress);
         }
+        /// <summary>Runtime options factory preserves explicit tokens and canonical IP addresses when BindPort is zero.</summary>
 
         [Fact]
         public void Runtime_options_preserve_explicit_addresses_with_BindPort_zero()
@@ -106,6 +113,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 runtime.CanonicalBindAddresses);
             Assert.DoesNotContain(runtime.BindAddressTokens, StorageServerOptions.IsBindAddressWildcard);
         }
+        /// <summary>ACME adapter copies explicit BindAddress and TLS port without forcing a wildcard.</summary>
 
         [Fact]
         public void Adapter_copies_explicit_BindAddress_and_does_not_force_wildcard_when_BindPort_is_zero()
@@ -138,6 +146,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Equal(3, destination.AcmeRenewalThresholdDays);
             Assert.False(destination.IncludeNewsHostnameInCertificate);
         }
+        /// <summary>ListenEndpointPlanner emits one TLS endpoint per explicit address (no IPv6Any dual-mode).</summary>
 
         [Fact]
         public void ListenEndpointPlanner_plans_exactly_two_explicit_tls_endpoints()
@@ -154,6 +163,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.DoesNotContain(bindings, static b => b.Address.Equals(IPAddress.IPv6Any));
             Assert.DoesNotContain(bindings, static b => b.Address.Equals(IPAddress.Any));
         }
+        /// <summary>Explicit BindAddress publish set excludes other locally assigned NIC addresses.</summary>
 
         [Fact]
         public void BindAddressResolver_publishes_only_explicit_addresses_not_all_local_nics()
@@ -185,6 +195,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.DoesNotContain(resolved.All, a => a.Equals(localOnlyExtra));
             Assert.DoesNotContain(resolved.All, static a => a.Equals(IPAddress.Parse("198.18.0.99")));
         }
+        /// <summary>Cloudflare reconcile creates exactly one A and one AAAA for the explicit desired set.</summary>
 
         [Fact]
         public async Task Cloudflare_reconcile_creates_exactly_one_A_and_one_AAAA_for_explicit_addresses()
@@ -225,6 +236,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 snapshot,
                 static r => r.Type == "AAAA" && r.Content == ExplicitIpv6 && r.Name == "cache01.usenet.ninja");
         }
+        /// <summary>Wildcard bind still expands local NICs for Cloudflare while listener plans dual-mode IPv6Any.</summary>
 
         [Fact]
         public void Wildcard_BindAddress_still_expands_local_addresses_for_Cloudflare()
@@ -253,6 +265,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Equal(IPAddress.IPv6Any, bindings[0].Address);
             Assert.True(bindings[0].DualMode);
         }
+        /// <summary>Host composition binds explicit addresses into Storage and ACME options and planned endpoints.</summary>
 
         [Fact]
         public void Host_composition_binds_explicit_addresses_into_runtime_and_acme_options()
@@ -299,6 +312,10 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Equal(ExplicitIpv4, IpAddressEligibility.ToDnsContent(resolved.IPv4[0]));
             Assert.Equal(ExplicitIpv6, IpAddressEligibility.ToDnsContent(resolved.IPv6[0]));
         }
+        /// <summary>Walks up from the test base directory to locate a StorageService JSON settings file.</summary>
+        /// <param name="fileName">File name under <c>src/VectorNNTPD.StorageService</c>.</param>
+        /// <returns>Absolute path to the settings file.</returns>
+        /// <exception cref="InvalidOperationException">Thrown when the file cannot be found.</exception>
 
         private static string FindAppsettings(string fileName)
         {

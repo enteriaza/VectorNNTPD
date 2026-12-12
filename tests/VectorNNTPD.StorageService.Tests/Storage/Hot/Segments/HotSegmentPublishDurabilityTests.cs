@@ -9,19 +9,31 @@ using VectorNNTPD.StorageService.Storage.Index;
 namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
 {
     /// <summary>
-    /// Locks hot-segment publication durability: default page-cache path, opt-in forced flush
-    /// ordering, and fail-closed flush faults (N15). Does not claim power-loss survival.
+    /// Locks hot-segment publication durability for <see
+    /// cref="HotArticleStoreOptions.FlushToDiskOnPublish"/>: default page-cache path (<see
+    /// cref="MemoryDumpPersistenceMode.NoForcedFlush"/>), opt-in <see
+    /// cref="MemoryDumpPersistenceMode.FlushBeforePublish"/> ordering (force-flush before rename and
+    /// SQLite), and fail-closed flush faults that prevent rename/SQLite. Does not claim power-loss
+    /// survival.
     /// </summary>
     public sealed class HotSegmentPublishDurabilityTests
     {
+        /// <summary>
+        /// Upper bound for WaitAsync on dump/idle waits in this fixture.
+        /// </summary>
         private static readonly TimeSpan Safety = TimeSpan.FromSeconds(30);
-
+        /// <summary>
+        /// Default <see cref="HotArticleStoreOptions.FlushToDiskOnPublish"/> is false (page-cache / NoForcedFlush).
+        /// </summary>
         [Fact]
         public void HotArticleStoreOptions_Default_IsFalse_NoForcedFlush()
         {
             Assert.False(new HotArticleStoreOptions().FlushToDiskOnPublish);
         }
 
+        /// <summary>
+        /// Configuration binding maps <c>StorageSpool:Hot:ArticleStore:FlushToDiskOnPublish</c> true/false onto options.
+        /// </summary>
         [Fact]
         public void Configuration_Maps_FlushToDiskOnPublish_True_And_False()
         {
@@ -29,6 +41,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.True(BindArticleStore("true").FlushToDiskOnPublish);
         }
 
+        /// <summary>
+        /// Host maps FlushToDiskOnPublish false→NoForcedFlush and true→FlushBeforePublish.
+        /// </summary>
         [Fact]
         public void HostPersistenceMapping_MatchesBoolean()
         {
@@ -40,6 +55,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 MapPersistence(flushToDiskOnPublish: true));
         }
 
+        /// <summary>
+        /// NoForcedFlush dump path never calls the force-flush seam; SQLite still indexes the renamed .hsg.
+        /// </summary>
         [Fact]
         public async Task NoForcedFlush_DoesNotInvokeForceFlushSeam()
         {
@@ -58,6 +76,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.True(fx.Index.TryGetArticle(HashedMessageId.FromMessageId("<dur-nf@test>"u8), out _));
         }
 
+        /// <summary>
+        /// FlushBeforePublish invokes force-flush before hot rename and before SQLite commit.
+        /// </summary>
         [Fact]
         public async Task FlushBeforePublish_InvokesForceFlush_BeforeRenameAndSqlite()
         {
@@ -85,6 +106,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.True(fx.Index.TryGetArticle(HashedMessageId.FromMessageId("<dur-ff@test>"u8), out _));
         }
 
+        /// <summary>
+        /// Force-flush failure fails closed: no rename, no SQLite row, dump fault latched; RAM presence may still exist.
+        /// </summary>
         [Fact]
         public async Task ForceFlushFailure_PreventsRenameAndSqlite_AndLatchesDumpFault()
         {
@@ -114,6 +138,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.True(fx.Store.ContainsPublished(id));
         }
 
+        /// <summary>
+        /// Force-flush cancellation latches dump fault without creating .hsg or SQLite rows.
+        /// </summary>
         [Fact]
         public async Task ForceFlushCancellation_DoesNotReportDurablePublication()
         {
@@ -130,6 +157,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.False(fx.Index.TryGetArticle(id, out _));
         }
 
+        /// <summary>
+        /// SQLite failure after successful rename leaves an orphan .hsg and latches dump fault (existing orphan contract).
+        /// </summary>
         [Fact]
         public async Task SqliteFailureAfterRename_RetainsOrphan_ExistingContract()
         {
@@ -149,11 +179,21 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.False(fx.Index.TryGetArticle(id, out _));
         }
 
+        /// <summary>
+        /// Maps FlushToDiskOnPublish boolean to MemoryDumpPersistenceMode.
+        /// </summary>
+        /// <param name="flushToDiskOnPublish">When true, maps to FlushBeforePublish; otherwise NoForcedFlush.</param>
+        /// <returns>Mapped persistence mode.</returns>
         private static MemoryDumpPersistenceMode MapPersistence(bool flushToDiskOnPublish) =>
             flushToDiskOnPublish
                 ? MemoryDumpPersistenceMode.FlushBeforePublish
                 : MemoryDumpPersistenceMode.NoForcedFlush;
 
+        /// <summary>
+        /// Binds StorageSpool:Hot:ArticleStore:FlushToDiskOnPublish from an in-memory value.
+        /// </summary>
+        /// <param name="value">Configuration string for FlushToDiskOnPublish.</param>
+        /// <returns>Bound article-store options.</returns>
         private static HotArticleStoreOptions BindArticleStore(string value)
         {
             var configuration = new ConfigurationBuilder()
@@ -167,6 +207,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             return spool.Hot.ArticleStore;
         }
 
+        /// <summary>
+        /// Publishes one article then seals the active segment to trigger dump.
+        /// </summary>
+        /// <param name="store">Store under test.</param>
+        /// <param name="messageId">Message-ID octets or text.</param>
+        /// <param name="payload">Article payload octets.</param>
         private static async Task PublishAndSealAsync(
             MemoryDumpSegmentStore store,
             byte[] messageId,
@@ -179,6 +225,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             await store.SealActiveAsync();
         }
 
+        /// <summary>
+        /// Creates a StorageSqliteIndex bound to the given directory.
+        /// </summary>
+        /// <param name="directory">SQLite index directory.</param>
+        /// <returns>Opened or constructed index.</returns>
         private static StorageSqliteIndex CreateIndex(string directory) =>
             new(Options.Create(new StorageIndexOptions
             {
@@ -187,10 +238,23 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 Enabled = true,
             }));
 
+        /// <summary>
+        /// Temp hot root + SQLite index + MemoryDumpSegmentStore harness with async dispose cleanup.
+        /// </summary>
         private sealed class Fixture : IAsyncDisposable
         {
+            /// <summary>
+            /// 0/1 dispose guard so DisposeAsync is idempotent.
+            /// </summary>
             private int _disposed;
 
+            /// <summary>
+            /// Creates a fixture owning the given hot root, index directory, SQLite index, and store.
+            /// </summary>
+            /// <param name="hotRoot">The hotRoot argument.</param>
+            /// <param name="indexDir">The indexDir argument.</param>
+            /// <param name="index">The index argument.</param>
+            /// <param name="store">The store argument.</param>
             private Fixture(
                 string hotRoot,
                 string indexDir,
@@ -203,14 +267,35 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 Store = store;
             }
 
+            /// <summary>
+            /// Temporary hot segment directory for this fixture.
+            /// </summary>
+            /// <value>Temporary hot segment directory for this fixture.</value>
             public string HotRoot { get; }
 
+            /// <summary>
+            /// Temporary SQLite index directory for this fixture.
+            /// </summary>
+            /// <value>Temporary SQLite index directory for this fixture.</value>
             public string IndexDir { get; }
 
+            /// <summary>
+            /// Opened StorageSqliteIndex owned by the fixture.
+            /// </summary>
+            /// <value>Opened StorageSqliteIndex owned by the fixture.</value>
             public StorageSqliteIndex Index { get; }
 
+            /// <summary>
+            /// Opened MemoryDumpSegmentStore under test.
+            /// </summary>
+            /// <value>Opened MemoryDumpSegmentStore under test.</value>
             public MemoryDumpSegmentStore Store { get; }
 
+            /// <summary>
+            /// Creates and opens the scenario harness under a unique temp root.
+            /// </summary>
+            /// <param name="mode">Dump persistence mode.</param>
+            /// <returns>Async result for the helper.</returns>
             public static async Task<Fixture> CreateAsync(MemoryDumpPersistenceMode mode)
             {
                 var hotRoot = Path.Combine(Path.GetTempPath(), "dur-hot-" + Guid.NewGuid().ToString("N"));
@@ -232,6 +317,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 return new Fixture(hotRoot, indexDir, index, store);
             }
 
+            /// <summary>
+            /// Releases owned store/index resources and deletes temporary directories when configured.
+            /// </summary>
             public async ValueTask DisposeAsync()
             {
                 if (Interlocked.Exchange(ref _disposed, 1) == 1)
@@ -259,6 +347,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 TryDelete(IndexDir);
             }
 
+            /// <summary>
+            /// Best-effort recursive delete of a temporary directory.
+            /// </summary>
+            /// <param name="path">Hot segment file path.</param>
             private static void TryDelete(string path)
             {
                 try

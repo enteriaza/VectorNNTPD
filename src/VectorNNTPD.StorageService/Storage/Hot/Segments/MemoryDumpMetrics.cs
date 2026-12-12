@@ -6,45 +6,84 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>Maximum retained per-segment samples (oldest dropped when exceeded).</summary>
         public const int DefaultMaxSegmentSamples = 256;
 
+        /// <summary>Serialises per-segment sample list mutations.</summary>
         private readonly object _sampleGate = new();
+        /// <summary>Ring of recent <see cref="MemoryDumpSegmentSample"/> rows (capped by max samples).</summary>
         private readonly List<MemoryDumpSegmentSample> _samples;
+        /// <summary>Maximum retained per-segment samples.</summary>
         private readonly int _maxSegmentSamples;
 
+        /// <summary>Backing store for <see cref="BackpressureWaitTicks"/>.</summary>
         private long _backpressureWaitTicks;
+        /// <summary>Backing store for <see cref="BackpressureEvents"/>.</summary>
         private long _backpressureEvents;
+        /// <summary>Backing store for <see cref="SegmentsDumped"/>.</summary>
         private long _segmentsDumped;
+        /// <summary>Backing store for <see cref="DumpBytes"/>.</summary>
         private long _dumpBytes;
+        /// <summary>Backing store for <see cref="DumpFailures"/>.</summary>
         private long _dumpFailures;
+        /// <summary>Backing store for <see cref="ArticlesPublished"/>.</summary>
         private long _articlesPublished;
+        /// <summary>Backing store for <see cref="DumpWriteTicks"/>.</summary>
         private long _dumpWriteTicks;
+        /// <summary>Backing store for <see cref="DumpFlushManagedTicks"/>.</summary>
         private long _dumpFlushManagedTicks;
+        /// <summary>Backing store for <see cref="DumpFlushToDiskTicks"/>.</summary>
         private long _dumpFlushToDiskTicks;
+        /// <summary>Backing store for <see cref="DumpCloseTicks"/>.</summary>
         private long _dumpCloseTicks;
+        /// <summary>Backing store for <see cref="DumpRenameTicks"/>.</summary>
         private long _dumpRenameTicks;
+        /// <summary>Backing store for <see cref="DumpReleaseTicks"/>.</summary>
         private long _dumpReleaseTicks;
+        /// <summary>Backing store for <see cref="DumpTotalTicks"/>.</summary>
         private long _dumpTotalTicks;
+        /// <summary>Backing store for <see cref="DeferredFlushesCompleted"/>.</summary>
         private long _deferredFlushesCompleted;
+        /// <summary>Backing store for <see cref="DeferredFlushesSkipped"/>.</summary>
         private long _deferredFlushesSkipped;
+        /// <summary>Backing store for <see cref="DeferredFlushTicks"/>.</summary>
         private long _deferredFlushTicks;
+        /// <summary>Backing store for <see cref="AppendGateWaitTicks"/>.</summary>
         private long _appendGateWaitTicks;
+        /// <summary>Backing store for <see cref="AppendGateHoldTicks"/>.</summary>
         private long _appendGateHoldTicks;
+        /// <summary>Backing store for <see cref="AppendGateAcquisitions"/>.</summary>
         private long _appendGateAcquisitions;
+        /// <summary>Backing store for <see cref="FillAppendWorkTicks"/>.</summary>
         private long _fillAppendWorkTicks;
+        /// <summary>Backing store for <see cref="FillBytes"/>.</summary>
         private long _fillBytes;
+        /// <summary>Backing store for <see cref="SealTransitionTicks"/>.</summary>
         private long _sealTransitionTicks;
+        /// <summary>Backing store for <see cref="BufferSwapTicks"/>.</summary>
         private long _bufferSwapTicks;
+        /// <summary>Backing store for <see cref="HandoffPublishTicks"/>.</summary>
         private long _handoffPublishTicks;
+        /// <summary>Backing store for <see cref="DumpScheduleDelayTicks"/>.</summary>
         private long _dumpScheduleDelayTicks;
+        /// <summary>Backing store for <see cref="BufferReuseWaitTicks"/>.</summary>
         private long _bufferReuseWaitTicks;
+        /// <summary>Backing store for <see cref="MaxDumpScheduleDelayTicks"/>.</summary>
         private long _maxDumpScheduleDelayTicks;
+        /// <summary>Backing store for <see cref="MaxHandoffPublishTicks"/>.</summary>
         private long _maxHandoffPublishTicks;
+        /// <summary>Backing store for <see cref="RotationsCreated"/>.</summary>
         private long _rotationsCreated;
+        /// <summary>Backing store for <see cref="RotationJoins"/>.</summary>
         private long _rotationJoins;
+        /// <summary>Backing store for <see cref="RotationsCompleted"/>.</summary>
         private long _rotationsCompleted;
+        /// <summary>Backing store for <see cref="RotationWaitTicks"/>.</summary>
         private long _rotationWaitTicks;
+        /// <summary>Backing store for <see cref="DumpSlotWaitOutsideGateTicks"/>.</summary>
         private long _dumpSlotWaitOutsideGateTicks;
+        /// <summary>Backing store for <see cref="ReaderWaitOutsideGateTicks"/>.</summary>
         private long _readerWaitOutsideGateTicks;
+        /// <summary>Backing store for <see cref="GateReacquisitionTicks"/>.</summary>
         private long _gateReacquisitionTicks;
+        /// <summary>Backing store for <see cref="RotationValidationRetries"/>.</summary>
         private long _rotationValidationRetries;
 
         /// <summary>Creates metrics with the default sample retention cap.</summary>
@@ -362,6 +401,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         internal void AddRotationValidationRetry() => Interlocked.Increment(ref _rotationValidationRetries);
 
 
+        /// <summary>Atomically raises <paramref name="location"/> when <paramref name="candidate"/> is larger.</summary>
         private static void UpdateMax(ref long location, long candidate)
         {
             while (true)
@@ -379,6 +419,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>MiB/s from byte count and stopwatch ticks (0 when ticks are non-positive).</summary>
         private static double RateMib(long bytes, long ticks)
         {
             if (bytes <= 0 || ticks <= 0)

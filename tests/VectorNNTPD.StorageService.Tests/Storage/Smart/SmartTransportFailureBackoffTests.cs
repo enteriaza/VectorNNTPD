@@ -3,8 +3,14 @@ using VectorNNTPD.StorageService.Storage.Smart;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Smart
 {
+    /// <summary>
+    /// Regresses transport-failure backoff without treating collection failure as healthy.
+    /// </summary>
     public sealed class SmartTransportFailureBackoffTests
     {
+        /// <summary>
+        /// Verifies first failure schedules initial delay then increases.
+        /// </summary>
         [Fact]
         public void FirstFailure_SchedulesInitialDelay_ThenIncreases()
         {
@@ -29,7 +35,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.True(backoff.ShouldSkip("serial:a", out remaining));
             Assert.Equal(TimeSpan.FromSeconds(60), remaining);
         }
-
+        /// <summary>
+        /// Verifies delay caps at maximum.
+        /// </summary>
         [Fact]
         public void Delay_CapsAtMaximum()
         {
@@ -49,7 +57,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.True(backoff.GetConsecutiveFailures("serial:cap") >= 8);
             Assert.Equal(TimeSpan.FromMinutes(2), backoff.DelayAfterFailures(backoff.GetConsecutiveFailures("serial:cap")));
         }
-
+        /// <summary>
+        /// Verifies success resets backoff.
+        /// </summary>
         [Fact]
         public void Success_ResetsBackoff()
         {
@@ -65,7 +75,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal(0, backoff.GetConsecutiveFailures("serial:a"));
             Assert.False(backoff.ShouldSkip("serial:a", out _));
         }
-
+        /// <summary>
+        /// Verifies one device backoff does not affect another.
+        /// </summary>
         [Fact]
         public void OneDeviceBackoff_DoesNotAffectAnother()
         {
@@ -78,7 +90,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.True(backoff.ShouldSkip("serial:a", out _));
             Assert.False(backoff.ShouldSkip("serial:b", out _));
         }
-
+        /// <summary>
+        /// Verifies replacement identity starts fresh.
+        /// </summary>
         [Fact]
         public void ReplacementIdentity_StartsFresh()
         {

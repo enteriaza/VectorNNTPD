@@ -6,10 +6,19 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
     /// </summary>
     internal sealed class BoundedReadStream : Stream
     {
+        /// <summary>Owned file stream positioned within the bounded range; disposed with this view.</summary>
         private readonly FileStream _inner;
+
+        /// <summary>Absolute file offset of the payload start.</summary>
         private readonly long _start;
+
+        /// <summary>Payload length in octets (logical stream length).</summary>
         private readonly long _length;
+
+        /// <summary>Logical position within <c>[0, length]</c>.</summary>
         private long _position;
+
+        /// <summary>True after dispose.</summary>
         private bool _disposed;
 
         /// <summary>Creates a bounded view starting at <paramref name="start"/> for <paramref name="length"/> octets.</summary>

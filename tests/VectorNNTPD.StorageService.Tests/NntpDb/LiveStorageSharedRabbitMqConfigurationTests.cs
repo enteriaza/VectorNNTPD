@@ -11,6 +11,7 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
     /// </remarks>
     public sealed class LiveStorageSharedRabbitMqConfigurationTests
     {
+        /// <summary>Environment variable that must equal <c>1</c> to run the live MySQL assertion.</summary>
         private const string EnableVariable = "VECTORNNTPD_LIVE_NNTPDB_VERIFY";
 
         /// <summary>Storage subset reader loads a validated RabbitMQ snapshot from live MySQL.</summary>
@@ -40,6 +41,10 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
             Assert.Equal(5, shared.RabbitMqWorkload.ArticleWorkDeliveryLimit);
         }
 
+        /// <summary>
+        /// Returns whether the live NntpDB verify gate is enabled for this process.
+        /// </summary>
+        /// <returns><see langword="true"/> when <see cref="EnableVariable"/> equals <c>1</c>.</returns>
         private static bool IsEnabled() =>
             string.Equals(Environment.GetEnvironmentVariable(EnableVariable), "1", StringComparison.Ordinal);
     }

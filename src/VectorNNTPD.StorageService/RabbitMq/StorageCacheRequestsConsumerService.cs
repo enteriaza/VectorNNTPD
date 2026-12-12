@@ -14,35 +14,65 @@ namespace VectorNNTPD.StorageService.RabbitMq
     /// </summary>
     /// <remarks>
     /// Startup: resolve runtime FQDN → declare <c>cache.requests</c> and <c>cache.broadcast</c>
-    /// fanouts → declare one exclusive auto-delete queue on the shared RabbitMQ connection →
+    /// fanouts → declare one exclusive auto-delete queue (<c>durable: false</c>,
+    /// <c>exclusive: true</c>, <c>autoDelete: true</c>) on the shared RabbitMQ connection →
     /// bind both exchanges → start <see cref="StorageServerOptions.CacheRequestsWorkerCount"/>
     /// workers on that same connection. RabbitMQ exclusive-queue semantics reject a second live
-    /// owner of the same FQDN before any consume begins. Each worker owns an independent consume
-    /// channel and a confirm publish channel, and dispatches by AMQP exchange to request (presence
-    /// RPC) or advertisement processors. Connection replacement redeclares both exchanges, the
-    /// exclusive queue, and both bindings before restarting workers.
+    /// owner of the same FQDN before any consume begins; the queue is deleted when the owning
+    /// connection disappears (offline requests are not retained). Each worker owns an independent
+    /// consume channel and a confirm publish channel, and dispatches by AMQP exchange to request
+    /// (RAM presence RPC via <see cref="IHotArticleStore.ContainsPublished"/>) or advertisement
+    /// processors. Mandatory ReplyTo failures settle as documented on
+    /// <see cref="StorageCacheRequestsProcessor"/>. Connection replacement redeclares both
+    /// exchanges, the exclusive queue, and both bindings before restarting workers.
     /// </remarks>
     public sealed class StorageCacheRequestsConsumerService : IApplicationService
     {
+        /// <summary>Shared RabbitMQ connectivity used to declare topology and open worker channels.</summary>
         private readonly IRabbitMqService _rabbitMq;
+        /// <summary>Host runtime-options source; null when constructed with a fixed test snapshot.</summary>
         private readonly StorageServerRuntimeOptionsSource? _runtimeSource;
+        /// <summary>Bound RabbitMQ options (prefetch and related consumer knobs).</summary>
         private readonly IOptions<RabbitMqOptions> _rabbitMqOptions;
+        /// <summary>Bound StorageServer options (cache-request worker count).</summary>
         private readonly IOptions<StorageServerOptions> _storageOptions;
+        /// <summary>Fleet registry updated from <c>cache.broadcast</c> deliveries.</summary>
         private readonly IStorageFleetRegistry _registry;
+        /// <summary>Hot store used for RAM-presence replies on <c>cache.requests</c>.</summary>
         private readonly IHotArticleStore _store;
+        /// <summary>Returns whether the NNTP listener is accepting connections (gates miss silence).</summary>
         private readonly Func<bool> _isRetrievalEndpointReady;
+        /// <summary>Clock forwarded to broadcast processors for peer timestamp handling.</summary>
         private readonly TimeProvider _timeProvider;
+        /// <summary>Structured logger for consumer lifecycle and topology events.</summary>
         private readonly ILogger<StorageCacheRequestsConsumerService> _logger;
+        /// <summary>Published runtime snapshot (FQDN, ports); set at start or via the test constructor.</summary>
         private StorageServerRuntimeOptions? _runtime;
+        /// <summary>Live workers currently attached to the exclusive <c>cache.{fqdn}</c> queue.</summary>
         private readonly List<StorageCacheRequestsWorker> _workers = [];
+        /// <summary>Serializes mutations of <see cref="_workers"/> across start/stop/reattach.</summary>
         private readonly Lock _workersSync = new();
+        /// <summary>Linked CTS cancelled when the service stops; signals workers to exit.</summary>
         private CancellationTokenSource? _shutdownCts;
+        /// <summary>Background task that owns connection reattach and worker supervision.</summary>
         private Task? _execution;
+        /// <summary>Completes exceptionally when the supervised execution loop faults fatally.</summary>
         private TaskCompletionSource? _executionFault;
+        /// <summary>0 = not started / stopped; 1 = started (guards re-entrancy and reattach).</summary>
         private int _started;
+        /// <summary>Exclusive auto-delete queue name (<c>cache.{fqdn}</c>) declared for this process.</summary>
         private string _queueName = string.Empty;
 
         /// <summary>Test constructor with a published runtime snapshot.</summary>
+        /// <param name="rabbitMq">Shared RabbitMQ connectivity service.</param>
+        /// <param name="runtime">Already-published StorageServer runtime options.</param>
+        /// <param name="rabbitMqOptions">RabbitMQ options (prefetch and Article Work queue knobs).</param>
+        /// <param name="storageOptions">StorageServer options (worker count).</param>
+        /// <param name="registry">Peer fleet registry for broadcast deliveries.</param>
+        /// <param name="logger">Structured consumer lifecycle logger.</param>
+        /// <param name="store">Optional hot store override; defaults to unavailable stub.</param>
+        /// <param name="isRetrievalEndpointReady">Optional listener-ready gate; defaults to false.</param>
+        /// <param name="timeProvider">Optional clock; defaults to <see cref="TimeProvider.System"/>.</param>
         internal StorageCacheRequestsConsumerService(
             IRabbitMqService rabbitMq,
             StorageServerRuntimeOptions runtime,
@@ -72,6 +102,15 @@ namespace VectorNNTPD.StorageService.RabbitMq
         }
 
         /// <summary>Host constructor. Runtime options are read at <see cref="StartAsync"/>.</summary>
+        /// <param name="rabbitMq">Shared RabbitMQ connectivity service.</param>
+        /// <param name="runtimeSource">Source of the validated StorageServer runtime snapshot.</param>
+        /// <param name="rabbitMqOptions">RabbitMQ options (prefetch and Article Work queue knobs).</param>
+        /// <param name="storageOptions">StorageServer options (worker count).</param>
+        /// <param name="registry">Peer fleet registry for broadcast deliveries.</param>
+        /// <param name="store">Production hot article store for RAM presence lookups.</param>
+        /// <param name="listener">NNTP feed listener; <see cref="StorageNntpListenerService.IsAcceptingConnections"/> gates replies.</param>
+        /// <param name="logger">Structured consumer lifecycle logger.</param>
+        /// <param name="timeProvider">Optional clock; defaults to <see cref="TimeProvider.System"/>.</param>
         public StorageCacheRequestsConsumerService(
             IRabbitMqService rabbitMq,
             StorageServerRuntimeOptionsSource runtimeSource,
@@ -108,10 +147,12 @@ namespace VectorNNTPD.StorageService.RabbitMq
         /// <inheritdoc />
         public Task? Execution => _execution;
 
-        /// <summary>Gets the declared queue name after a successful start (tests).</summary>
+        /// <summary>Gets the declared exclusive <c>cache.{fqdn}</c> queue name after a successful start (tests).</summary>
+        /// <value>Queue name, or empty before start.</value>
         internal string QueueName => _queueName;
 
         /// <summary>Gets the live worker count after a successful start (tests).</summary>
+        /// <value>Number of workers currently held under <see cref="_workersSync"/>.</value>
         internal int WorkerCount
         {
             get
@@ -124,6 +165,10 @@ namespace VectorNNTPD.StorageService.RabbitMq
         }
 
         /// <inheritdoc />
+        /// <remarks>
+        /// Fails closed if FQDN is missing or the exclusive queue cannot be claimed. Subscribes to
+        /// connection replacement before topology declare so a mid-start replacement can reattach.
+        /// </remarks>
         public async Task StartAsync(CancellationToken cancellationToken)
         {
             if (Interlocked.Exchange(ref _started, 1) == 1)
@@ -203,6 +248,13 @@ namespace VectorNNTPD.StorageService.RabbitMq
             StorageCacheRequestsLogMessages.ConsumerStopped(_logger, _queueName);
         }
 
+        /// <summary>
+        /// Declares exclusive shared-queue topology on the current connection and starts workers.
+        /// </summary>
+        /// <param name="cancellationToken">Cancels declare or worker start; partial workers are disposed.</param>
+        /// <exception cref="InvalidOperationException">
+        /// Thrown when the RabbitMQ connection is not ready or is replaced mid-start.
+        /// </exception>
         private async Task EnsureTopologyAndWorkersAsync(CancellationToken cancellationToken)
         {
             if (!_rabbitMq.TryGetCurrent(out var handle) || !handle.IsCurrent)
@@ -290,6 +342,8 @@ namespace VectorNNTPD.StorageService.RabbitMq
             }
         }
 
+        /// <summary>Stops and clears all workers under <see cref="_workersSync"/>.</summary>
+        /// <param name="cancellationToken">Forwarded to each worker <c>StopAsync</c>.</param>
         private async Task StopWorkersAsync(CancellationToken cancellationToken)
         {
             StorageCacheRequestsWorker[] snapshot;
@@ -313,6 +367,10 @@ namespace VectorNNTPD.StorageService.RabbitMq
             }
         }
 
+        /// <summary>
+        /// Completes when any worker faults or when <paramref name="cancellationToken"/> cancels.
+        /// </summary>
+        /// <param name="cancellationToken">Shutdown token that ends observation.</param>
         private async Task ObserveUntilStoppedOrFaultedAsync(CancellationToken cancellationToken)
         {
             var workers = ObserveWorkersAsync(cancellationToken);
@@ -322,6 +380,8 @@ namespace VectorNNTPD.StorageService.RabbitMq
             await completed.ConfigureAwait(false);
         }
 
+        /// <summary>Awaits the first worker <see cref="StorageCacheRequestsWorker.Completion"/> fault.</summary>
+        /// <param name="cancellationToken">Stops polling when cancelled.</param>
         private async Task ObserveWorkersAsync(CancellationToken cancellationToken)
         {
             try
@@ -349,6 +409,11 @@ namespace VectorNNTPD.StorageService.RabbitMq
             }
         }
 
+        /// <summary>
+        /// Connection-replacement handler; fire-and-forget reattach when still started.
+        /// </summary>
+        /// <param name="sender">RabbitMQ service raising the event.</param>
+        /// <param name="e">Replacement generation details.</param>
         private void OnConnectionReplaced(object? sender, RabbitMqConnectionReplacedEventArgs e)
         {
             if (!e.IsReplacement || Volatile.Read(ref _started) != 1)
@@ -359,6 +424,10 @@ namespace VectorNNTPD.StorageService.RabbitMq
             _ = ReattachAsync(e.ConnectionGeneration);
         }
 
+        /// <summary>
+        /// Stops workers, redeclares exclusive topology, and restarts workers after connection replacement.
+        /// </summary>
+        /// <param name="generation">New connection generation recorded in diagnostics.</param>
         private async Task ReattachAsync(long generation)
         {
             try
@@ -376,6 +445,8 @@ namespace VectorNNTPD.StorageService.RabbitMq
         }
 
         /// <summary>Resolves worker count from options (default 1).</summary>
+        /// <param name="options">Bound StorageServer options.</param>
+        /// <returns>Positive worker count from options, or the StorageServer default.</returns>
         internal static int ResolveWorkerCount(StorageServerOptions options)
         {
             ArgumentNullException.ThrowIfNull(options);
@@ -385,6 +456,8 @@ namespace VectorNNTPD.StorageService.RabbitMq
         }
 
         /// <summary>Resolves prefetch from RabbitMQ options (default 1), matching BackFiller.</summary>
+        /// <param name="options">Bound RabbitMQ options.</param>
+        /// <returns>Positive prefetch, or <c>1</c> when unset or non-positive.</returns>
         internal static ushort ResolvePrefetch(RabbitMqOptions options)
         {
             ArgumentNullException.ThrowIfNull(options);

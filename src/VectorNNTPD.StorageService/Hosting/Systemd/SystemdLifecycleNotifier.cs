@@ -19,29 +19,74 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
         /// <summary>Delay before the first readiness retry and between subsequent retries.</summary>
         internal static readonly TimeSpan ReadyRetryInterval = TimeSpan.FromSeconds(1);
 
+        /// <summary>Application lifecycle whose state drives STATUS/READY/STOPPING notifications.</summary>
         private readonly ApplicationLifecycle _lifecycle;
+
+        /// <summary>Host lifetime used to observe ApplicationStarted / ApplicationStopping.</summary>
         private readonly IHostApplicationLifetime _hostLifetime;
+
+        /// <summary>Health gate required before READY=1 is sent.</summary>
         private readonly IApplicationHealth _health;
+
+        /// <summary>Systemd notify bridge.</summary>
         private readonly ISystemdNotifyBridge _notify;
+
+        /// <summary>Platform/systemd detection for activation diagnostics.</summary>
         private readonly ISystemdRuntime _runtime;
+
+        /// <summary>Bound StorageServer systemd notify option flags.</summary>
         private readonly IOptions<StorageServerOptions> _options;
+
+        /// <summary>Time provider used to schedule READY retries.</summary>
         private readonly TimeProvider _time;
+
+        /// <summary>Lifecycle notify logger.</summary>
         private readonly ILogger<SystemdLifecycleNotifier> _logger;
+
+        /// <summary>Protects last-status dedupe and ready-retry timer publication.</summary>
         private readonly object _sync = new();
+
+        /// <summary>Registration for <see cref="IHostApplicationLifetime.ApplicationStarted"/>.</summary>
         private CancellationTokenRegistration _startedRegistration;
+
+        /// <summary>Registration for <see cref="IHostApplicationLifetime.ApplicationStopping"/>.</summary>
         private CancellationTokenRegistration _stoppingRegistration;
+
+        /// <summary>Periodic READY retry timer; disposed when readiness succeeds or is suppressed.</summary>
         private ITimer? _readyRetryTimer;
+
+        /// <summary>1 while subscriptions are active; 0 after unsubscribe/dispose.</summary>
         private int _active;
+
+        /// <summary>1 after ApplicationStarted has fired for this process.</summary>
         private int _applicationStartedSeen;
+
+        /// <summary>1 after READY succeeded or readiness was suppressed (terminal).</summary>
         private int _readyTerminal;
+
+        /// <summary>1 while a READY attempt is in flight (re-entrancy guard).</summary>
         private int _readyAttempt;
+
+        /// <summary>1 after the first READY failure has been logged at warning severity.</summary>
         private int _readyFailureLogged;
+
+        /// <summary>1 after STOPPING=1 has been sent (or skipped) once.</summary>
         private int _stoppingSent;
+
+        /// <summary>Last STATUS text sent, used to suppress duplicate notifications.</summary>
         private string? _lastStatus;
 
         /// <summary>
-        /// Initializes a new instance of the <see cref="SystemdLifecycleNotifier"/> class.
+        /// Creates the systemd lifecycle notifier over the Common application lifecycle.
         /// </summary>
+        /// <param name="lifecycle">Application lifecycle.</param>
+        /// <param name="hostLifetime">Generic Host lifetime.</param>
+        /// <param name="health">Watchdog/readiness health gate.</param>
+        /// <param name="notify">Systemd notify bridge.</param>
+        /// <param name="runtime">Systemd environment detection.</param>
+        /// <param name="options">StorageServer options.</param>
+        /// <param name="logger">Notifier logger.</param>
+        /// <param name="time">Time provider for READY retries.</param>
         public SystemdLifecycleNotifier(
             ApplicationLifecycle lifecycle,
             IHostApplicationLifetime hostLifetime,
@@ -71,7 +116,10 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
             _time = time;
         }
 
-        /// <inheritdoc />
+        /// <summary>
+        /// Subscribes to lifecycle and host lifetime events and publishes the current STATUS immediately.
+        /// </summary>
+        /// <param name="cancellationToken">Unused; subscriptions are synchronous.</param>
         public Task StartAsync(CancellationToken cancellationToken)
         {
             if (_runtime.IsLinux && (_runtime.IsSystemdService || _notify.IsEnabled))
@@ -96,7 +144,8 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
             return Task.CompletedTask;
         }
 
-        /// <inheritdoc />
+        /// <summary>Sends STOPPING/STATUS and unsubscribes from lifecycle events.</summary>
+        /// <param name="cancellationToken">Unused.</param>
         public Task StopAsync(CancellationToken cancellationToken)
         {
             OnApplicationStopping();
@@ -104,9 +153,10 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
             return Task.CompletedTask;
         }
 
-        /// <inheritdoc />
+        /// <summary>Unsubscribes from lifecycle events and suppresses further READY attempts.</summary>
         public void Dispose() => Unsubscribe();
 
+        /// <summary>Idempotently clears subscriptions and suppresses readiness.</summary>
         private void Unsubscribe()
         {
             if (Interlocked.Exchange(ref _active, 0) == 0)
@@ -120,6 +170,7 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
             _stoppingRegistration.Dispose();
         }
 
+        /// <summary>Records ApplicationStarted and attempts READY=1 when Running and healthy.</summary>
         private void OnApplicationStarted()
         {
             if (Volatile.Read(ref _active) == 0)
@@ -131,12 +182,16 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
             TryNotifyReady();
         }
 
+        /// <summary>Sends STOPPING=1 once (when enabled) and a stopping STATUS.</summary>
         private void OnApplicationStopping()
         {
             TryNotifyStopping();
             TryNotifyStatus("Stopping: graceful shutdown in progress");
         }
 
+        /// <summary>Maps lifecycle state transitions to STATUS text and READY/STOPPING attempts.</summary>
+        /// <param name="sender">Event source (unused).</param>
+        /// <param name="e">State transition args.</param>
         private void OnStateChanged(object? sender, ApplicationStateChangedEventArgs e)
         {
             var state = e.ToState;
@@ -169,6 +224,9 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
             }
         }
 
+        /// <summary>
+        /// Sends READY=1 at most once after ApplicationStarted, Running, and healthy; retries transient notify failures.
+        /// </summary>
         private void TryNotifyReady()
         {
             if (Volatile.Read(ref _active) == 0
@@ -237,6 +295,7 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
             }
         }
 
+        /// <summary>Sends STOPPING=1 once when enabled, then suppresses further READY attempts.</summary>
         private void TryNotifyStopping()
         {
             if (!_options.Value.Systemd.NotifyStoppingOnApplicationShutdown)
@@ -272,6 +331,8 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
             }
         }
 
+        /// <summary>Sends STATUS= when enabled and <paramref name="status"/> differs from the last sent value.</summary>
+        /// <param name="status">Human-readable status text.</param>
         private void TryNotifyStatus(string status)
         {
             if (!_options.Value.Systemd.ReportLifecycleStatus || !_notify.IsEnabled)
@@ -303,6 +364,7 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
             }
         }
 
+        /// <summary>Starts a periodic READY retry timer if one is not already running.</summary>
         private void ScheduleReadyRetry()
         {
             if (Volatile.Read(ref _active) == 0 || Volatile.Read(ref _readyTerminal) != 0)
@@ -327,6 +389,7 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
             }
         }
 
+        /// <summary>Disposes the READY retry timer if present.</summary>
         private void StopReadyRetries()
         {
             ITimer? timer;
@@ -339,6 +402,7 @@ namespace VectorNNTPD.StorageService.Hosting.Systemd
             timer?.Dispose();
         }
 
+        /// <summary>Marks readiness terminal and stops retries so READY cannot be sent later.</summary>
         private void SuppressReadiness()
         {
             Interlocked.Exchange(ref _readyTerminal, 1);

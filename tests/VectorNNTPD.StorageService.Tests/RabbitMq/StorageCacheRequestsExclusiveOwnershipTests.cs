@@ -21,6 +21,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
     /// </remarks>
     public sealed class StorageCacheRequestsExclusiveOwnershipTests
     {
+        /// <summary>
+        /// Asserts the first owner declares an exclusive auto-delete classic queue, holds it in the recording table, and starts a consumer.
+        /// </summary>
         [Fact]
         public async Task FirstConnection_DeclaresBindsAndConsumesExclusiveQueue()
         {
@@ -54,6 +57,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             await consumer.StopAsync(CancellationToken.None);
         }
 
+        /// <summary>
+        /// Asserts a second connection for the same FQDN fails declare/claim, starts no workers, and never consumes.
+        /// </summary>
         [Fact]
         public async Task SecondIndependentConnection_FailsDeclare_AndNeverConsumes()
         {
@@ -86,6 +92,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             await first.StopAsync(CancellationToken.None);
         }
 
+        /// <summary>Asserts distinct FQDNs can each own a queue and run workers concurrently.</summary>
         [Fact]
         public async Task DifferentFqdns_CanOperateConcurrently()
         {
@@ -115,6 +122,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             await consumerB.StopAsync(CancellationToken.None);
         }
 
+        /// <summary>
+        /// Asserts disposing the owning RabbitMqService releases exclusive ownership so a replacement instance can claim.
+        /// </summary>
         [Fact]
         public async Task OwningConnectionDispose_ReleasesQueue_ForReplacementInstance()
         {
@@ -145,6 +155,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             await second.StopAsync(CancellationToken.None);
         }
 
+        /// <summary>Asserts a blank FQDN fails before any channel declare occurs.</summary>
         [Fact]
         public async Task MissingFqdn_FailsValidationBeforeDeclare()
         {
@@ -163,6 +174,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.Empty(factory.LastConnection!.ManualAckChannels);
         }
 
+        /// <summary>
+        /// Asserts starting the consumer before RabbitMQ is ready fails closed with zero workers.
+        /// </summary>
         [Fact]
         public async Task StartupFailureBeforeWorkers_LeavesNoConsumers()
         {
@@ -177,6 +191,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.Equal(0, consumer.WorkerCount);
         }
 
+        /// <summary>Asserts missing ServerId fails StorageServer options validation (not silently treated as zero).</summary>
         [Fact]
         public void ServerId_Missing_FailsOptionsValidation()
         {
@@ -187,6 +202,10 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.Contains(result.Failures!, static f => f.Contains("ServerId", StringComparison.Ordinal));
         }
 
+        /// <summary>Constructs a cache consumer against the recording RabbitMQ service and fleet registry.</summary>
+        /// <param name="rabbit">Started or unstarted RabbitMqService under test.</param>
+        /// <param name="runtime">Runtime options supplying the FQDN/queue identity.</param>
+        /// <returns>Consumer service ready for StartAsync.</returns>
         private static StorageCacheRequestsConsumerService CreateConsumer(
             RabbitMqService rabbit,
             StorageServerRuntimeOptions runtime) =>
@@ -198,6 +217,10 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 new StorageFleetRegistry(),
                 NullLogger<StorageCacheRequestsConsumerService>.Instance);
 
+        /// <summary>Creates a RabbitMqService wired to the recording connection factory.</summary>
+        /// <param name="factory">Recording factory (optionally sharing an exclusive-queue table).</param>
+        /// <param name="connectionName">Logical AMQP connection name.</param>
+        /// <returns>Unstarted RabbitMqService.</returns>
         private static RabbitMqService CreateRabbitMq(
             IRabbitMqConnectionFactory factory,
             string connectionName) =>
@@ -207,6 +230,8 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 new DelegateRabbitMqConnectionNameProvider(() => connectionName),
                 NullLogger<RabbitMqService>.Instance);
 
+        /// <summary>Guest loopback RabbitMQ options used by exclusive-ownership recording tests.</summary>
+        /// <returns>Options snapshot for the recording factory.</returns>
         private static RabbitMqOptions CreateRabbitMqOptions() =>
             new()
             {

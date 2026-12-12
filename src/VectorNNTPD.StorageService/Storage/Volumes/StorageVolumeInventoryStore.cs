@@ -26,8 +26,11 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
     /// <summary>File-backed <see cref="IStorageVolumeInventoryStore"/>.</summary>
     public sealed class FileStorageVolumeInventoryStore : IStorageVolumeInventoryStore
     {
+        /// <summary>Resolved inventory directory (not on JBOD).</summary>
         private readonly string _directory;
+        /// <summary>Authoritative volumes.json path.</summary>
         private readonly string _filePath;
+        /// <summary>Serializes load/save.</summary>
         private readonly Lock _sync = new();
 
         /// <summary>Creates a store under <see cref="StorageSpoolOptions.InventoryDirectory"/>.</summary>

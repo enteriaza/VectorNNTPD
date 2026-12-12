@@ -17,16 +17,31 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
     [Collection(SerilogCollection.Name)]
     public sealed class StorageUnexpectedTerminationExitCodeTests : IDisposable
     {
+        /// <summary>
+        /// Upper bound for RunHostAsync wait in these process-boundary tests.
+        /// </summary>
         private static readonly TimeSpan RunTimeout = TimeSpan.FromSeconds(30);
+        /// <summary>
+        /// Captures Serilog events emitted through the process-wide logger during the test.
+        /// </summary>
         private readonly CollectingSink _sink = new();
+        /// <summary>
+        /// Previous process-wide Serilog logger restored in Dispose.
+        /// </summary>
         private readonly Serilog.ILogger _previousLogger;
 
+        /// <summary>
+        /// Installs a collecting Serilog logger for the duration of the test class instance.
+        /// </summary>
         public StorageUnexpectedTerminationExitCodeTests()
         {
             _previousLogger = Log.Logger;
             Log.Logger = new LoggerConfiguration().MinimumLevel.Verbose().WriteTo.Sink(_sink).CreateLogger();
         }
 
+        /// <summary>
+        /// Restores the previous Serilog logger and disposes the test logger.
+        /// </summary>
         public void Dispose()
         {
             var testLogger = Log.Logger;
@@ -37,6 +52,10 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
         [Theory]
         [InlineData(true)]
         [InlineData(false)]
+        /// <summary>
+        /// An application-service fault stops the host and returns FailureExitCode regardless of the legacy stop option.
+        /// </summary>
+        /// <param name="legacyStopOption">Value for StopHostOnUnexpectedServiceTermination.</param>
         public async Task Service_fault_always_stops_host_and_returns_failure_exit_code(bool legacyStopOption)
         {
             var fault = new InvalidOperationException("listener faulted");
@@ -61,6 +80,9 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
         }
 
         [Fact]
+        /// <summary>
+        /// Operator StopApplication returns exit code 0 and logs a clean stop without Fatal.
+        /// </summary>
         public async Task Operator_stop_returns_zero_and_logs_clean_stop()
         {
             var service = new ScriptedService("listener");
@@ -82,6 +104,10 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
         [Theory]
         [InlineData(0)]
         [InlineData(StorageServerProcessBoundary.FailureExitCode)]
+        /// <summary>
+        /// FinishAsync preserves the chosen exit code when logger shutdown fails.
+        /// </summary>
+        /// <param name="chosenExitCode">Exit code supplied to FinishAsync.</param>
         public async Task Logger_shutdown_failure_preserves_exit_code(int chosenExitCode)
         {
             var result = await StorageServerProcessBoundary.FinishAsync(
@@ -91,6 +117,13 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             Assert.Equal(chosenExitCode, result);
         }
 
+        /// <summary>
+        /// Builds a minimal Storage hosted-service host around scripted application services.
+        /// </summary>
+        /// <param name="services">Application services under the manager.</param>
+        /// <param name="lifecycle">Receives the constructed ApplicationLifecycle.</param>
+        /// <param name="legacyStopOption">StopHostOnUnexpectedServiceTermination value.</param>
+        /// <returns>Built host.</returns>
         private static IHost BuildHost(
             IReadOnlyList<IApplicationService> services,
             out ApplicationLifecycle lifecycle,
@@ -120,22 +153,35 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             return builder.Build();
         }
 
+        /// <summary>
+        /// Application service whose Execution can be faulted on demand for exit-code tests.
+        /// </summary>
+        /// <param name="name">Service name reported in termination diagnostics.</param>
         private sealed class ScriptedService(string name) : IApplicationService
         {
+            /// <summary>Completion source backing <see cref="Execution"/>.</summary>
             private readonly TaskCompletionSource _execution =
                 new(TaskCreationOptions.RunContinuationsAsynchronously);
+            /// <summary>Number of StopAsync invocations.</summary>
             private int _stopCalls;
 
+            /// <inheritdoc />
             public string Name { get; } = name;
 
+            /// <inheritdoc />
             public Task? Execution => _execution.Task;
 
+            /// <summary>Observed StopAsync call count.</summary>
             public int StopCalls => Volatile.Read(ref _stopCalls);
 
+            /// <summary>Faults Execution with the supplied exception.</summary>
+            /// <param name="exception">Exception observed as unexpected termination.</param>
             public void Fault(Exception exception) => _execution.TrySetException(exception);
 
+            /// <inheritdoc />
             public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
+            /// <inheritdoc />
             public Task StopAsync(CancellationToken cancellationToken)
             {
                 Interlocked.Increment(ref _stopCalls);
@@ -143,17 +189,26 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             }
         }
 
+        /// <summary>
+        /// Bind-address resolver that returns an empty resolved set for host construction.
+        /// </summary>
         private sealed class EmptyBindAddressResolver : IBindAddressResolver
         {
+            /// <inheritdoc />
             public ResolvedBindAddresses Resolve(
                 VectorNNTPD.Common.Configuration.AcmeCloudflareOptions options) =>
                 new([]);
         }
 
+        /// <summary>
+        /// Thread-safe in-memory Serilog sink local to these exit-code tests.
+        /// </summary>
         private sealed class CollectingSink : ILogEventSink
         {
+            /// <summary>Queued log events guarded by a lock.</summary>
             private readonly List<LogEvent> _events = [];
 
+            /// <summary>Snapshot of queued events.</summary>
             public IReadOnlyList<LogEvent> Events
             {
                 get
@@ -165,6 +220,7 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                 }
             }
 
+            /// <inheritdoc />
             public void Emit(LogEvent logEvent)
             {
                 lock (_events)

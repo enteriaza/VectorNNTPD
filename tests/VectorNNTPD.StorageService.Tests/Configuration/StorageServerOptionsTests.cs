@@ -6,9 +6,14 @@ using VectorNNTPD.Common.Configuration;
 
 namespace VectorNNTPD.StorageService.Tests.Configuration
 {
-
+    /// <summary>
+    /// Validates <see cref="StorageServerOptions"/> identity, ports, FQDN generation, and cache-request worker bounds.
+    /// </summary>
     public sealed class StorageServerOptionsFqdnTests
     {
+        /// <summary>
+        /// Rejects a missing <c>ServerId</c> (null is not treated as zero).
+        /// </summary>
         [Fact]
         public void ServerId_is_required()
         {
@@ -19,6 +24,10 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Contains(result.Failures!, static f => f.Contains("ServerId", StringComparison.Ordinal));
         }
 
+        /// <summary>
+        /// Rejects <c>ServerId</c> values outside 1–255.
+        /// </summary>
+        /// <param name="serverId">Out-of-range server identifier.</param>
         [Theory]
         [InlineData(0)]
         [InlineData(-1)]
@@ -31,6 +40,9 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.True(result.Failed);
         }
 
+        /// <summary>
+        /// Runtime factory substitutes wildcard bind tokens when <c>BindAddress</c> is omitted.
+        /// </summary>
         [Fact]
         public void BindAddress_defaults_to_wildcard_when_omitted()
         {
@@ -40,6 +52,10 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Equal(["*"], runtime.BindAddressTokens);
         }
 
+        /// <summary>
+        /// Rejects <c>BindPort</c> outside 0–65535.
+        /// </summary>
+        /// <param name="port">Invalid cleartext bind port.</param>
         [Theory]
         [InlineData(-1)]
         [InlineData(65536)]
@@ -52,6 +68,10 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Contains(result.Failures!, static f => f.Contains("BindPort", StringComparison.Ordinal));
         }
 
+        /// <summary>
+        /// Requires <c>BindPortTls</c> in 1–65535 (TLS-only listener).
+        /// </summary>
+        /// <param name="port">Missing or out-of-range TLS port.</param>
         [Theory]
         [InlineData(null)]
         [InlineData(0)]
@@ -66,6 +86,9 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Contains(result.Failures!, static f => f.Contains("BindPortTls", StringComparison.Ordinal));
         }
 
+        /// <summary>
+        /// DnsSuffix and Fqdn stay empty until nntpsharedconfig projection fills them.
+        /// </summary>
         [Fact]
         public void DnsSuffix_is_empty_until_nntpsharedconfig_publishes_it()
         {
@@ -74,6 +97,11 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Equal(string.Empty, options.Fqdn);
         }
 
+        /// <summary>
+        /// Generated FQDN is <c>cache{ServerId:00}.{DnsSuffix}</c> with two-or-more digit padding.
+        /// </summary>
+        /// <param name="serverId">Server identifier used in the cache hostname.</param>
+        /// <param name="expected">Expected fully qualified cache hostname.</param>
         [Theory]
         [InlineData(1, "cache01.usenet.ninja")]
         [InlineData(9, "cache09.usenet.ninja")]
@@ -87,6 +115,9 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Equal(expected, StorageServerRuntimeOptionsFactory.Create(options).Fqdn);
         }
 
+        /// <summary>
+        /// JSON validation does not require DnsSuffix / zone / ACME URL before MySQL projection.
+        /// </summary>
         [Fact]
         public void Empty_DnsSuffix_is_not_validated_from_json()
         {
@@ -99,6 +130,9 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.True(result.Succeeded);
         }
 
+        /// <summary>
+        /// <c>CacheRequestsWorkerCount</c> defaults to one and passes validation.
+        /// </summary>
         [Fact]
         public void CacheRequestsWorkerCount_defaults_to_one()
         {
@@ -108,6 +142,10 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.True(new StorageServerOptionsValidator().Validate(null, options).Succeeded);
         }
 
+        /// <summary>
+        /// Rejects <c>CacheRequestsWorkerCount</c> outside the allowed range.
+        /// </summary>
+        /// <param name="workers">Out-of-range worker count.</param>
         [Theory]
         [InlineData(0)]
         [InlineData(-1)]
@@ -124,8 +162,14 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
         }
     }
 
+    /// <summary>
+    /// ACME bind-address NIC assignment checks for explicit versus wildcard tokens.
+    /// </summary>
     public sealed class StorageServerBindAddressValidationTests
     {
+        /// <summary>
+        /// Explicit addresses not present on a NIC fail the ACME Cloudflare validator.
+        /// </summary>
         [Fact]
         public void Explicit_address_not_on_nic_fails_acme_validator()
         {
@@ -138,6 +182,9 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.True(result.Failed);
         }
 
+        /// <summary>
+        /// Wildcard bind address skips per-NIC assignment checks.
+        /// </summary>
         [Fact]
         public void Wildcard_bind_address_passes_acme_validator()
         {
@@ -150,6 +197,9 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.False(result.Failed);
         }
 
+        /// <summary>
+        /// Explicit addresses that are locally assigned pass validation.
+        /// </summary>
         [Fact]
         public void Assigned_explicit_address_passes()
         {
@@ -164,8 +214,14 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
         }
     }
 
+    /// <summary>
+    /// Storage-to-ACME adapter projection and TLS-only ACME validator contracts.
+    /// </summary>
     public sealed class StorageServerAcmeAdapterTests
     {
+        /// <summary>
+        /// Adapter copies TLS bind settings, leaves shared FQDN empty until projection, and excludes the news SAN.
+        /// </summary>
         [Fact]
         public void Adapter_sets_fqdn_only_sans_and_bind_port_zero()
         {
@@ -191,6 +247,9 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.DoesNotContain("news.usenet.ninja", names);
         }
 
+        /// <summary>
+        /// TLS-only validator rejects a zero <c>BindPortTls</c>.
+        /// </summary>
         [Fact]
         public void Tls_only_validator_rejects_zero_bind_port_tls()
         {

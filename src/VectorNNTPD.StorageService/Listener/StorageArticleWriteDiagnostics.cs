@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using VectorNNTPD.StorageService.Storage.Hot;
 
 namespace VectorNNTPD.StorageService.Listener
 {
@@ -8,12 +9,14 @@ namespace VectorNNTPD.StorageService.Listener
     /// </summary>
     internal static class StorageArticleWriteDiagnostics
     {
+        /// <summary>Non-zero when phase sampling is enabled for the current window.</summary>
         private static int _enabled;
 
         /// <summary>Experimental write strategy selected by profiling harnesses only.</summary>
         private static int _writeMode;
 
         /// <summary>Enables or disables sample collection.</summary>
+        /// <value><see langword="true"/> while a profiling window is active.</value>
         public static bool Enabled
         {
             get => Volatile.Read(ref _enabled) != 0;
@@ -25,6 +28,7 @@ namespace VectorNNTPD.StorageService.Listener
         /// 1 = ArrayPool materialise then gated write;
         /// 2 = stream payload under the write gate (diagnostic only).
         /// </summary>
+        /// <value>Write strategy mode consumed by <see cref="StorageNntpResponseWriter.WriteArticleAsync"/>.</value>
         public static int WriteMode
         {
             get => Volatile.Read(ref _writeMode);
@@ -42,6 +46,7 @@ namespace VectorNNTPD.StorageService.Listener
         }
 
         /// <summary>Disables collection and returns a snapshot.</summary>
+        /// <returns>Immutable aggregates for the closed window.</returns>
         public static PhaseSnapshot EndWindow()
         {
             Enabled = false;
@@ -49,6 +54,8 @@ namespace VectorNNTPD.StorageService.Listener
         }
 
         /// <summary>Records one phase duration in stopwatch ticks.</summary>
+        /// <param name="phase">ARTICLE write-path phase.</param>
+        /// <param name="elapsedTicks">Stopwatch ticks for the sample.</param>
         public static void Record(Phase phase, long elapsedTicks)
         {
             if (!Enabled)
@@ -62,27 +69,59 @@ namespace VectorNNTPD.StorageService.Listener
         /// <summary>ARTICLE write-path phases.</summary>
         public enum Phase
         {
+            /// <summary><see cref="IHotArticleStore.OpenReadAsync"/> duration.</summary>
             OpenRead = 0,
+
+            /// <summary>Payload materialisation before (or under) the response-writer gate.</summary>
             Materialize = 1,
+
+            /// <summary>Time waiting to acquire the shared response-writer gate.</summary>
             GateWait = 2,
+
+            /// <summary>Time holding the gate while framing and flushing ARTICLE octets.</summary>
             GateHold = 3,
+
+            /// <summary>Copy of the <c>220</c> status line into the output pipe.</summary>
             HeaderCopy = 4,
+
+            /// <summary>Copy of stuffed article body octets into the output pipe.</summary>
             PayloadCopy = 5,
+
+            /// <summary>Copy of the multiline <c>.\r\n</c> terminator.</summary>
             TerminatorCopy = 6,
+
+            /// <summary>Output pipe flush after framed ARTICLE octets.</summary>
             Flush = 7,
+
+            /// <summary>Construction of the ARTICLE status line.</summary>
             BuildStatus = 8,
+
+            /// <summary>End-to-end <c>HandleArticleAsync</c> duration.</summary>
             TotalHandle = 9,
         }
 
         /// <summary>Mutable accumulators shared across connections during a profiling window.</summary>
         public sealed class PhaseAccumulators
         {
+            /// <summary>Per-phase stopwatch tick totals.</summary>
             private readonly long[] _ticks = new long[10];
+
+            /// <summary>Per-phase sample counts.</summary>
             private readonly long[] _counts = new long[10];
+
+            /// <summary>Completed ARTICLE count in the window.</summary>
             private long _articles;
+
+            /// <summary>Sum of ARTICLE payload bytes in the window.</summary>
             private long _bytes;
+
+            /// <summary><see cref="GC.GetTotalAllocatedBytes"/> baseline captured at <see cref="Reset"/>.</summary>
             private long _allocatedAtStart;
+
+            /// <summary>Aggregate gate-wait stopwatch ticks.</summary>
             private long _gateWaitTicks;
+
+            /// <summary>Aggregate gate-hold stopwatch ticks.</summary>
             private long _gateHoldTicks;
 
             /// <summary>Captures allocated-bytes baseline for the window.</summary>
@@ -98,6 +137,8 @@ namespace VectorNNTPD.StorageService.Listener
             }
 
             /// <summary>Adds one phase sample.</summary>
+            /// <param name="phase">Phase that completed.</param>
+            /// <param name="elapsedTicks">Stopwatch ticks for the sample.</param>
             public void Add(Phase phase, long elapsedTicks)
             {
                 var i = (int)phase;
@@ -114,6 +155,7 @@ namespace VectorNNTPD.StorageService.Listener
             }
 
             /// <summary>Records a completed ARTICLE payload size.</summary>
+            /// <param name="payloadBytes">Stuffed body octet count written for the article.</param>
             public void AddArticle(long payloadBytes)
             {
                 Interlocked.Increment(ref _articles);
@@ -121,6 +163,7 @@ namespace VectorNNTPD.StorageService.Listener
             }
 
             /// <summary>Builds an immutable snapshot.</summary>
+            /// <returns>Window aggregates including per-phase rows.</returns>
             public PhaseSnapshot Snapshot()
             {
                 var allocated = Math.Max(0, GC.GetTotalAllocatedBytes(precise: true) - _allocatedAtStart);
@@ -148,6 +191,11 @@ namespace VectorNNTPD.StorageService.Listener
         }
 
         /// <summary>One phase aggregate.</summary>
+        /// <param name="Phase">ARTICLE write-path phase.</param>
+        /// <param name="Count">Number of samples.</param>
+        /// <param name="TotalTicks">Sum of stopwatch ticks.</param>
+        /// <param name="AverageMs">Mean sample duration in milliseconds.</param>
+        /// <param name="TotalMs">Total sample duration in milliseconds.</param>
         public readonly record struct PhaseRow(
             Phase Phase,
             long Count,
@@ -156,6 +204,12 @@ namespace VectorNNTPD.StorageService.Listener
             double TotalMs);
 
         /// <summary>Window snapshot.</summary>
+        /// <param name="Articles">Completed ARTICLE count.</param>
+        /// <param name="PayloadBytes">Sum of stuffed payload bytes.</param>
+        /// <param name="AllocatedBytes">Approximate allocated bytes since window start.</param>
+        /// <param name="GateWaitTotalMs">Total gate-wait time in milliseconds.</param>
+        /// <param name="GateHoldTotalMs">Total gate-hold time in milliseconds.</param>
+        /// <param name="Phases">Per-phase rows indexed by <see cref="Phase"/>.</param>
         public readonly record struct PhaseSnapshot(
             long Articles,
             long PayloadBytes,

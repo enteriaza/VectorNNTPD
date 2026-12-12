@@ -11,9 +11,16 @@ namespace VectorNNTPD.StorageService.Listener
     /// </remarks>
     public sealed class DuplexPipeStorageListenerTransport : IStorageListenerTransport
     {
+        /// <summary>Inbound pipe: client writes, session reads <see cref="Input"/>.</summary>
         private readonly Pipe _inbound = new();
+
+        /// <summary>Outbound pipe: session writes <see cref="Output"/>, client reads <see cref="ClientReader"/>.</summary>
         private readonly Pipe _outbound = new();
+
+        /// <summary>1 after pipe ends have been completed.</summary>
         private int _disposed;
+
+        /// <summary>Non-zero while the session has suspended the read no-progress timer.</summary>
         private int _readProgressSuspended;
 
         /// <inheritdoc />

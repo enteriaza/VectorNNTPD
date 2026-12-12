@@ -19,11 +19,22 @@ namespace VectorNNTPD.StorageService.Listener
     /// </summary>
     public sealed class StorageNntpListenerService : IApplicationService, IAsyncDisposable
     {
+        /// <summary>Host runtime options source; read on <see cref="StartAsync"/> when <see cref="_runtime"/> is null.</summary>
         private readonly StorageServerRuntimeOptionsSource? _runtimeSource;
+
+        /// <summary>Published runtime options used for bind, TLS, and session construction.</summary>
         private StorageServerRuntimeOptions? _runtime;
+
+        /// <summary>ACME TLS certificate provider required before accept begins.</summary>
         private readonly ITlsCertificateContextProvider _certificates;
+
+        /// <summary>ACME readiness gate; listener start fails when not ready (TLS-only host).</summary>
         private readonly IAcmeCertificateReadiness _readiness;
+
+        /// <summary>Optional hot store; when null, sessions use <see cref="UnavailableHotArticleStore"/>.</summary>
         private readonly IHotArticleStore? _hotStore;
+
+        /// <summary>Listener lifecycle and connection diagnostic logger.</summary>
         private readonly ILogger<StorageNntpListenerService> _logger;
 
         /// <summary>
@@ -31,15 +42,32 @@ namespace VectorNNTPD.StorageService.Listener
         /// A failure disposes the bound sockets and fails startup before the listener accepts connections.
         /// </summary>
         private readonly Func<CancellationToken, Task>? _publishAfterBind;
+
+        /// <summary>Protects <see cref="_listeners"/> and <see cref="_state"/>.</summary>
         private readonly object _gate = new();
+
+        /// <summary>Bound accept listeners for each planned TLS endpoint.</summary>
         private readonly List<SocketAcceptListener> _listeners = [];
+
+        /// <summary>In-flight connection processing tasks keyed for drain on shutdown.</summary>
         private readonly ConcurrentDictionary<Task, byte> _connections = new();
+
+        /// <summary>Cancels accept/session work when the listener retires.</summary>
         private readonly CancellationTokenSource _runCts = new();
 
+        /// <summary>Aggregate accept-loop task set when the listener reaches <see cref="StorageNntpListenerState.Running"/>.</summary>
         private Task? _acceptTask;
+
+        /// <summary>Local listener lifecycle state.</summary>
         private StorageNntpListenerState _state = StorageNntpListenerState.Created;
+
+        /// <summary>1 after <see cref="StartAsync"/> has begun (idempotent start).</summary>
         private int _started;
+
+        /// <summary>1 after <see cref="DisposeAsync"/> has begun.</summary>
         private int _disposed;
+
+        /// <summary>Currently admitted connections against <c>Listener:MaxActiveConnections</c>.</summary>
         private int _activeConnections;
 
         /// <summary>Send buffer of the most recently accepted socket, in bytes. Zero before the first accept.</summary>
@@ -49,6 +77,10 @@ namespace VectorNNTPD.StorageService.Listener
         internal static int LastAcceptedReceiveBuffer { get; private set; }
 
         /// <summary>Initializes the Listener service for isolated tests with a pre-ready certificate gate.</summary>
+        /// <param name="runtime">Published runtime options.</param>
+        /// <param name="certificates">TLS certificate provider.</param>
+        /// <param name="logger">Listener logger.</param>
+        /// <param name="hotStore">Optional hot store; when null, sessions use <see cref="UnavailableHotArticleStore"/>.</param>
         public StorageNntpListenerService(
             StorageServerRuntimeOptions runtime,
             ITlsCertificateContextProvider certificates,
@@ -59,6 +91,12 @@ namespace VectorNNTPD.StorageService.Listener
         }
 
         /// <summary>Initializes the Listener service.</summary>
+        /// <param name="runtime">Published runtime options.</param>
+        /// <param name="certificates">TLS certificate provider.</param>
+        /// <param name="readiness">ACME readiness gate.</param>
+        /// <param name="logger">Listener logger.</param>
+        /// <param name="publishAfterBind">Optional DNS publish callback after bind; null skips publication.</param>
+        /// <param name="hotStore">Optional hot store; when null, sessions use <see cref="UnavailableHotArticleStore"/>.</param>
         public StorageNntpListenerService(
             StorageServerRuntimeOptions runtime,
             ITlsCertificateContextProvider certificates,
@@ -83,6 +121,12 @@ namespace VectorNNTPD.StorageService.Listener
         /// Initializes the listener for the host. Runtime options are read when <see cref="StartAsync"/> runs,
         /// after <c>nntpsharedconfig</c> has been published.
         /// </summary>
+        /// <param name="runtimeSource">Source that publishes runtime options after shared config load.</param>
+        /// <param name="certificates">TLS certificate provider.</param>
+        /// <param name="readiness">ACME readiness gate.</param>
+        /// <param name="logger">Listener logger.</param>
+        /// <param name="publishAfterBind">Optional DNS publish callback after bind; null skips publication.</param>
+        /// <param name="hotStore">Optional hot store; when null, sessions use <see cref="UnavailableHotArticleStore"/>.</param>
         public StorageNntpListenerService(
             StorageServerRuntimeOptionsSource runtimeSource,
             ITlsCertificateContextProvider certificates,
@@ -103,9 +147,12 @@ namespace VectorNNTPD.StorageService.Listener
             _hotStore = hotStore;
         }
 
+        /// <summary>Gets published runtime options; throws when start has not published them yet.</summary>
+        /// <exception cref="InvalidOperationException">Runtime options are not available.</exception>
         private StorageServerRuntimeOptions Runtime =>
             _runtime ?? throw new InvalidOperationException("StorageServer runtime options have not been published.");
 
+        /// <summary>Creates a pre-ready ACME gate for isolated listener tests.</summary>
         private static IAcmeCertificateReadiness CreateReadyGate()
         {
             var readiness = new AcmeCertificateReadiness();
@@ -272,6 +319,10 @@ namespace VectorNNTPD.StorageService.Listener
             StorageNntpListenerLogMessages.Stopped(_logger);
         }
 
+        /// <summary>
+        /// Binds each planned endpoint; skips unsupported implicit wildcard families without failing start.
+        /// </summary>
+        /// <param name="bindings">Endpoints from <see cref="ListenEndpointPlanner"/>.</param>
         private void BindEndpoints(IReadOnlyList<ListenBinding> bindings)
         {
             foreach (var binding in bindings)
@@ -321,6 +372,11 @@ namespace VectorNNTPD.StorageService.Listener
             }
         }
 
+        /// <summary>
+        /// Returns whether <paramref name="endpoint"/> is an implicit wildcard bind that may be skipped
+        /// when the address family is unsupported.
+        /// </summary>
+        /// <param name="endpoint">Candidate listen endpoint.</param>
         private bool IsImplicitWildcard(IPEndPoint endpoint)
         {
             if (Runtime.BindAddressTokens.Count == 0)
@@ -332,6 +388,11 @@ namespace VectorNNTPD.StorageService.Listener
                    && (endpoint.Address.Equals(IPAddress.Any) || endpoint.Address.Equals(IPAddress.IPv6Any));
         }
 
+        /// <summary>
+        /// Admits a newly accepted socket under capacity limits and starts <see cref="ProcessAsync"/>.
+        /// </summary>
+        /// <param name="accepted">Accepted TCP socket (not yet TLS-authenticated).</param>
+        /// <param name="cancellationToken">Listener run token.</param>
         private ValueTask OnAcceptedAsync(Socket accepted, CancellationToken cancellationToken)
         {
             var remote = accepted.RemoteEndPoint?.ToString() ?? "<unknown>";
@@ -352,6 +413,12 @@ namespace VectorNNTPD.StorageService.Listener
             return ValueTask.CompletedTask;
         }
 
+        /// <summary>
+        /// Performs TLS handshake, runs one <see cref="StorageNntpFeedSession"/>, and releases admission.
+        /// </summary>
+        /// <param name="accepted">Accepted socket; disposed here when handshake does not take ownership.</param>
+        /// <param name="remote">Remote endpoint string for diagnostics.</param>
+        /// <param name="cancellationToken">Listener run token.</param>
         private async Task ProcessAsync(Socket accepted, string remote, CancellationToken cancellationToken)
         {
             var handshakeCompleted = false;
@@ -449,6 +516,11 @@ namespace VectorNNTPD.StorageService.Listener
             }
         }
 
+        /// <summary>
+        /// Atomically increments <see cref="_activeConnections"/> when under
+        /// <c>Listener:MaxActiveConnections</c>.
+        /// </summary>
+        /// <returns><see langword="true"/> when the connection was admitted.</returns>
         private bool TryAdmit()
         {
             while (true)
@@ -466,8 +538,10 @@ namespace VectorNNTPD.StorageService.Listener
             }
         }
 
+        /// <summary>Decrements the admitted-connection counter after a connection finishes.</summary>
         private void ReleaseAdmit() => Interlocked.Decrement(ref _activeConnections);
 
+        /// <summary>Disposes all bound accept listeners and clears <see cref="_listeners"/>.</summary>
         private async Task CloseListenSocketsAsync()
         {
             SocketAcceptListener[] listeners;
@@ -490,6 +564,9 @@ namespace VectorNNTPD.StorageService.Listener
             }
         }
 
+        /// <summary>
+        /// Awaits every tracked connection task so in-flight TAKETHIS bodies can finish before stop completes.
+        /// </summary>
         private async Task DrainConnectionsAsync()
         {
             var tasks = _connections.Keys.ToArray();
@@ -515,6 +592,11 @@ namespace VectorNNTPD.StorageService.Listener
             }
         }
 
+        /// <summary>
+        /// Logs unexpected faulted connection tasks observed during drain (expected faults complete successfully).
+        /// </summary>
+        /// <param name="tasks">Tracked connection tasks.</param>
+        /// <param name="awaitException">Exception observed from <see cref="Task.WhenAll(System.Collections.Generic.IEnumerable{System.Threading.Tasks.Task})"/>.</param>
         private void LogUnexpectedDrainFailures(Task[] tasks, Exception awaitException)
         {
             var logged = false;
@@ -544,6 +626,7 @@ namespace VectorNNTPD.StorageService.Listener
             }
         }
 
+        /// <summary>Disposes listen sockets after accept has stopped (alias of <see cref="CloseListenSocketsAsync"/>).</summary>
         private Task DisposeBoundResourcesAsync() => CloseListenSocketsAsync();
     }
 

@@ -9,8 +9,11 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Linux
     [SupportedOSPlatform("linux")]
     public sealed class LinuxSmartDeviceDiscovery : ISmartDeviceDiscovery
     {
+        /// <summary>Volume registry for correlation.</summary>
         private readonly IStorageVolumeRegistry _volumes;
+        /// <summary>Sysfs block root.</summary>
         private readonly string _sysBlock;
+        /// <summary>disk/by-id directory.</summary>
         private readonly string _byId;
 
         /// <summary>Creates discovery with default sysfs paths.</summary>
@@ -78,6 +81,10 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Linux
             return Deduplicate(results);
         }
 
+        /// <summary>Matches durable key to a registered volume.</summary>
+        /// <param name="identity">Discovered identity.</param>
+        /// <param name="volumeId">Correlated volume id.</param>
+        /// <param name="generation">Correlated generation.</param>
         private void Correlate(SmartDeviceIdentity identity, out string? volumeId, out int? generation)
         {
             volumeId = null;
@@ -100,6 +107,10 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Linux
             }
         }
 
+        /// <summary>Fills WWN/serial from by-id links for a block name.</summary>
+        /// <param name="blockName">Block device basename.</param>
+        /// <param name="wwn">WWN when found.</param>
+        /// <param name="serial">Serial when found.</param>
         private void ResolveById(string blockName, ref string? wwn, ref string? serial)
         {
             if (!Directory.Exists(_byId))
@@ -138,6 +149,9 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Linux
             }
         }
 
+        /// <summary>Whether a sysfs block name is a partition or virtual device to skip.</summary>
+        /// <param name="name">Block name.</param>
+        /// <returns><see langword="true"/> when not a physical whole disk.</returns>
         private static bool IsPartitionOrVirtual(string name)
         {
             if (name.StartsWith("loop", StringComparison.Ordinal)
@@ -162,6 +176,9 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Linux
             return false;
         }
 
+        /// <summary>Reads and trims a sysfs file.</summary>
+        /// <param name="path">File path.</param>
+        /// <returns>Trimmed text, or null.</returns>
         private static string? ReadTrim(string path)
         {
             try
@@ -174,6 +191,9 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Linux
             }
         }
 
+        /// <summary>Deduplicates devices that share a durable key.</summary>
+        /// <param name="devices">Discovered devices.</param>
+        /// <returns>Deduplicated list.</returns>
         private static IReadOnlyList<SmartDevice> Deduplicate(List<SmartDevice> devices)
         {
             var seen = new HashSet<string>(StringComparer.Ordinal);

@@ -2,10 +2,18 @@ using Microsoft.Extensions.Options;
 
 namespace VectorNNTPD.StorageService.Configuration
 {
-    /// <summary>Validates <see cref="StorageSmartOptions"/>.</summary>
+    /// <summary>
+    /// Validates <see cref="StorageSmartOptions"/> intervals, thresholds, and history directory.
+    /// </summary>
     public sealed class StorageSmartOptionsValidator : IValidateOptions<StorageSmartOptions>
     {
-        /// <inheritdoc />
+        /// <summary>
+        /// Validates monitoring/collection timeouts, concurrency, retention, temperature and wear
+        /// thresholds, transport backoff, and ATA pending-sector ordering.
+        /// </summary>
+        /// <param name="name">Options instance name; unused.</param>
+        /// <param name="options">Bound SMART options.</param>
+        /// <returns>Success, or a failure listing each violated constraint.</returns>
         public ValidateOptionsResult Validate(string? name, StorageSmartOptions options)
         {
             ArgumentNullException.ThrowIfNull(options);

@@ -5,6 +5,7 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
     /// <summary>Always-succeeds cold capacity gate for migration tests unrelated to capacity.</summary>
     internal sealed class PermissiveColdJbodCapacityCoordinator : IColdJbodCapacityCoordinator
     {
+        /// <inheritdoc />
         public ColdCapacityAcquireResult TryAcquire(
             string volumeId,
             string jbodPath,
@@ -36,14 +37,17 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             return new ColdCapacityAcquireResult(true, "reserved", "permissive", reservation, snap);
         }
 
+        /// <inheritdoc />
         public void Release(in ColdCapacityReservation reservation)
         {
         }
 
+        /// <inheritdoc />
         public void Complete(in ColdCapacityReservation reservation)
         {
         }
 
+        /// <inheritdoc />
         public ColdJbodCapacitySnapshot GetSnapshot(string volumeId, string jbodPath) =>
             new(
                 volumeId,

@@ -231,6 +231,9 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             return page.Slice(0, SmartPageLength).ToArray();
         }
 
+        /// <summary>Parses the ATA SMART thresholds page into id→threshold.</summary>
+        /// <param name="thresholdPage">512-byte thresholds page.</param>
+        /// <returns>Map of attribute id to threshold byte.</returns>
         private static Dictionary<byte, byte> ParseThresholdMap(ReadOnlySpan<byte> thresholdPage)
         {
             var map = new Dictionary<byte, byte>();
@@ -249,6 +252,9 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             return map;
         }
 
+        /// <summary>Reads a little-endian 48-bit raw attribute value.</summary>
+        /// <param name="raw6">Six raw bytes.</param>
+        /// <returns>Raw value as ulong.</returns>
         private static ulong ReadRaw48(ReadOnlySpan<byte> raw6)
         {
             ulong value = 0;
@@ -260,6 +266,9 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             return value;
         }
 
+        /// <summary>Well-known ATA attribute name for recognized ids.</summary>
+        /// <param name="id">Attribute id.</param>
+        /// <returns>Name when known; otherwise null.</returns>
         private static string? NameFor(byte id) => id switch
         {
             AttributeIds.StartStopCount => "StartStopCount",

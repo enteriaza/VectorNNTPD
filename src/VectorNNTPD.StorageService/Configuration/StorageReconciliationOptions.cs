@@ -6,28 +6,31 @@ namespace VectorNNTPD.StorageService.Configuration
     /// Background read-only segment reconciliation under <see cref="SectionName"/>.
     /// </summary>
     /// <remarks>
-    /// Phase 1: discovers discrepancies between SQLite and physical <c>.hsg</c> files without
-    /// mutating the authoritative index or segment files. Does not participate in startup readiness.
+    /// Discovers discrepancies between SQLite and physical <c>.hsg</c> files without mutating the
+    /// authoritative index or segment files (read-only). Does not participate in startup readiness.
     /// Defaults are conservative operator starting points, not measured SATA baselines.
     /// </remarks>
     public sealed class StorageReconciliationOptions
     {
-        /// <summary>Configuration section name.</summary>
+        /// <summary>JSON / options section name bound by the host.</summary>
         public const string SectionName = "StorageReconciliation";
 
-        /// <summary>Default per-worker sequential read budget (8 MiB/s).</summary>
+        /// <summary>Default per-JBOD-worker sequential read budget (8 MiB/s).</summary>
         public const long DefaultMaxBytesPerSecond = 8L * 1024 * 1024;
 
-        /// <summary>Default pause after each validated file.</summary>
+        /// <summary>Default delay after each validated file before the next read.</summary>
         public static readonly TimeSpan DefaultPauseBetweenFiles = TimeSpan.FromMilliseconds(5);
 
-        /// <summary>Default backoff when a volume is unavailable.</summary>
+        /// <summary>Default delay when a JBOD root is missing or unreadable.</summary>
         public static readonly TimeSpan DefaultUnavailableBackoff = TimeSpan.FromSeconds(30);
 
-        /// <summary>Default progress database file name under the checkpoint directory.</summary>
+        /// <summary>Default SQLite progress file name under <see cref="ProgressDirectory"/>.</summary>
         public const string DefaultProgressFileName = "reconcile-progress.db";
 
-        /// <summary>When false, the coordinator starts but does not spawn workers.</summary>
+        /// <summary>
+        /// When <see langword="false"/>, the coordinator starts but does not spawn per-volume workers.
+        /// </summary>
+        /// <value><see langword="true"/> to run reconciliation workers; default <see langword="true"/>.</value>
         public bool Enabled { get; set; } = true;
 
         /// <summary>

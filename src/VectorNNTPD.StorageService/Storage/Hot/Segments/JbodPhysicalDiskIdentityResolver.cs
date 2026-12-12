@@ -86,6 +86,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return resolved;
         }
 
+        /// <summary>Resolves physical disk identity for a path on Windows (volume → disk).</summary>
+        /// <param name="fullPath">Absolute path under a JBOD mount.</param>
+        /// <returns>Resolved identity or an ambiguous/unresolved result.</returns>
         [SupportedOSPlatform("windows")]
         private static JbodPhysicalDiskIdentity WindowsResolve(string fullPath)
         {
@@ -112,6 +115,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return new JbodPhysicalDiskIdentity(key, fullPath, detail, comparable);
         }
 
+        /// <summary>Resolves physical disk identity for a path on Linux via mounts/sysfs.</summary>
+        /// <param name="fullPath">Absolute path under a JBOD mount.</param>
+        /// <returns>Resolved identity or an ambiguous/unresolved result.</returns>
         private static JbodPhysicalDiskIdentity LinuxResolve(string fullPath)
         {
             if (!File.Exists("/proc/self/mountinfo"))
@@ -219,6 +225,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 ComparableDurableKey: null);
         }
 
+        /// <summary>True when <paramref name="fullPath"/> is at or under <paramref name="mountPoint"/>.</summary>
         private static bool IsPathUnderMount(string fullPath, string mountPoint)
         {
             if (mountPoint == "/")
@@ -231,6 +238,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 || fullPath.StartsWith(prefix + "/", StringComparison.Ordinal);
         }
 
+        /// <summary>Walks sysfs from a partition device to the whole-disk node when possible.</summary>
         private static string? ResolveWholeDiskSysfs(string devicePath)
         {
             var name = Path.GetFileName(devicePath);
@@ -265,6 +273,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return real;
         }
 
+        /// <summary>Unescapes octal escapes used in <c>/proc/self/mountinfo</c> fields.</summary>
         private static string UnescapeMountField(string value)
         {
             var sb = new StringBuilder(value.Length);
@@ -286,6 +295,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return sb.ToString();
         }
 
+        /// <summary>True when <paramref name="c"/> is an octal digit.</summary>
         private static bool IsOctal(char c) => c >= '0' && c <= '7';
     }
 }

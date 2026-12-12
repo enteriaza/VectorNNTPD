@@ -7,13 +7,20 @@ using VectorNNTPD.StorageService.Storage.Index;
 namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
 {
     /// <summary>
-    /// Deterministic coverage of the hot <c>.hsg</c> rename-before-SQLite failure window (F-P1-02)
-    /// and explicit <see cref="StorageIndexRebuilder"/> recovery.
+    /// Deterministic coverage of the hot <c>.hsg</c> rename-before-SQLite orphan window: dump fault latch,
+    /// normal restart leaving the orphan for maintenance (SQLite-only index load), and explicit <see
+    /// cref="StorageIndexRebuilder"/> recovery that imports the orphan without deleting corrupt or temp
+    /// files.
     /// </summary>
     public sealed class HotSegmentOrphanRecoveryTests
     {
+        /// <summary>
+        /// Upper bound for WaitAsync on dump/idle waits in this fixture.
+        /// </summary>
         private static readonly TimeSpan Safety = TimeSpan.FromSeconds(30);
-
+        /// <summary>
+        /// When rename succeeds and SQLite commit fails, the .hsg orphan remains, SQLite has no row, and dump fault latches.
+        /// </summary>
         [Fact]
         public async Task Rename_succeeds_sqlite_commit_fails_leaves_orphan_and_latches_dump_fault()
         {
@@ -44,6 +51,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.True(fx.Store.TryGetLocator(id, out _));
         }
 
+        /// <summary>
+        /// Normal reopen loads SQLite only: orphan .hsg stays on disk for maintenance and is not imported into RAM presence.
+        /// </summary>
         [Fact]
         public async Task Restart_after_orphan_does_not_import_and_leaves_file_for_maintenance()
         {
@@ -109,6 +119,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Explicit StorageIndexRebuilder imports the orphan; a subsequent store open serves the article.
+        /// </summary>
         [Fact]
         public async Task Explicit_rebuilder_recovers_orphan_then_store_serves_article()
         {
@@ -179,6 +192,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Rebuilder skips corrupt, incomplete, and .tmp files without deleting them.
+        /// </summary>
         [Fact]
         public async Task Rebuilder_skips_corrupt_incomplete_and_temp_files_without_deleting_them()
         {
@@ -242,6 +258,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// After SQLite commit succeeds, a later bookkeeping fault is not treated as an orphan-recovery case.
+        /// </summary>
         [Fact]
         public async Task Sqlite_commit_success_then_bookkeeping_fault_is_not_treated_as_orphan()
         {
@@ -309,6 +328,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Publishes one article then seals the active segment to trigger dump.
+        /// </summary>
+        /// <param name="store">Store under test.</param>
+        /// <param name="id">Hashed Message-ID.</param>
+        /// <param name="payload">Article payload octets.</param>
         private static async Task PublishAndSealAsync(
             MemoryDumpSegmentStore store,
             HashedMessageId id,
@@ -320,6 +345,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             await store.SealActiveAsync();
         }
 
+        /// <summary>
+        /// Parses the segment id from a hot .hsg file name.
+        /// </summary>
+        /// <param name="path">Hot segment file path.</param>
+        /// <returns>Parsed segment id.</returns>
         private static uint ParseSegmentId(string path)
         {
             var name = Path.GetFileNameWithoutExtension(path);
@@ -327,6 +357,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             return uint.Parse(name.AsSpan(4));
         }
 
+        /// <summary>
+        /// Creates a StorageSqliteIndex bound to the given directory.
+        /// </summary>
+        /// <param name="directory">SQLite index directory.</param>
+        /// <returns>Opened or constructed index.</returns>
         private static StorageSqliteIndex CreateIndex(string directory) =>
             new(Options.Create(new StorageIndexOptions
             {
@@ -335,6 +370,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 Enabled = true,
             }));
 
+        /// <summary>
+        /// Best-effort recursive delete of a temporary directory.
+        /// </summary>
+        /// <param name="path">Hot segment file path.</param>
         private static void TryDelete(string path)
         {
             try
@@ -349,11 +388,27 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Temp hot root + SQLite index + MemoryDumpSegmentStore harness with async dispose cleanup.
+        /// </summary>
         private sealed class Fixture : IAsyncDisposable
         {
+            /// <summary>
+            /// 0/1 dispose guard so DisposeAsync is idempotent.
+            /// </summary>
             private int _disposed;
+            /// <summary>
+            /// _deleteDirectories for the harness.
+            /// </summary>
             private int _deleteDirectories = 1;
 
+            /// <summary>
+            /// Creates a fixture owning the given hot root, index directory, SQLite index, and store.
+            /// </summary>
+            /// <param name="hotRoot">The hotRoot argument.</param>
+            /// <param name="indexDir">The indexDir argument.</param>
+            /// <param name="index">The index argument.</param>
+            /// <param name="store">The store argument.</param>
             private Fixture(
                 string hotRoot,
                 string indexDir,
@@ -366,12 +421,28 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 Store = store;
             }
 
+            /// <summary>
+            /// Temporary hot segment directory for this fixture.
+            /// </summary>
+            /// <value>Temporary hot segment directory for this fixture.</value>
             public string HotRoot { get; }
 
+            /// <summary>
+            /// Temporary SQLite index directory for this fixture.
+            /// </summary>
+            /// <value>Temporary SQLite index directory for this fixture.</value>
             public string IndexDir { get; }
 
+            /// <summary>
+            /// Opened StorageSqliteIndex owned by the fixture.
+            /// </summary>
+            /// <value>Opened StorageSqliteIndex owned by the fixture.</value>
             public StorageSqliteIndex Index { get; }
 
+            /// <summary>
+            /// Opened MemoryDumpSegmentStore under test.
+            /// </summary>
+            /// <value>Opened MemoryDumpSegmentStore under test.</value>
             public MemoryDumpSegmentStore Store { get; }
 
             /// <summary>
@@ -380,6 +451,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             /// </summary>
             public void PreserveDirectories() => Volatile.Write(ref _deleteDirectories, 0);
 
+            /// <summary>
+            /// Creates and opens the scenario harness under a unique temp root.
+            /// </summary>
+            /// <returns>Async result for the helper.</returns>
             public static async Task<Fixture> CreateAsync()
             {
                 var hotRoot = Path.Combine(Path.GetTempPath(), "orphan-hot-" + Guid.NewGuid().ToString("N"));
@@ -401,6 +476,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 return new Fixture(hotRoot, indexDir, index, store);
             }
 
+            /// <summary>
+            /// Releases owned store/index resources and deletes temporary directories when configured.
+            /// </summary>
             public async ValueTask DisposeAsync()
             {
                 if (Interlocked.Exchange(ref _disposed, 1) == 1)

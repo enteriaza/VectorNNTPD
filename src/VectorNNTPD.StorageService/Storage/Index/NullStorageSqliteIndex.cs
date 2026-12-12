@@ -3,7 +3,14 @@ using VectorNNTPD.StorageService.Storage.Hot.Segments;
 
 namespace VectorNNTPD.StorageService.Storage.Index
 {
-    /// <summary>No-op index used when <c>StorageIndex:Enabled</c> is false.</summary>
+    /// <summary>
+    /// No-op index used when <c>StorageIndex:Enabled</c> is false (tests / durability disabled).
+    /// </summary>
+    /// <remarks>
+    /// Always reports closed. Mutating methods are no-ops; queries return empty / not-found.
+    /// When this stand-in is registered, normal datastore open cannot load from SQLite and may
+    /// fall back to a hot-directory scan suitable only for unit tests — not production startup.
+    /// </remarks>
     public sealed class NullStorageSqliteIndex : IStorageSqliteIndex
     {
         /// <inheritdoc />

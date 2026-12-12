@@ -5,8 +5,11 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
     /// </summary>
     public sealed class StorageVolumeProvisioning
     {
+        /// <summary>Volume registry and inventory persistence.</summary>
         private readonly StorageVolumeRegistry _registry;
+        /// <summary>Platform discovery for inspect/provision.</summary>
         private readonly IStorageDeviceDiscovery _discovery;
+        /// <summary>Clock for provisioning timestamps.</summary>
         private readonly TimeProvider _time;
 
         /// <summary>Creates the provisioning service.</summary>

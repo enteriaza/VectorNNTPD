@@ -9,7 +9,7 @@ using VectorNNTPD.StorageService.Storage.Volumes;
 namespace VectorNNTPD.StorageService.Storage.Reconciliation
 {
     /// <summary>
-    /// Starts one read-only reconciliation worker per configured JBOD after the hot datastore is ready.
+    /// Starts one read-only discrepancy-detection worker per configured JBOD after the hot datastore is ready.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -17,26 +17,57 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
     /// retried; <see cref="Execution"/> completes only on stop, so a corrupt segment cannot stop the host.
     /// </para>
     /// <para>
-    /// Phase 1 is strictly read-only against the authoritative SQLite article/segment index and
-    /// physical <c>.hsg</c> files. Progress uses a separate sidecar database.
+    /// Reconciliation is strictly read-only against the authoritative SQLite article/segment index
+    /// and physical <c>.hsg</c> files: it does not import, repair, or delete. Progress uses a
+    /// separate sidecar database. Orphan recovery remains an explicit offline
+    /// <see cref="StorageIndexRebuilder"/> maintenance pass.
     /// </para>
     /// </remarks>
     public sealed class StorageReconciliationCoordinatorService : IApplicationService, IAsyncDisposable
     {
+        /// <summary>Bound reconciliation options.</summary>
         private readonly IOptions<StorageReconciliationOptions> _options;
+
+        /// <summary>Spool options (JBOD paths and inventory directory).</summary>
         private readonly IOptions<StorageSpoolOptions> _spool;
+
+        /// <summary>Authoritative SQLite index.</summary>
         private readonly IStorageSqliteIndex _index;
+
+        /// <summary>Hot datastore (must be ready before workers start).</summary>
         private readonly MemoryDumpSegmentStore _store;
+
+        /// <summary>Physical disk identity resolver for durable keys.</summary>
         private readonly IJbodPhysicalDiskIdentityResolver _diskIdentity;
+
+        /// <summary>Structured logger.</summary>
         private readonly ILogger<StorageReconciliationCoordinatorService> _logger;
+
+        /// <summary>Spawned per-JBOD workers.</summary>
         private readonly List<StorageReconciliationWorker> _workers = new();
+
+        /// <summary>Sidecar progress database.</summary>
         private readonly StorageReconciliationProgressStore _progress = new();
+
+        /// <summary>Linked cancellation for workers and supervisor.</summary>
         private CancellationTokenSource? _cts;
+
+        /// <summary>Periodic summary supervisor task.</summary>
         private Task? _supervisor;
+
+        /// <summary>0 = not started; 1 = start completed or in progress.</summary>
         private int _started;
+
+        /// <summary>0 = live; 1 = dispose begun.</summary>
         private int _disposed;
 
         /// <summary>Creates the reconciliation coordinator.</summary>
+        /// <param name="options">Reconciliation options.</param>
+        /// <param name="spool">Spool options.</param>
+        /// <param name="index">Authoritative SQLite index.</param>
+        /// <param name="store">Hot segment store.</param>
+        /// <param name="diskIdentity">Physical identity resolver.</param>
+        /// <param name="logger">Structured logger.</param>
         public StorageReconciliationCoordinatorService(
             IOptions<StorageReconciliationOptions> options,
             IOptions<StorageSpoolOptions> spool,
@@ -66,10 +97,12 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         public Task? Execution => _supervisor;
 
         /// <summary>Active workers (tests).</summary>
+        /// <value>Copied snapshots from each spawned worker.</value>
         public IReadOnlyList<StorageReconciliationWorkerSnapshot> WorkerSnapshots =>
             _workers.Select(static w => w.Snapshot).ToArray();
 
         /// <summary>Progress database path when open (tests).</summary>
+        /// <value>Sidecar DB path, or <see langword="null"/> when not open.</value>
         public string? ProgressDatabasePath => _progress.DatabasePath;
 
         /// <inheritdoc />
@@ -136,8 +169,8 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                 }
                 catch (Exception ex)
                 {
-                    // Phase 1: fall back to volume id as durable key when identity resolution fails
-                    // so reconciliation can still run in tests / degraded lab environments.
+                    // Fall back to volume id as durable key when identity resolution fails so
+                    // discrepancy detection can still run in tests / degraded lab environments.
                     _logger.LogWarning(
                         ex,
                         "Storage reconciliation using VolumeId as durable key; physical identity validation failed.");
@@ -238,6 +271,8 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             await _progress.DisposeAsync().ConfigureAwait(false);
         }
 
+        /// <summary>Periodically emits worker summary logs until cancelled.</summary>
+        /// <param name="token">Supervisor cancellation.</param>
         private async Task SuperviseAsync(CancellationToken token)
         {
             try

@@ -9,16 +9,22 @@ namespace VectorNNTPD.StorageService.Storage.Index
     /// </summary>
     /// <remarks>
     /// <para>
-    /// This is <b>not</b> part of normal service startup. It enumerates and parses segment files,
-    /// validates CRC, and upserts rows with first-wins article semantics. It does not delete
-    /// segment files (including corrupt or incomplete ones). Existing SQLite rows are preserved
-    /// except that discovered segments are upserted and missing article keys are inserted with
-    /// <c>INSERT OR IGNORE</c>.
+    /// This is <b>not</b> part of normal service startup. Normal open loads the published index from
+    /// SQLite only and does not scan <c>.hsg</c> contents. Use this API for offline orphan recovery
+    /// when published files exist without corresponding SQLite rows (for example after a crash
+    /// between rename and index commit).
+    /// </para>
+    /// <para>
+    /// It enumerates and parses segment files, validates CRC, and upserts rows with first-wins
+    /// article semantics. It does not delete segment files (including corrupt or incomplete ones).
+    /// Existing SQLite rows are preserved except that discovered segments are upserted and missing
+    /// article keys are inserted with <c>INSERT OR IGNORE</c>.
     /// </para>
     /// <para>
     /// Run only while StorageService is stopped so dump, migration, and eviction cannot mutate the
     /// same files or index concurrently. After rebuild, reopen the datastore so the in-memory
-    /// published index is rebuilt from SQLite.
+    /// published index is rebuilt from SQLite. Distinct from background read-only discrepancy
+    /// detection, which never imports or repairs.
     /// </para>
     /// </remarks>
     public static class StorageIndexRebuilder
@@ -53,10 +59,20 @@ namespace VectorNNTPD.StorageService.Storage.Index
         /// <summary>
         /// Scans hot and cold published segment files and merges them into <paramref name="index"/>.
         /// </summary>
+        /// <param name="index">Open authoritative SQLite index.</param>
+        /// <param name="hotRoot">Hot NVMe root directory.</param>
+        /// <param name="jbodDestinations">Cold volume id + JBOD root pairs.</param>
+        /// <param name="progress">Optional progress callback.</param>
+        /// <param name="cancellationToken">Cancels the rebuild.</param>
+        /// <returns>Aggregate rebuild report (files left on disk even when skipped).</returns>
         /// <remarks>
         /// Does not enumerate <c>.hsg.tmp</c> or migration temps. Corrupt and incomplete files are
         /// reported in <see cref="Report.Notes"/> and left on disk for operator inspection.
         /// </remarks>
+        /// <exception cref="ArgumentNullException">Thrown when a required argument is null.</exception>
+        /// <exception cref="ArgumentException">Thrown when <paramref name="hotRoot"/> is blank.</exception>
+        /// <exception cref="InvalidOperationException">Thrown when <paramref name="index"/> is not open.</exception>
+        /// <exception cref="OperationCanceledException">Thrown when cancelled.</exception>
         public static Report Rebuild(
             IStorageSqliteIndex index,
             string hotRoot,

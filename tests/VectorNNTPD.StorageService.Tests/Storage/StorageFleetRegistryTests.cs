@@ -3,8 +3,14 @@ using VectorNNTPD.StorageService.Storage;
 
 namespace VectorNNTPD.StorageService.Tests.Storage
 {
+    /// <summary>
+    /// Regresses peer advertisement and lifecycle tracking in StorageFleetRegistry.
+    /// </summary>
     public sealed class StorageFleetRegistryTests
     {
+        /// <summary>
+        /// Verifies apply advertisement updates peer and ignores self.
+        /// </summary>
         [Fact]
         public void ApplyAdvertisement_UpdatesPeer_AndIgnoresSelf()
         {
@@ -20,7 +26,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             Assert.False(registry.ApplyAdvertisement(self, now, "cache01.usenet.ninja"));
             Assert.False(registry.TryGet("cache01.usenet.ninja", out _));
         }
-
+        /// <summary>
+        /// Verifies duplicate heartbeat does not report material change.
+        /// </summary>
         [Fact]
         public void DuplicateHeartbeat_DoesNotReportMaterialChange()
         {
@@ -34,7 +42,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             Assert.True(registry.TryGet("cache02.usenet.ninja", out var entry));
             Assert.Equal(t0.AddSeconds(1), entry.LastSeen);
         }
-
+        /// <summary>
+        /// Verifies stale timestamp is ignored.
+        /// </summary>
         [Fact]
         public void StaleTimestamp_IsIgnored()
         {
@@ -52,7 +62,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             Assert.True(registry.TryGet("cache02.usenet.ninja", out var entry));
             Assert.Equal(100, entry.TotalBytes);
         }
-
+        /// <summary>
+        /// Verifies get active honors three second liveness window.
+        /// </summary>
         [Fact]
         public void GetActive_HonorsThreeSecondLivenessWindow()
         {
@@ -66,7 +78,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             Assert.Single(registry.GetActive(seen.AddSeconds(3)));
             Assert.Empty(registry.GetActive(seen.AddSeconds(3).AddTicks(1)));
         }
-
+        /// <summary>
+        /// Verifies draining removes from active until newer advertisement.
+        /// </summary>
         [Fact]
         public void Draining_RemovesFromActive_UntilNewerAdvertisement()
         {

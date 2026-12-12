@@ -3,8 +3,16 @@ using VectorNNTPD.StorageService.Storage.Smart.Windows;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Smart
 {
+    /// <summary>
+    /// Regresses Windows ATA PASS THROUGH request framing used by the native SMART path.
+    /// </summary>
     public sealed class WindowsAtaPassThroughValidationTests
     {
+        /// <summary>
+        /// Verifies ata status err is rejected.
+        /// </summary>
+        /// <param name="status">The status argument.</param>
+        /// <param name="error">Optional probe error text.</param>
         [Theory]
         [InlineData(0x51, 0x04)] // ERR set, DRQ clear (typical device error)
         [InlineData(0x01, 0x10)]
@@ -19,7 +27,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Contains("device error", detail, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("unexpected DRQ", detail, StringComparison.Ordinal);
         }
-
+        /// <summary>
+        /// Verifies ata status drq is rejected.
+        /// </summary>
+        /// <param name="status">The status argument.</param>
+        /// <param name="error">Optional probe error text.</param>
         [Theory]
         [InlineData(0x58, 0x00)] // BSY/DRDY/DRQ as reported in smartmontools ticket scenarios
         [InlineData(0x08, 0x00)]
@@ -33,7 +45,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal(SmartCollectionStatus.TransportError, collectionStatus);
             Assert.Contains("unexpected DRQ", detail, StringComparison.Ordinal);
         }
-
+        /// <summary>
+        /// Verifies ata status err and drq is rejected with combined detail.
+        /// </summary>
         [Fact]
         public void AtaStatus_ErrAndDrq_IsRejectedWithCombinedDetail()
         {
@@ -46,7 +60,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Contains("device error", detail, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("DRQ", detail, StringComparison.Ordinal);
         }
-
+        /// <summary>
+        /// Verifies ata status valid is accepted.
+        /// </summary>
+        /// <param name="status">The status argument.</param>
         [Theory]
         [InlineData(0x50)] // DRDY
         [InlineData(0x40)]
@@ -61,7 +78,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal(SmartCollectionStatus.Succeeded, collectionStatus);
             Assert.Null(detail);
         }
-
+        /// <summary>
+        /// Verifies data in untouched magic buffer is rejected.
+        /// </summary>
         [Fact]
         public void DataIn_UntouchedMagicBuffer_IsRejected()
         {
@@ -75,7 +94,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 out var detail));
             Assert.Contains("magic", detail, StringComparison.OrdinalIgnoreCase);
         }
-
+        /// <summary>
+        /// Verifies data in valid smart page is accepted.
+        /// </summary>
         [Fact]
         public void DataIn_ValidSmartPage_IsAccepted()
         {
@@ -91,7 +112,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 out var detail));
             Assert.Null(detail);
         }
-
+        /// <summary>
+        /// Verifies data in length mismatch is rejected.
+        /// </summary>
         [Fact]
         public void DataIn_LengthMismatch_IsRejected()
         {
@@ -104,7 +127,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 out var detail));
             Assert.Contains("length mismatch", detail, StringComparison.OrdinalIgnoreCase);
         }
-
+        /// <summary>
+        /// Verifies return status has no data buffer contract.
+        /// </summary>
         [Fact]
         public void ReturnStatus_HasNoDataBufferContract()
         {

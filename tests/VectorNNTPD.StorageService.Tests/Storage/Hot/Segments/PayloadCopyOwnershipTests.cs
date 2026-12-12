@@ -9,6 +9,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
     /// </summary>
     public sealed class PayloadCopyOwnershipTests
     {
+        /// <summary>
+        /// Verifies framed publish preserves exact bytes and survives source mutation.
+        /// </summary>
+        /// <param name="length">Payload length in bytes.</param>
         [Theory]
         [InlineData(0)]
         [InlineData(1)]
@@ -56,6 +60,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies framed publish above former five mi b policy preserves exact bytes.
+        /// </summary>
         [Fact]
         public async Task FramedPublish_AboveFormerFiveMiBPolicy_PreservesExactBytes()
         {
@@ -93,6 +100,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies framed publish unaligned source slice preserves exact bytes.
+        /// </summary>
+        /// <param name="sourceOffset">Offset into the backing buffer.</param>
         [Theory]
         [InlineData(0)]
         [InlineData(1)]
@@ -127,6 +138,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies concurrent publishers and readers see independent payloads.
+        /// </summary>
         [Fact]
         public async Task ConcurrentPublishers_AndReaders_SeeIndependentPayloads()
         {
@@ -165,6 +179,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }));
         }
 
+        /// <summary>
+        /// Verifies first wins duplicate does not replace published bytes.
+        /// </summary>
         [Fact]
         public async Task FirstWins_DuplicateDoesNotReplacePublishedBytes()
         {
@@ -195,6 +212,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies reader on active and sealed sees stable bytes after source cleared.
+        /// </summary>
         [Fact]
         public async Task ReaderOnActiveAndSealed_SeesStableBytesAfterSourceCleared()
         {
@@ -258,6 +278,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies payload copier rejects short destination.
+        /// </summary>
         [Fact]
         public void PayloadCopier_RejectsShortDestination()
         {
@@ -266,6 +289,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Throws<ArgumentException>(() => PayloadCopier.Copy(src, dst));
         }
 
+        /// <summary>
+        /// Verifies payload copier copies exact bytes.
+        /// </summary>
+        /// <param name="length">Payload length in bytes.</param>
         [Theory]
         [InlineData(0)]
         [InlineData(1)]
@@ -280,6 +307,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.True(slice.SequenceEqual(dst.AsSpan(5, length)));
         }
 
+        /// <summary>
+        /// Creates and opens the scenario harness under a unique temp root.
+        /// </summary>
+        /// <param name="capacity">SegmentCapacityBytes.</param>
+        /// <returns>Async result for the helper.</returns>
         private static async Task<Harness> CreateAsync(int capacity)
         {
             var root = Path.Combine(Path.GetTempPath(), "memdump-copy-" + Guid.NewGuid().ToString("N"));
@@ -294,18 +326,37 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             return new Harness(root, store);
         }
 
+        /// <summary>
+        /// Temp root + store harness that deletes the directory on dispose.
+        /// </summary>
         private sealed class Harness : IAsyncDisposable
         {
+            /// <summary>
+            /// Creates a harness owning the temporary root and opened store.
+            /// </summary>
+            /// <param name="root">The root argument.</param>
+            /// <param name="store">The store argument.</param>
             public Harness(string root, MemoryDumpSegmentStore store)
             {
                 Root = root;
                 Store = store;
             }
 
+            /// <summary>
+            /// Temporary filesystem root owned by the harness.
+            /// </summary>
+            /// <value>Temporary filesystem root owned by the harness.</value>
             public string Root { get; }
 
+            /// <summary>
+            /// Opened MemoryDumpSegmentStore under test.
+            /// </summary>
+            /// <value>Opened MemoryDumpSegmentStore under test.</value>
             public MemoryDumpSegmentStore Store { get; }
 
+            /// <summary>
+            /// Releases owned store/index resources and deletes temporary directories when configured.
+            /// </summary>
             public async ValueTask DisposeAsync()
             {
                 await Store.DisposeAsync();

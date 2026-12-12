@@ -2,10 +2,17 @@ using Microsoft.Extensions.Options;
 
 namespace VectorNNTPD.StorageService.Configuration
 {
-    /// <summary>Validates <see cref="StorageReconciliationOptions"/>.</summary>
+    /// <summary>
+    /// Startup validator for <see cref="StorageReconciliationOptions"/> (paths need not exist).
+    /// </summary>
     public sealed class StorageReconciliationOptionsValidator : IValidateOptions<StorageReconciliationOptions>
     {
-        /// <inheritdoc />
+        /// <summary>
+        /// Validates progress file name, non-negative pacing/backoff values, and transient-failure threshold.
+        /// </summary>
+        /// <param name="name">Options instance name; unused.</param>
+        /// <param name="options">Bound reconciliation options.</param>
+        /// <returns>Success, or a failure listing each violated constraint.</returns>
         public ValidateOptionsResult Validate(string? name, StorageReconciliationOptions options)
         {
             ArgumentNullException.ThrowIfNull(options);

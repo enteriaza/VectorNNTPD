@@ -10,14 +10,16 @@ namespace VectorNNTPD.StorageService.RabbitMq
     /// </summary>
     /// <remarks>
     /// Reuses the Reader/Transit <see cref="StorageArticleLookupRequest"/> /
-    /// <see cref="StorageArticleLookupResponse"/> wire contract. Misses, invalid bodies, and
-    /// not-ready states are silence-on-miss (ACK without reply). A positive reply is published
-    /// to the request <c>ReplyTo</c> queue on the default exchange with the request
-    /// <c>CorrelationId</c> (<c>mandatory: true</c>); ACK occurs only after a successful
-    /// publisher confirm (not a return). A confirmed mandatory unroutable return
-    /// (<see cref="RabbitMqPublicationUnroutableException"/>) is terminal: NACK without requeue
-    /// (no DLX on <c>cache.{fqdn}</c> → broker discard). Other publish failures NACK-requeue
-    /// (at-least-once). Cancellation before settlement leaves the delivery unsettled.
+    /// <see cref="StorageArticleLookupResponse"/> wire contract. Presence is
+    /// <see cref="IHotArticleStore.ContainsPublished"/> — the in-memory published index (RAM),
+    /// not a durable SQLite or filesystem dump probe. Misses, invalid bodies, store-not-ready,
+    /// listener-not-ready, and missing CorrelationId/ReplyTo on a would-be hit are silence-on-miss
+    /// (ACK without reply). A positive reply is published to the request <c>ReplyTo</c> queue on
+    /// the default exchange with the request <c>CorrelationId</c> (<c>mandatory: true</c>); ACK
+    /// occurs only after a successful publisher confirm (not a return). A confirmed mandatory
+    /// unroutable return (<see cref="RabbitMqPublicationUnroutableException"/>) is terminal: NACK
+    /// without requeue (no DLX on <c>cache.{fqdn}</c> → broker discard). Other publish failures
+    /// NACK-requeue (at-least-once). Cancellation before settlement leaves the delivery unsettled.
     /// </remarks>
     internal static class StorageCacheRequestsProcessor
     {
@@ -42,6 +44,18 @@ namespace VectorNNTPD.StorageService.RabbitMq
         /// <summary>
         /// Processes one <c>cache.requests</c> delivery: parse, RAM presence check, optional reply, settle.
         /// </summary>
+        /// <param name="delivery">Manual-ack delivery from the exclusive shared cache queue.</param>
+        /// <param name="consumeChannel">Channel that owns ACK/NACK for <paramref name="delivery"/>.</param>
+        /// <param name="publishChannel">Confirm publish channel for the mandatory ReplyTo publish.</param>
+        /// <param name="store">Hot store; presence uses <see cref="IHotArticleStore.ContainsPublished"/> only.</param>
+        /// <param name="runtime">Runtime identity fields copied into a positive reply.</param>
+        /// <param name="isRetrievalEndpointReady">
+        /// When false, the delivery is treated as a miss (ACK, no reply) even if the article is indexed.
+        /// </param>
+        /// <param name="logger">Structured request/reply diagnostic logger.</param>
+        /// <param name="cancellationToken">Cancels before ACK/NACK; leaves the delivery unsettled.</param>
+        /// <returns>Settlement outcome for the worker; see <see cref="Settlement"/> members.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when a required dependency is null.</exception>
         internal static async Task<Settlement> ProcessAsync(
             RabbitMqManualAckDelivery delivery,
             IRabbitMqManualAckChannel consumeChannel,
@@ -189,6 +203,13 @@ namespace VectorNNTPD.StorageService.RabbitMq
             return await AckAsync(consumeChannel, delivery, logger, cancellationToken).ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// Validates content-type (when present) and deserializes a v1 lookup request body.
+        /// </summary>
+        /// <param name="delivery">Delivery whose body and content-type are inspected.</param>
+        /// <param name="request">Parsed request on success; otherwise <see langword="null"/>.</param>
+        /// <param name="reason">Non-secret reject reason when parsing fails.</param>
+        /// <returns><see langword="true"/> when <paramref name="request"/> is usable.</returns>
         private static bool TryParseRequest(
             RabbitMqManualAckDelivery delivery,
             out StorageArticleLookupRequest? request,
@@ -208,6 +229,14 @@ namespace VectorNNTPD.StorageService.RabbitMq
             return StorageArticleLookupWireProtocol.TryParseRequestV1(delivery.Body.Span, out request, out reason);
         }
 
+        /// <summary>
+        /// ACKs <paramref name="delivery"/> unless cancellation was already requested.
+        /// </summary>
+        /// <param name="consumeChannel">Channel that owns the delivery tag.</param>
+        /// <param name="delivery">Delivery being settled as acknowledged.</param>
+        /// <param name="logger">Logger for the acknowledge diagnostic.</param>
+        /// <param name="cancellationToken">When cancelled, returns <see cref="Settlement.Cancelled"/> without ACK.</param>
+        /// <returns><see cref="Settlement.Acknowledged"/> or <see cref="Settlement.Cancelled"/>.</returns>
         private static async Task<Settlement> AckAsync(
             IRabbitMqManualAckChannel consumeChannel,
             RabbitMqManualAckDelivery delivery,

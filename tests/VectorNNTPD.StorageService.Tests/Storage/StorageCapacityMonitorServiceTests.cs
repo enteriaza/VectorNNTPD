@@ -6,8 +6,14 @@ using VectorNNTPD.StorageService.Tests.TestDoubles;
 
 namespace VectorNNTPD.StorageService.Tests.Storage
 {
+    /// <summary>
+    /// Regresses capacity monitor measurement: JBOD-only advertisement, hot logical clipping, and probe isolation.
+    /// </summary>
     public sealed class StorageCapacityMonitorServiceTests
     {
+        /// <summary>
+        /// Verifies start measures before loop and advertises JBOD only.
+        /// </summary>
         [Fact]
         public async Task Start_MeasuresBeforeLoop_AndAdvertisesJbodOnly()
         {
@@ -55,7 +61,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage
                 await monitor.StopAsync(CancellationToken.None);
             }
         }
-
+        /// <summary>
+        /// Verifies unavailable JBOD is excluded and recovery restores aggregate.
+        /// </summary>
         [Fact]
         public void UnavailableJbod_IsExcluded_AndRecoveryRestoresAggregate()
         {
@@ -104,7 +112,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             Assert.Equal(5_000, second.Advertised.AvailableBytes);
             Assert.True(second.Jbod[0].Available);
         }
-
+        /// <summary>
+        /// Verifies probe does not enumerate directories.
+        /// </summary>
         [Fact]
         public void Probe_DoesNotEnumerateDirectories()
         {
@@ -137,15 +147,34 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             Assert.Equal(0, probe.DirectoryEnumerationCount);
         }
 
+        /// <summary>
+        /// Path-keyed filesystem capacity script used only by capacity monitor tests.
+        /// </summary>
         private sealed class ScriptedProbe : IFileSystemCapacityProbe
         {
+            /// <summary>
+            /// Path-keyed scripted capacity or discovery rows.
+            /// </summary>
             private readonly Dictionary<string, FileSystemCapacity> _map =
                 new(StringComparer.OrdinalIgnoreCase);
 
+            /// <summary>
+            /// Exposes ProbeCount for test assertions and scripting.
+            /// </summary>
             public int ProbeCount { get; private set; }
 
+            /// <summary>
+            /// Exposes DirectoryEnumerationCount for test assertions and scripting.
+            /// </summary>
             public int DirectoryEnumerationCount { get; private set; }
 
+            /// <summary>
+            /// Registers scripted state returned by subsequent probe or discovery calls.
+            /// </summary>
+            /// <param name="path">Filesystem path under test.</param>
+            /// <param name="available">Advertised available bytes.</param>
+            /// <param name="total">Advertised total bytes.</param>
+            /// <param name="availableBytes">Free filesystem bytes when the path is available.</param>
             public void Set(string path, bool available, long total = 0, long availableBytes = 0, string? error = null)
             {
                 var used = available && total >= availableBytes ? total - availableBytes : 0;
@@ -159,6 +188,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage
                     error);
             }
 
+            /// <inheritdoc />
             public FileSystemCapacity Probe(string path)
             {
                 ProbeCount++;

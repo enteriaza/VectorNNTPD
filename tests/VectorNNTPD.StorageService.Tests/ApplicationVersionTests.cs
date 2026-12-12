@@ -4,15 +4,24 @@ using VectorNNTPD.StorageService.Logging;
 
 namespace VectorNNTPD.StorageService.Tests
 {
-
+    /// <summary>
+    /// Verifies StorageService assembly versioning is the date-time four-part numeric form without source revision metadata.
+    /// </summary>
     public sealed class ApplicationVersionTests
     {
+        /// <summary>
+        /// Asserts the StorageService logging assembly uses <c>1.0.build.revision</c> with matching informational and file versions and fixed copyright.
+        /// </summary>
         [Fact]
         public void CompiledVersion_IsDateTimeFourPartNumeric_WithoutSourceRevision()
         {
             AssertDateTimeApplicationVersion(typeof(StorageServerLoggingExtensions).Assembly);
         }
 
+        /// <summary>
+        /// Checks assembly, informational, and file versions for the date-based build/revision contract and absence of git revision suffixes.
+        /// </summary>
+        /// <param name="assembly">Assembly under test (StorageService production assembly).</param>
         private static void AssertDateTimeApplicationVersion(Assembly assembly)
         {
             var version = assembly.GetName().Version;

@@ -6,8 +6,14 @@ using VectorNNTPD.StorageService.Storage.Index;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Index
 {
+    /// <summary>
+    /// Locks normal OpenAsync to SQLite-only index load without opening or enumerating .hsg content.
+    /// </summary>
     public sealed class StorageIndexStartupNoScanTests
     {
+        /// <summary>
+        /// Verifies open with SQLite loads articles without opening .hsg files.
+        /// </summary>
         [Fact]
         public async Task OpenAsync_WithSqlite_LoadsArticlesWithoutOpeningHsgFiles()
         {
@@ -90,7 +96,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
                 TryDelete(indexDir);
             }
         }
-
+        /// <summary>
+        /// Verifies open does not enumerate cold for article index.
+        /// </summary>
         [Fact]
         public async Task OpenAsync_DoesNotEnumerateColdForArticleIndex()
         {
@@ -135,7 +143,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
                 TryDelete(indexDir);
             }
         }
-
+        /// <summary>
+        /// Verifies corrupt SQLite fails open without scanning segments.
+        /// </summary>
         [Fact]
         public async Task CorruptSqlite_FailsOpen_WithoutScanningSegments()
         {
@@ -177,7 +187,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
                 TryDelete(indexDir);
             }
         }
-
+        /// <summary>
+        /// Verifies explicit rebuild imports from segment files.
+        /// </summary>
         [Fact]
         public async Task ExplicitRebuild_ImportsFromSegmentFiles()
         {
@@ -231,7 +243,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
                 TryDelete(indexDir);
             }
         }
-
+        /// <summary>
+        /// Verifies missing segment file does not trigger full rebuild on open.
+        /// </summary>
         [Fact]
         public async Task MissingSegmentFile_DoesNotTriggerFullRebuildOnOpen()
         {
@@ -280,6 +294,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
             }
         }
 
+        /// <summary>
+        /// Creates a StorageSqliteIndex bound to the given directory for the test.
+        /// </summary>
+        /// <param name="directory">Directory that holds the temporary index or inventory.</param>
+        /// <returns>Result used by the surrounding StorageService test.</returns>
         private static StorageSqliteIndex CreateIndex(string directory) =>
             new(Options.Create(new StorageIndexOptions
             {
@@ -288,6 +307,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
                 Enabled = true,
             }));
 
+        /// <summary>
+        /// Best-effort recursive delete that swallows cleanup failures.
+        /// </summary>
+        /// <param name="path">Filesystem path under test.</param>
         private static void TryDelete(string path)
         {
             try

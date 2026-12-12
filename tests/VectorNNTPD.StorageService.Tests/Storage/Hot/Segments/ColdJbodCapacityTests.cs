@@ -9,8 +9,14 @@ using VectorNNTPD.StorageService.Tests.TestDoubles;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
 {
+    /// <summary>
+    /// Cold JBOD fill policy: 80% of probed filesystem total, oldest-first eviction before reservation, per-volume reservation isolation, and reader-lease deferred deletes.
+    /// </summary>
     public sealed class ColdJbodCapacityTests
     {
+        /// <summary>
+        /// Verifies policy maximum cold bytes uses integer eighty percent.
+        /// </summary>
         [Fact]
         public void Policy_MaximumColdBytes_UsesIntegerEightyPercent()
         {
@@ -21,6 +27,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.True(ColdJbodCapacityPolicy.WouldExceed(1000, 700, 101));
         }
 
+        /// <summary>
+        /// Verifies below eighty percent permits reservation.
+        /// </summary>
         [Fact]
         public async Task BelowEightyPercent_PermitsReservation()
         {
@@ -42,6 +51,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             coordinator.Complete(result.Reservation!.Value);
         }
 
+        /// <summary>
+        /// Verifies crossing eighty percent evicts oldest before reservation.
+        /// </summary>
         [Fact]
         public async Task CrossingEightyPercent_EvictsOldestBeforeReservation()
         {
@@ -89,6 +101,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             coordinator.Complete(result.Reservation!.Value);
         }
 
+        /// <summary>
+        /// Verifies eviction only affects destination volume.
+        /// </summary>
         [Fact]
         public async Task Eviction_OnlyAffectsDestinationVolume()
         {
@@ -130,6 +145,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             coordinator.Complete(result.Reservation!.Value);
         }
 
+        /// <summary>
+        /// Verifies insufficient reclaimable capacity prevents reservation.
+        /// </summary>
         [Fact]
         public async Task InsufficientReclaimableCapacity_PreventsReservation()
         {
@@ -149,6 +167,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal("cold-capacity-exhausted", result.Reason);
         }
 
+        /// <summary>
+        /// Verifies reader lease defers cold delete and still counts capacity.
+        /// </summary>
         [Fact]
         public async Task ReaderLease_DefersColdDelete_AndStillCountsCapacity()
         {
@@ -194,6 +215,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             coordinator.Complete(result.Reservation!.Value);
         }
 
+        /// <summary>
+        /// Verifies concurrent reservations same jbod cannot overcommit.
+        /// </summary>
         [Fact]
         public async Task ConcurrentReservations_SameJbod_CannotOvercommit()
         {
@@ -220,6 +244,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             coordinator.Complete(third.Reservation!.Value);
         }
 
+        /// <summary>
+        /// Verifies independent jbods can reserve concurrently.
+        /// </summary>
         [Fact]
         public async Task IndependentJbods_CanReserveConcurrently()
         {
@@ -245,6 +272,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             coordinator.Complete(b.Reservation!.Value);
         }
 
+        /// <summary>
+        /// Verifies temp files count toward usage.
+        /// </summary>
         [Fact]
         public async Task TempFiles_CountTowardUsage()
         {
@@ -258,6 +288,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal(payload.Length, usage.TemporaryMigrationBytes);
         }
 
+        /// <summary>
+        /// Verifies recovery reconstructs cold usage.
+        /// </summary>
         [Fact]
         public async Task Recovery_ReconstructsColdUsage()
         {
@@ -272,6 +305,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal(victim.Length, usage.ColdSegmentBytes);
         }
 
+        /// <summary>
+        /// Verifies volume capacity change recalculates ceiling.
+        /// </summary>
         [Fact]
         public async Task VolumeCapacityChange_RecalculatesCeiling()
         {
@@ -290,6 +326,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal(4_000_000, coordinator.GetSnapshot("jbod-0000", h.Jbod).MaximumColdBytes);
         }
 
+        /// <summary>
+        /// Verifies migration service capacity exhausted preserves hot and releases claim.
+        /// </summary>
         [Fact]
         public async Task MigrationService_CapacityExhausted_PreservesHot_AndReleasesClaim()
         {
@@ -343,6 +382,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             await svc.StopAsync(CancellationToken.None);
         }
 
+        /// <summary>
+        /// Verifies health ineligible blocks even when capacity available.
+        /// </summary>
         [Fact]
         public async Task HealthIneligible_BlocksEvenWhenCapacityAvailable()
         {
@@ -390,6 +432,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             await svc.StopAsync(CancellationToken.None);
         }
 
+        /// <summary>
+        /// Verifies publish cold.
+        /// </summary>
+        /// <param name="h">The h argument.</param>
+        /// <param name="victim">The victim argument.</param>
+        /// <param name="volumeId">The volumeId argument.</param>
         private static void PublishCold(StoreHarness h, RetainedSegmentVictim victim, string volumeId)
         {
             var cold = SegmentPathLayout.GetColdSegmentPath(h.Jbod, victim.SegmentId);
@@ -398,6 +446,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             h.Store.PublishColdSegmentLocation(victim, cold, volumeId);
         }
 
+        /// <summary>
+        /// Verifies wait for.
+        /// </summary>
+        /// <param name="condition">The condition argument.</param>
+        /// <param name="timeout">The timeout argument.</param>
         private static async Task WaitForAsync(Func<bool> condition, TimeSpan timeout)
         {
             var deadline = DateTime.UtcNow + timeout;
@@ -414,6 +467,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.True(condition(), "Timed out waiting for condition.");
         }
 
+        /// <summary>
+        /// Verifies create harness.
+        /// </summary>
+        /// <param name="fullSegments">The fullSegments argument.</param>
+        /// <param name="capacityBytes">The capacityBytes argument.</param>
         private static async Task<StoreHarness> CreateHarnessAsync(
             int fullSegments = 1,
             int capacityBytes = 4 * 1024 * 1024)
@@ -466,6 +524,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             return new StoreHarness(temp, root, jbod, live, firstId);
         }
 
+        /// <summary>
+        /// Supports CountFull.
+        /// </summary>
+        /// <param name="root">Filesystem root directory.</param>
+        /// <param name="capacity">SegmentCapacityBytes.</param>
         private static int CountFull(string root, int capacity)
         {
             var threshold = (long)(capacity * 0.85);
@@ -473,17 +536,35 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 .Count(f => new FileInfo(f).Length >= threshold);
         }
 
+        /// <summary>
+        /// MappedDiskResolver test support type.
+        /// </summary>
         private sealed class MappedDiskResolver : IJbodPhysicalDiskIdentityResolver
         {
+            /// <summary>
+            /// _path for the harness.
+            /// </summary>
             private readonly string _path;
+            /// <summary>
+            /// _key for the harness.
+            /// </summary>
             private readonly string _key;
 
+            /// <summary>
+            /// Test disk resolver that returns a fixed path-to-durable-key mapping.
+            /// </summary>
+            /// <param name="path">The path argument.</param>
+            /// <param name="key">The key argument.</param>
             public MappedDiskResolver(string path, string key)
             {
                 _path = Path.GetFullPath(path);
                 _key = key;
             }
 
+            /// <summary>
+            /// Supports ResolveRequired.
+            /// </summary>
+            /// <param name="configuredPath">The configuredPath argument.</param>
             public JbodPhysicalDiskIdentity ResolveRequired(string configuredPath)
             {
                 var full = Path.GetFullPath(configuredPath);
@@ -496,8 +577,19 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Temp multi-tier store harness (hot, cold JBOD paths, optional IoGate set) for OpenRead policy tests.
+        /// </summary>
         private sealed class StoreHarness : IAsyncDisposable
         {
+            /// <summary>
+            /// Creates a harness owning temporary directories and the opened store under test.
+            /// </summary>
+            /// <param name="tempRoot">The tempRoot argument.</param>
+            /// <param name="root">The root argument.</param>
+            /// <param name="jbod">The jbod argument.</param>
+            /// <param name="store">The store argument.</param>
+            /// <param name="firstId">The firstId argument.</param>
             public StoreHarness(
                 string tempRoot,
                 string root,
@@ -512,16 +604,36 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 FirstId = firstId;
             }
 
+            /// <summary>
+            /// TempRoot for the harness.
+            /// </summary>
             public string TempRoot { get; }
 
+            /// <summary>
+            /// Temporary filesystem root owned by the harness.
+            /// </summary>
+            /// <value>Temporary filesystem root owned by the harness.</value>
             public string Root { get; }
 
+            /// <summary>
+            /// Jbod for the harness.
+            /// </summary>
             public string Jbod { get; }
 
+            /// <summary>
+            /// Opened MemoryDumpSegmentStore under test.
+            /// </summary>
+            /// <value>Opened MemoryDumpSegmentStore under test.</value>
             public MemoryDumpSegmentStore Store { get; }
 
+            /// <summary>
+            /// FirstId for the harness.
+            /// </summary>
             public HashedMessageId FirstId { get; }
 
+            /// <summary>
+            /// Releases owned store/index resources and deletes temporary directories when configured.
+            /// </summary>
             public async ValueTask DisposeAsync()
             {
                 await Store.DisposeAsync().ConfigureAwait(false);

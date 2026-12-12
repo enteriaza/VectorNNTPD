@@ -5,8 +5,14 @@ using VectorNNTPD.StorageService.Storage.Volumes;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Smart
 {
+    /// <summary>
+    /// Regresses SMART-driven volume degrade/fail policy without bypassing I/O gates.
+    /// </summary>
     public sealed class SmartVolumeHealthPolicyTests
     {
+        /// <summary>
+        /// Verifies warning degrades healthy volume and excludes capacity.
+        /// </summary>
         [Fact]
         public void Warning_Degrades_HealthyVolume_AndExcludesCapacity()
         {
@@ -19,7 +25,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.True(harness.Runtime.SmartDerivedDegradation);
             Assert.False(harness.Registry.GetCapacityStatuses()[0].IncludedInAggregate);
         }
-
+        /// <summary>
+        /// Verifies environmental critical degrades not failed.
+        /// </summary>
         [Fact]
         public void EnvironmentalCritical_Degrades_NotFailed()
         {
@@ -42,7 +50,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.True(harness.Runtime.SmartDerivedDegradation);
             Assert.False(harness.Runtime.SmartMediaFailureLatched);
         }
-
+        /// <summary>
+        /// Verifies media critical fails and latches against healthy snapshot.
+        /// </summary>
         [Fact]
         public void MediaCritical_Fails_AndLatchesAgainstHealthySnapshot()
         {
@@ -73,7 +83,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal(StorageVolumeState.Failed, harness.Runtime.State);
             Assert.False(harness.Runtime.TryTransition(StorageVolumeState.Healthy, DateTimeOffset.UtcNow));
         }
-
+        /// <summary>
+        /// Verifies environmental warning clears restores healthy.
+        /// </summary>
         [Fact]
         public void EnvironmentalWarning_Clears_RestoresHealthy()
         {
@@ -93,7 +105,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.False(harness.Runtime.SmartDerivedDegradation);
             Assert.True(harness.Registry.GetCapacityStatuses()[0].IncludedInAggregate);
         }
-
+        /// <summary>
+        /// Verifies mount validation cannot promote healthy while smart environmental degradation.
+        /// </summary>
         [Fact]
         public void MountValidation_CannotPromoteHealthy_WhileSmartEnvironmentalDegradation()
         {
@@ -117,7 +131,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal(StorageVolumeFailureKind.SmartEnvironmental, harness.Runtime.FailureKind);
             Assert.False(harness.Registry.GetCapacityStatuses()[0].IncludedInAggregate);
         }
-
+        /// <summary>
+        /// Verifies smart recovery does not clear unrelated failure.
+        /// </summary>
         [Fact]
         public void SmartRecovery_DoesNotClear_UnrelatedFailure()
         {
@@ -143,7 +159,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal(StorageVolumeState.Degraded, harness.Runtime.State);
             Assert.Equal(StorageVolumeFailureKind.IoError, harness.Runtime.FailureKind);
         }
-
+        /// <summary>
+        /// Verifies temperature recovery does not clear unrelated failure.
+        /// </summary>
         [Fact]
         public void TemperatureRecovery_DoesNotClear_UnrelatedFailure()
         {
@@ -174,7 +192,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal(StorageVolumeState.Degraded, harness.Runtime.State);
             Assert.Equal(StorageVolumeFailureKind.IoError, harness.Runtime.FailureKind);
         }
-
+        /// <summary>
+        /// Verifies collection failure semantics unavailable does not change volume.
+        /// </summary>
         [Fact]
         public void CollectionFailureSemantics_UnavailableDoesNotChangeVolume()
         {
@@ -189,7 +209,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.False(policy.TryApply("jbod-1005", 1, unavailable, DateTimeOffset.UtcNow, "serial:disk-a"));
             Assert.Equal(StorageVolumeState.Healthy, harness.Runtime.State);
         }
-
+        /// <summary>
+        /// Verifies late result after generation bump does not apply.
+        /// </summary>
         [Fact]
         public void LateResult_AfterGenerationBump_DoesNotApply()
         {
@@ -236,7 +258,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.False(policy.TryApply("jbod-1006", generation: 1, snap, DateTimeOffset.UtcNow, "serial:disk-a"));
             Assert.False(harness.Runtime.SmartMediaFailureLatched);
         }
-
+        /// <summary>
+        /// Verifies late result durable key mismatch does not apply.
+        /// </summary>
         [Fact]
         public void LateResult_DurableKeyMismatch_DoesNotApply()
         {
@@ -258,7 +282,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.False(policy.TryApply("jbod-1007", 1, snap, DateTimeOffset.UtcNow, "serial:disk-a"));
             Assert.Equal(StorageVolumeState.Healthy, harness.Runtime.State);
         }
-
+        /// <summary>
+        /// Verifies sibling healthy volume remains advertised when peer fails.
+        /// </summary>
         [Fact]
         public void SiblingHealthyVolume_RemainsAdvertised_WhenPeerFails()
         {
@@ -314,6 +340,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             }
         }
 
+        /// <summary>
+        /// Supports EnvSnapshot for the surrounding StorageService test.
+        /// </summary>
+        /// <param name="health">The health argument.</param>
         private static SmartHealthSnapshot EnvSnapshot(SmartHealthState health) =>
             new()
             {
@@ -326,6 +356,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 Reasons = ["Temperature warning"],
             };
 
+        /// <summary>
+        /// Verifies bring to healthy.
+        /// </summary>
+        /// <param name="registry">The registry argument.</param>
+        /// <param name="id">Hashed message-id digest under test.</param>
         private static void BringToHealthy(StorageVolumeRegistry registry, StorageVolumeId id)
         {
             Assert.True(registry.Transition(id, StorageVolumeState.Discovering, DateTimeOffset.UtcNow));
@@ -334,6 +369,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.True(registry.Transition(id, StorageVolumeState.Healthy, DateTimeOffset.UtcNow));
         }
 
+        /// <summary>
+        /// Verifies mark filesystem available.
+        /// </summary>
+        /// <param name="runtime">Canonical StorageServer runtime options.</param>
         private static void MarkFilesystemAvailable(StorageVolumeRuntime runtime)
         {
             runtime.UpdateDiscovery(
@@ -352,10 +391,22 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 DateTimeOffset.UtcNow);
         }
 
+        /// <summary>
+        /// VolumeHarness test support type.
+        /// </summary>
         private sealed class VolumeHarness : IDisposable
         {
+            /// <summary>
+            /// Verifies inventory.
+            /// </summary>
             private readonly string _inventory;
 
+            /// <summary>
+            /// Creates a VolumeHarness instance for the surrounding test scenario.
+            /// </summary>
+            /// <param name="inventory">The inventory argument.</param>
+            /// <param name="registry">The registry argument.</param>
+            /// <param name="volumeId">Configured JBOD volume id.</param>
             private VolumeHarness(string inventory, StorageVolumeRegistry registry, StorageVolumeId volumeId)
             {
                 _inventory = inventory;
@@ -363,12 +414,26 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 VolumeId = volumeId;
             }
 
+            /// <summary>
+            /// Exposes Registry for test assertions and scripting.
+            /// </summary>
             public StorageVolumeRegistry Registry { get; }
 
+            /// <summary>
+            /// Exposes VolumeId for test assertions and scripting.
+            /// </summary>
             public StorageVolumeId VolumeId { get; }
 
+            /// <summary>
+            /// Supports Runtime for the surrounding StorageService test.
+            /// </summary>
+            /// <param name="VolumeId">The VolumeId argument.</param>
             public StorageVolumeRuntime Runtime => Registry.GetRequired(VolumeId);
 
+            /// <summary>
+            /// Supports Create for the surrounding StorageService test.
+            /// </summary>
+            /// <param name="volumeIdText">The volumeIdText argument.</param>
             public static VolumeHarness Create(string volumeIdText)
             {
                 var inventory = Path.Combine(Path.GetTempPath(), "smart-pol-" + Guid.NewGuid().ToString("N"));
@@ -408,9 +473,15 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 return new VolumeHarness(inventory, registry, volumeId);
             }
 
+            /// <summary>
+            /// Supports CreatePolicy for the surrounding StorageService test.
+            /// </summary>
             public SmartVolumeHealthPolicy CreatePolicy() =>
                 new(Registry, Options.Create(new StorageSmartOptions()));
 
+            /// <summary>
+            /// Releases owned resources and deletes temporary directories when configured.
+            /// </summary>
             public void Dispose()
             {
                 try

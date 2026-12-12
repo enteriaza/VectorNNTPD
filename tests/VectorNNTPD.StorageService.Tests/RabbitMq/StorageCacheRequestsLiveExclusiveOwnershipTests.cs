@@ -14,7 +14,9 @@ using VectorNNTPD.StorageService.Tests.Fixtures;
 namespace VectorNNTPD.StorageService.Tests.RabbitMq
 {
     /// <summary>
-    /// Live three-node RabbitMQ cluster verification of exclusive <c>cache.{fqdn}</c> ownership (N3).
+    /// Live three-node RabbitMQ cluster verification of exclusive <c>cache.{fqdn}</c> ownership:
+    /// declare/consume, duplicate-owner reject, concurrent distinct FQDNs, connection dispose/abort
+    /// queue deletion, owning-node stop failover, fanout routing only while owned, and reclaim after reconnect.
     /// </summary>
     /// <remarks>
     /// Opt-in only (<see cref="StorageRabbitMqClusterLabOptions.EnableEnvironmentVariable"/>). Uses the
@@ -25,6 +27,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
     [Collection("LiveRabbitMqCluster")]
     public sealed class StorageCacheRequestsLiveExclusiveOwnershipTests
     {
+        /// <summary>
+        /// Asserts the first owner through node 1 declares a non-durable exclusive auto-delete classic queue and starts one worker.
+        /// </summary>
         [Fact]
         public async Task A_FirstOwner_DeclaresExclusiveQueue_AndConsumes_ThroughNode1()
         {
@@ -52,6 +57,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             await consumer.StopAsync(CancellationToken.None);
         }
 
+        /// <summary>
+        /// Asserts a duplicate owner via node 2 fails claim, starts no workers, and leaves the original owner consuming.
+        /// </summary>
         [Fact]
         public async Task B_DuplicateOwner_ThroughNode2_FailsDeclare_NeverConsumes_OwnerAContinues()
         {
@@ -86,6 +94,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             await consumerA.StopAsync(CancellationToken.None);
         }
 
+        /// <summary>
+        /// Asserts distinct FQDNs on different nodes each own their exclusive queues and run workers concurrently.
+        /// </summary>
         [Fact]
         public async Task C_DifferentFqdn_ThroughNode3_OperatesConcurrently()
         {
@@ -117,6 +128,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             await consumerC.StopAsync(CancellationToken.None);
         }
 
+        /// <summary>
+        /// Asserts disposing the owning RabbitMqService deletes the exclusive queue so a replacement on another node can claim it.
+        /// </summary>
         [Fact]
         public async Task D_OwnerConnectionDispose_DeletesQueue_ReplacementCanClaim()
         {
@@ -149,6 +163,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             await consumerB.StopAsync(CancellationToken.None);
         }
 
+        /// <summary>
+        /// Asserts abrupt dispose of the owning AMQP connection deletes the exclusive queue cluster-wide without ordered consumer shutdown.
+        /// </summary>
         [Fact]
         public async Task D_AbruptConnectionAbort_DeletesQueue_AcrossCluster()
         {
@@ -183,6 +200,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             await WaitForQueueAsync(queue, present: false);
         }
 
+        /// <summary>
+        /// Asserts stopping the owning RabbitMQ node deletes the exclusive queue; a survivor can reclaim while a third owner is still rejected.
+        /// </summary>
         [Fact]
         public async Task E_OwnerNodeStop_DeletesExclusiveQueue_ReplacementViaOtherNode()
         {
@@ -242,6 +262,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             }
         }
 
+        /// <summary>
+        /// Asserts fanout publishes deliver only to the exclusive owner, duplicate declare fails while held, and deletion leaves no durable stale queue.
+        /// </summary>
         [Fact]
         public async Task F_RequestRouting_DeliversOnlyToOwner_AndNotAfterDeletion()
         {
@@ -350,6 +373,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             await WaitForQueueAsync(queue, present: false);
         }
 
+        /// <summary>
+        /// Asserts after owning-connection dispose (AutomaticRecoveryEnabled=false path) a new connection can redeclare/bind and consume again.
+        /// </summary>
         [Fact]
         public async Task Recovery_RedeclareBindBeforeConsume_OnSameNodeConnectionReplacementPath()
         {
@@ -385,10 +411,14 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             await consumer2.StopAsync(CancellationToken.None);
         }
 
+        /// <summary>Builds a unique lab FQDN so exclusive queues do not collide across runs.</summary>
+        /// <param name="label">Short scenario label embedded in the FQDN.</param>
+        /// <returns>Unique <c>cache99…</c> FQDN for this test process.</returns>
         private static string NewFqdn(string label) =>
             "cache99.n3live." + label + "." + Guid.NewGuid().ToString("N")[..12] + ".lab";
 
         /// <summary>Starts all three colocated nodes and waits until node-1 Management answers.</summary>
+        /// <exception cref="InvalidOperationException">Management on 127.0.0.1:15672 never becomes reachable.</exception>
         private static void EnsureLabClusterReady()
         {
             RunWsl("systemctl start rabbitmq-rmq1 rabbitmq-rmq2 rabbitmq-rmq3");
@@ -428,6 +458,11 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 + (last is null ? string.Empty : " " + last.Message));
         }
 
+        /// <summary>Creates a production cache consumer bound to <paramref name="fqdn"/> on the given cluster node options.</summary>
+        /// <param name="rabbit">Started RabbitMqService connected to <paramref name="node"/>.</param>
+        /// <param name="fqdn">Exclusive queue identity.</param>
+        /// <param name="node">Cluster node whose RabbitMQ options to inject.</param>
+        /// <returns>Consumer ready for StartAsync.</returns>
         private static StorageCacheRequestsConsumerService CreateConsumer(
             RabbitMqService rabbit,
             string fqdn,
@@ -444,6 +479,10 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 NullLogger<StorageCacheRequestsConsumerService>.Instance);
         }
 
+        /// <summary>Starts a RabbitMqService connected to a single lab cluster node.</summary>
+        /// <param name="node">Cluster member to dial.</param>
+        /// <param name="connectionName">Logical AMQP connection name.</param>
+        /// <returns>Started RabbitMqService (caller disposes).</returns>
         private static async Task<RabbitMqService> StartRabbitAsync(
             StorageRabbitMqClusterLabOptions.ClusterNodeEndpoint node,
             string connectionName)
@@ -461,10 +500,14 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
         }
 
         /// <summary>
-        /// Waits for queue presence using node-1 Management HTTP (reachable from Windows).
+        /// Waits for queue presence/absence via node-1 Management HTTP (reachable from Windows).
         /// Nodes 2/3 management ports are not reliably reachable via mirrored loopback from the host;
         /// AMQP to 127.0.0.2/3 still works and is used for cross-node ownership.
         /// </summary>
+        /// <param name="queueName">Exclusive queue name.</param>
+        /// <param name="present">Expected presence.</param>
+        /// <param name="timeout">Optional wait bound.</param>
+        /// <returns>Queue metadata when present; empty stub when absent.</returns>
         private static Task<QueueInfo> WaitForQueueAsync(
             string queueName,
             bool present,
@@ -475,6 +518,13 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 present,
                 timeout);
 
+        /// <summary>Polls a node's Management API until the queue matches the expected presence.</summary>
+        /// <param name="managementNode">Node whose HTTP management port is queried.</param>
+        /// <param name="queueName">Queue name under observation.</param>
+        /// <param name="present">Expected presence.</param>
+        /// <param name="timeout">Optional wait bound.</param>
+        /// <returns>Queue info when present; placeholder when absent.</returns>
+        /// <exception cref="TimeoutException">Presence expectation not met in time.</exception>
         private static async Task<QueueInfo> WaitForQueueViaManagementAsync(
             StorageRabbitMqClusterLabOptions.ClusterNodeEndpoint managementNode,
             string queueName,
@@ -525,6 +575,11 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 + (last is null ? string.Empty : ": " + last.Message));
         }
 
+        /// <summary>Polls <c>rabbitmqctl list_queues</c> on a surviving Erlang node (used when Management on the owner is down).</summary>
+        /// <param name="erlangNode">Colocated node index (1–3).</param>
+        /// <param name="queueName">Queue name under observation.</param>
+        /// <param name="present">Expected presence.</param>
+        /// <exception cref="TimeoutException">Presence expectation not met in time.</exception>
         private static async Task WaitForQueueViaCtlAsync(int erlangNode, string queueName, bool present)
         {
             var limit = TimeSpan.FromSeconds(30);
@@ -550,6 +605,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 + present);
         }
 
+        /// <summary>Lists queue names in the lab vhost via rabbitmqctl on the given Erlang node.</summary>
+        /// <param name="erlangNode">Colocated node index (1–3).</param>
+        /// <returns>Set of queue names currently listed.</returns>
         private static HashSet<string> ListQueuesViaCtl(int erlangNode)
         {
             var name = $"rmq{erlangNode}@vectornntp-rmq{erlangNode}";
@@ -572,6 +630,10 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             return set;
         }
 
+        /// <summary>Fetches queue metadata from Management, or null when HTTP 404.</summary>
+        /// <param name="node">Management endpoint to query.</param>
+        /// <param name="queueName">Queue name.</param>
+        /// <returns>Parsed queue info, or null if absent.</returns>
         private static async Task<QueueInfo?> TryGetQueueAsync(
             StorageRabbitMqClusterLabOptions.ClusterNodeEndpoint node,
             string queueName)
@@ -603,6 +665,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 Consumers: root.TryGetProperty("consumers", out var consumers) ? consumers.GetInt32() : 0);
         }
 
+        /// <summary>Returns whether rabbitmq-diagnostics ping succeeds for the colocated node.</summary>
+        /// <param name="index">Node index 1–3.</param>
+        /// <returns><see langword="true"/> when the node answers ping.</returns>
         private static bool PingNode(int index)
         {
             var name = $"rmq{index}@vectornntp-rmq{index}";
@@ -620,24 +685,36 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             return process.ExitCode == 0;
         }
 
+        /// <summary>Stops the colocated systemd unit <c>rabbitmq-rmq{index}</c> via WSL.</summary>
+        /// <param name="index">Node index 1–3.</param>
         private static void StopColocatedNode(int index)
         {
             RunWsl($"systemctl stop rabbitmq-rmq{index}");
         }
 
+        /// <summary>Starts the colocated systemd unit <c>rabbitmq-rmq{index}</c> via WSL.</summary>
+        /// <param name="index">Node index 1–3.</param>
         private static void StartColocatedNode(int index)
         {
             RunWsl($"systemctl start rabbitmq-rmq{index}");
         }
 
+        /// <summary>Blocks until rabbitmqctl await_startup succeeds for the colocated node.</summary>
+        /// <param name="index">Node index 1–3.</param>
         private static void AwaitNodeStartup(int index)
         {
             var name = $"rmq{index}@vectornntp-rmq{index}";
             RunWsl($"rabbitmqctl -n {name} await_startup");
         }
 
+        /// <summary>Runs a bash command in the lab WSL distro and discards stdout.</summary>
+        /// <param name="bashCommand">Command executed under <c>wsl -d VectorNNTP-RMQ1</c>.</param>
         private static void RunWsl(string bashCommand) => _ = RunWslCapture(bashCommand);
 
+        /// <summary>Runs a bash command in the lab WSL distro and returns stdout.</summary>
+        /// <param name="bashCommand">Command executed under <c>wsl -d VectorNNTP-RMQ1</c>.</param>
+        /// <returns>Captured standard output.</returns>
+        /// <exception cref="InvalidOperationException">Non-zero exit or process start failure.</exception>
         private static string RunWslCapture(string bashCommand)
         {
             var psi = new ProcessStartInfo
@@ -662,6 +739,13 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             return stdout;
         }
 
+        /// <summary>Queue metadata subset asserted from Management HTTP.</summary>
+        /// <param name="Name">Queue name.</param>
+        /// <param name="Durable">Whether the queue is durable.</param>
+        /// <param name="Exclusive">Whether the queue is exclusive.</param>
+        /// <param name="AutoDelete">Whether the queue is auto-delete.</param>
+        /// <param name="Type">Broker queue type string (classic expected).</param>
+        /// <param name="Consumers">Consumer count when present.</param>
         private sealed record QueueInfo(
             string Name,
             bool Durable,

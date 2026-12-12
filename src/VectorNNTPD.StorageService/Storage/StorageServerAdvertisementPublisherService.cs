@@ -14,9 +14,13 @@ namespace VectorNNTPD.StorageService.Storage
     /// Uses the shared <see cref="RabbitMqService"/> connection; does not own TCP lifecycle.
     /// Heartbeat publication must not block clean shutdown.
     /// The periodic advertisement is the readiness signal. It starts only after this service starts,
-    /// which is after the NNTP feed listener is accepting. Stop publishes one transient Draining
-    /// announcement after the loop has stopped and before the channel is disposed. A failed Draining
-    /// publication is logged and does not block shutdown past <see cref="LifecycleAnnouncementTimeout"/>.
+    /// which is after the NNTP feed listener is accepting. Each advertisement carries wire fields
+    /// version, serverId, fqdn, totalBytes, usedBytes, availableBytes, timestamp, and listenerPort
+    /// (<see cref="StorageServerAdvertisement"/>; capacity from <see cref="IStorageCapacityReader"/>,
+    /// typically the Healthy-JBOD aggregate). Publish uses <c>mandatory: false</c> (fanout).
+    /// Stop publishes one transient Draining announcement after the loop has stopped and before the
+    /// channel is disposed. A failed Draining publication is logged and does not block shutdown past
+    /// <see cref="LifecycleAnnouncementTimeout"/>.
     /// </remarks>
     public sealed class StorageServerAdvertisementPublisherService : IApplicationService
     {
@@ -25,23 +29,43 @@ namespace VectorNNTPD.StorageService.Storage
         /// </summary>
         private static readonly TimeSpan LifecycleAnnouncementTimeout = TimeSpan.FromSeconds(2);
 
+        /// <summary>Shared RabbitMQ connectivity; does not own the TCP connection lifetime.</summary>
         private readonly IRabbitMqService _rabbitMq;
+        /// <summary>Host runtime-options source; null when constructed with a fixed test snapshot.</summary>
         private readonly StorageServerRuntimeOptionsSource? _runtimeSource;
+        /// <summary>Published runtime snapshot (FQDN, listener port) used in advertisement bodies.</summary>
         private StorageServerRuntimeOptions? _runtime;
+        /// <summary>Supplies the Healthy-JBOD capacity aggregate embedded in each heartbeat.</summary>
         private readonly IStorageCapacityReader _capacityReader;
+        /// <summary>Clock used for advertisement timestamps and the one-second publish cadence.</summary>
         private readonly TimeProvider _timeProvider;
+        /// <summary>Structured logger for publish, Draining, and channel lifecycle events.</summary>
         private readonly ILogger<StorageServerAdvertisementPublisherService> _logger;
+        /// <summary>Serializes capacity and Draining publishes on the shared confirm channel.</summary>
         private readonly SemaphoreSlim _publishGate = new(1, 1);
+        /// <summary>Linked CTS cancelled on stop; ends the heartbeat loop.</summary>
         private CancellationTokenSource? _shutdownCts;
+        /// <summary>Background one-second advertisement loop; null when stopped.</summary>
         private Task? _loop;
+        /// <summary>Confirm publish channel for <c>cache.broadcast</c>; null when idle or disposed.</summary>
         private IRabbitMqPublishChannel? _channel;
+        /// <summary>0 = not started / stopped; 1 = started.</summary>
         private int _started;
+        /// <summary>1 stops further capacity advertisements after shutdown begins.</summary>
         private int _stopAdvertisements;
+        /// <summary>1 after a successful start armed lifecycle Draining on stop.</summary>
         private int _lifecycleArmed;
+        /// <summary>1 after Draining was published or attempted once.</summary>
         private int _drainingPublished;
+        /// <summary>Last peer-visible UTC tick emitted by <see cref="NextTimestamp"/>.</summary>
         private long _lastTimestampTicks;
 
         /// <summary>Initializes a new advertisement publisher for tests that already have a runtime snapshot.</summary>
+        /// <param name="rabbitMq">Shared RabbitMQ connectivity service.</param>
+        /// <param name="runtime">Already-published StorageServer runtime options.</param>
+        /// <param name="capacityReader">Source of advertised byte totals.</param>
+        /// <param name="logger">Structured publisher logger.</param>
+        /// <param name="timeProvider">Optional clock; defaults to <see cref="TimeProvider.System"/>.</param>
         internal StorageServerAdvertisementPublisherService(
             IRabbitMqService rabbitMq,
             StorageServerRuntimeOptions runtime,
@@ -64,6 +88,11 @@ namespace VectorNNTPD.StorageService.Storage
         /// Initializes the host publisher. Runtime options are read when <see cref="StartAsync"/> runs,
         /// after <c>nntpsharedconfig</c> has been published.
         /// </summary>
+        /// <param name="rabbitMq">Shared RabbitMQ connectivity service.</param>
+        /// <param name="runtimeSource">Source of the validated StorageServer runtime snapshot.</param>
+        /// <param name="capacityReader">Source of advertised byte totals.</param>
+        /// <param name="logger">Structured publisher logger.</param>
+        /// <param name="timeProvider">Optional clock; defaults to <see cref="TimeProvider.System"/>.</param>
         public StorageServerAdvertisementPublisherService(
             IRabbitMqService rabbitMq,
             StorageServerRuntimeOptionsSource runtimeSource,
@@ -82,6 +111,8 @@ namespace VectorNNTPD.StorageService.Storage
             _timeProvider = timeProvider ?? TimeProvider.System;
         }
 
+        /// <summary>Gets the published runtime snapshot; throws when start has not published it.</summary>
+        /// <exception cref="InvalidOperationException">Thrown when runtime options are not yet available.</exception>
         private StorageServerRuntimeOptions Runtime =>
             _runtime ?? throw new InvalidOperationException("StorageServer runtime options have not been published.");
 
@@ -92,8 +123,10 @@ namespace VectorNNTPD.StorageService.Storage
         public Task? Execution => _loop;
 
         /// <summary>Gets how many advertisements were published successfully (tests).</summary>
+        /// <value>Monotonic count of confirmed capacity publications.</value>
         internal long PublishedCount => Volatile.Read(ref _publishedCount);
 
+        /// <summary>Backing counter for <see cref="PublishedCount"/>.</summary>
         private long _publishedCount;
 
         /// <inheritdoc />
@@ -131,9 +164,15 @@ namespace VectorNNTPD.StorageService.Storage
         public Task StopAsync(CancellationToken cancellationToken) => StopCoreAsync();
 
         /// <summary>Publishes one advertisement immediately (tests).</summary>
+        /// <param name="cancellationToken">Cancels the publication wait.</param>
+        /// <returns>A task that completes when the confirmed publish finishes or is skipped.</returns>
         internal Task PublishOnceAsync(CancellationToken cancellationToken) =>
             PublishAdvertisementAsync(cancellationToken);
 
+        /// <summary>
+        /// Publishes capacity advertisements on <see cref="CacheFleetTopology.AdvertisementInterval"/> until cancelled.
+        /// </summary>
+        /// <param name="cancellationToken">Shutdown token that ends the loop.</param>
         private async Task RunPublishLoopAsync(CancellationToken cancellationToken)
         {
             try
@@ -170,6 +209,10 @@ namespace VectorNNTPD.StorageService.Storage
             }
         }
 
+        /// <summary>
+        /// Publishes one capacity advertisement with Reader contract byte fields and listener port.
+        /// </summary>
+        /// <param name="cancellationToken">Cancels gate wait or confirmed publish.</param>
         private async Task PublishAdvertisementAsync(CancellationToken cancellationToken)
         {
             if (Volatile.Read(ref _stopAdvertisements) == 1)
@@ -218,6 +261,9 @@ namespace VectorNNTPD.StorageService.Storage
             }
         }
 
+        /// <summary>Declares the durable <c>cache.broadcast</c> fanout exchange.</summary>
+        /// <param name="cancellationToken">Cancels topology channel creation or declare.</param>
+        /// <exception cref="InvalidOperationException">Thrown when the RabbitMQ connection is not ready.</exception>
         private async Task EnsureExchangeAsync(CancellationToken cancellationToken)
         {
             if (!_rabbitMq.TryGetCurrent(out var handle) || !handle.IsCurrent)
@@ -238,6 +284,10 @@ namespace VectorNNTPD.StorageService.Storage
                 .ConfigureAwait(false);
         }
 
+        /// <summary>Returns an open confirm publish channel, creating one on the current connection if needed.</summary>
+        /// <param name="cancellationToken">Cancels channel creation.</param>
+        /// <returns>Open publish channel owned by this service.</returns>
+        /// <exception cref="InvalidOperationException">Thrown when the RabbitMQ connection is not ready.</exception>
         private async Task<IRabbitMqPublishChannel> EnsurePublishChannelAsync(CancellationToken cancellationToken)
         {
             var existing = _channel;
@@ -263,6 +313,9 @@ namespace VectorNNTPD.StorageService.Storage
             return channel;
         }
 
+        /// <summary>
+        /// Publishes at most one Draining announcement under <see cref="LifecycleAnnouncementTimeout"/>.
+        /// </summary>
         private async Task PublishDrainingAsync()
         {
             if (Volatile.Read(ref _lifecycleArmed) == 0
@@ -289,6 +342,8 @@ namespace VectorNNTPD.StorageService.Storage
             }
         }
 
+        /// <summary>Publishes a Draining lifecycle announcement on <c>cache.broadcast</c>.</summary>
+        /// <param name="cancellationToken">Cancels gate wait or confirmed publish (bounded by stop).</param>
         private async Task PublishDrainingAnnouncementAsync(CancellationToken cancellationToken)
         {
             var announcement = new StorageServerLifecycleAnnouncement(
@@ -339,6 +394,9 @@ namespace VectorNNTPD.StorageService.Storage
             return new DateTimeOffset(ticks, TimeSpan.Zero);
         }
 
+        /// <summary>
+        /// Stops capacity advertisements, awaits the loop, publishes Draining, then disposes the channel.
+        /// </summary>
         private async Task StopCoreAsync()
         {
             Volatile.Write(ref _stopAdvertisements, 1);

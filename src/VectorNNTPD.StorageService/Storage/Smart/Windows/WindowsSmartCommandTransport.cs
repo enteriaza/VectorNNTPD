@@ -64,6 +64,13 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Windows
                 "Windows NVMe SMART protocol-specific query not available on this driver/path; classified as PassThroughUnsupported."));
         }
 
+        /// <summary>Issues an ATA SMART command and returns the data buffer response.</summary>
+        /// <param name="devicePath">Physical drive path.</param>
+        /// <param name="feature">SMART feature register.</param>
+        /// <param name="withData"><see langword="true"/> when a 512-byte data-in buffer is expected.</param>
+        /// <param name="timeout">Command timeout.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>Transport response.</returns>
         private static SmartTransportResponse AtaCommand(
             string devicePath,
             byte feature,
@@ -76,6 +83,12 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Windows
             return new SmartTransportResponse(status, payload, detail);
         }
 
+        /// <summary>Core ATA_PASS_THROUGH execution returning payload and cylinder registers.</summary>
+        /// <param name="devicePath">Physical drive path.</param>
+        /// <param name="feature">SMART feature register.</param>
+        /// <param name="withData"><see langword="true"/> when a 512-byte data-in buffer is expected.</param>
+        /// <param name="timeout">Command timeout.</param>
+        /// <returns>Status, detail, payload, and cylinder registers.</returns>
         private static (SmartCollectionStatus Status, string? Detail, byte[] Payload, byte CylLow, byte CylHigh) AtaCommandCore(
             string devicePath,
             byte feature,
@@ -191,6 +204,8 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Windows
             }
         }
 
+        /// <summary>Classifies Win32 error after CreateFile failure.</summary>
+        /// <returns>Collection status.</returns>
         private static SmartCollectionStatus ClassifyCreateError()
         {
             var err = Marshal.GetLastPInvokeError();
@@ -203,6 +218,8 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Windows
             };
         }
 
+        /// <summary>Classifies Win32 error after DeviceIoControl failure.</summary>
+        /// <returns>Collection status.</returns>
         private static SmartCollectionStatus ClassifyIoctlError()
         {
             var err = Marshal.GetLastPInvokeError();

@@ -6,8 +6,14 @@ using VectorNNTPD.StorageService.Storage.Volumes;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
 {
+    /// <summary>
+    /// Regresses volume registry health evaluation, inventory binding, replacement provisioning, and durable identity.
+    /// </summary>
     public sealed class StorageVolumeRegistryAndDiscoveryTests
     {
+        /// <summary>
+        /// Verifies missing volume does not become healthy from directory alone.
+        /// </summary>
         [Fact]
         public async Task Missing_volume_does_not_become_Healthy_from_directory_alone()
         {
@@ -65,7 +71,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
                 DeleteQuiet(Path.GetDirectoryName(path)!);
             }
         }
-
+        /// <summary>
+        /// Verifies valid mount with fs identity becomes healthy and binds inventory.
+        /// </summary>
         [Fact]
         public async Task Valid_mount_with_fs_identity_becomes_Healthy_and_binds_inventory()
         {
@@ -115,7 +123,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
                 DeleteQuiet(inventoryDir);
             }
         }
-
+        /// <summary>
+        /// Verifies filesystem uuid change enters replacement pending.
+        /// </summary>
         [Fact]
         public async Task Filesystem_uuid_change_enters_ReplacementPending()
         {
@@ -167,7 +177,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
                 DeleteQuiet(inventoryDir);
             }
         }
-
+        /// <summary>
+        /// Verifies provisioning bumps generation and requires confirmation.
+        /// </summary>
         [Fact]
         public void Provisioning_bumps_generation_and_requires_confirmation()
         {
@@ -223,7 +235,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
                 DeleteQuiet(inventoryDir);
             }
         }
-
+        /// <summary>
+        /// Verifies controller correlated loss detects reset.
+        /// </summary>
         [Fact]
         public void Controller_correlated_loss_detects_reset()
         {
@@ -246,7 +260,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
                 StorageControllerState.Healthy,
                 monitor.Evaluate("host2", states, DateTimeOffset.UtcNow));
         }
-
+        /// <summary>
+        /// Verifies physical identity matches wwn despite device path change.
+        /// </summary>
         [Fact]
         public void Physical_identity_matches_wwn_despite_device_path_change()
         {
@@ -263,6 +279,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
             Assert.False(b.MatchesExpected("0xdeadbeef", null));
         }
 
+        /// <summary>
+        /// Builds minimal StorageSpoolOptions for the volume registry scenario.
+        /// </summary>
+        /// <param name="path">Filesystem path under test.</param>
+        /// <param name="inventoryDir">Authoritative inventory directory.</param>
+        /// <returns>Result used by the surrounding StorageService test.</returns>
         private static StorageSpoolOptions CreateSpool(string path, string inventoryDir) =>
             new()
             {
@@ -276,6 +298,14 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
                 MonitorInterval = TimeSpan.FromHours(1),
             };
 
+        /// <summary>
+        /// Creates a Present mount observation with filesystem UUID and capacity.
+        /// </summary>
+        /// <param name="path">Filesystem path under test.</param>
+        /// <param name="fsUuid">Filesystem UUID treated as Healthy identity.</param>
+        /// <param name="total">Advertised total bytes.</param>
+        /// <param name="available">Advertised available bytes.</param>
+        /// <returns>Result used by the surrounding StorageService test.</returns>
         private static StorageDeviceObservation HealthyObservation(
             string path,
             string fsUuid,
@@ -298,6 +328,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
                 UnexpectedDevice: false,
                 Detail: null);
 
+        /// <summary>
+        /// Creates a unique temporary directory under the process temp root.
+        /// </summary>
+        /// <param name="prefix">Short label embedded in a temporary path name.</param>
+        /// <returns>Path or text produced for the scenario.</returns>
         private static string CreateTempDir(string prefix)
         {
             var path = Path.Combine(Path.GetTempPath(), "vectornntp-" + prefix + "-" + Guid.NewGuid().ToString("N"));
@@ -305,6 +340,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
             return path;
         }
 
+        /// <summary>
+        /// Best-effort recursive delete that swallows cleanup failures.
+        /// </summary>
+        /// <param name="path">Filesystem path under test.</param>
         private static void DeleteQuiet(string path)
         {
             try
@@ -319,19 +358,36 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
             }
         }
 
+        /// <summary>
+        /// Path-keyed IStorageDeviceDiscovery that returns scripted observations.
+        /// </summary>
         private sealed class ScriptedDiscovery : IStorageDeviceDiscovery
         {
+            /// <summary>
+            /// Path-keyed scripted capacity or discovery rows.
+            /// </summary>
             private readonly Dictionary<string, StorageDeviceObservation> _map =
                 new(StringComparer.OrdinalIgnoreCase);
 
+            /// <summary>
+            /// Exposes SupportsPhysical for test assertions and scripting.
+            /// </summary>
             public bool SupportsPhysical { get; set; }
 
+            /// <inheritdoc />
             public string PlatformName => "test";
 
+            /// <inheritdoc />
             public bool SupportsPhysicalIdentity => SupportsPhysical;
 
+            /// <summary>
+            /// Registers scripted state returned by subsequent probe or discovery calls.
+            /// </summary>
+            /// <param name="path">Filesystem path under test.</param>
+            /// <param name="observation">SMART or device observation to store or return.</param>
             public void Set(string path, StorageDeviceObservation observation) => _map[path] = observation;
 
+            /// <inheritdoc />
             public StorageDeviceObservation Observe(
                 string configuredPath,
                 string? expectedWwn,

@@ -6,10 +6,19 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
     /// </summary>
     internal sealed class MemoryBoundedReadStream : Stream
     {
+        /// <summary>Live segment buffer; reader ref released on dispose.</summary>
         private readonly MemorySegmentBuffer _buffer;
+
+        /// <summary>Absolute offset of the payload within <see cref="MemorySegmentBuffer.Data"/>.</summary>
         private readonly int _start;
+
+        /// <summary>Payload length in octets.</summary>
         private readonly int _length;
+
+        /// <summary>Logical position within <c>[0, length]</c>.</summary>
         private int _position;
+
+        /// <summary>True after dispose (reader ref already released).</summary>
         private bool _disposed;
 
         /// <summary>Creates a view over <paramref name="buffer"/>[<paramref name="start"/> .. +length).</summary>

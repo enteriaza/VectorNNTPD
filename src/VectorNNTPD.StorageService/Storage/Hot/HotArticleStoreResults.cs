@@ -24,9 +24,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot
 
     /// <summary>Result of a hot publish attempt.</summary>
     /// <param name="Status">Terminal status.</param>
-    /// <param name="AbsolutePath">Segment locator (`seg:{id}@{offset}+{len}`) when Published or AlreadyExists.</param>
-    /// <param name="ByteCount">Article byte length when known.</param>
-    /// <param name="Detail">Non-secret diagnostic detail.</param>
+    /// <param name="AbsolutePath">
+    /// Segment locator (<c>seg:{id}@{offset}+{len}</c>) when
+    /// <see cref="HotArticlePublishStatus.Published"/> or
+    /// <see cref="HotArticlePublishStatus.AlreadyExists"/>; otherwise <see langword="null"/>.
+    /// Not a per-article filesystem path.
+    /// </param>
+    /// <param name="ByteCount">Article byte length when known; otherwise zero.</param>
+    /// <param name="Detail">Non-secret diagnostic detail; never credentials or article payloads.</param>
     public readonly record struct HotArticlePublishResult(
         HotArticlePublishStatus Status,
         string? AbsolutePath,
@@ -63,7 +68,10 @@ namespace VectorNNTPD.StorageService.Storage.Hot
 
     /// <summary>Read-open result. Caller owns <see cref="Stream"/> when found.</summary>
     /// <param name="Status">Open outcome.</param>
-    /// <param name="Stream">Readable payload stream when found; caller owns disposal.</param>
+    /// <param name="Stream">
+    /// Readable <see cref="HotArticlePayloadFormat.NntpWireStuffedV1"/> stream when
+    /// <see cref="HotArticleOpenStatus.Found"/>; caller owns disposal. Otherwise <see langword="null"/>.
+    /// </param>
     /// <param name="AbsolutePath">Segment locator when found; not a per-article filesystem path.</param>
     public readonly record struct HotArticleOpenResult(
         HotArticleOpenStatus Status,

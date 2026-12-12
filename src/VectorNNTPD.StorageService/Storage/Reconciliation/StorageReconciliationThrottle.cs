@@ -5,13 +5,26 @@ using VectorNNTPD.StorageService.Configuration;
 namespace VectorNNTPD.StorageService.Storage.Reconciliation
 {
     /// <summary>Per-worker sequential read pacing and optional background thread priority.</summary>
+    /// <remarks>
+    /// Soft byte-rate budget is per worker (not a measured pool throughput). Used only by
+    /// read-only discrepancy detection; does not mutate storage.
+    /// </remarks>
     internal sealed class StorageReconciliationThrottle : IDisposable
     {
+        /// <summary>Bound reconciliation options (rate and pause knobs).</summary>
         private readonly StorageReconciliationOptions _options;
+
+        /// <summary>Elapsed window for soft rate accounting.</summary>
         private readonly Stopwatch _window = Stopwatch.StartNew();
+
+        /// <summary>Bytes accounted in the current pacing window.</summary>
         private long _bytesInWindow;
+
+        /// <summary>1 when OS background priority has been armed for this thread.</summary>
         private int _backgroundPriorityArmed;
 
+        /// <summary>Creates a throttle for one worker.</summary>
+        /// <param name="options">Reconciliation options.</param>
         public StorageReconciliationThrottle(StorageReconciliationOptions options)
         {
             ArgumentNullException.ThrowIfNull(options);
@@ -19,9 +32,11 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         }
 
         /// <summary>Bytes accounted in the current pacing window (per-worker; tests).</summary>
+        /// <value>Accumulated bytes since the last window restart.</value>
         public long BytesInWindow => Volatile.Read(ref _bytesInWindow);
 
         /// <summary>Configured per-worker budget mirrored for diagnostics.</summary>
+        /// <value><see cref="StorageReconciliationOptions.MaxBytesPerSecond"/>.</value>
         public long MaxBytesPerSecond => _options.MaxBytesPerSecond;
 
         /// <summary>Arms OS background priority for the current thread when configured and supported.</summary>
@@ -50,6 +65,8 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         }
 
         /// <summary>Accounts <paramref name="bytes"/> and delays to honour <see cref="StorageReconciliationOptions.MaxBytesPerSecond"/>.</summary>
+        /// <param name="bytes">Bytes just read (negative treated as zero).</param>
+        /// <param name="cancellationToken">Cancels pacing delays.</param>
         public async ValueTask PaceAsync(long bytes, CancellationToken cancellationToken)
         {
             if (bytes < 0)
@@ -116,9 +133,15 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             }
         }
 
+        /// <summary>Windows: returns a handle to the calling thread.</summary>
+        /// <returns>Pseudo-handle for the current thread.</returns>
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr GetCurrentThread();
 
+        /// <summary>Windows: sets thread priority / background mode flags.</summary>
+        /// <param name="hThread">Thread handle.</param>
+        /// <param name="nPriority">Priority or mode constant.</param>
+        /// <returns>Non-zero on success.</returns>
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern int SetThreadPriority(IntPtr hThread, int nPriority);
     }

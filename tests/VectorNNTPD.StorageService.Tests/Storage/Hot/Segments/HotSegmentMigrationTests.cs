@@ -7,8 +7,14 @@ using VectorNNTPD.StorageService.Tests.TestDoubles;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
 {
+    /// <summary>
+    /// Hot-to-cold JBOD migration: cold shard layout, retention claims, copy/rename publish, interrupted recovery, and destination health fail-closed behavior.
+    /// </summary>
     public sealed class HotSegmentMigrationTests
     {
+        /// <summary>
+        /// Verifies options have no enable disable or cold relative directory property.
+        /// </summary>
         [Fact]
         public void Options_HaveNoEnableDisableOrColdRelativeDirectoryProperty()
         {
@@ -23,6 +29,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic));
         }
 
+        /// <summary>
+        /// Verifies cold shards all256 names are valid lowercase hex.
+        /// </summary>
         [Fact]
         public void ColdShards_All256Names_AreValidLowercaseHex()
         {
@@ -44,6 +53,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.False(SegmentPathLayout.IsColdShardDirectoryName("000"));
         }
 
+        /// <summary>
+        /// Verifies cold shard selection is deterministic and distributes.
+        /// </summary>
         [Fact]
         public void ColdShard_Selection_IsDeterministicAndDistributes()
         {
@@ -62,6 +74,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal(256, shards.Count);
         }
 
+        /// <summary>
+        /// Verifies cold segment path is under jbod shard no intermediate hierarchy.
+        /// </summary>
         [Fact]
         public void ColdSegmentPath_IsUnderJbodShard_NoIntermediateHierarchy()
         {
@@ -87,6 +102,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 SegmentPathLayout.GetColdSegmentPath(otherJbod, segmentId));
         }
 
+        /// <summary>
+        /// Verifies ensure cold shard directories creates only hex shards.
+        /// </summary>
         [Fact]
         public void EnsureColdShardDirectories_CreatesOnlyHexShards()
         {
@@ -119,6 +137,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies retention claim prevents eviction and failure releases claim.
+        /// </summary>
         [Fact]
         public void Retention_ClaimPreventsEviction_AndFailureReleasesClaim()
         {
@@ -134,6 +155,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.False(retention.IsMigrating(1u));
         }
 
+        /// <summary>
+        /// Verifies retention complete migration removal drops hot bytes.
+        /// </summary>
         [Fact]
         public void Retention_CompleteMigrationRemoval_DropsHotBytes()
         {
@@ -146,6 +170,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.DoesNotContain(1u, retention.GetRetainedSegmentIdsAscending());
         }
 
+        /// <summary>
+        /// Verifies physical disk duplicate keys fail validation.
+        /// </summary>
         [Fact]
         public void PhysicalDisk_DuplicateKeys_FailValidation()
         {
@@ -161,6 +188,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Contains("same physical disk", ex.Message, StringComparison.OrdinalIgnoreCase);
         }
 
+        /// <summary>
+        /// Verifies physical disk distinct keys succeed.
+        /// </summary>
         [Fact]
         public void PhysicalDisk_DistinctKeys_Succeed()
         {
@@ -177,6 +207,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal("disk:2", ids[1].Key);
         }
 
+        /// <summary>
+        /// Verifies physical disk unresolved fails.
+        /// </summary>
         [Fact]
         public void PhysicalDisk_Unresolved_Fails()
         {
@@ -187,6 +220,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                     [("C:\\missing", "jbod-0000")]));
         }
 
+        /// <summary>
+        /// Verifies migrate preserves bytes opens from cold and drops hot retention.
+        /// </summary>
         [Fact]
         public async Task Migrate_PreservesBytes_OpensFromCold_AndDropsHotRetention()
         {
@@ -222,6 +258,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.False(h.Store.IsHotDiskSegment(victim.SegmentId));
         }
 
+        /// <summary>
+        /// Verifies migrate verification failure preserves hot and releases claim.
+        /// </summary>
         [Fact]
         public async Task Migrate_VerificationFailure_PreservesHot_AndReleasesClaim()
         {
@@ -237,6 +276,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             h.Store.ReleaseHotMigrationClaim(again.SegmentId);
         }
 
+        /// <summary>
+        /// Verifies reader lease defers hot delete during migration.
+        /// </summary>
         [Fact]
         public async Task ReaderLease_DefersHotDelete_DuringMigration()
         {
@@ -260,6 +302,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.False(File.Exists(victim.Path));
         }
 
+        /// <summary>
+        /// Verifies oldest eligible claimed first.
+        /// </summary>
         [Fact]
         public async Task OldestEligible_ClaimedFirst()
         {
@@ -271,6 +316,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             h.Store.ReleaseHotMigrationClaim(second.SegmentId);
         }
 
+        /// <summary>
+        /// Verifies recovery drops mig temp and keeps sole valid copy.
+        /// </summary>
         [Fact]
         public async Task Recovery_DropsMigTemp_AndKeepsSoleValidCopy()
         {
@@ -290,6 +338,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             h.Store.ReleaseHotMigrationClaim(victim.SegmentId);
         }
 
+        /// <summary>
+        /// Verifies recovery does not discover orphan cold segment without index.
+        /// </summary>
         [Fact]
         public async Task Recovery_DoesNotDiscoverOrphanColdSegmentWithoutIndex()
         {
@@ -310,6 +361,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 StringComparer.OrdinalIgnoreCase);
         }
 
+        /// <summary>
+        /// Verifies recovery uses published cold location for open read.
+        /// </summary>
         [Fact]
         public async Task Recovery_UsesPublishedColdLocation_ForOpenRead()
         {
@@ -334,6 +388,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             await open.Stream!.DisposeAsync();
         }
 
+        /// <summary>
+        /// Verifies migration service always starts one worker per jbod without enabled flag.
+        /// </summary>
         [Fact]
         public async Task MigrationService_AlwaysStartsOneWorkerPerJbod_WithoutEnabledFlag()
         {
@@ -379,6 +436,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal(0, metrics.ActiveMigrations);
         }
 
+        /// <summary>
+        /// Verifies migration service publishes and reads using sharded cold path.
+        /// </summary>
         [Fact]
         public async Task MigrationService_PublishesAndReadsUsingShardedColdPath()
         {
@@ -442,6 +502,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             await svc.StopAsync(CancellationToken.None);
         }
 
+        /// <summary>
+        /// Verifies migration service duplicate physical disk fails startup.
+        /// </summary>
         [Fact]
         public async Task MigrationService_DuplicatePhysicalDisk_FailsStartup()
         {
@@ -468,6 +531,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal(0, svc.WorkerCount);
         }
 
+        /// <summary>
+        /// Verifies migration service unresolvable physical identity fails startup.
+        /// </summary>
         [Fact]
         public async Task MigrationService_UnresolvablePhysicalIdentity_FailsStartup()
         {
@@ -485,6 +551,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal(0, svc.WorkerCount);
         }
 
+        /// <summary>
+        /// Verifies migration service inaccessible destination fails startup.
+        /// </summary>
         [Fact]
         public async Task MigrationService_InaccessibleDestination_FailsStartup()
         {
@@ -508,6 +577,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal(0, svc.WorkerCount);
         }
 
+        /// <summary>
+        /// Verifies migration service recovery completes before workers schedule.
+        /// </summary>
         [Fact]
         public async Task MigrationService_RecoveryCompletesBeforeWorkersSchedule()
         {
@@ -544,6 +616,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             await svc.StopAsync(CancellationToken.None);
         }
 
+        /// <summary>
+        /// Verifies migration service two jbod two workers migrate distinct segments.
+        /// </summary>
         [Fact]
         public async Task MigrationService_TwoJbod_TwoWorkers_MigrateDistinctSegments()
         {
@@ -602,6 +677,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal(0, metrics.ActiveMigrations);
         }
 
+        /// <summary>
+        /// Supports CreateService.
+        /// </summary>
+        /// <param name="h">The h argument.</param>
+        /// <param name="jbod">The jbod argument.</param>
+        /// <param name="resolver">The resolver argument.</param>
         private static HotSegmentMigrationService CreateService(
             StoreHarness h,
             StorageJbodSpoolOptions[] jbod,
@@ -628,6 +709,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<HotSegmentMigrationService>.Instance);
         }
 
+        /// <summary>
+        /// Verifies create store harness.
+        /// </summary>
+        /// <param name="fullSegments">The fullSegments argument.</param>
+        /// <param name="capacityBytes">The capacityBytes argument.</param>
         private static async Task<StoreHarness> CreateStoreHarnessAsync(
             int fullSegments = 1,
             int capacityBytes = 4 * 1024 * 1024)
@@ -678,6 +764,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             return new StoreHarness(temp, root, live, firstId);
         }
 
+        /// <summary>
+        /// Supports CountFull.
+        /// </summary>
+        /// <param name="root">Filesystem root directory.</param>
+        /// <param name="capacity">SegmentCapacityBytes.</param>
         private static int CountFull(string root, int capacity)
         {
             if (!Directory.Exists(root))
@@ -690,11 +781,19 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 .Count(f => new FileInfo(f).Length >= threshold);
         }
 
+        /// <summary>
+        /// Supports LargestHot.
+        /// </summary>
+        /// <param name="root">Filesystem root directory.</param>
         private static string LargestHot(string root) =>
             SegmentPathLayout.EnumerateHotSegmentFiles(root)
                 .OrderByDescending(f => new FileInfo(f).Length)
                 .First();
 
+        /// <summary>
+        /// Supports ParseId.
+        /// </summary>
+        /// <param name="path">Hot segment file path.</param>
         private static uint ParseId(string path)
         {
             var name = Path.GetFileNameWithoutExtension(path);
@@ -702,17 +801,36 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             return id;
         }
 
+        /// <summary>
+        /// FakeDiskResolver test support type.
+        /// </summary>
         private sealed class FakeDiskResolver : IJbodPhysicalDiskIdentityResolver
         {
+            /// <summary>
+            /// _map for the harness.
+            /// </summary>
             private readonly Dictionary<string, string> _map;
+            /// <summary>
+            /// Optional path that causes FakeDiskResolver to throw when resolved.
+            /// </summary>
             private readonly string? _failPath;
 
+            /// <summary>
+            /// Test disk resolver with an optional path that throws on resolve.
+            /// </summary>
+            /// <param name="string">The string argument.</param>
+            /// <param name="map">The map argument.</param>
+            /// <param name="null">The null argument.</param>
             public FakeDiskResolver(Dictionary<string, string> map, string? failPath = null)
             {
                 _map = map;
                 _failPath = failPath;
             }
 
+            /// <summary>
+            /// Supports ResolveRequired.
+            /// </summary>
+            /// <param name="configuredPath">The configuredPath argument.</param>
             public JbodPhysicalDiskIdentity ResolveRequired(string configuredPath)
             {
                 var full = Path.GetFullPath(configuredPath);
@@ -734,8 +852,18 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Temp multi-tier store harness (hot, cold JBOD paths, optional IoGate set) for OpenRead policy tests.
+        /// </summary>
         private sealed class StoreHarness : IAsyncDisposable
         {
+            /// <summary>
+            /// Creates a harness owning temporary directories and the opened store under test.
+            /// </summary>
+            /// <param name="tempRoot">The tempRoot argument.</param>
+            /// <param name="root">The root argument.</param>
+            /// <param name="store">The store argument.</param>
+            /// <param name="firstId">The firstId argument.</param>
             public StoreHarness(string tempRoot, string root, MemoryDumpSegmentStore store, HashedMessageId firstId)
             {
                 TempRoot = tempRoot;
@@ -744,14 +872,31 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 FirstId = firstId;
             }
 
+            /// <summary>
+            /// TempRoot for the harness.
+            /// </summary>
             public string TempRoot { get; }
 
+            /// <summary>
+            /// Temporary filesystem root owned by the harness.
+            /// </summary>
+            /// <value>Temporary filesystem root owned by the harness.</value>
             public string Root { get; }
 
+            /// <summary>
+            /// Opened MemoryDumpSegmentStore under test.
+            /// </summary>
+            /// <value>Opened MemoryDumpSegmentStore under test.</value>
             public MemoryDumpSegmentStore Store { get; }
 
+            /// <summary>
+            /// FirstId for the harness.
+            /// </summary>
             public HashedMessageId FirstId { get; }
 
+            /// <summary>
+            /// Releases owned store/index resources and deletes temporary directories when configured.
+            /// </summary>
             public async ValueTask DisposeAsync()
             {
                 await Store.DisposeAsync().ConfigureAwait(false);

@@ -9,11 +9,16 @@ using VectorNNTPD.StorageService.Tests.TestDoubles;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
 {
-    /// <summary>Phase 1 read-only reconciliation: discrepancy detection without SQLite mutation.</summary>
+    /// <summary>Regresses read-only reconciliation: discrepancy detection that must not mutate SQLite or delete segment files.</summary>
     public sealed class StorageReconciliationPhase1Tests
     {
+        /// <summary>
+        /// Upper bound for awaited operations in this fixture to fail closed on hangs.
+        /// </summary>
         private static readonly TimeSpan Safety = TimeSpan.FromSeconds(30);
-
+        /// <summary>
+        /// Verifies coordinator start does not wait for scan completion.
+        /// </summary>
         [Fact]
         public async Task Coordinator_start_does_not_wait_for_scan_completion()
         {
@@ -74,7 +79,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 TryDelete(inv);
             }
         }
-
+        /// <summary>
+        /// Verifies orphan physical segment is reported without SQLite mutation.
+        /// </summary>
         [Fact]
         public async Task Orphan_physical_segment_is_reported_without_sqlite_mutation()
         {
@@ -139,7 +146,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 TryDelete(indexDir);
             }
         }
-
+        /// <summary>
+        /// Verifies missing physical segment is reported without deleting SQLite.
+        /// </summary>
         [Fact]
         public async Task Missing_physical_segment_is_reported_without_deleting_sqlite()
         {
@@ -183,7 +192,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 TryDelete(jbod);
             }
         }
-
+        /// <summary>
+        /// Verifies missing and stale SQLite articles are detected.
+        /// </summary>
         [Fact]
         public async Task Missing_and_stale_sqlite_articles_are_detected()
         {
@@ -238,7 +249,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 var articles = index.ListArticlesForSegment(segmentId);
                 Assert.True(articles.Count >= 2);
                 var onlyA = articles.Where(r => r.ArticleKey.Equals(a)).ToArray();
-                // Mutate via delete cascade + recover only A (test setup; production Phase 1 never does this).
+                // Mutate via delete cascade + recover only A (test setup only; production read-only reconciliation never mutates SQLite this way).
                 var row = index.ListAllSegments().Single(s => s.SegmentId == segmentId);
                 index.DeleteSegmentCascade(segmentId);
                 var physical = SegmentFileArticleScanner.Scan(coldPath, out _, out var len, out var corrupt, out _);
@@ -291,7 +302,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 TryDelete(indexDir);
             }
         }
-
+        /// <summary>
+        /// Verifies corrupt and incomplete files are reported and preserved.
+        /// </summary>
         [Fact]
         public async Task Corrupt_and_incomplete_files_are_reported_and_preserved()
         {
@@ -326,7 +339,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 TryDelete(indexDir);
             }
         }
-
+        /// <summary>
+        /// Verifies pending delete is skipped not reported as orphan or missing.
+        /// </summary>
         [Fact]
         public async Task PendingDelete_is_skipped_not_reported_as_orphan_or_missing()
         {
@@ -360,7 +375,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 TryDelete(jbod);
             }
         }
-
+        /// <summary>
+        /// Verifies progress store round trips checkpoint.
+        /// </summary>
         [Fact]
         public async Task Progress_store_round_trips_checkpoint()
         {
@@ -402,7 +419,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 TryDelete(dir);
             }
         }
-
+        /// <summary>
+        /// Verifies unavailable JBOD does not prevent other worker start.
+        /// </summary>
         [Fact]
         public async Task Unavailable_jbod_does_not_prevent_other_worker_start()
         {
@@ -453,6 +472,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
             }
         }
 
+        /// <summary>
+        /// Opens a MemoryDumpSegmentStore wired to the given index and JBOD path.
+        /// </summary>
+        /// <param name="index">Opened SQLite article index for the scenario.</param>
+        /// <param name="jbod">JBOD root directory for the scenario.</param>
+        /// <returns>Completed task producing the helper result for the scenario.</returns>
         private static async Task<MemoryDumpSegmentStore> OpenStoreAsync(IStorageSqliteIndex index, string jbod)
         {
             var hot = NewDir("rec-store-hot");
@@ -469,6 +494,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
             return store;
         }
 
+        /// <summary>
+        /// Creates a StorageSqliteIndex bound to the given directory for the test.
+        /// </summary>
+        /// <param name="directory">Directory that holds the temporary index or inventory.</param>
+        /// <returns>Result used by the surrounding StorageService test.</returns>
         private static StorageSqliteIndex CreateIndex(string directory) =>
             new(Options.Create(new StorageIndexOptions
             {
@@ -477,6 +507,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 Enabled = true,
             }));
 
+        /// <summary>
+        /// Creates a unique temporary directory and returns its absolute path.
+        /// </summary>
+        /// <param name="prefix">Short label embedded in a temporary path name.</param>
+        /// <returns>Path or text produced for the scenario.</returns>
         private static string NewDir(string prefix)
         {
             var path = Path.Combine(Path.GetTempPath(), prefix + "-" + Guid.NewGuid().ToString("N"));
@@ -484,6 +519,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
             return path;
         }
 
+        /// <summary>
+        /// Best-effort recursive delete that swallows cleanup failures.
+        /// </summary>
+        /// <param name="path">Filesystem path under test.</param>
         private static void TryDelete(string path)
         {
             try

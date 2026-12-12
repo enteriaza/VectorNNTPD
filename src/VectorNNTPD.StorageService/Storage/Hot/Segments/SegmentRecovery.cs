@@ -193,6 +193,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 Notes: notes);
         }
 
+        /// <summary>Enumerates completed hot <c>.hsg</c> files under <paramref name="storeRoot"/> for recovery scan.</summary>
         private static List<string> DiscoverSegmentFiles(string storeRoot)
         {
             // Flat hot layout: {storeRoot}/seg-*.hsg only. Ascending id keeps first-wins deterministic.
@@ -215,6 +216,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 .ToList();
         }
 
+        /// <summary>True when every octet in <paramref name="data"/> is zero (incomplete trailing pad detection).</summary>
         private static bool IsAllZero(ReadOnlySpan<byte> data)
         {
             for (var i = 0; i < data.Length; i++)

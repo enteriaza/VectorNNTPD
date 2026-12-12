@@ -1,5 +1,6 @@
 using VectorNNTPD.Common.Articles;
 using VectorNNTPD.Common.Articles.Parsing;
+using VectorNNTPD.StorageService.Storage.Hot;
 
 namespace VectorNNTPD.StorageService.Listener
 {
@@ -24,15 +25,21 @@ namespace VectorNNTPD.StorageService.Listener
     /// </remarks>
     internal static class StorageIngressPathTransformer
     {
+        /// <summary>Pre-encoded <c>Path: </c> header name prefix used when inserting a missing Path.</summary>
         private static ReadOnlySpan<byte> PathHeaderPrefix => "Path: "u8;
 
         /// <summary>Applies a Traverse Path hop for <paramref name="pathIdentity"/> onto stuffed article bytes.</summary>
-        /// <param name="stuffedArticle">Owned TAKETHIS payload without the NNTP terminator.</param>
+        /// <param name="stuffedArticle">
+        /// Owned TAKETHIS <see cref="HotArticlePayloadFormat.NntpWireStuffedV1"/> payload without the NNTP terminator.
+        /// </param>
         /// <param name="pathIdentity">StorageService FQDN bytes (ASCII), from application identity.</param>
         /// <returns>
         /// Unchanged when no header/body boundary exists; Transformed with a new exact-size buffer when
         /// Path was rewritten or inserted; Failed when Path is present but unusable.
         /// </returns>
+        /// <remarks>
+        /// Path-only wire edit: does not destuff/restuff the body or change Message-ID identity used by TAKETHIS.
+        /// </remarks>
         public static StorageIngressPathTransformResult TryApply(
             ReadOnlyMemory<byte> stuffedArticle,
             ReadOnlySpan<byte> pathIdentity)
@@ -114,6 +121,10 @@ namespace VectorNNTPD.StorageService.Listener
         }
 
         /// <summary>Rewrites an existing Path value in place (allocation sized to the length delta).</summary>
+        /// <param name="source">Original stuffed article octets.</param>
+        /// <param name="pathHeader">Located Path header name/value offsets.</param>
+        /// <param name="canonicalPath">Traverse-canonical Path value octets (no <c>Path: </c> prefix).</param>
+        /// <returns>Unchanged, Transformed, or Failed.</returns>
         private static StorageIngressPathTransformResult TryRewriteExistingPath(
             ReadOnlySpan<byte> source,
             PathHeaderLocation pathHeader,
@@ -181,6 +192,10 @@ namespace VectorNNTPD.StorageService.Listener
         }
 
         /// <summary>Inserts a Path header immediately before the blank-line terminator.</summary>
+        /// <param name="source">Original stuffed article octets.</param>
+        /// <param name="separator">Blank-line separator ending the header section.</param>
+        /// <param name="canonicalPath">Traverse-canonical Path value octets (no <c>Path: </c> prefix).</param>
+        /// <returns>Transformed or Failed.</returns>
         private static StorageIngressPathTransformResult TryInsertPath(
             ReadOnlySpan<byte> source,
             HeaderSeparator separator,
@@ -250,6 +265,11 @@ namespace VectorNNTPD.StorageService.Listener
         /// <summary>
         /// Locates at most one Path header and the blank-line separator that ends the header section.
         /// </summary>
+        /// <param name="source">Stuffed article octets to scan.</param>
+        /// <param name="pathHeader">Single Path location when present; otherwise null.</param>
+        /// <param name="separator">Header/body blank-line location on success.</param>
+        /// <param name="failure">Failure reason when the method returns <see langword="false"/>.</param>
+        /// <returns><see langword="true"/> when a usable header/body boundary was found.</returns>
         private static bool TryLocatePathAndSeparator(
             ReadOnlySpan<byte> source,
             out PathHeaderLocation? pathHeader,
@@ -408,6 +428,9 @@ namespace VectorNNTPD.StorageService.Listener
             return false;
         }
 
+        /// <summary>Case-insensitive match for the header name <c>Path</c>.</summary>
+        /// <param name="name">Header name octets before the colon.</param>
+        /// <returns><see langword="true"/> when <paramref name="name"/> is <c>Path</c>.</returns>
         private static bool IsPathHeaderName(ReadOnlySpan<byte> name)
         {
             if (name.Length != 4)
@@ -421,6 +444,11 @@ namespace VectorNNTPD.StorageService.Listener
                    && (name[3] | 0x20) == (byte)'h';
         }
 
+        /// <summary>Finds the first CR or LF within a bounded scan window.</summary>
+        /// <param name="buffer">Article buffer.</param>
+        /// <param name="start">Inclusive start offset.</param>
+        /// <param name="maxScan">Maximum octets to examine from <paramref name="start"/>.</param>
+        /// <returns>Terminator index, or -1 when none is found in range.</returns>
         private static int FindLineTerminator(ReadOnlySpan<byte> buffer, int start, int maxScan)
         {
             var end = Math.Min(buffer.Length, start + maxScan);
@@ -436,6 +464,10 @@ namespace VectorNNTPD.StorageService.Listener
             return -1;
         }
 
+        /// <summary>Advances past a CR, LF, or CRLF terminator starting at <paramref name="terminatorStart"/>.</summary>
+        /// <param name="buffer">Article buffer.</param>
+        /// <param name="terminatorStart">Index of the first terminator octet.</param>
+        /// <returns>Index of the first octet after the terminator.</returns>
         private static int AdvancePastTerminator(ReadOnlySpan<byte> buffer, int terminatorStart)
         {
             if ((uint)terminatorStart >= (uint)buffer.Length)
@@ -454,6 +486,12 @@ namespace VectorNNTPD.StorageService.Listener
             return terminatorStart + 1;
         }
 
+        /// <summary>
+        /// Resolves whether the octets immediately before <paramref name="endExclusive"/> form CR, LF, or CRLF.
+        /// </summary>
+        /// <param name="buffer">Article buffer.</param>
+        /// <param name="endExclusive">Exclusive end of the preceding line content.</param>
+        /// <returns>1 or 2 for a recognized terminator; 0 when none ends at that boundary.</returns>
         private static int ResolveTerminatorLengthEndingAt(ReadOnlySpan<byte> buffer, int endExclusive)
         {
             if (endExclusive <= 0)
@@ -470,6 +508,8 @@ namespace VectorNNTPD.StorageService.Listener
             return last == (byte)'\r' ? 1 : 0;
         }
 
+        /// <summary>Returns whether every octet is ASCII space, tab, CR, or LF.</summary>
+        /// <param name="value">Candidate FQDN / Path identity bytes.</param>
         private static bool IsAllAsciiWhitespace(ReadOnlySpan<byte> value)
         {
             for (var i = 0; i < value.Length; i++)
@@ -483,26 +523,45 @@ namespace VectorNNTPD.StorageService.Listener
             return true;
         }
 
+        /// <summary>Header-scan failure reasons for Path location.</summary>
         private enum LocateFailure
         {
+            /// <summary>No failure; used as the initial out-value.</summary>
             None = 0,
+
+            /// <summary>No recognizable header/body blank line; publish original octets unchanged.</summary>
             NoHeaderBodyBoundary = 1,
+
+            /// <summary>More than one Path header; fail closed.</summary>
             DuplicatePath = 2,
+
+            /// <summary>Malformed header folding or overlong line; fail closed.</summary>
             Malformed = 3,
         }
 
+        /// <summary>Byte offsets of one Path header name and value within the stuffed article.</summary>
+        /// <param name="NameOffset">Offset of the header name.</param>
+        /// <param name="NameLength">Length of the header name (typically 4 for <c>Path</c>).</param>
+        /// <param name="ValueOffset">Offset of the Path value octets.</param>
+        /// <param name="ValueLength">Length of the Path value octets.</param>
         private readonly record struct PathHeaderLocation(
             int NameOffset,
             int NameLength,
             int ValueOffset,
             int ValueLength);
 
+        /// <summary>Location of the blank line that ends the header section.</summary>
+        /// <param name="StartOffset">Offset of the blank-line terminator start.</param>
+        /// <param name="LineTerminatorLength">Length of the preceding line terminator (1 or 2).</param>
         private readonly record struct HeaderSeparator(int StartOffset, int LineTerminatorLength);
     }
 
     /// <summary>Outcome of one Storage ingress Path hop attempt.</summary>
     internal readonly struct StorageIngressPathTransformResult
     {
+        /// <summary>Creates a result with the given disposition and optional owned payload.</summary>
+        /// <param name="status">Transform disposition.</param>
+        /// <param name="transformed">Owned rewritten stuffed article when transformed; otherwise null.</param>
         private StorageIngressPathTransformResult(
             StorageIngressPathTransformStatus status,
             byte[]? transformed)
@@ -518,14 +577,18 @@ namespace VectorNNTPD.StorageService.Listener
         public byte[]? TransformedPayload { get; }
 
         /// <summary>Creates an unchanged result that keeps the caller's memory.</summary>
+        /// <returns>Unchanged disposition with no owned buffer.</returns>
         public static StorageIngressPathTransformResult Unchanged() =>
             new(StorageIngressPathTransformStatus.Unchanged, null);
 
         /// <summary>Creates a transformed result that owns <paramref name="payload"/>.</summary>
+        /// <param name="payload">Exact-size rewritten stuffed article buffer.</param>
+        /// <returns>Transformed disposition.</returns>
         public static StorageIngressPathTransformResult Transformed(byte[] payload) =>
             new(StorageIngressPathTransformStatus.Transformed, payload);
 
         /// <summary>Creates a failed result (invalid/duplicate Path or resource boundary).</summary>
+        /// <returns>Failed disposition; TAKETHIS should settle <c>439</c>.</returns>
         public static StorageIngressPathTransformResult Failed() =>
             new(StorageIngressPathTransformStatus.Failed, null);
     }

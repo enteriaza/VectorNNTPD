@@ -7,13 +7,13 @@ namespace VectorNNTPD.StorageService.Configuration
     /// </summary>
     public sealed class StorageIndexOptions
     {
-        /// <summary>Configuration section name.</summary>
+        /// <summary>JSON / options section name bound by the host.</summary>
         public const string SectionName = "StorageIndex";
 
-        /// <summary>Default directory name under the application base directory.</summary>
+        /// <summary>Default index directory name under the application base directory.</summary>
         public const string DefaultDirectory = "storage-index";
 
-        /// <summary>Default SQLite database file name.</summary>
+        /// <summary>Default SQLite database file name within <see cref="Directory"/>.</summary>
         public const string DefaultFileName = "articles.db";
 
         /// <summary>

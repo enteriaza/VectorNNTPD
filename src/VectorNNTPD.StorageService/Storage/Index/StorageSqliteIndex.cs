@@ -12,24 +12,41 @@ namespace VectorNNTPD.StorageService.Storage.Index
     /// </summary>
     /// <remarks>
     /// <para>
+    /// This is the authoritative durable index for published segments and article locators.
+    /// Normal startup loads the in-memory published index from SQLite only (no published
+    /// <c>.hsg</c> content scan). Orphan files without rows require explicit
+    /// <see cref="StorageIndexRebuilder"/> maintenance.
+    /// </para>
+    /// <para>
     /// Durability contract: segment files are published first; this index is updated only after a
     /// published <c>.hsg</c> exists. WAL + <c>synchronous=NORMAL</c> protects against process crash
     /// for committed index transactions; it does not replace segment-file integrity.
     /// </para>
     /// <para>
     /// A single connection is serialized by <see cref="_gate"/>. Hot-path TAKETHIS does not call
-    /// SQLite; dump/migration/eviction/recovery do.
+    /// SQLite; dump/migration/eviction/recovery do. Open fails closed when the database cannot be
+    /// opened — there is no silent full-pool scan fallback.
     /// </para>
     /// </remarks>
     public sealed class StorageSqliteIndex : IStorageSqliteIndex
     {
+        /// <summary>Bound index options (directory, file name, busy timeout, synchronous mode).</summary>
         private readonly StorageIndexOptions _options;
+
+        /// <summary>Serializes all SQLite access on the shared connection.</summary>
         private readonly object _gate = new();
+
+        /// <summary>Open connection when the index is open; otherwise <see langword="null"/>.</summary>
         private SqliteConnection? _connection;
+
+        /// <summary>Resolved database path after open.</summary>
         private string? _databasePath;
+
+        /// <summary>0 = closed; 1 = open.</summary>
         private int _open;
 
         /// <summary>Creates an unopened index.</summary>
+        /// <param name="options">Index options.</param>
         public StorageSqliteIndex(IOptions<StorageIndexOptions> options)
         {
             ArgumentNullException.ThrowIfNull(options);
@@ -528,6 +545,8 @@ namespace VectorNNTPD.StorageService.Storage.Index
             await Task.CompletedTask.ConfigureAwait(false);
         }
 
+        /// <summary>Applies WAL, synchronous mode, temp_store, foreign keys, and busy timeout.</summary>
+        /// <param name="connection">Open connection.</param>
         private void ApplyPragmas(SqliteConnection connection)
         {
             Execute(connection, "PRAGMA journal_mode=WAL;");
@@ -543,6 +562,8 @@ namespace VectorNNTPD.StorageService.Storage.Index
             Execute(connection, "PRAGMA busy_timeout=" + _options.BusyTimeoutMs.ToString(CultureInfo.InvariantCulture) + ";");
         }
 
+        /// <summary>Creates <c>meta</c>, <c>segments</c>, <c>articles</c>, and indexes if absent.</summary>
+        /// <param name="connection">Open connection.</param>
         private static void EnsureSchema(SqliteConnection connection)
         {
             Execute(
@@ -593,6 +614,9 @@ namespace VectorNNTPD.StorageService.Storage.Index
             cmd.ExecuteNonQuery();
         }
 
+        /// <summary>Inserts or updates a segment row (optional transaction).</summary>
+        /// <param name="tx">Active transaction, or <see langword="null"/> for auto-commit.</param>
+        /// <param name="row">Segment row to upsert.</param>
         private void UpsertSegment(SqliteTransaction? tx, IndexedSegmentRow row)
         {
             using var cmd = _connection!.CreateCommand();
@@ -632,6 +656,12 @@ namespace VectorNNTPD.StorageService.Storage.Index
             cmd.ExecuteNonQuery();
         }
 
+        /// <summary>
+        /// Inserts article rows with <c>INSERT OR IGNORE</c> (first-wins) under <paramref name="tx"/>.
+        /// </summary>
+        /// <param name="tx">Active transaction.</param>
+        /// <param name="articles">Locators to insert.</param>
+        /// <param name="utcNow">Created timestamp for new rows.</param>
         private void InsertArticlesIgnore(
             SqliteTransaction tx,
             IReadOnlyList<(HashedMessageId Key, SegmentIndexEntry Entry)> articles,
@@ -668,6 +698,9 @@ namespace VectorNNTPD.StorageService.Storage.Index
             }
         }
 
+        /// <summary>Loads segment rows matching an optional SQL <c>WHERE</c> clause.</summary>
+        /// <param name="where">Optional clause including the <c>WHERE</c> keyword, or <see langword="null"/>.</param>
+        /// <returns>Matching rows.</returns>
         private List<IndexedSegmentRow> QuerySegments(string? where)
         {
             var list = new List<IndexedSegmentRow>();
@@ -689,6 +722,9 @@ namespace VectorNNTPD.StorageService.Storage.Index
             return list;
         }
 
+        /// <summary>Maps the current reader row to an <see cref="IndexedSegmentRow"/>.</summary>
+        /// <param name="reader">Positioned data reader.</param>
+        /// <returns>Mapped segment row.</returns>
         private static IndexedSegmentRow ReadSegment(SqliteDataReader reader) =>
             new(
                 unchecked((uint)reader.GetInt64(0)),
@@ -704,6 +740,9 @@ namespace VectorNNTPD.StorageService.Storage.Index
                     ? null
                     : DateTimeOffset.Parse(reader.GetString(9), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind));
 
+        /// <summary>Maps the current reader row to an <see cref="IndexedArticleRow"/>.</summary>
+        /// <param name="reader">Positioned data reader.</param>
+        /// <returns>Mapped article row.</returns>
         private static IndexedArticleRow ReadArticle(SqliteDataReader reader)
         {
             var keyBytes = (byte[])reader.GetValue(0);
@@ -717,6 +756,9 @@ namespace VectorNNTPD.StorageService.Storage.Index
                 DateTimeOffset.Parse(reader.GetString(6), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind));
         }
 
+        /// <summary>Executes a non-query SQL statement on <paramref name="connection"/>.</summary>
+        /// <param name="connection">Open connection.</param>
+        /// <param name="sql">SQL text.</param>
         private static void Execute(SqliteConnection connection, string sql)
         {
             using var cmd = connection.CreateCommand();
@@ -724,6 +766,9 @@ namespace VectorNNTPD.StorageService.Storage.Index
             cmd.ExecuteNonQuery();
         }
 
+        /// <summary>Normalizes relative paths to forward-slash form without a leading slash.</summary>
+        /// <param name="relativePath">Raw relative path.</param>
+        /// <returns>Normalized relative path.</returns>
         private static string NormalizeRelative(string relativePath) =>
             relativePath.Replace('\\', '/').Trim().TrimStart('/');
     }

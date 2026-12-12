@@ -1,8 +1,13 @@
 namespace VectorNNTPD.StorageService.Tests.Configuration
 {
-
+    /// <summary>
+    /// Guards shipped <c>VectorNNTPD.StorageService.json</c> against resurrected spool keys and missing listener/ACME shell fields.
+    /// </summary>
     public sealed class StorageServerJsonStorageRemovalTests
     {
+        /// <summary>
+        /// Confirms the production JSON omits removed storage/spool keys while retaining Listener, BindPortTls, and AcmeStateDir.
+        /// </summary>
         [Fact]
         public void Shipped_configuration_omits_removed_storage_and_keeps_listener_shell()
         {

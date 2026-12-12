@@ -3,8 +3,14 @@ using VectorNNTPD.StorageService.Storage.Hot.Segments;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
 {
+    /// <summary>
+    /// Hot segment reopen recovery: rebuild from dumped .hsg files, tolerate incomplete trailing bytes, report CRC corruption without deleting data, and keep first-wins duplicates.
+    /// </summary>
     public sealed class SegmentRecoveryTests
     {
+        /// <summary>
+        /// Verifies restart rebuilds index and reads payload.
+        /// </summary>
         [Fact]
         public async Task Restart_RebuildsIndex_AndReadsPayload()
         {
@@ -48,6 +54,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies incomplete trailing record is ignored not fatal.
+        /// </summary>
         [Fact]
         public async Task IncompleteTrailingRecord_IsIgnored_NotFatal()
         {
@@ -92,6 +101,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies mid file crc corruption is reported and does not delete data.
+        /// </summary>
         [Fact]
         public async Task MidFileCrcCorruption_IsReported_AndDoesNotDeleteData()
         {
@@ -133,6 +145,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Verifies duplicate records across restart first wins.
+        /// </summary>
         [Fact]
         public async Task DuplicateRecordsAcrossRestart_FirstWins()
         {
@@ -173,6 +188,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Builds a MemoryDumpSegmentStore with FlushBeforePublish for the given root.
+        /// </summary>
+        /// <param name="root">Filesystem root directory.</param>
+        /// <returns>Store instance.</returns>
         private static MemoryDumpSegmentStore CreateStore(string root) =>
             new(new MemoryDumpSegmentOptions
             {
@@ -182,6 +202,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 PersistenceMode = MemoryDumpPersistenceMode.FlushBeforePublish,
             });
 
+        /// <summary>
+        /// Polls until at least one segment dump succeeds without dump failures.
+        /// </summary>
+        /// <param name="store">Store under test.</param>
         private static async Task WaitForDumpAsync(MemoryDumpSegmentStore store)
         {
             var deadline = DateTime.UtcNow.AddSeconds(10);
@@ -194,6 +218,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Equal(0, store.Metrics.DumpFailures);
         }
 
+        /// <summary>
+        /// Writes one complete REC1+payload+END1 record with matching payload CRC.
+        /// </summary>
+        /// <param name="stream">Destination segment stream.</param>
+        /// <param name="digest">32-byte BLAKE3 digest.</param>
+        /// <param name="payload">Article payload octets.</param>
         private static void WriteCompleteRecord(Stream stream, byte[] digest, byte[] payload)
         {
             Span<byte> header = stackalloc byte[SegmentRecordFormat.RecordHeaderSize];

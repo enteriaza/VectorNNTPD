@@ -8,11 +8,16 @@ using VectorNNTPD.StorageService.Storage.Reconciliation;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
 {
-    /// <summary>Phase 1 hardening: restart, filesystem mutation, lifecycle, throttle, containment.</summary>
+    /// <summary>Hardens read-only reconciliation against restart, filesystem races, lifecycle skips, throttle isolation, and failure containment.</summary>
     public sealed class StorageReconciliationHardeningTests
     {
+        /// <summary>
+        /// Upper bound for awaited operations in this fixture to fail closed on hangs.
+        /// </summary>
         private static readonly TimeSpan Safety = TimeSpan.FromSeconds(45);
-
+        /// <summary>
+        /// Verifies restart mid traversal resumes from checkpoint without repeating completed.
+        /// </summary>
         [Fact]
         public async Task Restart_mid_traversal_resumes_from_checkpoint_without_repeating_completed()
         {
@@ -144,7 +149,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 TryDelete(progressDir);
             }
         }
-
+        /// <summary>
+        /// Verifies file created behind checkpoint is found on next generation.
+        /// </summary>
         [Fact]
         public async Task File_created_behind_checkpoint_is_found_on_next_generation()
         {
@@ -246,7 +253,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 TryDelete(progressDir);
             }
         }
-
+        /// <summary>
+        /// Verifies file present ahead of seeded checkpoint is processed in current generation.
+        /// </summary>
         [Fact]
         public async Task File_present_ahead_of_seeded_checkpoint_is_processed_in_current_generation()
         {
@@ -326,7 +335,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 TryDelete(progressDir);
             }
         }
-
+        /// <summary>
+        /// Verifies delete during validate is contained and traversal continues.
+        /// </summary>
         [Fact]
         public async Task Delete_during_validate_is_contained_and_traversal_continues()
         {
@@ -407,7 +418,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 TryDelete(progressDir);
             }
         }
-
+        /// <summary>
+        /// Verifies incomplete traversal does not advance generation as completed.
+        /// </summary>
         [Fact]
         public async Task Incomplete_traversal_does_not_advance_generation_as_completed()
         {
@@ -474,7 +487,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 TryDelete(progressDir);
             }
         }
-
+        /// <summary>
+        /// Verifies migration temp sibling is lifecycle skip not orphan or missing.
+        /// </summary>
         [Fact]
         public async Task Migration_temp_sibling_is_lifecycle_skip_not_orphan_or_missing()
         {
@@ -527,7 +542,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 TryDelete(indexDir);
             }
         }
-
+        /// <summary>
+        /// Verifies active read lease allows concurrent reconciliation scan.
+        /// </summary>
         [Fact]
         public async Task Active_read_lease_allows_concurrent_reconciliation_scan()
         {
@@ -587,7 +604,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 TryDelete(indexDir);
             }
         }
-
+        /// <summary>
+        /// Verifies temp .hsg files are not treated as published segments.
+        /// </summary>
         [Fact]
         public async Task Temp_hsg_files_are_not_treated_as_published_segments()
         {
@@ -616,7 +635,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 TryDelete(indexDir);
             }
         }
-
+        /// <summary>
+        /// Verifies throttle paces per worker and honours cancellation.
+        /// </summary>
         [Fact]
         public async Task Throttle_paces_per_worker_and_honours_cancellation()
         {
@@ -644,7 +665,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
             await Assert.ThrowsAnyAsync<OperationCanceledException>(
                 async () => await new StorageReconciliationThrottle(opts).PaceAsync(64 * 1024, cts.Token));
         }
-
+        /// <summary>
+        /// Verifies worker validates at most one segment at a time.
+        /// </summary>
         [Fact]
         public async Task Worker_validates_at_most_one_segment_at_a_time()
         {
@@ -703,7 +726,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 TryDelete(progressDir);
             }
         }
-
+        /// <summary>
+        /// Verifies progress store failure is contained and worker continues.
+        /// </summary>
         [Fact]
         public async Task Progress_store_failure_is_contained_and_worker_continues()
         {
@@ -766,7 +791,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 TryDelete(progressDir);
             }
         }
-
+        /// <summary>
+        /// Verifies independent workers have isolated throttle state.
+        /// </summary>
         [Fact]
         public async Task Independent_workers_have_isolated_throttle_state()
         {
@@ -782,7 +809,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
             Assert.True(a.BytesInWindow >= 1000);
             Assert.Equal(0, b.BytesInWindow);
         }
-
+        /// <summary>
+        /// Verifies volume reappearance resumes after pause.
+        /// </summary>
         [Fact]
         public async Task Volume_reappearance_resumes_after_pause()
         {
@@ -861,6 +890,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
             }
         }
 
+        /// <summary>
+        /// Builds reconciliation options with the given pause and unavailable backoff.
+        /// </summary>
+        /// <param name="pause">Delay between file validations.</param>
+        /// <param name="backoff">Unavailable-volume backoff duration.</param>
+        /// <returns>Result used by the surrounding StorageService test.</returns>
         private static StorageReconciliationOptions DefaultOpts(TimeSpan pause, TimeSpan backoff) =>
             new()
             {
@@ -871,6 +906,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 UseBackgroundThreadPriority = false,
             };
 
+        /// <summary>
+        /// Writes a short invalid .hsg decoy so the comparer reports corrupt/incomplete and continues.
+        /// </summary>
+        /// <param name="jbod">JBOD root directory for the scenario.</param>
+        /// <param name="segmentId">Segment identifier used to plant or locate an .hsg file.</param>
+        /// <returns>Task that completes when the helper finishes.</returns>
         private static async Task PlantDecoyAsync(string jbod, uint segmentId)
         {
             var path = SegmentPathLayout.GetColdSegmentPath(jbod, segmentId);
@@ -879,9 +920,20 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
             await File.WriteAllBytesAsync(path, [0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01]);
         }
 
+        /// <summary>
+        /// Returns the JBOD-relative POSIX path for an absolute segment file.
+        /// </summary>
+        /// <param name="jbod">JBOD root directory for the scenario.</param>
+        /// <param name="absolute">Absolute filesystem path to convert to a relative segment path.</param>
+        /// <returns>Path or text produced for the scenario.</returns>
         private static string Rel(string jbod, string absolute) =>
             Path.GetRelativePath(jbod, absolute).Replace('\\', '/');
 
+        /// <summary>
+        /// Creates a StorageSqliteIndex bound to the given directory for the test.
+        /// </summary>
+        /// <param name="directory">Directory that holds the temporary index or inventory.</param>
+        /// <returns>Result used by the surrounding StorageService test.</returns>
         private static StorageSqliteIndex CreateIndex(string directory) =>
             new(Options.Create(new StorageIndexOptions
             {
@@ -890,6 +942,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 Enabled = true,
             }));
 
+        /// <summary>
+        /// Polls the predicate until true or the timeout elapses.
+        /// </summary>
+        /// <param name="predicate">Condition polled until true.</param>
+        /// <param name="timeout">Maximum time to wait before failing the wait helper.</param>
+        /// <returns>Task that completes when the helper finishes.</returns>
         private static async Task WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)
         {
             var start = DateTime.UtcNow;
@@ -904,6 +962,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
             }
         }
 
+        /// <summary>
+        /// Creates a unique temporary directory and returns its absolute path.
+        /// </summary>
+        /// <param name="prefix">Short label embedded in a temporary path name.</param>
+        /// <returns>Path or text produced for the scenario.</returns>
         private static string NewDir(string prefix)
         {
             var path = Path.Combine(Path.GetTempPath(), prefix + "-" + Guid.NewGuid().ToString("N"));
@@ -911,6 +974,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
             return path;
         }
 
+        /// <summary>
+        /// Best-effort recursive delete that swallows cleanup failures.
+        /// </summary>
+        /// <param name="path">Filesystem path under test.</param>
         private static void TryDelete(string path)
         {
             try

@@ -14,27 +14,54 @@ namespace VectorNNTPD.StorageService.RabbitMq
     /// (<see cref="RabbitMqOptions.ConsumerPrefetchCount"/> or <c>1</c>). Settlement exclusivity is
     /// per delivery via a single-flight gate so concurrent broker callbacks cannot double-settle.
     /// Deliveries are dispatched by originating exchange to request or advertisement processors.
+    /// Request replies use the publish channel with <c>mandatory: true</c>; settlement outcomes
+    /// (including unroutable NACK without requeue) are applied by the processors on the consume channel.
     /// </remarks>
     internal sealed class StorageCacheRequestsWorker : IAsyncDisposable
     {
+        /// <summary>Zero-based index used in failure diagnostics and log correlation.</summary>
         private readonly int _workerIndex;
+        /// <summary>Exclusive <c>cache.{fqdn}</c> queue this worker consumes.</summary>
         private readonly string _queueName;
+        /// <summary>BasicQoS prefetch applied when the consume channel is opened.</summary>
         private readonly ushort _prefetch;
+        /// <summary>Fleet registry for <c>cache.broadcast</c> advertisement deliveries.</summary>
         private readonly IStorageFleetRegistry _registry;
+        /// <summary>Hot store for RAM-presence lookups on request deliveries.</summary>
         private readonly IHotArticleStore _store;
+        /// <summary>Lazy accessor for the published StorageServer runtime snapshot.</summary>
         private readonly Func<StorageServerRuntimeOptions> _runtime;
+        /// <summary>Listener-accepting gate used when deciding silence-on-miss replies.</summary>
         private readonly Func<bool> _isRetrievalEndpointReady;
+        /// <summary>UTC clock forwarded to the broadcast advertisement processor.</summary>
         private readonly TimeProvider _timeProvider;
+        /// <summary>Structured logger shared with request and broadcast processors.</summary>
         private readonly ILogger _logger;
+        /// <summary>Single-flight gate ensuring one delivery settles at a time on this worker.</summary>
         private readonly SemaphoreSlim _settlementGate = new(1, 1);
+        /// <summary>Manual-ack consume channel owned exclusively by this worker; null when idle.</summary>
         private IRabbitMqManualAckChannel? _consumeChannel;
+        /// <summary>Confirm publish channel for mandatory ReplyTo responses; null when idle.</summary>
         private IRabbitMqPublishChannel? _publishChannel;
+        /// <summary>Active consumer tag registered with the broker; null when not consuming.</summary>
         private string? _consumerTag;
+        /// <summary>0 while live; 1 after <see cref="DisposeAsync"/> has begun (idempotent dispose).</summary>
         private int _disposed;
+        /// <summary>Cancelled when the owning consumer service stops this worker.</summary>
         private CancellationTokenSource? _shutdownCts;
+        /// <summary>Completes exceptionally when an unexpected worker fault is observed.</summary>
         private TaskCompletionSource? _fault;
 
         /// <summary>Initializes one worker for <paramref name="queueName"/>.</summary>
+        /// <param name="workerIndex">Zero-based worker index used in failure diagnostics.</param>
+        /// <param name="queueName">Exclusive <c>cache.{fqdn}</c> queue this worker consumes.</param>
+        /// <param name="prefetch">BasicQoS prefetch applied to the consume channel.</param>
+        /// <param name="registry">Fleet registry for broadcast deliveries.</param>
+        /// <param name="store">Hot store for RAM presence lookups on request deliveries.</param>
+        /// <param name="runtime">Lazy accessor for the published runtime options snapshot.</param>
+        /// <param name="isRetrievalEndpointReady">Listener-accepting gate for silence-on-miss.</param>
+        /// <param name="timeProvider">UTC clock forwarded to the broadcast processor.</param>
+        /// <param name="logger">Structured logger shared with processors.</param>
         internal StorageCacheRequestsWorker(
             int workerIndex,
             string queueName,
@@ -65,12 +92,16 @@ namespace VectorNNTPD.StorageService.RabbitMq
         }
 
         /// <summary>Gets a task that completes when the worker faults unexpectedly.</summary>
+        /// <value>Fault observation task; completed when disposed without fault.</value>
         internal Task Completion =>
             _fault?.Task ?? Task.CompletedTask;
 
         /// <summary>
         /// Opens consume and publish channels on <paramref name="handle"/>, starts the consumer, and arms fault observation.
         /// </summary>
+        /// <param name="handle">Non-owning current RabbitMQ connection handle.</param>
+        /// <param name="cancellationToken">Cancels channel creation or <c>basic.consume</c>.</param>
+        /// <exception cref="ObjectDisposedException">Thrown when the worker was already disposed.</exception>
         internal async Task StartAsync(RabbitMqConnectionHandle handle, CancellationToken cancellationToken)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
@@ -97,6 +128,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
         }
 
         /// <summary>Cancels the consumer and disposes the owned channels.</summary>
+        /// <param name="cancellationToken">Token for best-effort <c>basic.cancel</c>.</param>
         internal async Task StopAsync(CancellationToken cancellationToken)
         {
             var cts = _shutdownCts;
@@ -156,6 +188,10 @@ namespace VectorNNTPD.StorageService.RabbitMq
             _fault?.TrySetResult();
         }
 
+        /// <summary>
+        /// Broker delivery callback: dispatches under the settlement gate, never double-settling.
+        /// </summary>
+        /// <param name="delivery">Manual-ack delivery from <c>cache.{fqdn}</c>.</param>
         private async Task OnDeliveryAsync(RabbitMqManualAckDelivery delivery)
         {
             var shutdown = _shutdownCts?.Token ?? CancellationToken.None;
@@ -211,6 +247,11 @@ namespace VectorNNTPD.StorageService.RabbitMq
             }
         }
 
+        /// <summary>
+        /// Surfaces consume or publish channel faults through <see cref="Completion"/>.
+        /// </summary>
+        /// <param name="sender">Faulting channel.</param>
+        /// <param name="e">Broker channel fault details.</param>
         private void OnChannelFaulted(object? sender, RabbitMqChannelFaultedEventArgs e)
         {
             var fault = new InvalidOperationException(

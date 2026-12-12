@@ -4,19 +4,30 @@ namespace VectorNNTPD.StorageService.Storage.Hot
     /// Production NVMe hot-tier article store keyed by <see cref="HashedMessageId"/>.
     /// Implemented by <see cref="Segments.MemoryDumpSegmentStore"/>.
     /// </summary>
+    /// <remarks>
+    /// After readiness, presence and <c>ARTICLE</c> serving use the in-memory published index only.
+    /// SQLite is the durable authoritative index loaded at open; it is not queried on the hot
+    /// TAKETHIS / ARTICLE path. Stored article octets use
+    /// <see cref="HotArticlePayloadFormat.NntpWireStuffedV1"/>.
+    /// </remarks>
     public interface IHotArticleStore
     {
         /// <summary>Whether the store has completed startup initialization and is ready for I/O.</summary>
+        /// <value><see langword="true"/> after successful open; otherwise <see langword="false"/>.</value>
         bool IsReady { get; }
 
         /// <summary>
         /// Returns <see langword="true"/> when <paramref name="id"/> is present in the in-memory
         /// published article index. Lock-free; never queries SQLite or the filesystem.
         /// </summary>
+        /// <param name="id">BLAKE3-256 article identity.</param>
+        /// <returns>
+        /// <see langword="true"/> when the key is indexed (live unpublished RAM, published hot, or
+        /// published cold); <see langword="false"/> when absent or the store is not ready.
+        /// </returns>
         /// <remarks>
-        /// A hit covers live unpublished RAM segments as well as published hot and cold locations.
         /// Index install happens at TAKETHIS record commit, before <c>.hsg</c> dump and SQLite commit.
-        /// Pending-delete segments are already unindexed. Returns <see langword="false"/> when not ready.
+        /// Pending-delete segments are already unindexed.
         /// </remarks>
         bool ContainsPublished(HashedMessageId id);
 
@@ -24,6 +35,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot
         /// Publishes article bytes from <paramref name="content"/> under <paramref name="id"/>.
         /// Streams content; does not require the full article buffered in memory by the caller.
         /// </summary>
+        /// <param name="id">BLAKE3-256 article identity.</param>
+        /// <param name="content">
+        /// Readable stream of <see cref="HotArticlePayloadFormat.NntpWireStuffedV1"/> octets
+        /// (terminator omitted). The store does not dispose the stream.
+        /// </param>
+        /// <param name="knownLength">Optional content length hint; <see langword="null"/> when unknown.</param>
+        /// <param name="cancellationToken">Cancels publish.</param>
+        /// <returns>Terminal publish status and locator when applicable.</returns>
         ValueTask<HotArticlePublishResult> PublishAsync(
             HashedMessageId id,
             Stream content,
@@ -40,6 +59,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
         /// lifetime; the callback must not dispose it. Byte count is observed via stream position.
         /// </param>
         /// <param name="cancellationToken">Cancels publish.</param>
+        /// <returns>Terminal publish status and locator when applicable.</returns>
         ValueTask<HotArticlePublishResult> PublishAsync(
             HashedMessageId id,
             Func<Stream, CancellationToken, ValueTask> writeContent,
@@ -48,6 +68,12 @@ namespace VectorNNTPD.StorageService.Storage.Hot
         /// <summary>
         /// Publishes an already-framed opaque stuffed payload (terminator omitted) under <paramref name="id"/>.
         /// </summary>
+        /// <param name="id">BLAKE3-256 article identity.</param>
+        /// <param name="stuffedPayload">
+        /// <see cref="HotArticlePayloadFormat.NntpWireStuffedV1"/> octets; terminator omitted.
+        /// </param>
+        /// <param name="cancellationToken">Cancels publish.</param>
+        /// <returns>Terminal publish status and locator when applicable.</returns>
         /// <remarks>
         /// Preferred TAKETHIS path after pipe framing has detached owned wire octets from the session RX task.
         /// </remarks>
@@ -60,6 +86,12 @@ namespace VectorNNTPD.StorageService.Storage.Hot
         /// Opens an article for sequential asynchronous reading from whichever tier currently holds it:
         /// live RAM (active/sealed/dumping), published hot NVMe, or published cold JBOD.
         /// </summary>
+        /// <param name="id">BLAKE3-256 article identity.</param>
+        /// <param name="cancellationToken">Cancels the open.</param>
+        /// <returns>
+        /// Open outcome; when <see cref="HotArticleOpenStatus.Found"/>, the caller owns
+        /// <see cref="HotArticleOpenResult.Stream"/>.
+        /// </returns>
         /// <remarks>
         /// Resolves identity via the in-memory index only (no SQLite on this path). Prefer cold map,
         /// then hot disk, then live buffer with reader-ref protection. Returns

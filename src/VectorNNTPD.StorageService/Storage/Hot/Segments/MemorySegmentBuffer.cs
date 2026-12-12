@@ -6,7 +6,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
     /// </summary>
     internal sealed class MemorySegmentBuffer
     {
+        /// <summary>Outstanding memory reader leases (ARTICLE streams over this buffer).</summary>
         private int _readerRefs;
+        /// <summary>1 while the dump/owner still holds exclusive release responsibility.</summary>
         private int _ownerHeld = 1;
 
         /// <summary>Creates a buffer with a pre-sized array (not grown).</summary>

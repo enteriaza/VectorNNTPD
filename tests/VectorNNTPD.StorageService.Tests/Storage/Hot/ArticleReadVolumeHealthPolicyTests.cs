@@ -6,12 +6,15 @@ using VectorNNTPD.StorageService.Storage.Volumes;
 namespace VectorNNTPD.StorageService.Tests.Storage.Hot
 {
     /// <summary>
-    /// Locks the ARTICLE / OpenRead volume-health product rule (Option B):
-    /// path-specific filesystem classification, no StorageVolumeIoGate.TryAdmit on reads,
-    /// and independent storage-tier availability.
+    /// Locks the ARTICLE / OpenRead volume-health product rule: path-specific filesystem classification, no
+    /// <see cref="StorageVolumeIoGate.TryAdmit"/> on reads, and independent storage-tier availability so a
+    /// Failed unrelated JBOD does not block healthy RAM, hot, or other cold tiers.
     /// </summary>
     public sealed class ArticleReadVolumeHealthPolicyTests
     {
+        /// <summary>
+        /// Verifies healthy hot disk open read returns found.
+        /// </summary>
         [Fact]
         public async Task Healthy_HotDisk_OpenRead_ReturnsFound()
         {
@@ -34,6 +37,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             }
         }
 
+        /// <summary>
+        /// Verifies healthy cold open read returns found.
+        /// </summary>
         [Fact]
         public async Task Healthy_Cold_OpenRead_ReturnsFound()
         {
@@ -50,6 +56,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             }
         }
 
+        /// <summary>
+        /// Verifies missing cold file reports unavailable not not found.
+        /// </summary>
         [Fact]
         public async Task MissingColdFile_ReportsUnavailable_NotNotFound()
         {
@@ -62,6 +71,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             Assert.Null(open.Stream);
         }
 
+        /// <summary>
+        /// Verifies unmounted cold directory reports unavailable.
+        /// </summary>
         [Fact]
         public async Task UnmountedColdDirectory_ReportsUnavailable()
         {
@@ -89,6 +101,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             Assert.Null(open.Stream);
         }
 
+        /// <summary>
+        /// Verifies failed io gate state does not block successful cold open.
+        /// </summary>
         [Fact]
         public async Task FailedIoGateState_DoesNotBlockSuccessfulColdOpen()
         {
@@ -114,6 +129,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             Assert.Equal(0, gate.Outstanding);
         }
 
+        /// <summary>
+        /// Verifies unrelated failed cold volume does not block healthy cold or ram.
+        /// </summary>
         [Fact]
         public async Task UnrelatedFailedColdVolume_DoesNotBlockHealthyColdOrRam()
         {
@@ -151,6 +169,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             }
         }
 
+        /// <summary>
+        /// Verifies ram resident remains readable when unrelated cold missing.
+        /// </summary>
         [Fact]
         public async Task RamResident_RemainsReadable_WhenUnrelatedColdMissing()
         {
@@ -174,6 +195,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             }
         }
 
+        /// <summary>
+        /// Verifies active cold readers share lease and survives sibling volume failure.
+        /// </summary>
         [Fact]
         public async Task ActiveColdReaders_ShareLease_AndSurvivesSiblingVolumeFailure()
         {
@@ -222,6 +246,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             }
         }
 
+        /// <summary>
+        /// Verifies missing hot file reports storage error not unavailable.
+        /// </summary>
         [Fact]
         public async Task MissingHotFile_ReportsStorageError_NotUnavailable()
         {
@@ -241,6 +268,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             Assert.Null(open.Stream);
         }
 
+        /// <summary>
+        /// Verifies io gate failed rejects admission independently of article reads.
+        /// </summary>
         [Fact]
         public void IoGate_FailedRejectsAdmission_IndependentlyOfArticleReads()
         {
@@ -259,6 +289,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             Assert.Equal(0, healthy.Outstanding);
         }
 
+        /// <summary>
+        /// Verifies io gate cancellation path does not leak outstanding when not admitted.
+        /// </summary>
         [Fact]
         public void IoGate_CancellationPath_DoesNotLeakOutstanding_WhenNotAdmitted()
         {
@@ -272,6 +305,13 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             Assert.Equal(0, gate.Outstanding);
         }
 
+        /// <summary>
+        /// Publishes an article, migrates it to the named cold JBOD volume, and returns id/bytes/cold path.
+        /// </summary>
+        /// <param name="h">Store harness with migration destinations.</param>
+        /// <param name="midAscii">ASCII Message-ID including angle brackets.</param>
+        /// <param name="volumeId">Cold JBOD volume id string.</param>
+        /// <returns>Hashed id, article octets, and absolute cold segment path.</returns>
         private static async Task<(HashedMessageId Id, byte[] Article, string ColdPath)> PublishToColdAsync(
             StoreHarness h,
             string messageIdText,
@@ -299,8 +339,17 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             return (id, article, coldFinal);
         }
 
+        /// <summary>
+        /// Temp multi-tier store harness (hot, cold JBOD paths, optional IoGate set) for OpenRead policy tests.
+        /// </summary>
         private sealed class StoreHarness : IAsyncDisposable
         {
+            /// <summary>
+            /// Creates a harness owning temporary directories and the opened store under test.
+            /// </summary>
+            /// <param name="tempRoot">The tempRoot argument.</param>
+            /// <param name="root">The root argument.</param>
+            /// <param name="store">The store argument.</param>
             private StoreHarness(string tempRoot, string root, MemoryDumpSegmentStore store)
             {
                 TempRoot = tempRoot;
@@ -308,12 +357,28 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
                 Store = store;
             }
 
+            /// <summary>
+            /// TempRoot for the harness.
+            /// </summary>
             public string TempRoot { get; }
 
+            /// <summary>
+            /// Temporary filesystem root owned by the harness.
+            /// </summary>
+            /// <value>Temporary filesystem root owned by the harness.</value>
             public string Root { get; }
 
+            /// <summary>
+            /// Opened MemoryDumpSegmentStore under test.
+            /// </summary>
+            /// <value>Opened MemoryDumpSegmentStore under test.</value>
             public MemoryDumpSegmentStore Store { get; }
 
+            /// <summary>
+            /// Creates and opens the scenario harness under a unique temp root.
+            /// </summary>
+            /// <param name="capacityBytes">The capacityBytes argument.</param>
+            /// <returns>Async result for the helper.</returns>
             public static async Task<StoreHarness> CreateAsync(int capacityBytes = 4 * 1024 * 1024)
             {
                 var temp = Path.Combine(Path.GetTempPath(), "article-vol-health-" + Guid.NewGuid().ToString("N"));
@@ -330,6 +395,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
                 return new StoreHarness(temp, root, store);
             }
 
+            /// <summary>
+            /// Releases owned store/index resources and deletes temporary directories when configured.
+            /// </summary>
             public async ValueTask DisposeAsync()
             {
                 await Store.DisposeAsync();

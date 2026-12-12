@@ -3,7 +3,7 @@ using VectorNNTPD.Common.Messaging.RabbitMq;
 namespace VectorNNTPD.StorageService.Tests.RabbitMq
 {
     /// <summary>
-    /// Opt-in controls for live N3 exclusive-queue verification against the WSL co-located
+    /// Opt-in controls for live exclusive <c>cache.{fqdn}</c> verification against the WSL co-located
     /// three-node RabbitMQ cluster (<c>VectorNNTP-RMQ1</c> services <c>rabbitmq-rmq1/2/3</c>).
     /// </summary>
     /// <remarks>
@@ -31,6 +31,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
         internal static readonly ClusterNodeEndpoint Node3 = new("127.0.0.3", 5672, 15674, "rmq3@vectornntp-rmq3");
 
         /// <summary>Returns whether live cluster scenarios should execute.</summary>
+        /// <returns><see langword="true"/> when the environment gate equals <c>1</c>.</returns>
         internal static bool IsEnabled() =>
             string.Equals(
                 Environment.GetEnvironmentVariable(EnableEnvironmentVariable),
@@ -50,6 +51,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
         }
 
         /// <summary>Builds options that dial exactly one cluster node (single Hosts entry).</summary>
+        /// <param name="node">Cluster member whose AMQP host and management port to use.</param>
+        /// <returns>RabbitMQ options suitable for a single-node lab connection.</returns>
+        /// <exception cref="InvalidOperationException">Username or password environment variables are missing.</exception>
         internal static RabbitMqOptions CreateOptionsForNode(ClusterNodeEndpoint node)
         {
             ArgumentNullException.ThrowIfNull(node);

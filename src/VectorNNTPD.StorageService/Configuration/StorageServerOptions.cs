@@ -28,7 +28,7 @@ namespace VectorNNTPD.StorageService.Configuration
     /// </remarks>
     public sealed class StorageServerOptions : IApplicationLifecycleOptions
     {
-        /// <summary>Configuration section name.</summary>
+        /// <summary>JSON / options section name bound by the host.</summary>
         public const string SectionName = "StorageServer";
 
         /// <summary>Canonical VectorNNTP environment-variable prefix.</summary>
@@ -210,9 +210,9 @@ namespace VectorNNTPD.StorageService.Configuration
         /// <remarks>
         /// Default <see cref="DefaultCacheRequestsWorkerCount"/>. Range
         /// <see cref="MinimumCacheRequestsWorkerCount"/>–<see cref="MaximumCacheRequestsWorkerCount"/>.
-        /// Workers do not create additional queues; each owns an independent consume channel.
-        /// Prefetch still comes from shared <c>RabbitMQ:ConsumerPrefetchCount</c> (BackFiller default).
-        /// Interim workers consume-and-ACK only; they do not publish RPC responses.
+        /// Workers share one per-instance <c>cache.{fqdn}</c> queue; each owns an independent consume
+        /// channel. Prefetch comes from shared <c>RabbitMQ:ConsumerPrefetchCount</c>. Each worker
+        /// performs RAM presence lookup and publishes mandatory <c>cache.requests</c> RPC replies.
         /// </remarks>
         [Range(MinimumCacheRequestsWorkerCount, MaximumCacheRequestsWorkerCount)]
         public int CacheRequestsWorkerCount { get; set; } = DefaultCacheRequestsWorkerCount;

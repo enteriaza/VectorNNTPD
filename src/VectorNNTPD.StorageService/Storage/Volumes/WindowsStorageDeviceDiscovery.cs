@@ -17,6 +17,7 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
     [SupportedOSPlatform("windows")]
     public sealed class WindowsStorageDeviceDiscovery : IStorageDeviceDiscovery
     {
+        /// <summary>Filesystem capacity probe for the configured path.</summary>
         private readonly IFileSystemCapacityProbe _capacityProbe;
 
         /// <summary>Creates Windows discovery.</summary>
@@ -185,6 +186,12 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             return new StorageMountInspectionResult(true, uuid, fsType, null);
         }
 
+        /// <summary>Calls Win32 GetVolumeInformation for serial and filesystem type.</summary>
+        /// <param name="rootPath">Volume root path.</param>
+        /// <param name="serial">Volume serial number.</param>
+        /// <param name="fsType">Filesystem name when known.</param>
+        /// <param name="error">Non-secret failure detail.</param>
+        /// <returns><see langword="true"/> on success.</returns>
         private static bool GetVolumeInformation(
             string rootPath,
             out uint serial,
@@ -217,8 +224,19 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             return true;
         }
 
+        /// <summary>P/Invoke surface for volume information.</summary>
         private static class NativeMethods
         {
+            /// <summary>Win32 GetVolumeInformationW.</summary>
+            /// <param name="lpRootPathName">Root path with trailing separator.</param>
+            /// <param name="lpVolumeNameBuffer">Volume name buffer.</param>
+            /// <param name="nVolumeNameSize">Volume name capacity.</param>
+            /// <param name="lpVolumeSerialNumber">Volume serial.</param>
+            /// <param name="lpMaximumComponentLength">Max component length.</param>
+            /// <param name="lpFileSystemFlags">Filesystem flags.</param>
+            /// <param name="lpFileSystemNameBuffer">Filesystem name buffer.</param>
+            /// <param name="nFileSystemNameSize">Filesystem name capacity.</param>
+            /// <returns><see langword="true"/> on success.</returns>
             [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
             internal static extern bool GetVolumeInformation(
                 string lpRootPathName,

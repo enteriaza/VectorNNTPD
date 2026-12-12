@@ -11,6 +11,7 @@ namespace VectorNNTPD.StorageService.Storage.Smart
     /// </remarks>
     public sealed class SmartHealthEvaluator
     {
+        /// <summary>Threshold and policy options for assessment.</summary>
         private readonly StorageSmartOptions _options;
 
         /// <summary>Creates an evaluator.</summary>
@@ -299,9 +300,23 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             reasons.Add("Temperature unavailable; retaining prior temperature alert.");
         }
 
+        /// <summary>Whether the previous snapshot recorded a temperature alert reason (hysteresis).</summary>
+        /// <param name="previous">Previous snapshot.</param>
+        /// <returns><see langword="true"/> when a temperature alert reason is present.</returns>
         private static bool HadTemperatureAlert(SmartHealthSnapshot? previous) =>
             previous?.Reasons.Any(static r => r.StartsWith("Temperature ", StringComparison.Ordinal)) == true;
 
+        /// <summary>Applies a media/reliability counter threshold and increase rule.</summary>
+        /// <param name="attributes">Parsed ATA attributes.</param>
+        /// <param name="id">Attribute id to evaluate.</param>
+        /// <param name="warning">Raw warning threshold.</param>
+        /// <param name="critical">Raw critical threshold (<see cref="ulong.MaxValue"/> disables).</param>
+        /// <param name="name">Display name for reasons.</param>
+        /// <param name="health">Current health (elevated in place).</param>
+        /// <param name="mediaCritical">Set when a media-critical threshold is crossed.</param>
+        /// <param name="environmentalWarning">Set when a warning/increase is observed.</param>
+        /// <param name="reasons">Reason list to append.</param>
+        /// <param name="previous">Previous snapshot for increase detection.</param>
         private static void ApplyMediaCounter(
             IReadOnlyList<SmartAttribute> attributes,
             byte id,
@@ -347,6 +362,14 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             }
         }
 
+        /// <summary>Elevates health when a counter increased versus the previous snapshot.</summary>
+        /// <param name="attributes">Parsed ATA attributes.</param>
+        /// <param name="id">Attribute id to evaluate.</param>
+        /// <param name="name">Display name for reasons.</param>
+        /// <param name="previous">Previous snapshot for increase detection.</param>
+        /// <param name="health">Current health (elevated in place).</param>
+        /// <param name="environmentalWarning">Set when an increase is observed.</param>
+        /// <param name="reasons">Reason list to append.</param>
         private static void ApplyIncreasing(
             IReadOnlyList<SmartAttribute> attributes,
             byte id,
@@ -366,6 +389,8 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             }
         }
 
+        /// <summary>Constructs the final snapshot with reasons and condition category.</summary>
+        /// <returns>Normalized health snapshot.</returns>
         private static SmartHealthSnapshot BuildSnapshot(
             SmartHealthState health,
             SmartDeviceProtocol protocol,
@@ -419,6 +444,10 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             };
         }
 
+        /// <summary>Finds an attribute raw value by id.</summary>
+        /// <param name="attributes">ATA attributes.</param>
+        /// <param name="id">Attribute id.</param>
+        /// <returns>Raw value when present.</returns>
         private static ulong? FindRaw(IReadOnlyList<SmartAttribute> attributes, byte id)
         {
             foreach (var attribute in attributes)
@@ -432,6 +461,9 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             return null;
         }
 
+        /// <summary>Raises health severity to at least <paramref name="candidate"/>.</summary>
+        /// <param name="health">Current health (updated in place).</param>
+        /// <param name="candidate">Candidate severity.</param>
         private static void Elevate(ref SmartHealthState health, SmartHealthState candidate)
         {
             if ((int)candidate > (int)health
@@ -451,6 +483,9 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             }
         }
 
+        /// <summary>Clamps a BigInteger raw counter into ulong range.</summary>
+        /// <param name="value">Raw counter.</param>
+        /// <returns>Clamped ulong.</returns>
         private static ulong ToULongClamped(System.Numerics.BigInteger value)
         {
             if (value <= 0)

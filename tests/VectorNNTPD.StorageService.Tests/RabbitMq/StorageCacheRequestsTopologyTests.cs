@@ -5,9 +5,15 @@ using VectorNNTPD.StorageService.Tests.TestDoubles;
 
 namespace VectorNNTPD.StorageService.Tests.RabbitMq
 {
-    /// <summary>Regresses the exclusive <c>cache.{fqdn}</c> topology bound to both fanouts.</summary>
+    /// <summary>
+    /// Regresses exclusive <c>cache.{fqdn}</c> topology helpers: normalized queue naming, classic-only
+    /// queue arguments, and declare/bind of both <c>cache.requests</c> and <c>cache.broadcast</c> fanouts.
+    /// </summary>
     public sealed class StorageCacheRequestsTopologyTests
     {
+        /// <summary>
+        /// Asserts queue names are <c>cache.</c> plus invariant-lowercased FQDN and never contain fleet/identity suffixes.
+        /// </summary>
         [Fact]
         public void QueueName_IsCachePrefixedNormalizedFqdn()
         {
@@ -21,6 +27,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.DoesNotContain("identity", StorageCacheRequestsTopology.BuildQueueName("cache01.usenet.ninja"), StringComparison.Ordinal);
         }
 
+        /// <summary>Asserts FQDN normalization trims whitespace and lowercases invariantly for stable queue identity.</summary>
         [Fact]
         public void NormalizeFqdn_IsTrimmedInvariantLowercase()
         {
@@ -32,6 +39,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 StorageCacheRequestsTopology.BuildQueueName("CACHE01.USENET.NINJA"));
         }
 
+        /// <summary>
+        /// Asserts queue arguments always force classic type (never quorum), carry max-length/TTL, and omit delivery-limit.
+        /// </summary>
         [Fact]
         public void BuildQueueArguments_AlwaysClassic_EvenWithMultipleHosts()
         {
@@ -56,6 +66,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.False(multiArgs.ContainsKey("x-quorum-initial-group-size"));
         }
 
+        /// <summary>
+        /// Asserts DeclareAsync declares both fanouts, one exclusive auto-delete classic queue, and bindings to both exchanges.
+        /// </summary>
         [Fact]
         public async Task DeclareAsync_DeclaresExclusiveAutoDeleteQueue_AndBothBindings()
         {
@@ -101,6 +114,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.DoesNotContain(channel.Queues, static q => q.Name.Contains("identity", StringComparison.Ordinal));
         }
 
+        /// <summary>Asserts equivalent FQDN spellings declare the same exclusive queue name.</summary>
         [Fact]
         public async Task DeclareAsync_NormalizesEquivalentFqdnsToSameQueue()
         {
@@ -117,6 +131,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.True(queue.Exclusive);
         }
 
+        /// <summary>
+        /// Asserts a compatible redeclare on the same channel repeats exchange/queue/bind calls without changing exclusivity flags.
+        /// </summary>
         [Fact]
         public async Task DeclareAsync_IsIdempotent_ForCompatibleRedeclarationOnSameChannel()
         {
@@ -145,6 +162,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             });
         }
 
+        /// <summary>
+        /// Asserts multi-host RabbitMQ options still declare a classic exclusive auto-delete queue (no quorum group size).
+        /// </summary>
         [Fact]
         public async Task MultipleHosts_StillDeclareClassicExclusiveQueue()
         {
@@ -164,6 +184,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.False(queue.Arguments.ContainsKey("x-quorum-initial-group-size"));
         }
 
+        /// <summary>Builds guest RabbitMQ options with the supplied host list and default Article Work queue limits.</summary>
+        /// <param name="hosts">AMQP host entries (single or multi-node).</param>
+        /// <returns>Options used by topology argument and declare tests.</returns>
         private static RabbitMqOptions CreateOptions(string[] hosts) =>
             new()
             {

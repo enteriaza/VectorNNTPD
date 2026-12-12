@@ -14,18 +14,41 @@ namespace VectorNNTPD.StorageService.Hosting
     /// <summary>
     /// Integrates <see cref="ApplicationLifecycle"/> with the .NET Generic Host.
     /// </summary>
+    /// <remarks>
+    /// <see cref="StartAsync"/> starts supervised application services and reaches
+    /// <see cref="ApplicationState.Running"/> before the background wait loop begins.
+    /// Unexpected supervised-service termination stops the Generic Host via
+    /// <see cref="StorageServerHostShutdown"/>.
+    /// </remarks>
     public sealed class StorageServerHostedService : BackgroundService
     {
+        /// <summary>Common application lifecycle started and awaited by this hosted service.</summary>
         private readonly ApplicationLifecycle _lifecycle;
+
+        /// <summary>One-shot shutdown and unexpected-termination host stop coordinator.</summary>
         private readonly StorageServerHostShutdown _hostShutdown;
+
+        /// <summary>Bound StorageServer options (application name and diagnostics).</summary>
         private readonly IOptions<StorageServerOptions> _options;
+
+        /// <summary>ACME/Cloudflare options used for bind-address and TLS endpoint diagnostics.</summary>
         private readonly IOptions<AcmeCloudflareOptions> _acmeOptions;
+
+        /// <summary>Resolves Cloudflare DNS publication addresses from bind configuration.</summary>
         private readonly IBindAddressResolver _bindAddressResolver;
+
+        /// <summary>Hosted-service logger.</summary>
         private readonly ILogger<StorageServerHostedService> _logger;
 
         /// <summary>
-        /// Initializes a new instance of the <see cref="StorageServerHostedService"/> class.
+        /// Creates the Generic Host bridge over the Common application lifecycle.
         /// </summary>
+        /// <param name="lifecycle">Application lifecycle to start, wait on, and stop.</param>
+        /// <param name="hostShutdown">Shutdown coordinator shared with unexpected-termination handling.</param>
+        /// <param name="options">StorageServer options.</param>
+        /// <param name="acmeOptions">ACME/Cloudflare bind options for startup diagnostics.</param>
+        /// <param name="bindAddressResolver">Resolver for Cloudflare A/AAAA publication addresses.</param>
+        /// <param name="logger">Hosted-service logger.</param>
         public StorageServerHostedService(
             ApplicationLifecycle lifecycle,
             StorageServerHostShutdown hostShutdown,
@@ -49,7 +72,10 @@ namespace VectorNNTPD.StorageService.Hosting
             _logger = logger;
         }
 
-        /// <inheritdoc />
+        /// <summary>
+        /// Logs bind/TLS/DNS diagnostics, starts the application lifecycle to Running, then starts the background wait loop.
+        /// </summary>
+        /// <param name="cancellationToken">Cancels lifecycle start.</param>
         public override async Task StartAsync(CancellationToken cancellationToken)
         {
             var sw = Stopwatch.StartNew();
@@ -63,6 +89,9 @@ namespace VectorNNTPD.StorageService.Hosting
             await base.StartAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// Emits structured diagnostics for configured bind tokens, planned TLS endpoints, and resolved Cloudflare addresses.
+        /// </summary>
         private void LogBindAddressDiagnostics()
         {
             var acme = _acmeOptions.Value;
@@ -107,6 +136,10 @@ namespace VectorNNTPD.StorageService.Hosting
                 string.IsNullOrEmpty(aaaaRecords) ? "(none)" : aaaaRecords);
         }
 
+        /// <summary>Formats a listen endpoint for diagnostics (<c>[ipv6]:port</c> or <c>ipv4:port</c>).</summary>
+        /// <param name="address">Listen address.</param>
+        /// <param name="port">Listen port.</param>
+        /// <returns>Human-readable endpoint string.</returns>
         private static string FormatEndpoint(IPAddress address, int port)
         {
             if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
@@ -117,7 +150,10 @@ namespace VectorNNTPD.StorageService.Hosting
             return $"{IpAddressEligibility.ToDnsContent(address)}:{port}";
         }
 
-        /// <inheritdoc />
+        /// <summary>
+        /// Waits on the application lifecycle until cancellation, unexpected termination, or clean stop.
+        /// </summary>
+        /// <param name="stoppingToken">Host stopping token.</param>
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             try
@@ -135,7 +171,10 @@ namespace VectorNNTPD.StorageService.Hosting
             }
         }
 
-        /// <inheritdoc />
+        /// <summary>
+        /// Requests one-shot application shutdown, then stops the background service base type.
+        /// </summary>
+        /// <param name="cancellationToken">Cancels shutdown wait.</param>
         public override async Task StopAsync(CancellationToken cancellationToken)
         {
             HostingLogMessages.HostStoppingApplication(_logger, _options.Value.ApplicationName);

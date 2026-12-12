@@ -12,17 +12,33 @@ namespace VectorNNTPD.StorageService.Storage.Hot
     /// Fails startup when the hot path is unavailable, not writable, or looks like an unmounted
     /// mountpoint that would write through to a parent filesystem. Opens
     /// <see cref="MemoryDumpSegmentStore"/> with <c>StorageSpool:Hot:MaxBytes</c> as the retention
-    /// target. Retention eviction must not block listener readiness.
+    /// target. Normal open loads the published index from the authoritative SQLite database only
+    /// (no published <c>.hsg</c> content scan). Retention eviction must not block listener readiness.
+    /// Hot publication durability defaults to page-cache
+    /// (<see cref="HotArticleStoreOptions.FlushToDiskOnPublish"/> = <see langword="false"/>).
     /// </remarks>
     public sealed class HotArticleDatastoreService : IApplicationService
     {
+        /// <summary>Bound spool options (hot directory and retention ceiling).</summary>
         private readonly IOptions<StorageSpoolOptions> _options;
+
+        /// <summary>Filesystem capacity probe used for startup diagnostics.</summary>
         private readonly IFileSystemCapacityProbe _probe;
+
+        /// <summary>Hot/cold segment store opened during <see cref="StartAsync"/>.</summary>
         private readonly MemoryDumpSegmentStore _segmentStore;
+
+        /// <summary>Structured logger.</summary>
         private readonly ILogger<HotArticleDatastoreService> _logger;
+
+        /// <summary>0 = not started; 1 = start completed or in progress (idempotent).</summary>
         private int _started;
 
         /// <summary>Creates the datastore lifecycle service.</summary>
+        /// <param name="options">Spool options including hot directory and MaxBytes.</param>
+        /// <param name="probe">Filesystem capacity probe.</param>
+        /// <param name="segmentStore">DI-owned segment store singleton.</param>
+        /// <param name="logger">Structured logger.</param>
         public HotArticleDatastoreService(
             IOptions<StorageSpoolOptions> options,
             IFileSystemCapacityProbe probe,
@@ -107,6 +123,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             return Task.CompletedTask;
         }
 
+        /// <summary>
+        /// Rejects filesystem-root hot paths that would risk writing through an unmounted mountpoint.
+        /// </summary>
+        /// <param name="hotPath">Resolved hot directory.</param>
+        /// <exception cref="InvalidOperationException">Thrown when the path is unsafe.</exception>
         private static void EnsureHotPathSafe(string hotPath)
         {
             var root = Path.GetPathRoot(hotPath);
@@ -125,6 +146,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             }
         }
 
+        /// <summary>Probes write access by creating and deleting a small probe file.</summary>
+        /// <param name="hotPath">Resolved hot directory that must already exist.</param>
         private static void EnsureWritable(string hotPath)
         {
             var probeFile = Path.Combine(hotPath, ".write-probe");

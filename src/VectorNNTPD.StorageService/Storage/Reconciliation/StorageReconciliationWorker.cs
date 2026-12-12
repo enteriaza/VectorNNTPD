@@ -4,21 +4,58 @@ using VectorNNTPD.StorageService.Storage.Index;
 
 namespace VectorNNTPD.StorageService.Storage.Reconciliation
 {
-    /// <summary>One independent read-only reconciliation worker for a single JBOD entry.</summary>
+    /// <summary>
+    /// One independent read-only discrepancy-detection worker for a single JBOD entry.
+    /// </summary>
+    /// <remarks>
+    /// Compares the authoritative SQLite index to physical <c>.hsg</c> files. Never imports,
+    /// repairs, or deletes. Progress checkpoints use a sidecar store, not the article index.
+    /// </remarks>
     internal sealed class StorageReconciliationWorker
     {
+        /// <summary>Logical JBOD volume id.</summary>
         private readonly string _volumeId;
+
+        /// <summary>Durable key for progress checkpoints.</summary>
         private readonly string _durableKey;
+
+        /// <summary>Absolute JBOD root path.</summary>
         private readonly string _jbodPath;
+
+        /// <summary>Reconciliation options (pacing, backoff).</summary>
         private readonly StorageReconciliationOptions _options;
+
+        /// <summary>Authoritative SQLite index (read-only usage).</summary>
         private readonly IStorageSqliteIndex _index;
+
+        /// <summary>Sidecar progress store.</summary>
         private readonly StorageReconciliationProgressStore _progress;
+
+        /// <summary>Structured logger.</summary>
         private readonly ILogger _logger;
+
+        /// <summary>Worker cancellation token.</summary>
         private readonly CancellationToken _token;
+
+        /// <summary>Optional test hooks.</summary>
         private readonly StorageReconciliationWorkerHooks? _hooks;
+
+        /// <summary>Live mutable snapshot for metrics.</summary>
         private readonly StorageReconciliationWorkerSnapshot _snapshot = new();
+
+        /// <summary>Background loop task.</summary>
         private Task? _task;
 
+        /// <summary>Creates a worker for one JBOD volume.</summary>
+        /// <param name="volumeId">Logical volume id.</param>
+        /// <param name="durableKey">Durable progress key.</param>
+        /// <param name="jbodPath">JBOD root path.</param>
+        /// <param name="options">Reconciliation options.</param>
+        /// <param name="index">Authoritative SQLite index.</param>
+        /// <param name="progress">Sidecar progress store.</param>
+        /// <param name="logger">Structured logger.</param>
+        /// <param name="token">Cancellation token.</param>
+        /// <param name="hooks">Optional test hooks.</param>
         public StorageReconciliationWorker(
             string volumeId,
             string durableKey,
@@ -53,9 +90,11 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         }
 
         /// <summary>Live snapshot for metrics (mutable; readers should copy fields).</summary>
+        /// <value>Shared snapshot instance updated by the worker loop.</value>
         public StorageReconciliationWorkerSnapshot Snapshot => _snapshot;
 
         /// <summary>Optional test hooks (null in production).</summary>
+        /// <value>Hooks instance, or <see langword="null"/>.</value>
         public StorageReconciliationWorkerHooks? Hooks => _hooks;
 
         /// <summary>Starts the background loop.</summary>
@@ -65,8 +104,10 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         }
 
         /// <summary>Awaits worker completion (after cancellation).</summary>
+        /// <value>Background task, or a completed task when not started.</value>
         public Task Completion => _task ?? Task.CompletedTask;
 
+        /// <summary>Outer loop: runs generations until cancelled; contains faults.</summary>
         private async Task RunAsync()
         {
             using var throttle = new StorageReconciliationThrottle(_options);
@@ -110,6 +151,10 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             TryPersistProgress();
         }
 
+        /// <summary>
+        /// One scan generation: SQLite→filesystem then filesystem→SQLite with resume checkpointing.
+        /// </summary>
+        /// <param name="throttle">Per-worker pacing.</param>
         private async Task RunOnePassAsync(StorageReconciliationThrottle throttle)
         {
             var row = _progress.LoadOrCreate(_durableKey, _volumeId);
@@ -124,7 +169,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                 return;
             }
 
-            // Pass 1: SQLite → filesystem (class A).
+            // Pass 1: SQLite Published rows → filesystem existence (read-only).
             StorageReconciliationComparer.CompareIndexedSegments(
                 _index,
                 _volumeId,
@@ -134,7 +179,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                 _snapshot,
                 OnDiscrepancy);
 
-            // Pass 2: filesystem → SQLite (class B/C) with resume.
+            // Pass 2: filesystem → SQLite compare with resume.
             // Snapshot the ordered listing once per generation. Files created after this snapshot
             // (whether sorting before or after the checkpoint) are discovered on a later generation.
             var checkpoint = _snapshot.LastCompletedRelativePath;
@@ -224,6 +269,8 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             await Task.Delay(_options.UnavailableBackoff, _token).ConfigureAwait(false);
         }
 
+        /// <summary>Pauses the worker when the volume path is unavailable.</summary>
+        /// <param name="reason">Pause reason token.</param>
         private async Task PauseUnavailableAsync(string reason)
         {
             _snapshot.State = StorageReconciliationWorkerState.Paused;
@@ -233,6 +280,8 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             await Task.Delay(_options.UnavailableBackoff, _token).ConfigureAwait(false);
         }
 
+        /// <summary>Logs one discrepancy without mutating storage.</summary>
+        /// <param name="discrepancy">Finding to log.</param>
         private void OnDiscrepancy(StorageReconciliationDiscrepancy discrepancy)
         {
             StorageReconciliationLogMessages.Discrepancy(
@@ -244,6 +293,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                 discrepancy.Detail);
         }
 
+        /// <summary>Emits a structured end-of-generation summary.</summary>
         private void EmitSummary()
         {
             StorageReconciliationLogMessages.WorkerSummary(
@@ -266,6 +316,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                 _snapshot.FullTraversalCompleted);
         }
 
+        /// <summary>Persists progress; contained faults must not stop StorageService.</summary>
         private void TryPersistProgress()
         {
             try
@@ -306,6 +357,8 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             }
         }
 
+        /// <summary>Applies a persisted progress row onto the live snapshot.</summary>
+        /// <param name="row">Loaded or default progress row.</param>
         private void ApplyRowToSnapshot(StorageReconciliationProgressStore.ProgressRow row)
         {
             _snapshot.ScanGeneration = Math.Max(1, row.ScanGeneration);

@@ -5,13 +5,25 @@ using VectorNNTPD.StorageService.Storage.Index;
 namespace VectorNNTPD.StorageService.Storage.Reconciliation
 {
     /// <summary>
-    /// Read-only comparison of one physical segment against SQLite using existing scan/validation APIs.
+    /// Read-only comparison of physical segments against the authoritative SQLite index.
     /// </summary>
+    /// <remarks>
+    /// Never mutates SQLite or deletes/repairs segment files. Findings are reported through
+    /// discrepancy callbacks and snapshot counters only.
+    /// </remarks>
     internal static class StorageReconciliationComparer
     {
+        /// <summary>Maximum discrepancies retained on a worker snapshot for diagnostics.</summary>
         private const int MaxRecentDiscrepancies = 64;
 
         /// <summary>Validates a physical file and compares it to SQLite; never mutates the index.</summary>
+        /// <param name="index">Authoritative SQLite index (read-only usage).</param>
+        /// <param name="volumeId">Logical JBOD volume id.</param>
+        /// <param name="durableVolumeKey">Durable checkpoint key.</param>
+        /// <param name="volumeRoot">Absolute JBOD root.</param>
+        /// <param name="absolutePath">Absolute published segment path.</param>
+        /// <param name="snapshot">Mutable worker counters.</param>
+        /// <param name="onDiscrepancy">Discrepancy sink (logging / tests).</param>
         public static void ComparePhysicalFile(
             IStorageSqliteIndex index,
             string volumeId,
@@ -66,7 +78,8 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             {
                 if (!File.Exists(absolutePath))
                 {
-                    // Race: enumerated then deleted/renamed before validation. Not proof of class A.
+                    // Race: enumerated then deleted/renamed before validation.
+                    // Not proof that a Published SQLite row is missing its file.
                     snapshot.RetryCount++;
                     Report(
                         onDiscrepancy,
@@ -213,7 +226,18 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                 onDiscrepancy);
         }
 
-        /// <summary>Checks SQLite Published segments for this volume against the filesystem.</summary>
+        /// <summary>
+        /// Checks SQLite Published segments for this volume against the filesystem (read-only).
+        /// </summary>
+        /// <param name="index">Authoritative SQLite index (read-only usage).</param>
+        /// <param name="volumeId">Logical JBOD volume id.</param>
+        /// <param name="durableVolumeKey">Durable checkpoint key.</param>
+        /// <param name="volumeRoot">Absolute JBOD root.</param>
+        /// <param name="volumeReadable">
+        /// When <see langword="false"/>, reports volume-unavailable rather than missing files.
+        /// </param>
+        /// <param name="snapshot">Mutable worker counters.</param>
+        /// <param name="onDiscrepancy">Discrepancy sink.</param>
         public static void CompareIndexedSegments(
             IStorageSqliteIndex index,
             string volumeId,
@@ -309,6 +333,17 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             }
         }
 
+        /// <summary>
+        /// Compares physical article locators to SQLite rows for one segment (read-only).
+        /// </summary>
+        /// <param name="index">Authoritative SQLite index.</param>
+        /// <param name="volumeId">Logical volume id.</param>
+        /// <param name="durableVolumeKey">Durable checkpoint key.</param>
+        /// <param name="segmentId">Segment under comparison.</param>
+        /// <param name="relativePath">Relative path for discrepancy reports.</param>
+        /// <param name="physical">Scanned physical locators.</param>
+        /// <param name="snapshot">Mutable counters.</param>
+        /// <param name="onDiscrepancy">Discrepancy sink.</param>
         private static void CompareArticles(
             IStorageSqliteIndex index,
             string volumeId,
@@ -383,6 +418,10 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             }
         }
 
+        /// <summary>Invokes the sink and optionally retains a bounded sample on the snapshot.</summary>
+        /// <param name="onDiscrepancy">Discrepancy sink.</param>
+        /// <param name="snapshot">Worker snapshot.</param>
+        /// <param name="discrepancy">Finding to report.</param>
         private static void Report(
             Action<StorageReconciliationDiscrepancy> onDiscrepancy,
             StorageReconciliationWorkerSnapshot snapshot,
@@ -395,6 +434,10 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             }
         }
 
+        /// <summary>Computes a forward-slash relative path under <paramref name="volumeRoot"/>.</summary>
+        /// <param name="volumeRoot">Volume root.</param>
+        /// <param name="absolutePath">Absolute file path.</param>
+        /// <returns>Relative path using <c>/</c> separators.</returns>
         private static string ToRelative(string volumeRoot, string absolutePath)
         {
             var root = Path.GetFullPath(volumeRoot.Trim());

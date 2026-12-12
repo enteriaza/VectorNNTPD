@@ -34,9 +34,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
     /// <summary>Default per-JBOD cold capacity coordinator.</summary>
     public sealed class ColdJbodCapacityCoordinator : IColdJbodCapacityCoordinator
     {
+        /// <summary>Hot store used to measure cold inventory and perform oldest-first cold eviction.</summary>
         private readonly MemoryDumpSegmentStore _store;
+        /// <summary>Probes filesystem total/available bytes for the 80% cold fill ceiling.</summary>
         private readonly IFileSystemCapacityProbe _probe;
+        /// <summary>Logger for capacity reserve/exhaust/evict events.</summary>
         private readonly ILogger<ColdJbodCapacityCoordinator> _logger;
+        /// <summary>Per-volume serialization and reservation state (not a global lock).</summary>
         private readonly ConcurrentDictionary<string, VolumeGate> _gates =
             new(StringComparer.OrdinalIgnoreCase);
 
@@ -116,6 +120,10 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>
+        /// Under the volume mutex: evict oldest cold victims until <paramref name="requiredBytes"/>
+        /// fits under the policy ceiling, then reserve those bytes.
+        /// </summary>
         private ColdCapacityAcquireResult AcquireLocked(
             VolumeGate gate,
             string volumeId,
@@ -281,6 +289,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return new ColdCapacityAcquireResult(true, "reserved", "ok", reservation, successSnap);
         }
 
+        /// <summary>Builds a diagnostic snapshot from probe + store measurement + gate reservation.</summary>
         private ColdJbodCapacitySnapshot BuildSnapshot(
             VolumeGate gate,
             string volumeId,
@@ -310,6 +319,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 maxCold > 0 && accounted >= maxCold);
         }
 
+        /// <summary>Logs capacity exhausted at most once per distinct reason while still exhausted.</summary>
         private void LogExhaustedOnce(
             VolumeGate gate,
             string volumeId,
@@ -335,11 +345,16 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 detail);
         }
 
+        /// <summary>Per-JBOD gate: mutex, in-flight reservation, eviction counter, last exhaust reason.</summary>
         private sealed class VolumeGate
         {
+            /// <summary>Serialises acquire/release/complete for this volume id.</summary>
             public readonly SemaphoreSlim Mutex = new(1, 1);
+            /// <summary>Bytes reserved for in-flight migration copies to this JBOD.</summary>
             public long ReservedBytes;
+            /// <summary>Successful cold evictions attributed to this volume (process lifetime).</summary>
             public long EvictionCount;
+            /// <summary>Last exhaustion reason used to suppress duplicate exhaust logs.</summary>
             public string? LastExhaustedReason;
         }
     }

@@ -2,8 +2,14 @@ using VectorNNTPD.StorageService.Storage.Smart;
 
 namespace VectorNNTPD.StorageService.Tests.Storage.Smart
 {
+    /// <summary>
+    /// Regresses ATA SMART attribute page parsing, checksum validation, and duplicate-id handling.
+    /// </summary>
     public sealed class AtaSmartParserTests
     {
+        /// <summary>
+        /// Verifies parse attributes valid page preserves raw and threshold.
+        /// </summary>
         [Fact]
         public void ParseAttributes_ValidPage_PreservesRawAndThreshold()
         {
@@ -22,7 +28,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal("ReallocatedSectorCount", realloc.Name);
             Assert.Contains(attrs, static a => a.Id == AtaSmartParser.AttributeIds.CurrentPendingSector);
         }
-
+        /// <summary>
+        /// Verifies parse attributes invalid checksum throws.
+        /// </summary>
         [Fact]
         public void ParseAttributes_InvalidChecksum_Throws()
         {
@@ -31,13 +39,17 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             data[511] = 0x42;
             Assert.Throws<InvalidDataException>(() => AtaSmartParser.ParseAttributes(data, []));
         }
-
+        /// <summary>
+        /// Verifies parse attributes truncated throws.
+        /// </summary>
         [Fact]
         public void ParseAttributes_Truncated_Throws()
         {
             Assert.Throws<InvalidDataException>(() => AtaSmartParser.ParseAttributes(new byte[100], []));
         }
-
+        /// <summary>
+        /// Verifies parse attributes duplicate ids keeps first.
+        /// </summary>
         [Fact]
         public void ParseAttributes_DuplicateIds_KeepsFirst()
         {
@@ -49,7 +61,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Single(attrs);
             Assert.Equal(1UL, attrs[0].Raw);
         }
-
+        /// <summary>
+        /// Verifies interpret return status pass and fail.
+        /// </summary>
         [Fact]
         public void InterpretReturnStatus_PassAndFail()
         {
@@ -57,14 +71,18 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.False(AtaSmartParser.InterpretReturnStatus(0xF4, 0x2C));
             Assert.Null(AtaSmartParser.InterpretReturnStatus(0, 0));
         }
-
+        /// <summary>
+        /// Verifies sense empty or unavailable fails closed.
+        /// </summary>
         [Fact]
         public void Sense_EmptyOrUnavailable_FailsClosed()
         {
             Assert.False(AtaSmartParser.TryExtractAtaCylindersFromSense([], out _, out _));
             Assert.False(AtaSmartParser.TryExtractAtaCylindersFromSense(new byte[8], out _, out _));
         }
-
+        /// <summary>
+        /// Verifies sense valid descriptor within first32 bytes.
+        /// </summary>
         [Fact]
         public void Sense_ValidDescriptorWithinFirst32Bytes()
         {
@@ -79,7 +97,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal(0x4F, low);
             Assert.Equal(0xC2, high);
         }
-
+        /// <summary>
+        /// Verifies sense descriptor beyond byte32 requires larger returned length.
+        /// </summary>
         [Fact]
         public void Sense_DescriptorBeyondByte32_RequiresLargerReturnedLength()
         {
@@ -99,7 +119,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.Equal(0xF4, low);
             Assert.Equal(0x2C, high);
         }
-
+        /// <summary>
+        /// Verifies sense truncated descriptor fails closed.
+        /// </summary>
         [Fact]
         public void Sense_TruncatedDescriptor_FailsClosed()
         {
@@ -110,7 +132,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             sense[9] = 0x0C; // claims 12 payload bytes but buffer ends early
             Assert.False(AtaSmartParser.TryExtractAtaCylindersFromSense(sense, out _, out _));
         }
-
+        /// <summary>
+        /// Verifies sense invalid descriptor length fails closed.
+        /// </summary>
         [Fact]
         public void Sense_InvalidDescriptorLength_FailsClosed()
         {
@@ -122,6 +146,15 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Assert.False(AtaSmartParser.TryExtractAtaCylindersFromSense(sense, out _, out _));
         }
 
+        /// <summary>
+        /// Verifies write attribute.
+        /// </summary>
+        /// <param name="page">The page argument.</param>
+        /// <param name="index">Opened SQLite article index for the scenario.</param>
+        /// <param name="id">Hashed message-id digest under test.</param>
+        /// <param name="current">The current argument.</param>
+        /// <param name="worst">The worst argument.</param>
+        /// <param name="raw">The raw argument.</param>
         private static void WriteAttribute(byte[] page, int index, byte id, byte current, byte worst, ulong raw)
         {
             var offset = 2 + (index * 12);
@@ -134,6 +167,13 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             }
         }
 
+        /// <summary>
+        /// Verifies write threshold.
+        /// </summary>
+        /// <param name="page">The page argument.</param>
+        /// <param name="index">Opened SQLite article index for the scenario.</param>
+        /// <param name="id">Hashed message-id digest under test.</param>
+        /// <param name="threshold">The threshold argument.</param>
         private static void WriteThreshold(byte[] page, int index, byte id, byte threshold)
         {
             var offset = 2 + (index * 12);

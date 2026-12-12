@@ -14,6 +14,7 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Windows
     [SupportedOSPlatform("windows")]
     public sealed class WindowsSmartDeviceDiscovery : ISmartDeviceDiscovery
     {
+        /// <summary>Volume registry for correlation.</summary>
         private readonly IStorageVolumeRegistry _volumes;
 
         /// <summary>Creates Windows discovery.</summary>
@@ -76,6 +77,10 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Windows
             return list;
         }
 
+        /// <summary>Matches durable key to a registered volume.</summary>
+        /// <param name="identity">Discovered identity.</param>
+        /// <param name="volumeId">Correlated volume id.</param>
+        /// <param name="generation">Correlated generation.</param>
         private void Correlate(SmartDeviceIdentity identity, out string? volumeId, out int? generation)
         {
             volumeId = null;
@@ -97,6 +102,11 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Windows
             }
         }
 
+        /// <summary>Queries STORAGE_DEVICE_PROPERTY for serial/model/bus.</summary>
+        /// <param name="handle">Open physical drive handle.</param>
+        /// <param name="serial">Hardware serial when present.</param>
+        /// <param name="model">Product id when present.</param>
+        /// <param name="bus">Bus type name hint.</param>
         private static void TryQueryIdentity(IntPtr handle, out string? serial, out string? model, out string bus)
         {
             serial = null;

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using VectorNNTPD.Common.Articles;
 using VectorNNTPD.Common.Articles.Validation;
 using VectorNNTPD.Common.Nntp.Framing;
 using VectorNNTPD.StorageService.Configuration;
@@ -21,21 +22,32 @@ namespace VectorNNTPD.StorageService.Listener
     /// <see cref="MaxInFlightPayloadBytes"/> (one 256 MiB segment).
     /// </para>
     /// <para>
+    /// Framed body octets are <see cref="HotArticlePayloadFormat.NntpWireStuffedV1"/>: NNTP
+    /// wire-stuffed article bytes with the multiline terminator omitted. Storage does not destuff,
+    /// restuff, or parse article headers aside from the Path hop below.
+    /// </para>
+    /// <para>
     /// RFC 4644 §2.5: responses carry the command Message-ID. RFC 3977 §3.5: commands are processed
     /// in send order, so status lines are emitted in command order even when publication completes
     /// out of order. Responses are correlated by Message-ID; ordering is not invented beyond the RFCs.
     /// </para>
     /// <para>
     /// Settlement: every admitted article receives exactly one terminal outcome — <c>239</c>,
-    /// <c>439</c>, or connection termination when a status line cannot safely be written. Unexpected
+    /// <c>439</c>, or connection termination when a status line cannot safely be written.
+    /// <c>239</c> means the article is appended and indexed in the hot-store RAM published index
+    /// (including <see cref="HotArticlePublishStatus.AlreadyExists"/>); sealed-segment
+    /// <c>.hsg</c> durability is a later background dump and is not required for <c>239</c>.
+    /// Unexpected
     /// <see cref="IHotArticleStore.PublishAsync(HashedMessageId, ReadOnlyMemory{byte}, CancellationToken)"/>
     /// exceptions (including dump-fault throws) settle as <c>439</c>. A status is written at most once
     /// per slot; emission failure fail-closes the output pipe rather than abandoning the peer.
     /// </para>
     /// <para>
-    /// Before publication, <see cref="StorageIngressPathTransformer"/> applies a
-    /// <c>ArticlePathMode.Traverse</c> Path hop using the session StorageService FQDN. Message-ID
-    /// identity remains the command-line Message-ID / BLAKE3 key; Path edits do not re-hash identity.
+    /// Before publication, <see cref="StorageIngressPathTransformer"/> applies a Traverse Path hop
+    /// using the session StorageService FQDN (<c>cache{ServerId}.{DnsSuffix}</c>). Article identity
+    /// remains the command-line Message-ID hashed with BLAKE3-256
+    /// (<see cref="HashedMessageId.FromMessageId"/>); Path edits do not re-hash identity and do not
+    /// compare or rewrite a Message-ID header inside the body.
     /// </para>
     /// </remarks>
     internal sealed class StorageTakeThisPipeline : IAsyncDisposable
@@ -53,39 +65,96 @@ namespace VectorNNTPD.StorageService.Listener
         /// </summary>
         public const int MaxStuffedArticleBytes = 512 * 1024 * 1024;
 
+        /// <summary>Pre-encoded <c>239 </c> status prefix for accepted TAKETHIS settlement.</summary>
         private static readonly byte[] TakeThisAcceptedPrefix = "239 "u8.ToArray();
+
+        /// <summary>Pre-encoded <c>439 </c> status prefix for rejected TAKETHIS settlement.</summary>
         private static readonly byte[] TakeThisRejectedPrefix = "439 "u8.ToArray();
+
+        /// <summary>Pre-encoded CRLF terminator appended to composed status lines.</summary>
         private static readonly byte[] CrLf = "\r\n"u8.ToArray();
 
+        /// <summary>Session transport; this pipeline is not the sole owner of <see cref="IStorageListenerTransport.Input"/>.</summary>
         private readonly IStorageListenerTransport _transport;
+
+        /// <summary>Shared response writer that serializes status lines onto the connection.</summary>
         private readonly StorageNntpResponseWriter _response;
+
+        /// <summary>Hot-tier store that indexes and retains framed stuffed payloads.</summary>
         private readonly IHotArticleStore _hotStore;
+
+        /// <summary>Listener timeouts that bound article receive while framing on RX.</summary>
         private readonly StorageServerListenerRuntimeOptions _listener;
+
+        /// <summary>Pipeline diagnostic logger (no Message-IDs or article payloads).</summary>
         private readonly ILogger _logger;
+
+        /// <summary>ASCII StorageService FQDN bytes used as the Traverse Path hop identity.</summary>
         private readonly byte[] _pathIdentity;
+
+        /// <summary>Circular window of occupied TAKETHIS slots; null entries are free.</summary>
         private readonly Slot?[] _slots = new Slot?[Depth];
+
+        /// <summary>Protects slot ring, in-flight byte accounting, and progress signalling.</summary>
         private readonly Lock _gate = new();
+
+        /// <summary>Serializes ordered status emission so only one emit loop runs at a time.</summary>
         private readonly SemaphoreSlim _emitGate = new(1, 1);
+
+        /// <summary>Cancels in-flight receive/publish work when the pipeline is disposed or fail-closed.</summary>
         private readonly CancellationTokenSource _lifetimeCts = new();
+
+        /// <summary>Index of the oldest occupied slot (command-order head).</summary>
         private int _head;
+
+        /// <summary>Number of currently occupied slots.</summary>
         private int _count;
+
+        /// <summary>High-water mark of occupied slots for this session.</summary>
         private int _peakOccupied;
+
+        /// <summary>Aggregate stuffed payload octets retained across occupied slots.</summary>
         private long _inFlightBytes;
+
+        /// <summary>High-water mark of aggregate in-flight stuffed octets.</summary>
         private long _peakInFlightBytes;
+
+        /// <summary>1 after <see cref="DisposeAsync"/> has begun shutting the pipeline down.</summary>
         private int _shutDown;
+
+        /// <summary>1 after settlement could not write a status and the connection was fail-closed.</summary>
         private int _connectionFailed;
+
+        /// <summary>Count of detached completion tasks still running.</summary>
         private int _inFlightCompletions;
+
+        /// <summary>Concurrent article pipe reads on the RX stack (must remain ≤ 1).</summary>
         private int _activeArticleReads;
+
+        /// <summary>Peak concurrent article-receive count observed on this session.</summary>
         private int _maxActiveArticleReads;
+
+        /// <summary>Concurrent hot-store publishes running for this session.</summary>
         private int _activePublishes;
+
+        /// <summary>Peak concurrent publish count observed on this session.</summary>
         private int _maxActivePublishes;
+
+        /// <summary>Stopwatch ticks spent waiting for slot or byte-budget capacity.</summary>
         private long _backpressureWaitTicks;
+
+        /// <summary>Signalled whenever slot occupancy, readiness, or cancellation progresses.</summary>
         private TaskCompletionSource _progress = NewProgress();
 
         /// <summary>
         /// Initializes the per-session TAKETHIS pipeline.
-        /// <paramref name="pathIdentity"/> is the StorageService FQDN used for the ingress Path hop.
         /// </summary>
+        /// <param name="transport">Session duplex pipes; RX framing uses <see cref="IStorageListenerTransport.Input"/>.</param>
+        /// <param name="response">Connection response writer shared with ARTICLE.</param>
+        /// <param name="hotStore">Publish target for framed <see cref="HotArticlePayloadFormat.NntpWireStuffedV1"/> payloads.</param>
+        /// <param name="listener">Article-receive timeout configuration.</param>
+        /// <param name="logger">Pipeline logger.</param>
+        /// <param name="pathIdentity">StorageService FQDN used for the ingress Path hop.</param>
         public StorageTakeThisPipeline(
             IStorageListenerTransport transport,
             StorageNntpResponseWriter response,
@@ -197,6 +266,10 @@ namespace VectorNNTPD.StorageService.Listener
         /// <summary>Gets whether the pipeline has fail-closed the connection due to settlement failure.</summary>
         internal bool ConnectionFailed => Volatile.Read(ref _connectionFailed) == 1;
 
+        /// <summary>
+        /// Effective aggregate in-flight byte limit; honors
+        /// <see cref="TestMaxInFlightPayloadBytesOverride"/> when positive.
+        /// </summary>
         private long EffectiveMaxInFlightPayloadBytes =>
             TestMaxInFlightPayloadBytesOverride > 0
                 ? TestMaxInFlightPayloadBytesOverride
@@ -206,6 +279,7 @@ namespace VectorNNTPD.StorageService.Listener
         /// Waits until a slot is free and aggregate in-flight bytes leave headroom for another transfer.
         /// The caller must not read RX while this is pending.
         /// </summary>
+        /// <param name="cancellationToken">Cancels the capacity wait.</param>
         public async ValueTask WaitForCapacityAsync(CancellationToken cancellationToken)
         {
             while (true)
@@ -242,6 +316,10 @@ namespace VectorNNTPD.StorageService.Listener
         /// Frames the TAKETHIS article on the RX task, attaches the owned buffer to a slot, and returns.
         /// Does not wait for hot-store publication or the status line after the article is detached.
         /// </summary>
+        /// <param name="messageId">
+        /// Command-line Message-ID octets (trusted identity; BLAKE3-hashed for the store key).
+        /// </param>
+        /// <param name="cancellationToken">Cancels framing or pipeline lifetime.</param>
         public async ValueTask AdmitAsync(ReadOnlyMemory<byte> messageId, CancellationToken cancellationToken)
         {
             ThrowIfShutDown();
@@ -379,6 +457,7 @@ namespace VectorNNTPD.StorageService.Listener
         }
 
         /// <summary>Waits until every slot has emitted its status line (or been cancelled).</summary>
+        /// <param name="cancellationToken">Cancels the drain wait.</param>
         public async ValueTask DrainAsync(CancellationToken cancellationToken)
         {
             while (true)
@@ -454,6 +533,12 @@ namespace VectorNNTPD.StorageService.Listener
             }
         }
 
+        /// <summary>
+        /// Waits until aggregate in-flight stuffed octets plus <paramref name="payloadBytes"/> fit
+        /// under <see cref="EffectiveMaxInFlightPayloadBytes"/>. Suspends read-progress timing while waiting.
+        /// </summary>
+        /// <param name="payloadBytes">Newly framed article length about to be retained on a slot.</param>
+        /// <param name="cancellationToken">Cancels the budget wait.</param>
         private async ValueTask WaitForByteBudgetAsync(int payloadBytes, CancellationToken cancellationToken)
         {
             while (true)
@@ -484,6 +569,12 @@ namespace VectorNNTPD.StorageService.Listener
             }
         }
 
+        /// <summary>
+        /// Detached completion worker: applies the Path hop, publishes into the hot store, marks the
+        /// slot processed, and triggers command-ordered <c>239</c>/<c>439</c> emission when the head is ready.
+        /// </summary>
+        /// <param name="slot">Admitted slot whose article buffer is already detached from RX.</param>
+        /// <param name="cancellationToken">Session cancellation linked with pipeline lifetime.</param>
         private async Task CompleteWhenAsync(Slot slot, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _inFlightCompletions);
@@ -665,6 +756,13 @@ namespace VectorNNTPD.StorageService.Listener
             return true;
         }
 
+        /// <summary>
+        /// Maps an unexpected completion-path fault to a rejected TAKETHIS when a status can still be
+        /// written; otherwise releases the slot without a second status line.
+        /// </summary>
+        /// <param name="slot">Slot that faulted after admission.</param>
+        /// <param name="ex">Unexpected fault (logged only when emission also fails).</param>
+        /// <param name="cancellationToken">Session cancellation.</param>
         private async Task SettleUnexpectedFaultAsync(
             Slot slot,
             Exception ex,
@@ -739,6 +837,11 @@ namespace VectorNNTPD.StorageService.Listener
             }
         }
 
+        /// <summary>
+        /// Emits terminal status lines for every contiguous ready head slot under <see cref="_emitGate"/>.
+        /// Writes at most one <c>239</c>/<c>439</c> per slot (<see cref="Slot.ResponseEmitted"/>).
+        /// </summary>
+        /// <param name="cancellationToken">Cancels emission; linked with pipeline lifetime.</param>
         private async ValueTask EmitReadySerializedAsync(CancellationToken cancellationToken)
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeCts.Token);
@@ -829,6 +932,7 @@ namespace VectorNNTPD.StorageService.Listener
         /// Fail-closes the NNTP connection so the peer is not left waiting for a TAKETHIS status.
         /// Completes the output pipe (peer EOF), wakes a blocked command read, and cancels outstanding slots.
         /// </summary>
+        /// <param name="cause">Emission or settlement fault that made a safe status line impossible.</param>
         private async Task FailConnectionAsync(Exception cause)
         {
             if (Interlocked.Exchange(ref _connectionFailed, 1) == 1)
@@ -877,6 +981,7 @@ namespace VectorNNTPD.StorageService.Listener
             }
         }
 
+        /// <summary>Marks every occupied slot cancelled and releases a cancelled prefix from the head.</summary>
         private void CancelAllSlots()
         {
             lock (_gate)
@@ -894,6 +999,8 @@ namespace VectorNNTPD.StorageService.Listener
             }
         }
 
+        /// <summary>Marks <paramref name="slot"/> cancelled and releases cancelled head slots.</summary>
+        /// <param name="slot">Slot to abandon without writing a TAKETHIS status.</param>
         private void CancelAndRelease(Slot slot)
         {
             lock (_gate)
@@ -909,6 +1016,10 @@ namespace VectorNNTPD.StorageService.Listener
             }
         }
 
+        /// <summary>
+        /// Returns whether the command-order head is article-ready, processed, and not cancelled.
+        /// Caller must hold <see cref="_gate"/>.
+        /// </summary>
         private bool HeadIsReadyNoLock()
         {
             if (_count == 0)
@@ -920,6 +1031,11 @@ namespace VectorNNTPD.StorageService.Listener
             return head is { ArticleReady: true, Processed: true, Cancelled: false };
         }
 
+        /// <summary>
+        /// Returns whether <paramref name="slot"/> is still present in the occupied ring.
+        /// Caller must hold <see cref="_gate"/>.
+        /// </summary>
+        /// <param name="slot">Slot reference to locate.</param>
         private bool IsPresentNoLock(Slot slot)
         {
             for (var i = 0; i < _count; i++)
@@ -934,6 +1050,10 @@ namespace VectorNNTPD.StorageService.Listener
             return false;
         }
 
+        /// <summary>
+        /// Releases the head slot, subtracts its payload from in-flight accounting, and advances the ring.
+        /// Caller must hold <see cref="_gate"/>.
+        /// </summary>
         private void ReleaseHeadNoLock()
         {
             var slot = _slots[_head];
@@ -954,6 +1074,10 @@ namespace VectorNNTPD.StorageService.Listener
             _count--;
         }
 
+        /// <summary>
+        /// Releases contiguous cancelled slots from the head so later work can advance.
+        /// Caller must hold <see cref="_gate"/>.
+        /// </summary>
         private void ReleaseCancelledPrefixNoLock()
         {
             while (_count > 0)
@@ -968,6 +1092,10 @@ namespace VectorNNTPD.StorageService.Listener
             }
         }
 
+        /// <summary>
+        /// Replaces <see cref="_progress"/> and completes the prior waiters.
+        /// Caller must hold <see cref="_gate"/>.
+        /// </summary>
         private void SignalProgressNoLock()
         {
             var prior = _progress;
@@ -975,6 +1103,11 @@ namespace VectorNNTPD.StorageService.Listener
             prior.TrySetResult();
         }
 
+        /// <summary>
+        /// Throws when the pipeline is disposed or the connection has been fail-closed for settlement.
+        /// </summary>
+        /// <exception cref="ObjectDisposedException">The pipeline has been shut down.</exception>
+        /// <exception cref="IOException">Response settlement fail-closed the connection.</exception>
         private void ThrowIfShutDown()
         {
             if (Volatile.Read(ref _shutDown) == 1)
@@ -988,9 +1121,13 @@ namespace VectorNNTPD.StorageService.Listener
             }
         }
 
+        /// <summary>Creates an asynchronously completing progress signal.</summary>
         private static TaskCompletionSource NewProgress() =>
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        /// <summary>Atomically raises <paramref name="peak"/> when <paramref name="value"/> is larger.</summary>
+        /// <param name="peak">Peak counter updated in place.</param>
+        /// <param name="value">Newly observed concurrent count.</param>
         private static void ObservePeak(ref int peak, int value)
         {
             var current = Volatile.Read(ref peak);
@@ -1006,6 +1143,12 @@ namespace VectorNNTPD.StorageService.Listener
             }
         }
 
+        /// <summary>
+        /// Builds <c>{prefix}{message-id}\r\n</c> for a TAKETHIS status line using the command Message-ID.
+        /// </summary>
+        /// <param name="prefix">Pre-encoded <c>239 </c> or <c>439 </c>.</param>
+        /// <param name="messageId">Command-line Message-ID octets.</param>
+        /// <returns>Owned status-line buffer including CRLF.</returns>
         private static byte[] ComposeStatusLine(ReadOnlySpan<byte> prefix, ReadOnlySpan<byte> messageId)
         {
             var length = prefix.Length + messageId.Length + CrLf.Length;
@@ -1016,26 +1159,42 @@ namespace VectorNNTPD.StorageService.Listener
             return buffer;
         }
 
+        /// <summary>
+        /// One admitted TAKETHIS transfer in the command-ordered window.
+        /// </summary>
         private sealed class Slot
         {
+            /// <summary>Command-line Message-ID octets echoed on the terminal status line.</summary>
             public required byte[] MessageId { get; init; }
 
+            /// <summary>BLAKE3-256 identity derived from <see cref="MessageId"/> for hot-store publish.</summary>
             public required HashedMessageId HashedId { get; init; }
 
+            /// <summary>Stopwatch timestamp captured when the slot was admitted.</summary>
             public required long StartedTimestamp { get; init; }
 
+            /// <summary>Index into <see cref="_slots"/> for this occupancy.</summary>
             public required int Index { get; init; }
 
+            /// <summary>
+            /// Owned stuffed article octets (<see cref="HotArticlePayloadFormat.NntpWireStuffedV1"/>),
+            /// possibly rewritten by the Path hop; empty when rejected without publish.
+            /// </summary>
             public ReadOnlyMemory<byte> Payload { get; set; }
 
+            /// <summary>Whether framing finished and the payload (or reject-without-publish) is attached.</summary>
             public bool ArticleReady { get; set; }
 
+            /// <summary>Whether publish/reject disposition has been decided for emission.</summary>
             public bool Processed { get; set; }
 
+            /// <summary>Whether settlement should emit <c>239</c> (<see langword="true"/>) or <c>439</c>.</summary>
             public bool Accepted { get; set; }
 
+            /// <summary>When set, skip publish and settle <c>439</c> (for example article-too-large).</summary>
             public bool RejectWithoutPublish { get; set; }
 
+            /// <summary>When set, abandon without writing a status and release from the head when possible.</summary>
             public bool Cancelled { get; set; }
 
             /// <summary>Whether a terminal <c>239</c>/<c>439</c> line was successfully written for this slot.</summary>
