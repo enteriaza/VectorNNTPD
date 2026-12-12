@@ -17,6 +17,7 @@ using VectorNNTPD.StorageService.NntpDb;
 using VectorNNTPD.StorageService.Storage;
 using VectorNNTPD.StorageService.Storage.Hot;
 using VectorNNTPD.StorageService.Storage.Hot.Segments;
+using VectorNNTPD.StorageService.Storage.Index;
 using VectorNNTPD.StorageService.Storage.Volumes;
 using VectorNNTPD.StorageService.Storage.Smart;
 using VectorNNTPD.StorageService.RabbitMq;
@@ -74,6 +75,19 @@ namespace VectorNNTPD.StorageService.Hosting
                 .BindConfiguration(StorageSpoolOptions.SectionName)
                 .ValidateOnStart();
             builder.Services.AddSingleton<IValidateOptions<StorageSpoolOptions>, StorageSpoolOptionsValidator>();
+
+            builder.Services
+                .AddOptions<StorageIndexOptions>()
+                .BindConfiguration(StorageIndexOptions.SectionName)
+                .ValidateDataAnnotations()
+                .ValidateOnStart();
+            builder.Services.TryAddSingleton<IStorageSqliteIndex>(static sp =>
+            {
+                var opts = sp.GetRequiredService<IOptions<StorageIndexOptions>>().Value;
+                return opts.Enabled
+                    ? new StorageSqliteIndex(sp.GetRequiredService<IOptions<StorageIndexOptions>>())
+                    : new NullStorageSqliteIndex();
+            });
 
             VectorNNTPD.Common.Hosting.RabbitMqOptionsServiceCollectionExtensions
                 .AddMysqlExclusiveRabbitMqOptions(builder.Services);
@@ -159,6 +173,22 @@ namespace VectorNNTPD.StorageService.Hosting
                 var spool = sp.GetRequiredService<IOptions<StorageSpoolOptions>>().Value;
                 var hot = spool.Hot ?? throw new InvalidOperationException("StorageSpool:Hot is required.");
                 var article = hot.ArticleStore ?? new HotArticleStoreOptions();
+                var jbodEntries = spool.Jbod ?? [];
+                var cold = new List<(string VolumeId, string JbodPath)>(jbodEntries.Length);
+                for (var i = 0; i < jbodEntries.Length; i++)
+                {
+                    var entry = jbodEntries[i];
+                    if (entry is null || string.IsNullOrWhiteSpace(entry.Path))
+                    {
+                        continue;
+                    }
+
+                    var volumeId = string.IsNullOrWhiteSpace(entry.VolumeId)
+                        ? "jbod-" + i.ToString("0000")
+                        : entry.VolumeId.Trim();
+                    cold.Add((volumeId, Path.GetFullPath(entry.Path.Trim())));
+                }
+
                 return new MemoryDumpSegmentStore(
                     new MemoryDumpSegmentOptions
                     {
@@ -168,7 +198,9 @@ namespace VectorNNTPD.StorageService.Hosting
                             ? MemoryDumpPersistenceMode.FlushBeforePublish
                             : MemoryDumpPersistenceMode.NoForcedFlush,
                     },
-                    sp.GetService<ILoggerFactory>()?.CreateLogger(typeof(MemoryDumpSegmentStore).FullName!));
+                    sp.GetService<ILoggerFactory>()?.CreateLogger(typeof(MemoryDumpSegmentStore).FullName!),
+                    sp.GetRequiredService<IStorageSqliteIndex>(),
+                    cold);
             });
             builder.Services.TryAddSingleton<IHotArticleStore>(static sp =>
                 sp.GetRequiredService<MemoryDumpSegmentStore>());

@@ -43,6 +43,27 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
         }
 
         [Fact]
+        public void Ata_Warning_OnReallocatedSectors_AboveConfiguredThreshold()
+        {
+            // Matches soak disk WD-WX61D65NN4DH: raw=569, ATA RETURN STATUS still passed,
+            // pending/offline-uncorrectable=0. Established ReallocatedSectorWarningThreshold=1.
+            var evaluator = Create();
+            var attrs = new[]
+            {
+                new SmartAttribute(5, 181, 181, 140, 569, 0, "ReallocatedSectorCount"),
+                new SmartAttribute(197, 200, 200, 0, 0, 0, "CurrentPendingSector"),
+                new SmartAttribute(198, 100, 253, 0, 0, 0, "OfflineUncorrectable"),
+                new SmartAttribute(194, 119, 91, 0, 33, 0, "Temperature"),
+            };
+            var snap = evaluator.EvaluateAta(attrs, overallHealthPassed: true, DateTimeOffset.UtcNow, previous: null);
+            Assert.Equal(SmartHealthState.Warning, snap.Health);
+            Assert.Equal(SmartConditionCategory.Environmental, snap.ConditionCategory);
+            Assert.True(snap.EnvironmentalCondition);
+            Assert.False(snap.MediaFailureConfirmed);
+            Assert.Contains(snap.Reasons, static r => r.StartsWith("ReallocatedSector raw=569", StringComparison.Ordinal));
+        }
+
+        [Fact]
         public void Ata_TemperatureCritical_IsEnvironmental_NotMedia()
         {
             var evaluator = Create();

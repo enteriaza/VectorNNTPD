@@ -79,7 +79,9 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             Assert.NotNull(host.Services.GetRequiredService<SmartMonitoringService>());
             Assert.NotNull(host.Services.GetRequiredService<VectorNNTPD.StorageService.Storage.Hot.Segments.IJbodMigrationDestinationHealth>());
             Assert.NotNull(host.Services.GetRequiredService<VectorNNTPD.StorageService.Storage.Hot.Segments.IColdJbodCapacityCoordinator>());
-            // Ban resurrected SQLite/segment-pool spool types and deleted file-per-article store.
+            Assert.IsType<VectorNNTPD.StorageService.Storage.Index.NullStorageSqliteIndex>(
+                host.Services.GetRequiredService<VectorNNTPD.StorageService.Storage.Index.IStorageSqliteIndex>());
+            // Ban resurrected file-per-article / segment-pool spool types (durable index is StorageIndex).
             Assert.DoesNotContain(
                 typeof(StorageServerServiceCollectionExtensions).Assembly.GetTypes(),
                 static type =>

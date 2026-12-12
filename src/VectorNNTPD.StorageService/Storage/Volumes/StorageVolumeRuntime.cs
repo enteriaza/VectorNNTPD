@@ -202,6 +202,13 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                     return false;
                 }
 
+                // SMART environmental degradation clears only via SmartVolumeHealthPolicy after a
+                // Healthy SMART observation — mount validation must not promote past it.
+                if (to == StorageVolumeState.Healthy && _smartDerivedDegradation)
+                {
+                    return false;
+                }
+
                 if (!StorageVolumeStateMachine.CanTransition(_state, to))
                 {
                     return false;
@@ -251,7 +258,8 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
 
                 if (targetState is { } to && StorageVolumeStateMachine.CanTransition(_state, to))
                 {
-                    if (to == StorageVolumeState.Healthy && _smartMediaFailureLatched)
+                    if (to == StorageVolumeState.Healthy
+                        && (_smartMediaFailureLatched || _smartDerivedDegradation))
                     {
                         return;
                     }

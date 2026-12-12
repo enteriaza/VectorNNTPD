@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using VectorNNTPD.StorageService.Storage.Index;
 
 namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 {
@@ -36,7 +37,10 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
     {
         private readonly MemoryDumpSegmentOptions _options;
         private readonly ILogger _logger;
+        private readonly IStorageSqliteIndex _sqlite;
+        private readonly IReadOnlyList<(string VolumeId, string JbodPath)> _coldDestinations;
         private readonly SegmentArticleIndex _index = new();
+        private SegmentStoreStartupMetrics _startupMetrics;
         private readonly ConcurrentDictionary<uint, string> _diskPaths = new();
         private readonly ConcurrentDictionary<uint, string> _coldPaths = new();
         private readonly ConcurrentDictionary<uint, ColdSegmentRegistration> _coldRegistry = new();
@@ -96,7 +100,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         private long _activeGateWaitTicks;
 
         /// <summary>Creates a closed store; call <see cref="OpenAsync"/> before use.</summary>
-        public MemoryDumpSegmentStore(MemoryDumpSegmentOptions options, ILogger? logger = null)
+        public MemoryDumpSegmentStore(
+            MemoryDumpSegmentOptions options,
+            ILogger? logger = null,
+            IStorageSqliteIndex? sqliteIndex = null,
+            IReadOnlyList<(string VolumeId, string JbodPath)>? coldDestinations = null)
         {
             ArgumentNullException.ThrowIfNull(options);
             ArgumentException.ThrowIfNullOrWhiteSpace(options.RootDirectory);
@@ -107,6 +115,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
             _options = options;
             _logger = logger ?? NullLogger.Instance;
+            _sqlite = sqliteIndex ?? new NullStorageSqliteIndex();
+            _coldDestinations = coldDestinations ?? [];
             _retention = new HotSegmentRetention(options.LogicalMaxBytes);
             if (options.EnableAppendGateAttribution)
             {
@@ -163,7 +173,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>Formats the segment locator when <paramref name="id"/> is indexed.</summary>
         public bool TryGetLocator(HashedMessageId id, out string locator)
         {
-            if (_index.TryGet(id, out var entry))
+            if (_index.TryGet(id, out var entry)
+                || TryResolveArticleFromSqlite(id, out entry))
             {
                 locator = SegmentPathLayout.FormatLocator(entry.SegmentId, entry.RecordOffset, entry.PayloadLength);
                 return true;
@@ -173,33 +184,156 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return false;
         }
 
-        /// <summary>Opens the store: recovers completed disk segments and allocates the two buffers.</summary>
-        public Task<SegmentRecoveryReport> OpenAsync(CancellationToken cancellationToken = default)
+        /// <summary>
+        /// Metrics from the most recent <see cref="OpenAsync"/> (zeros until opened).
+        /// </summary>
+        public SegmentStoreStartupMetrics LastStartupMetrics => _startupMetrics;
+
+        /// <summary>
+        /// Opens the store: loads published state from SQLite when enabled (no <c>.hsg</c> content
+        /// scan), otherwise falls back to a hot-directory scan for disabled-index tests.
+        /// </summary>
+        public async Task<SegmentRecoveryReport> OpenAsync(CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (IsReady)
             {
-                return Task.FromResult(_recovery!);
+                return _recovery!;
             }
 
+            var openSw = Stopwatch.StartNew();
             var root = Path.GetFullPath(_options.RootDirectory);
             _root = root;
             SegmentPathLayout.EnsureHotDirectory(root);
 
+            // Incomplete dump temps only — not published .hsg content.
             DeleteOrphanTemporaryFiles(root);
 
-            _recovery = SegmentRecovery.Recover(root, _index);
-            _nextSegmentId = _recovery.HighestSegmentId;
-            _payloadBytes = 0;
-            foreach (var pair in _index.Enumerate())
+            await _sqlite.OpenAsync(cancellationToken).ConfigureAwait(false);
+            if (_sqlite.IsOpen)
             {
-                _payloadBytes += pair.Value.PayloadLength;
+                var sqliteSw = Stopwatch.StartNew();
+                var publishedSegments = _sqlite.ListPublishedSegments();
+                InstallPublishedLocationsFromSqlite(root, publishedSegments);
+
+                var articleCount = _sqlite.CountPublishedArticles();
+                if (articleCount > int.MaxValue)
+                {
+                    throw new InvalidOperationException(
+                        "Published article count exceeds in-memory index capacity ("
+                        + int.MaxValue.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                        + ").");
+                }
+
+                // Build offline then publish atomically — readers never see a partial published index.
+                var builder = new CompactArticleIndex(capacityHint: Math.Max(16, (int)articleCount));
+                long loaded = 0;
+                long duplicates = 0;
+                long payloadSum = 0;
+                builder.EnterWriteLock();
+                try
+                {
+                    _sqlite.ForEachPublishedArticle(
+                        (key, segmentId, recordOffset, payloadLength) =>
+                        {
+                            if (recordOffset < 0 || recordOffset > uint.MaxValue)
+                            {
+                                throw new InvalidOperationException(
+                                    "Article record_offset exceeds compact index uint range for segment "
+                                    + segmentId.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                                    + ".");
+                            }
+
+                            if (!_diskPaths.ContainsKey(segmentId)
+                                && !_coldPaths.ContainsKey(segmentId)
+                                && !_coldRegistry.ContainsKey(segmentId))
+                            {
+                                throw new InvalidOperationException(
+                                    "Published article references segment "
+                                    + segmentId.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                                    + " with no resolved storage location.");
+                            }
+
+                            if (builder.BulkTryAddUnlocked(
+                                    key,
+                                    segmentId,
+                                    (uint)recordOffset,
+                                    payloadLength) == 0)
+                            {
+                                duplicates++;
+                            }
+                            else
+                            {
+                                loaded++;
+                                payloadSum += payloadLength;
+                            }
+                        });
+                }
+                finally
+                {
+                    builder.ExitWriteLock();
+                }
+
+                _index.Clear();
+                _index.PublishFrom(builder);
+                _payloadBytes = payloadSum;
+
+                var maxId = _sqlite.GetMaxSegmentId();
+                _nextSegmentId = maxId;
+                _recovery = new SegmentRecoveryReport(
+                    SegmentFilesScanned: 0,
+                    RecordsAccepted: loaded,
+                    DuplicateRecordsSkipped: duplicates,
+                    IncompleteTrailingBytes: 0,
+                    CorruptSegments: [],
+                    HighestSegmentId: maxId,
+                    Elapsed: sqliteSw.Elapsed,
+                    Notes:
+                    [
+                        "Loaded complete published index from SQLite into compact in-memory table; no .hsg content scan.",
+                    ]);
+                sqliteSw.Stop();
+                _startupMetrics = new SegmentStoreStartupMetrics(
+                    LoadedFromSqlite: true,
+                    SqliteLoadDuration: sqliteSw.Elapsed,
+                    PublishedSegmentRowsLoaded: publishedSegments.Count,
+                    ArticleRowsLoaded: (int)Math.Min(int.MaxValue, loaded),
+                    HsgFilesOpened: 0,
+                    SegmentBytesRead: 0,
+                    HotDirectoryEnumerationsForArticleIndex: 0,
+                    ColdDirectoryEnumerationsForArticleIndex: 0,
+                    OpenDuration: default);
+            }
+            else
+            {
+                // Index disabled (NullStorageSqliteIndex): scan hot .hsg for unit tests only.
+                _recovery = SegmentRecovery.Recover(root, _index);
+                _nextSegmentId = _recovery.HighestSegmentId;
+                RefreshDiskPaths(root);
+                RebuildRetentionInventory(root);
+                _startupMetrics = new SegmentStoreStartupMetrics(
+                    LoadedFromSqlite: false,
+                    SqliteLoadDuration: TimeSpan.Zero,
+                    PublishedSegmentRowsLoaded: 0,
+                    ArticleRowsLoaded: (int)Math.Min(int.MaxValue, _recovery.RecordsAccepted),
+                    HsgFilesOpened: _recovery.SegmentFilesScanned,
+                    SegmentBytesRead: 0,
+                    HotDirectoryEnumerationsForArticleIndex: 1,
+                    ColdDirectoryEnumerationsForArticleIndex: 0,
+                    OpenDuration: default);
             }
 
-            RefreshDiskPaths(root);
+            if (!_sqlite.IsOpen)
+            {
+                _payloadBytes = 0;
+                foreach (var pair in _index.Enumerate())
+                {
+                    _payloadBytes += pair.Value.PayloadLength;
+                }
+            }
+
             _migrationIndex = new HotSegmentMigrationIndex(root);
             _migrationIndex.Load();
-            RebuildRetentionInventory(root);
             Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
 
             MemoryDumpRetentionLogMessages.RetentionReady(
@@ -222,7 +356,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
             // Non-blocking: allow dumps while startup eviction catches up.
             RequestRetentionSweep("startup");
-            return Task.FromResult(_recovery!);
+            openSw.Stop();
+            _startupMetrics = _startupMetrics with { OpenDuration = openSw.Elapsed };
+            return _recovery!;
         }
 
         /// <inheritdoc />
@@ -294,7 +430,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.Unavailable, null, null));
             }
 
-            if (!_index.TryGet(id, out var entry))
+            if (!_index.TryGet(id, out var entry)
+                && !TryResolveArticleFromSqlite(id, out entry))
             {
                 return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.NotFound, null, null));
             }
@@ -463,6 +600,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             _appendGate.Dispose();
             _dumpSlot.Dispose();
             _dumpIdle.Dispose();
+            await _sqlite.DisposeAsync().ConfigureAwait(false);
         }
 
         private async ValueTask<HotArticlePublishResult> PublishKnownLengthStreamAsync(
@@ -1513,6 +1651,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 _diskPaths[sealedBuf.SegmentId] = finalPath;
                 _retention.AddPublished(sealedBuf.SegmentId, finalPath, incomingBytes);
                 Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
+                CommitHotSegmentToSqlite(sealedBuf.SegmentId, finalPath, incomingBytes);
 
                 // Prefer disk for new readers; drain memory readers then reuse buffer.
                 var releaseStart = Stopwatch.GetTimestamp();
@@ -1821,6 +1960,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or IOException)
             {
                 _diskLeases.Release(entry.SegmentId);
+                MarkSegmentUnavailable(entry.SegmentId, path, ex);
                 // Cold-tier I/O failures (missing mount, medium errors) are not the same as "never published".
                 var status = coldTier ? HotArticleOpenStatus.Unavailable : HotArticleOpenStatus.NotFound;
                 return ValueTask.FromResult(new HotArticleOpenResult(status, null, locator));
@@ -1956,13 +2096,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         private bool BeginEviction(RetainedSegmentVictim victim, string reason)
         {
             _diskPaths.TryRemove(victim.SegmentId, out _);
-            var removed = _index.RemoveAllForSegment(victim.SegmentId, out var payloadRemoved);
-            if (payloadRemoved > 0)
-            {
-                Interlocked.Add(ref _payloadBytes, -payloadRemoved);
-            }
-
-            _ = removed;
+            _sqlite.MarkSegmentPendingDelete(victim.SegmentId, DateTimeOffset.UtcNow);
+            UnindexSegmentArticles(victim.SegmentId);
 
             var refs = _diskLeases.GetRefCount(victim.SegmentId);
             if (refs > 0)
@@ -2008,6 +2143,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 _retention.CompleteDeletion(victim);
                 _diskLeases.Remove(victim.SegmentId);
                 Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
+                _sqlite.DeleteSegmentCascade(victim.SegmentId);
                 MemoryDumpRetentionLogMessages.SegmentEvicted(
                     _logger,
                     victim.SegmentId,
@@ -2026,6 +2162,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     ex.GetType().Name);
                 _retention.ClearPendingDelete(victim.SegmentId);
                 // Keep tombstone + absent index/path so readers stay rejected; retry later.
+                // SQLite remains PendingDelete until a successful physical delete.
                 Volatile.Write(ref _retentionSweepNeeded, 1);
                 return false;
             }
@@ -2155,13 +2292,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
 
             _coldPaths.TryRemove(victim.SegmentId, out _);
-            var removed = _index.RemoveAllForSegment(victim.SegmentId, out var payloadRemoved);
-            if (payloadRemoved > 0)
-            {
-                Interlocked.Add(ref _payloadBytes, -payloadRemoved);
-            }
-
-            _ = removed;
+            _sqlite.MarkSegmentPendingDelete(victim.SegmentId, DateTimeOffset.UtcNow);
+            UnindexSegmentArticles(victim.SegmentId);
             _migrationIndex?.Remove(victim.SegmentId);
 
             var refs = _diskLeases.GetRefCount(victim.SegmentId);
@@ -2261,6 +2393,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
                 _coldRegistry.TryRemove(victim.SegmentId, out _);
                 _diskLeases.Remove(victim.SegmentId);
+                _sqlite.DeleteSegmentCascade(victim.SegmentId);
                 Interlocked.Increment(ref _coldEvictionCount);
                 long remainingCold = 0;
                 foreach (var pair in _coldRegistry)
@@ -2397,6 +2530,19 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 JbodVolumeId = jbodVolumeId,
                 Length = victim.Length,
             });
+
+            var coldFull = Path.GetFullPath(coldPath);
+            var shardDir = Path.GetDirectoryName(coldFull)
+                ?? throw new InvalidOperationException("Cold path has no shard directory.");
+            var jbodRoot = Path.GetDirectoryName(shardDir)
+                ?? throw new InvalidOperationException("Cold path has no JBOD root.");
+            var relative = Path.GetRelativePath(jbodRoot, coldFull).Replace('\\', '/');
+            _sqlite.CommitColdSegmentLocation(
+                victim.SegmentId,
+                jbodVolumeId,
+                relative,
+                victim.Length,
+                DateTimeOffset.UtcNow);
         }
 
         /// <summary>
@@ -2443,9 +2589,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         }
 
         /// <summary>
-        /// Startup recovery for migration: drop incomplete cold temps; reconcile hot/cold copies;
-        /// install cold paths; finish interrupted hot deletes.
-        /// Discovers only the sharded layout <c>{jbod}/{shard}/seg-*.hsg</c>.
+        /// Startup recovery for migration: drop incomplete cold temps; reconcile interrupted
+        /// migration-index records; ensure cold paths from SQLite. Does not enumerate or parse
+        /// published cold <c>.hsg</c> files for article-index reconstruction.
         /// </summary>
         internal void RecoverMigrationState(IReadOnlyList<(string VolumeId, string JbodPath)> jbodDestinations)
         {
@@ -2563,44 +2709,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 }
             }
 
-            // Discover cold files present on disk but not indexed (install paths; keep hot if still there).
-            foreach (var (volumeId, jbodPath) in jbodDestinations)
+            // Authoritative cold locations come from SQLite (and OpenAsync). Do not scan JBOD trees
+            // for orphan .hsg files or re-parse article contents here.
+            if (_sqlite.IsOpen)
             {
-                foreach (var file in SegmentPathLayout.EnumerateColdSegmentFiles(jbodPath))
-                {
-                    var name = Path.GetFileNameWithoutExtension(file);
-                    if (!name.StartsWith("seg-", StringComparison.Ordinal)
-                        || !uint.TryParse(name.AsSpan(4), out var id))
-                    {
-                        continue;
-                    }
-
-                    if (_coldPaths.ContainsKey(id))
-                    {
-                        continue;
-                    }
-
-                    var length = new FileInfo(file).Length;
-                    RegisterColdSegment(id, file, volumeId, length);
-                    _diskPaths.TryRemove(id, out var hotPath);
-                    index.Upsert(new HotSegmentMigrationRecord
-                    {
-                        SegmentId = id,
-                        Tier = HotSegmentTier.Cold,
-                        HotPath = hotPath,
-                        ColdPath = file,
-                        JbodVolumeId = volumeId,
-                        Length = length,
-                    });
-                    if (hotPath is not null)
-                    {
-                        _retention.MarkMigratingForRecovery(id);
-                    }
-                    else if (_retention.GetRetainedSegmentIdsAscending().Contains(id))
-                    {
-                        _retention.CompleteMigrationRemoval(new RetainedSegmentVictim(id, string.Empty, length));
-                    }
-                }
+                InstallPublishedLocationsFromSqlite(
+                    _root ?? Path.GetFullPath(_options.RootDirectory),
+                    _sqlite.ListPublishedSegments(),
+                    jbodDestinations);
             }
 
             Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
@@ -2633,6 +2749,153 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             {
                 throw new InvalidOperationException("Segment dump failed; sealed buffer retained.", fault);
             }
+        }
+
+        private bool TryResolveArticleFromSqlite(HashedMessageId id, out SegmentIndexEntry entry)
+        {
+            entry = default;
+            if (!_sqlite.IsOpen || !_sqlite.TryGetArticle(id, out var row))
+            {
+                return false;
+            }
+
+            entry = new SegmentIndexEntry(row.SegmentId, row.RecordOffset, row.PayloadLength);
+            _ = _index.TryAdd(id, entry);
+            return true;
+        }
+
+        private void InstallPublishedLocationsFromSqlite(
+            string hotRoot,
+            IReadOnlyList<IndexedSegmentRow> publishedSegments,
+            IReadOnlyList<(string VolumeId, string JbodPath)>? jbodOverride = null)
+        {
+            var jbod = jbodOverride ?? _coldDestinations;
+            var jbodById = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (volumeId, jbodPath) in jbod)
+            {
+                if (!string.IsNullOrWhiteSpace(volumeId) && !string.IsNullOrWhiteSpace(jbodPath))
+                {
+                    jbodById[volumeId.Trim()] = Path.GetFullPath(jbodPath.Trim());
+                }
+            }
+
+            var hotEntries = new List<(uint SegmentId, string Path, long Length)>();
+            foreach (var seg in publishedSegments)
+            {
+                if (seg.State != IndexedSegmentState.Published)
+                {
+                    continue;
+                }
+
+                var relative = seg.RelativePath.Replace('/', Path.DirectorySeparatorChar);
+                if (seg.Tier == IndexedStorageTier.Hot)
+                {
+                    var full = Path.GetFullPath(Path.Combine(hotRoot, relative));
+                    _diskPaths[seg.SegmentId] = full;
+                    hotEntries.Add((seg.SegmentId, full, seg.FileLengthBytes));
+                }
+                else if (seg.Tier == IndexedStorageTier.Cold)
+                {
+                    if (!jbodById.TryGetValue(seg.StorageVolumeId, out var jbodRoot))
+                    {
+                        MemoryDumpRetentionLogMessages.InventorySkipped(
+                            _logger,
+                            seg.RelativePath,
+                            "cold-volume-unresolved:" + seg.StorageVolumeId);
+                        continue;
+                    }
+
+                    var full = Path.GetFullPath(Path.Combine(jbodRoot, relative));
+                    RegisterColdSegment(seg.SegmentId, full, seg.StorageVolumeId, seg.FileLengthBytes);
+                    _diskPaths.TryRemove(seg.SegmentId, out _);
+                }
+            }
+
+            // Retention uses SQLite FileLengthBytes — no FileInfo / content reads of .hsg files.
+            _retention.ReplaceInventory(hotEntries);
+        }
+
+        private void MarkSegmentUnavailable(uint segmentId, string path, Exception ex)
+        {
+            _diskPaths.TryRemove(segmentId, out _);
+            _coldPaths.TryRemove(segmentId, out _);
+            UnindexSegmentArticles(segmentId);
+
+            if (_sqlite.IsOpen)
+            {
+                _sqlite.MarkSegmentMissing(segmentId, DateTimeOffset.UtcNow);
+            }
+
+            MemoryDumpRetentionLogMessages.InventorySkipped(
+                _logger,
+                path,
+                "segment-unavailable:" + ex.GetType().Name);
+        }
+
+        /// <summary>
+        /// Removes in-memory article locators for a segment. Uses SQLite key lists when available
+        /// (O(articles-in-segment)) instead of scanning the full compact table.
+        /// </summary>
+        private void UnindexSegmentArticles(uint segmentId)
+        {
+            long payloadRemoved;
+            if (_sqlite.IsOpen)
+            {
+                var rows = _sqlite.ListArticlesForSegment(segmentId);
+                if (rows.Count == 0)
+                {
+                    return;
+                }
+
+                var keys = new HashedMessageId[rows.Count];
+                for (var i = 0; i < rows.Count; i++)
+                {
+                    keys[i] = rows[i].ArticleKey;
+                }
+
+                _ = _index.RemoveKeys(keys, out payloadRemoved);
+            }
+            else
+            {
+                _ = _index.RemoveAllForSegment(segmentId, out payloadRemoved);
+            }
+
+            if (payloadRemoved > 0)
+            {
+                Interlocked.Add(ref _payloadBytes, -payloadRemoved);
+            }
+        }
+
+        private void CommitHotSegmentToSqlite(uint segmentId, string finalPath, long fileLengthBytes)
+        {
+            if (!_sqlite.IsOpen)
+            {
+                return;
+            }
+
+            var root = _root ?? Path.GetFullPath(_options.RootDirectory);
+            var relative = Path.GetRelativePath(root, Path.GetFullPath(finalPath)).Replace('\\', '/');
+            var articles = CollectArticlesForSegment(segmentId);
+            _sqlite.CommitHotSegmentPublished(
+                segmentId,
+                relative,
+                fileLengthBytes,
+                articles,
+                DateTimeOffset.UtcNow);
+        }
+
+        private List<(HashedMessageId Key, SegmentIndexEntry Entry)> CollectArticlesForSegment(uint segmentId)
+        {
+            var list = new List<(HashedMessageId, SegmentIndexEntry)>();
+            foreach (var pair in _index.Enumerate())
+            {
+                if (pair.Value.SegmentId == segmentId)
+                {
+                    list.Add((pair.Key, pair.Value));
+                }
+            }
+
+            return list;
         }
 
         private static HotArticlePublishResult AlreadyExists(SegmentIndexEntry entry) =>

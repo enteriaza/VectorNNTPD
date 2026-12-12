@@ -382,6 +382,8 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
 
             runtime.ClearTransientFailures(utcNow);
             var previous = runtime.State;
+            // SMART environmental / media latch blocks Healthy in TryTransition; mount validation
+            // must not clear those — SmartVolumeHealthPolicy owns SMART recovery.
             if (previous is StorageVolumeState.Validating or StorageVolumeState.Degraded
                 or StorageVolumeState.Failed or StorageVolumeState.ReplacementPending)
             {
@@ -392,7 +394,8 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                 TransitionLogged(runtime, StorageVolumeState.Healthy, utcNow, "validated");
             }
 
-            if (observation.Filesystem is not null)
+            if (observation.Filesystem is not null
+                && runtime.State == StorageVolumeState.Healthy)
             {
                 StorageVolumeLogMessages.VolumeHealthy(
                     _logger,

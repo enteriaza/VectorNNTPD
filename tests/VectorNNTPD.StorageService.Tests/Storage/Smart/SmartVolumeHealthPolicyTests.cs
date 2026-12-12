@@ -95,6 +95,30 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
         }
 
         [Fact]
+        public void MountValidation_CannotPromoteHealthy_WhileSmartEnvironmentalDegradation()
+        {
+            // Soak evidence: volume monitor "validated" Degraded→Healthy while SMART Warning
+            // (ReallocatedSector) remained. Migration still refused; capacity ads must not.
+            using var harness = VolumeHarness.Create("jbod-1015");
+            var policy = harness.CreatePolicy();
+            Assert.True(policy.TryApply(
+                "jbod-1015",
+                1,
+                EnvSnapshot(SmartHealthState.Warning),
+                DateTimeOffset.UtcNow,
+                "serial:disk-a"));
+            Assert.Equal(StorageVolumeState.Degraded, harness.Runtime.State);
+            Assert.True(harness.Runtime.SmartDerivedDegradation);
+
+            harness.Runtime.ClearTransientFailures(DateTimeOffset.UtcNow);
+            Assert.False(harness.Runtime.TryTransition(StorageVolumeState.Healthy, DateTimeOffset.UtcNow, "validated"));
+            Assert.Equal(StorageVolumeState.Degraded, harness.Runtime.State);
+            Assert.True(harness.Runtime.SmartDerivedDegradation);
+            Assert.Equal(StorageVolumeFailureKind.SmartEnvironmental, harness.Runtime.FailureKind);
+            Assert.False(harness.Registry.GetCapacityStatuses()[0].IncludedInAggregate);
+        }
+
+        [Fact]
         public void SmartRecovery_DoesNotClear_UnrelatedFailure()
         {
             using var harness = VolumeHarness.Create("jbod-1004");

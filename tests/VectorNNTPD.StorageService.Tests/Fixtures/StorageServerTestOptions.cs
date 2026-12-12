@@ -64,6 +64,11 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
                 ["StorageSpool:Jbod:0:Path"] = jbodDir,
                 ["StorageSpool:InventoryDirectory"] = inventoryDir,
                 ["StorageSpool:MonitorInterval"] = "00:00:05",
+                // Host composition tests default to a disabled index; SQLite durability tests enable
+                // explicitly with an isolated temp directory.
+                ["StorageIndex:Enabled"] = "false",
+                ["StorageIndex:Directory"] = Path.Join(Path.GetTempPath(), "vectornntp-storageserver-testhost-index", Guid.NewGuid().ToString("N")),
+                ["StorageIndex:FileName"] = "articles.db",
                 ["ConnectionStrings:NntpDB"] = FakeNntpDbConnectionFactory.ConnectionString,
                 ["RabbitMQ:Hosts:0"] = "127.0.0.1",
                 ["RabbitMQ:Port"] = "5672",

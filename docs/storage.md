@@ -119,14 +119,50 @@ enable/disable switch: StorageService does not start without a valid migration s
 JBOD destinations. Duplicate article identity is first-wins without content comparison. Feed
 `ARTICLE` serving is not wired yet (`500 Storage unavailable`).
 
+### Durable SQLite article/segment index (`StorageIndex`)
+
+Authoritative durable map of published articles and segment locations. The in-process
+`SegmentArticleIndex` is a rebuildable cache for live unpublished segments and hot-path
+lookups; SQLite is the authority for **published** `.hsg` content across process restarts.
+
+| Concern | Behaviour |
+|---------|-----------|
+| Article identity | BLAKE3-256 of NNTP command Message-ID octets (`article_key` BLOB PK) |
+| Article locator | `segment_id`, `record_offset`, `record_length`, `payload_offset`, `payload_length` |
+| Segment location | One authoritative row: `storage_volume_id` (`hot` or `jbod-NNNN`), `storage_tier`, path relative to that volume root, `file_name`, `file_length_bytes`, lifecycle `segment_state` |
+| When written | After atomic hot `.hsg` rename (segment + articles in one transaction); after cold publish (location update only — article rows unchanged); on eviction pending-delete then cascade delete after successful physical delete; startup reconciliation imports missing file→DB rows |
+| Hot-path TAKETHIS | Does **not** round-trip SQLite per article; install happens on dump publish |
+| WAL | `PRAGMA journal_mode=WAL`; default `synchronous=NORMAL`; busy timeout configurable. WAL protects committed index transactions against process crash; it is **not** a substitute for segment-file durability. Ordering: publish `.hsg` first, then commit SQLite. Crash before index commit → startup scan imports the file. Index never silently points at a missing readable segment for `Published` lookups |
+| Volume identity | Reuses the existing volume registry / `jbod-NNNN` ids; SQLite does not invent physical-disk identity |
+
+Lifecycle states: `Published` (readable), `PendingDelete` (lookups hidden; physical delete pending), `Missing` (file absent at read-time / maintenance). Migration updates only the segment row’s volume/tier/path; article offsets stay stable. Source hot deletion after migration does not rewrite article rows.
+
+**Normal startup** loads published segment metadata and article locators from SQLite only. It does **not** enumerate, open, parse, or CRC-check published `.hsg` files to rebuild the article index. Hot retention inventory and path maps are reconstructed from SQLite `FileLengthBytes` / relative paths. Incomplete dump/migration temp files may still be deleted. Interrupted migration-index records are reconciled with `File.Exists` on known paths. Orphan published files without SQLite rows are left for an explicit `StorageIndexRebuilder` maintenance pass (not automatic). A missing or corrupt SQLite database fails datastore open with a clear error — there is no silent full-pool scan fallback.
+
+#### Complete in-memory index
+
+After SQLite opens, startup:
+
+1. Loads all `Published` segment rows and installs path maps.
+2. Counts published articles, pre-sizes a compact open-addressing table (`CompactArticleIndex`, 48-byte slots with inline 32-byte BLAKE3 keys).
+3. Streams article rows via `ForEachPublishedArticle` (no full intermediate list).
+4. Atomically publishes the completed table into `SegmentArticleIndex` before `IsReady`.
+5. Normal article/segment lookups then use RAM only (no SQLite round-trip). SQLite remains the durable authority for dump/migration/eviction commits.
+
+Capacity planning (14 × 22 TiB = 308 TiB raw; 750 KiB average article; 512 MiB segment capacity): raw article count ≈ **441×10⁶**. Compact bucket array alone ≈ **48 B × ceil(N/0.70) ≈ 28.2 GiB** steady-state for the article table (no power-of-two inflation), plus small segment maps and runtime headroom. ConcurrentDictionary-style per-entry objects are intentionally avoided. See the measured bench under `.artifacts/storage-sqlite-index/` for host-specific load rates; full-capacity load duration is extrapolated, not claimed as executed.
+
+If the process cannot allocate the pre-sized table, startup fails clearly (OOM / allocation exception) rather than serving a partial published index.
+
+Configuration section `StorageIndex` (environment JSON): `Directory`, `FileName` (default `articles.db`), `Enabled` (default `true`), `Synchronous` (default `NORMAL`), `BusyTimeoutMs` (default `5000`). Put the database on the system volume, not a JBOD disk.
+
 ## Configuration sources and precedence
 
 Content root is `AppContext.BaseDirectory` (executable directory), not the process working directory.
 
 | Source | Role |
 |--------|------|
-| `VectorNNTPD.StorageService.json` | Primary host JSON (`{entry assembly name}.json`). Does not define `StorageSpool`. |
-| Optional `VectorNNTPD.StorageService.{Environment}.json` | Environment overlay when present. Owns `StorageSpool` (`Development.json` / `Production.json`). |
+| `VectorNNTPD.StorageService.json` | Primary host JSON (`{entry assembly name}.json`). Does not define `StorageSpool` or `StorageIndex`. |
+| Optional `VectorNNTPD.StorageService.{Environment}.json` | Environment overlay when present. Owns `StorageSpool` and `StorageIndex` (`Development.json` / `Production.json`). |
 | _(none)_ | RabbitMQ settings come from MySQL `nntpsharedconfig` only |
 | Environment variables | Generic Host default environment source (for example `StorageServer__ServerId`, `ConnectionStrings__NntpDB`) plus `AddVectorEnvironmentVariables()` for the shared `VECTOR__` prefix (RabbitMQ/ACME/Cloudflare names documented in [common/configuration.md](common/configuration.md)). Later sources override earlier JSON for the same keys. Bound RabbitMQ user/password and shared ACME/Cloudflare secrets from env are still discarded/projected as described above. |
 | Command-line args | Generic Host args after env |

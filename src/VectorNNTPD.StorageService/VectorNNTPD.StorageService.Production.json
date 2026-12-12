@@ -1,4 +1,11 @@
 {
+  "StorageIndex": {
+    "BusyTimeoutMs": 5000,
+    "Directory": "/var/lib/vectornntp/storage/index",
+    "Enabled": true,
+    "FileName": "articles.db",
+    "Synchronous": "NORMAL"
+  },
   "StorageSmart": {
     "Enabled": true,
     "HistoryDirectory": "/var/lib/vectornntp/storage/smart-history",

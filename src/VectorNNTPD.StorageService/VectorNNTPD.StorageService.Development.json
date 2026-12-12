@@ -1,4 +1,11 @@
 {
+  "StorageIndex": {
+    "BusyTimeoutMs": 5000,
+    "Directory": "C:\\VectorNNTP\\storage-index",
+    "Enabled": true,
+    "FileName": "articles.db",
+    "Synchronous": "NORMAL"
+  },
   "StorageSmart": {
     "Enabled": true,
     "HistoryDirectory": "C:\\VectorNNTP\\smart-history",

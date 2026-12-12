@@ -12,13 +12,26 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// Discovers <c>*.hsg</c> files under <paramref name="storeRoot"/>, validates headers, scans
         /// records, and populates <paramref name="index"/>.
         /// </summary>
-        public static SegmentRecoveryReport Recover(string storeRoot, SegmentArticleIndex index)
+        /// <param name="storeRoot">Hot store root.</param>
+        /// <param name="index">Target index.</param>
+        /// <param name="clearIndex">
+        /// When true (default), clears <paramref name="index"/> first. When false, merges with
+        /// first-wins (used after loading a durable SQLite index).
+        /// </param>
+        public static SegmentRecoveryReport Recover(
+            string storeRoot,
+            SegmentArticleIndex index,
+            bool clearIndex = true)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(storeRoot);
             ArgumentNullException.ThrowIfNull(index);
 
             var sw = Stopwatch.StartNew();
-            index.Clear();
+            if (clearIndex)
+            {
+                index.Clear();
+            }
+
             var notes = new List<string>();
             var corrupt = new List<uint>();
             long accepted = 0;

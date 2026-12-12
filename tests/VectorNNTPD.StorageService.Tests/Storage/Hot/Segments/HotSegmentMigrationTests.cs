@@ -291,22 +291,39 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         }
 
         [Fact]
-        public async Task Recovery_DiscoversShardedColdSegment_ForOpenRead()
+        public async Task Recovery_DoesNotDiscoverOrphanColdSegmentWithoutIndex()
         {
             await using var h = await CreateStoreHarnessAsync();
             Assert.True(h.Store.TryClaimOldestHotSegmentForMigration(out var victim));
-            var jbod = Path.Combine(h.TempRoot, "jbod-shard-discover");
+            var jbod = Path.Combine(h.TempRoot, "jbod-orphan-cold");
             var coldFinal = SegmentPathLayout.GetColdSegmentPath(jbod, victim.SegmentId);
             Directory.CreateDirectory(Path.GetDirectoryName(coldFinal)!);
             File.Copy(victim.Path, coldFinal);
             h.Store.ReleaseHotMigrationClaim(victim.SegmentId);
 
+            // Orphan .hsg on JBOD without SQLite/migration publish must not be auto-scanned in.
             h.Store.RecoverMigrationState([("jbod-0000", jbod)]);
-            Assert.True(h.Store.IsColdSegment(victim.SegmentId));
+            Assert.False(h.Store.IsColdSegment(victim.SegmentId));
             Assert.Contains(
                 coldFinal,
                 SegmentPathLayout.EnumerateColdSegmentFiles(jbod),
                 StringComparer.OrdinalIgnoreCase);
+        }
+
+        [Fact]
+        public async Task Recovery_UsesPublishedColdLocation_ForOpenRead()
+        {
+            await using var h = await CreateStoreHarnessAsync();
+            Assert.True(h.Store.TryClaimOldestHotSegmentForMigration(out var victim));
+            var jbod = Path.Combine(h.TempRoot, "jbod-shard-published");
+            var coldFinal = SegmentPathLayout.GetColdSegmentPath(jbod, victim.SegmentId);
+            Directory.CreateDirectory(Path.GetDirectoryName(coldFinal)!);
+            File.Copy(victim.Path, coldFinal);
+            h.Store.PublishColdSegmentLocation(victim, coldFinal, "jbod-0000");
+            h.Store.ReleaseHotMigrationClaim(victim.SegmentId);
+
+            h.Store.RecoverMigrationState([("jbod-0000", jbod)]);
+            Assert.True(h.Store.IsColdSegment(victim.SegmentId));
             Assert.Equal(
                 Path.GetDirectoryName(coldFinal),
                 Path.GetDirectoryName(SegmentPathLayout.GetColdSegmentMigrationTempPath(jbod, victim.SegmentId)));
