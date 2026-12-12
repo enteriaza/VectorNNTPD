@@ -70,8 +70,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             {
                 var spool = Options.Create(new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions { Directory = Path.Combine(inventory, "hot"), MaxBytes = 100 },
-                    Jbod = [new StorageJbodSpoolOptions { Path = @"Z:\", VolumeId = "jbod-0000" }],
+                    RWCache = new StorageRWCacheOptions { Path = Path.Combine(inventory, "hot"), MaxBytes = 100 },
+                    ROCache = [new StorageROCacheOptions { Path = @"Z:\", VolumeId = "jbod-0000" }],
                                     });
                 var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Combine(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);
@@ -159,8 +159,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             {
                 var spool = Options.Create(new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions { Directory = Path.Combine(inventory, "hot"), MaxBytes = 100 },
-                    Jbod = [new StorageJbodSpoolOptions { Path = @"Y:\", VolumeId = "jbod-0001" }],
+                    RWCache = new StorageRWCacheOptions { Path = Path.Combine(inventory, "hot"), MaxBytes = 100 },
+                    ROCache = [new StorageROCacheOptions { Path = @"Y:\", VolumeId = "jbod-0001" }],
                                     });
                 var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Combine(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);

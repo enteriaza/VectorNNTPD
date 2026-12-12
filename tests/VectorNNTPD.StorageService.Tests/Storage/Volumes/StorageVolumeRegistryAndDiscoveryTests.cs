@@ -291,12 +291,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
         private static StorageSpoolOptions CreateSpool(string path, string inventoryDir) =>
             new()
             {
-                Hot = new StorageHotSpoolOptions
+                RWCache = new StorageRWCacheOptions
                 {
-                    Directory = Path.Combine(Path.GetTempPath(), "hot-" + Guid.NewGuid().ToString("N")),
+                    Path = Path.Combine(Path.GetTempPath(), "hot-" + Guid.NewGuid().ToString("N")),
                     MaxBytes = 1024,
                 },
-                Jbod = [new StorageJbodSpoolOptions { Path = path, VolumeId = "jbod-0000" }],
+                ROCache = [new StorageROCacheOptions { Path = path, VolumeId = "jbod-0000" }],
                                 MonitorInterval = TimeSpan.FromHours(1),
             };
 

@@ -81,19 +81,19 @@ namespace VectorNNTPD.StorageService.Storage
             var spool = _options.Value;
             StorageCapacityLogMessages.ConfigurationLoaded(
                 _logger,
-                spool.Hot.Directory,
-                spool.Hot.MaxBytes,
-                spool.Jbod.Length);
-            for (var i = 0; i < spool.Jbod.Length; i++)
+                spool.RWCache.Path,
+                spool.RWCache.MaxBytes,
+                spool.ROCache.Length);
+            for (var i = 0; i < spool.ROCache.Length; i++)
             {
-                StorageCapacityLogMessages.JbodPathConfigured(_logger, spool.Jbod[i].Path.Trim(), i);
+                StorageCapacityLogMessages.JbodPathConfigured(_logger, spool.ROCache[i].Path.Trim(), i);
             }
 
             StorageCapacityLogMessages.MonitorStarted(
                 _logger,
-                spool.Hot.Directory,
-                spool.Hot.MaxBytes,
-                spool.Jbod.Length,
+                spool.RWCache.Path,
+                spool.RWCache.MaxBytes,
+                spool.ROCache.Length,
                 (int)spool.MonitorInterval.TotalMilliseconds);
 
             MeasureAndPublish();
@@ -163,9 +163,9 @@ namespace VectorNNTPD.StorageService.Storage
         private StorageCapacityMonitorSnapshot MeasureAndPublish()
         {
             var spool = _options.Value;
-            var hotProbe = _probe.Probe(spool.Hot.Directory);
-            TrackHotAvailability(spool.Hot.Directory, hotProbe);
-            var hot = StorageCapacityAggregator.BuildHotStatus(spool.Hot.Directory, spool.Hot.MaxBytes, hotProbe);
+            var hotProbe = _probe.Probe(spool.RWCache.Path);
+            TrackHotAvailability(spool.RWCache.Path, hotProbe);
+            var hot = StorageCapacityAggregator.BuildHotStatus(spool.RWCache.Path, spool.RWCache.MaxBytes, hotProbe);
 
             var jbodStatuses = _volumeRegistry.GetCapacityStatuses();
             var availableCount = 0;

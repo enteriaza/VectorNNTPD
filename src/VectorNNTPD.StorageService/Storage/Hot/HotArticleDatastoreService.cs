@@ -11,11 +11,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot
     /// <remarks>
     /// Fails startup when the hot path is unavailable, not writable, or looks like an unmounted
     /// mountpoint that would write through to a parent filesystem. Opens
-    /// <see cref="MemoryDumpSegmentStore"/> with <c>StorageSpool:Hot:MaxBytes</c> as the retention
-    /// target. Normal open loads the published index from the authoritative SQLite database only
+    /// <see cref="MemoryDumpSegmentStore"/> with <c>StorageServer:StorageSpool:RWCache:MaxBytes</c> as the
+    /// retention target. Normal open loads the published index from the authoritative SQLite database only
     /// (no published <c>.hsg</c> content scan). Retention eviction must not block listener readiness.
     /// Hot publication durability defaults to page-cache
-    /// (<see cref="HotArticleStoreOptions.FlushToDiskOnPublish"/> = <see langword="false"/>).
+    /// (<see cref="StorageRWCacheOptions.FlushToDiskOnPublish"/> = <see langword="false"/>).
     /// </remarks>
     public sealed class HotArticleDatastoreService : IApplicationService
     {
@@ -72,8 +72,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             try
             {
                 var spool = _options.Value;
-                var hot = spool.Hot ?? throw new InvalidOperationException("StorageSpool:Hot is required.");
-                var hotPath = Path.GetFullPath(hot.Directory.Trim());
+                var rwCache = spool.RWCache
+                    ?? throw new InvalidOperationException("StorageServer:StorageSpool:RWCache is required.");
+                var hotPath = Path.GetFullPath(rwCache.Path.Trim());
 
                 EnsureHotPathSafe(hotPath);
 
@@ -84,7 +85,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                     probe.VolumeKey,
                     probe.TotalBytes,
                     probe.AvailableBytes,
-                    hot.MaxBytes);
+                    rwCache.MaxBytes);
 
                 Directory.CreateDirectory(hotPath);
                 EnsureWritable(hotPath);
@@ -95,13 +96,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                 {
                     throw new InvalidOperationException(
-                        "MemoryDumpSegmentStore RootDirectory does not match StorageSpool:Hot:Directory.");
+                        "MemoryDumpSegmentStore RootDirectory does not match StorageServer:StorageSpool:RWCache:Path.");
                 }
 
-                if (_segmentStore.RetentionMaxBytes != hot.MaxBytes)
+                if (_segmentStore.RetentionMaxBytes != rwCache.MaxBytes)
                 {
                     throw new InvalidOperationException(
-                        "MemoryDumpSegmentStore LogicalMaxBytes does not match StorageSpool:Hot:MaxBytes.");
+                        "MemoryDumpSegmentStore LogicalMaxBytes does not match StorageServer:StorageSpool:RWCache:MaxBytes.");
                 }
 
                 await _segmentStore.OpenAsync(cancellationToken).ConfigureAwait(false);

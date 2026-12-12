@@ -96,9 +96,9 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                 StringComparer.OrdinalIgnoreCase);
             var changed = false;
 
-            for (var i = 0; i < spool.Jbod.Length; i++)
+            for (var i = 0; i < spool.ROCache.Length; i++)
             {
-                var path = spool.Jbod[i].Path.Trim();
+                var path = spool.ROCache[i].Path.Trim();
                 var pathKey = StoragePathNormalization.NormalizeForComparison(path);
                 StorageVolumeInventoryRecord record;
                 if (byPath.TryGetValue(pathKey, out var existing))
@@ -112,7 +112,7 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                 }
                 else
                 {
-                    var configuredVolumeId = spool.Jbod[i].VolumeId;
+                    var configuredVolumeId = spool.ROCache[i].VolumeId;
                     var volumeId = string.IsNullOrWhiteSpace(configuredVolumeId)
                         ? StorageVolumeId.FromSlotIndex(i).Value
                         : new StorageVolumeId(configuredVolumeId).Value;

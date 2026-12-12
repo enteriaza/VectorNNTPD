@@ -10,7 +10,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
 {
     /// <summary>
     /// Locks hot-segment publication durability for <see
-    /// cref="HotArticleStoreOptions.FlushToDiskOnPublish"/>: default page-cache path (<see
+    /// cref="StorageRWCacheOptions.FlushToDiskOnPublish"/>: default page-cache path (<see
     /// cref="MemoryDumpPersistenceMode.NoForcedFlush"/>), opt-in <see
     /// cref="MemoryDumpPersistenceMode.FlushBeforePublish"/> ordering (force-flush before rename and
     /// SQLite), and fail-closed flush faults that prevent rename/SQLite. Does not claim power-loss
@@ -23,17 +23,17 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         /// </summary>
         private static readonly TimeSpan Safety = TimeSpan.FromSeconds(30);
         /// <summary>
-        /// Default <see cref="HotArticleStoreOptions.FlushToDiskOnPublish"/> is false (page-cache / NoForcedFlush).
+        /// Default <see cref="StorageRWCacheOptions.FlushToDiskOnPublish"/> is false (page-cache / NoForcedFlush).
         /// </summary>
         [Fact]
-        public void HotArticleStoreOptions_Default_IsFalse_NoForcedFlush()
+        public void StorageRWCacheOptions_Default_IsFalse_NoForcedFlush()
         {
-            Assert.False(new HotArticleStoreOptions().FlushToDiskOnPublish);
+            Assert.False(new StorageRWCacheOptions().FlushToDiskOnPublish);
         }
 
         /// <summary>
         /// Direct <see cref="MemoryDumpSegmentOptions"/> construction defaults to NoForcedFlush,
-        /// matching the host mapping when <see cref="HotArticleStoreOptions.FlushToDiskOnPublish"/> is false.
+        /// matching the host mapping when <see cref="StorageRWCacheOptions.FlushToDiskOnPublish"/> is false.
         /// </summary>
         [Fact]
         public void MemoryDumpSegmentOptions_Default_PersistenceMode_IsNoForcedFlush()
@@ -47,7 +47,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         }
 
         /// <summary>
-        /// Configuration binding maps <c>StorageSpool:Hot:ArticleStore:FlushToDiskOnPublish</c> true/false onto options.
+        /// Configuration binding maps <c>StorageServer:StorageSpool:RWCache:FlushToDiskOnPublish</c> true/false onto options.
         /// </summary>
         [Fact]
         public void Configuration_Maps_FlushToDiskOnPublish_True_And_False()
@@ -205,21 +205,21 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 : MemoryDumpPersistenceMode.NoForcedFlush;
 
         /// <summary>
-        /// Binds StorageSpool:Hot:ArticleStore:FlushToDiskOnPublish from an in-memory value.
+        /// Binds StorageServer:StorageSpool:RWCache:FlushToDiskOnPublish from an in-memory value.
         /// </summary>
         /// <param name="value">Configuration string for FlushToDiskOnPublish.</param>
         /// <returns>Bound article-store options.</returns>
-        private static HotArticleStoreOptions BindArticleStore(string value)
+        private static StorageRWCacheOptions BindArticleStore(string value)
         {
             var configuration = new ConfigurationBuilder()
                 .AddInMemoryCollection(
                 [
-                    new KeyValuePair<string, string?>("StorageSpool:Hot:ArticleStore:FlushToDiskOnPublish", value),
+                    new KeyValuePair<string, string?>("StorageServer:StorageSpool:RWCache:FlushToDiskOnPublish", value),
                 ])
                 .Build();
             var spool = new StorageSpoolOptions();
             configuration.GetSection(StorageSpoolOptions.SectionName).Bind(spool);
-            return spool.Hot.ArticleStore;
+            return spool.RWCache;
         }
 
         /// <summary>

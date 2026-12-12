@@ -3,10 +3,14 @@ namespace VectorNNTPD.StorageService.Configuration
     /// <summary>
     /// Native SMART monitoring options under section <see cref="SectionName"/>.
     /// </summary>
+    /// <remarks>
+    /// Bound from base <c>VectorNNTPD.StorageService.json</c> as <c>StorageServer:MetadataDb</c>.
+    /// Observation history persists in <c>{StorageServer:DbDir}/StorageMetadataDB.sqlite</c>.
+    /// </remarks>
     public sealed class StorageSmartOptions
     {
-        /// <summary>JSON / options section name bound by the host.</summary>
-        public const string SectionName = "StorageSmart";
+        /// <summary>JSON / options section path bound by the host.</summary>
+        public const string SectionName = "StorageServer:MetadataDb";
 
         /// <summary>Default device poll interval (5 minutes).</summary>
         public static readonly TimeSpan DefaultMonitoringInterval = TimeSpan.FromMinutes(5);

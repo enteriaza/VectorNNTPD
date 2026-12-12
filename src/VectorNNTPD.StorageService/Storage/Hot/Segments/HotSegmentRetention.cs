@@ -23,7 +23,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>Segment ids claimed for hot→cold migration (skipped by retention victims).</summary>
         private readonly HashSet<uint> _migrating = new();
 
-        /// <summary>Configured retention target (<c>StorageSpool:Hot:MaxBytes</c> / logical max).</summary>
+        /// <summary>Configured retention target (<c>StorageServer:StorageSpool:RWCache:MaxBytes</c> / logical max).</summary>
         private readonly long _maxBytes;
 
         /// <summary>Sum of accounted hot file lengths (SQLite <c>FileLengthBytes</c> or measured).</summary>
@@ -36,7 +36,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             _maxBytes = maxBytes;
         }
 
-        /// <summary>Configured retention target (<c>StorageSpool:Hot:MaxBytes</c>).</summary>
+        /// <summary>Configured retention target (<c>StorageServer:StorageSpool:RWCache:MaxBytes</c>).</summary>
         public long MaxBytes => _maxBytes;
 
         /// <summary>Sum of actual published hot <c>.hsg</c> lengths still accounted (includes pending delete / migrating).</summary>

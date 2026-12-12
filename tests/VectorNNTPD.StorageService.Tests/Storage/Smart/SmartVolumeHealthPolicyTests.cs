@@ -294,11 +294,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             {
                 var spool = Options.Create(new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions { Directory = Path.Combine(inventory, "hot"), MaxBytes = 100 },
-                    Jbod =
+                    RWCache = new StorageRWCacheOptions { Path = Path.Combine(inventory, "hot"), MaxBytes = 100 },
+                    ROCache =
                     [
-                        new StorageJbodSpoolOptions { Path = @"Z:\a", VolumeId = "jbod-1008" },
-                        new StorageJbodSpoolOptions { Path = @"Z:\b", VolumeId = "jbod-1009" },
+                        new StorageROCacheOptions { Path = @"Z:\a", VolumeId = "jbod-1008" },
+                        new StorageROCacheOptions { Path = @"Z:\b", VolumeId = "jbod-1009" },
                     ],
                                     });
                 var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Combine(inventory, "StorageMetadataDB.sqlite")));
@@ -439,8 +439,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 Directory.CreateDirectory(inventory);
                 var spool = Options.Create(new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions { Directory = Path.Combine(inventory, "hot"), MaxBytes = 100 },
-                    Jbod = [new StorageJbodSpoolOptions { Path = @"Z:\", VolumeId = volumeIdText }],
+                    RWCache = new StorageRWCacheOptions { Path = Path.Combine(inventory, "hot"), MaxBytes = 100 },
+                    ROCache = [new StorageROCacheOptions { Path = @"Z:\", VolumeId = volumeIdText }],
                                     });
                 var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Combine(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);

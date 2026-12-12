@@ -104,7 +104,7 @@ Critical, and latched media failure are ineligible). Health is re-checked before
 during copy checkpoints, and before publish; degradation aborts without publishing and preserves the
 hot source. Existing cold segments are not deleted for SMART warnings. NntpDB does not migrate schema.
 
-### NVMe hot article datastore (`StorageSpool:Hot`)
+### NVMe hot article datastore (`StorageServer:StorageSpool:RWCache`)
 
 Production path: **wire payload → active in-memory segment → sealed segment → atomic `.hsg` disk
 publication → oldest-first retention**.
@@ -118,16 +118,16 @@ Transit owns article validity. Storage uses exactly two reusable segment buffers
 and one append gate. Record length is the supplied payload length (CRC32 integrity + BLAKE3 index
 identity only). Records larger than an empty reusable buffer publish via a temporary solo segment
 through the same dump worker. Sealed segments become durable after sequential chunked write
-(default 4 MiB) plus atomic rename to `{Hot:Directory}/seg-NNNNNNNN.hsg`.
-`StorageSpool:Hot:MaxBytes` is a **retention target** (publish first, then evict oldest; temporary
+(default 4 MiB) plus atomic rename to `{RWCache:Path}/seg-NNNNNNNN.hsg`.
+`StorageServer:StorageSpool:RWCache:MaxBytes` is a **retention target** (publish first, then evict oldest; temporary
 overage allowed). Hot publication durability defaults to page-cache (`FlushToDiskOnPublish=false`);
 operators may opt into stronger forced flush — see [Hot publication durability](#hot-publication-durability).
-Mandatory `Hot:Migration` copies sealed hot `.hsg` files under each JBOD’s configured `Path` into a
-256-way hex shard layout `{Jbod:Path}/{00…ff}/seg-*.hsg` (shard = low 8 bits of segment id) with
-**one concurrent migration per JBOD entry** (concurrency equals the number of distinct physical JBOD
+Mandatory `RWCache:Migration` copies sealed hot `.hsg` files under each ROCache configured `Path` into a
+256-way hex shard layout `{ROCache:Path}/{00…ff}/seg-*.hsg` (shard = low 8 bits of segment id) with
+**one concurrent migration per ROCache entry** (concurrency equals the number of distinct physical JBOD
 disks), oldest-first claims coordinated with retention, and transparent cold-tier reads. There is no
 enable/disable switch: StorageService does not start without a valid migration subsystem and usable
-JBOD destinations. Duplicate article identity is first-wins without content comparison. Feed
+ROCache destinations. Duplicate article identity is first-wins without content comparison. Feed
 `ARTICLE` uses `IHotArticleStore.OpenReadAsync` (prefer cold map → hot disk → live RAM) under
 segment leases / RAM reader-refs. See **ARTICLE read volume-health policy** below.
 
@@ -136,7 +136,7 @@ response mean the article is present in the in-memory published index and can be
 directly from a live RAM segment). That is intentional and happens at TAKETHIS record commit,
 **before** the sealed segment is dumped to `.hsg` and before SQLite commit. It is **not** proof
 that the article has been durably persisted on disk. Forced flush before dump publish remains a
-separate control (`Hot:ArticleStore:FlushToDiskOnPublish`; see [Hot publication durability](#hot-publication-durability)).
+separate control (`StorageServer:StorageSpool:RWCache:FlushToDiskOnPublish`; see [Hot publication durability](#hot-publication-durability)).
 
 ### ARTICLE read volume-health policy
 
@@ -162,7 +162,7 @@ fail-closed check (`IJbodMigrationDestinationHealth`: `Healthy` volume + fresh S
 before claim/copy/publish; that write protection is deliberately stricter than ARTICLE read
 availability and must not be conflated with it.
 
-### Durable SQLite article/segment index (`StorageIndex`)
+### Durable SQLite article/segment index (`StorageServer:ArticleDB`)
 
 Authoritative durable map of published articles and segment locations. The in-process
 `SegmentArticleIndex` is a rebuildable cache for live unpublished segments and hot-path
@@ -196,7 +196,7 @@ that bytes have been forced to stable storage.
 | Forced flush (`Flush(flushToDisk: true)`) | Request that the OS push file data toward the storage device before rename |
 | Device power-loss survival | Depends on filesystem, controller, and drive firmware; **not** proven by this host |
 
-**Default (`Hot:ArticleStore:FlushToDiskOnPublish=false`)** maps to
+**Default (`StorageServer:StorageSpool:RWCache:FlushToDiskOnPublish=false`)** maps to
 `MemoryDumpPersistenceMode.NoForcedFlush`: write temp → close → atomic rename → SQLite commit.
 Published `.hsg` content may initially live only in the page cache. This is the intentional
 performance/durability trade-off for existing deployments.
@@ -204,11 +204,11 @@ performance/durability trade-off for existing deployments.
 **Stronger opt-in (`FlushToDiskOnPublish=true`)** maps to
 `MemoryDumpPersistenceMode.FlushBeforePublish`. Exact order:
 
-1. Write `{Hot:Directory}/seg-NNNNNNNN.hsg.tmp` (chunked sequential write).
+1. Write `{RWCache:Path}/seg-NNNNNNNN.hsg.tmp` (chunked sequential write).
 2. Managed buffer flush (`FileStream.FlushAsync`).
 3. Forced flush through the OS (`FileStream.Flush(flushToDisk: true)`).
 4. Close the temporary file.
-5. Atomically rename temp → `{Hot:Directory}/seg-NNNNNNNN.hsg` (same-volume rename).
+5. Atomically rename temp → `{RWCache:Path}/seg-NNNNNNNN.hsg` (same-volume rename).
 6. Commit the segment + article locators to SQLite in one transaction.
 
 Flush failure fails **closed**: dump fault latched, temp deleted when present, **no** final rename,
@@ -256,10 +256,10 @@ not as an automatic repair signal. Offline `StorageIndexRebuilder.Detect` /
 
 Hot dump publication order (intentional):
 
-1. Write `{Hot:Directory}/seg-NNNNNNNN.hsg.tmp`.
+1. Write `{RWCache:Path}/seg-NNNNNNNN.hsg.tmp`.
 2. When `FlushToDiskOnPublish=true`: managed flush + `Flush(true)`; otherwise skip forced flush.
 3. Close the temporary file.
-4. Atomically rename the temp to `{Hot:Directory}/seg-NNNNNNNN.hsg`.
+4. Atomically rename the temp to `{RWCache:Path}/seg-NNNNNNNN.hsg`.
 5. Commit the segment row and article locators to SQLite in one transaction.
 
 If step 5 fails after step 4 succeeds (SQLite exception or process crash), the final `.hsg` can remain on disk without authoritative SQLite rows. That file is an **orphan**. Consequences:
@@ -302,7 +302,7 @@ If step 5 fails after step 4 succeeds (SQLite exception or process crash), the f
    ```csharp
    var inventory = StorageIndexRebuilder.Detect(
        index,
-       hotRoot: spool.Hot.Directory,
+       hotRoot: spool.RWCache.Path,
        jbodDestinations: jbodPairs);
    // Inspect inventory.FinalOrphans / FinalOrphanBytes / HotOrphans / ColdOrphans
    // inventory.InventoryComplete, inventory.Candidates, inventory.Notes
@@ -339,7 +339,7 @@ Phase-1 still never imports. Treat online counters as operational hints; use off
 `StorageReconciliationCoordinatorService` is an `IApplicationService` registered **after**
 `HotSegmentMigrationService` and **before** ACME / NNTP listener. `StartAsync` opens a sidecar
 progress database and starts one independent worker for the configured hot root plus one per
-`StorageSpool:Jbod` entry, then returns without waiting for any scan to finish. NNTP readiness
+`StorageServer:StorageSpool:ROCache` entry, then returns without waiting for any scan to finish. NNTP readiness
 therefore never depends on a full pool traversal.
 
 | Property | Phase 1 behaviour |
@@ -376,7 +376,7 @@ Capacity planning (14 × 22 TiB = 308 TiB raw; 750 KiB average article; 512 MiB 
 
 If the process cannot allocate the pre-sized table, startup fails clearly (OOM / allocation exception) rather than serving a partial published index.
 
-Configuration section `StorageIndex` (environment JSON): `Enabled` (default `true`), `Synchronous` (default `NORMAL`), `BusyTimeoutMs` (default `5000`). The database file is always `{StorageServer:DbDir}/ArticlesDB.sqlite` on the system volume (not a JBOD disk). There are no per-database path overrides.
+Configuration section `StorageServer:ArticleDB` (base JSON): `Enabled` (default `true`), `Synchronous` (default `NORMAL`), `BusyTimeoutMs` (default `5000`). The database file is always `{StorageServer:DbDir}/ArticlesDB.sqlite` on the system volume (not a JBOD disk). There are no per-database path overrides.
 
 ## Database directory (`StorageServer:DbDir`)
 
@@ -393,7 +393,7 @@ Application services remain separate (`ISmartObservationStore` / `IStorageVolume
 
 **ArticlesDB relocation:** when `{DbDir}/ArticlesDB.sqlite` is missing and exactly one known legacy `articles.db` candidate exists (for example `{parent}/storage-index/articles.db` or `{parent}/index/articles.db`), StorageService relocates the main database plus any `-wal`/`-shm` sidecars into `ArticlesDB.sqlite`. Multiple conflicting legacy candidates, or a failed relocate, fail startup with a clear message — the service never invents an empty ArticlesDB while an authoritative legacy database remains. Historical SMART/volume JSON and any prior SmartDB/VolumesDB files are **not** imported; StorageMetadataDB starts clean.
 
-**SMART retention:** StorageMetadataDB keeps at least six months of observations per volume (`StorageSmart:ObservationRetentionDays`, default `183`), enforced independently so one busy volume cannot evict another volume's history. Failed or unavailable collections are stored with their collection status and are never recorded as healthy success.
+**SMART retention:** StorageMetadataDB keeps at least six months of observations per volume (`StorageServer:MetadataDb:ObservationRetentionDays`, default `183`), enforced independently so one busy volume cannot evict another volume's history. Failed or unavailable collections are stored with their collection status and are never recorded as healthy success.
 
 ## Configuration sources and precedence
 
@@ -401,8 +401,8 @@ Content root is `AppContext.BaseDirectory` (executable directory), not the proce
 
 | Source | Role |
 |--------|------|
-| `VectorNNTPD.StorageService.json` | Primary host JSON (`{entry assembly name}.json`). Owns `StorageServer` including `DbDir`. Does not define `StorageSpool` or `StorageIndex`. |
-| Optional `VectorNNTPD.StorageService.{Environment}.json` | Environment overlay when present. Owns `StorageSpool` and `StorageIndex` (`Development.json` / `Production.json`). Must not duplicate `StorageServer:DbDir`. |
+| `VectorNNTPD.StorageService.json` | Primary host JSON (`{entry assembly name}.json`). Owns `StorageServer` including `DbDir`, `ArticleDB`, and `MetadataDb`. Does not define `StorageSpool`. |
+| Optional `VectorNNTPD.StorageService.{Environment}.json` | Environment overlay when present. Owns `StorageServer:StorageSpool` (`Development.json` / `Production.json`). Must not duplicate `StorageServer:DbDir`, `ArticleDB`, or `MetadataDb`. |
 | _(none)_ | RabbitMQ settings come from MySQL `nntpsharedconfig` only |
 | Environment variables | Generic Host default environment source (for example `StorageServer__ServerId`, `ConnectionStrings__NntpDB`) plus `AddVectorEnvironmentVariables()` for the shared `VECTOR__` prefix (RabbitMQ/ACME/Cloudflare names documented in [common/configuration.md](common/configuration.md)). Later sources override earlier JSON for the same keys. Bound RabbitMQ user/password and shared ACME/Cloudflare secrets from env are still discarded/projected as described above. |
 | Command-line args | Generic Host args after env |
@@ -423,10 +423,15 @@ Local JSON still configures bind addresses, listener bounds, `LogDir`, `AcmeStat
 (see [Database directory](#database-directory-storageserverdbdir)). There is no
 `SegmentPools` or `SpoolPersistence` section: those belonged to the removed storage subsystem.
 
-## StorageSpool (section `StorageSpool`)
+## StorageSpool (section `StorageServer:StorageSpool`)
 
-Two independent storage classes. Configuration validity does **not** require paths to exist or be
-mounted, and validation does not create directories.
+Two independent storage classes under `StorageServer:StorageSpool`. Configuration validity does
+**not** require paths to exist or be mounted, and validation does not create directories.
+
+| Tier | Config name | Role |
+|------|-------------|------|
+| Writable hot cache | `RWCache` | NVMe working area: ingest, sealed `.hsg` dump, retention, migration source |
+| Read-only / cold volumes | `ROCache` | Independent filesystems receiving migrated cold segments |
 
 ### JSON ownership and precedence
 
@@ -434,7 +439,7 @@ mounted, and validation does not create directories.
 `AppContext.BaseDirectory`. Effective provider order:
 
 1. `VectorNNTPD.StorageService.json` (base host settings; **no** `StorageSpool` section)
-2. `VectorNNTPD.StorageService.{Environment}.json` when present (owns `StorageSpool`)
+2. `VectorNNTPD.StorageService.{Environment}.json` when present (owns `StorageServer:StorageSpool`)
 3. Environment variables
 4. Command-line arguments
 
@@ -442,37 +447,40 @@ mounted, and validation does not create directories.
 `Development`). Generic Host `appsettings*.json` sources are removed and are not a fallback.
 
 **Array merge warning:** configuration merges JSON array indices across providers. A shorter
-`StorageSpool:Jbod` overlay cannot remove longer indices from an earlier file. That is why
-`StorageSpool` lives only in environment-specific JSON (`Development.json` / `Production.json`),
-not in the base file. Development publish excludes `Development.json`
-(`CopyToPublishDirectory=Never`); `Production.json` is published with the base file.
+`StorageServer:StorageSpool:ROCache` overlay cannot remove longer indices from an earlier file. That
+is why `StorageSpool` lives only in environment-specific JSON (`Development.json` /
+`Production.json`), nested under `StorageServer`, not in the base file. Development publish excludes
+`Development.json` (`CopyToPublishDirectory=Never`); `Production.json` is published with the base
+file.
 
 At startup the host logs the active environment, whether the environment JSON file is present on
-disk, registered JSON source names, and the effective hot/JBOD values once.
+disk, registered JSON source names, and the effective RWCache/ROCache values once.
 
-### Hot spool
+### RWCache (writable hot cache)
 
 | Key | Meaning |
 |-----|---------|
-| `Hot:Directory` | Hot spool root (Windows or Linux path); must be available/writable at hot-datastore startup |
-| `Hot:MaxBytes` | Retention target for aggregate retained hot segment files (default `1099511627776` = 1 TiB). Publish first, then evict oldest until usage converges (temporary overage allowed). Not the physical disk size |
-| `Hot:ArticleStore:FlushToDiskOnPublish` | Opt-in stronger hot dump durability: when true, dump worker `FlushAsync` + `Flush(true)` on `.hsg.tmp` before close/rename/SQLite (`FlushBeforePublish`). Default `false` (`NoForcedFlush`, page-cache). See [Hot publication durability](#hot-publication-durability) |
-| `Hot:Migration:CopyBufferBytes` | Async migration copy buffer (default `4194304` = 4 MiB). Migration itself is always on |
-| `Hot:Migration:FlushDestinationBeforePublish` | When true, `Flush(true)` cold temp before rename; default `false` |
-| `Hot:Migration:PollInterval` | Idle poll when no eligible hot segment (default `00:00:05`) |
-| `Hot:Migration:RetryBackoff` | Delay after a failed migration attempt (default `00:00:15`) |
+| `RWCache:Path` | Hot spool root (Windows or Linux path); must be available/writable at hot-datastore startup |
+| `RWCache:MaxBytes` | Retention target for aggregate retained hot segment files (default `1099511627776` = 1 TiB). Publish first, then evict oldest until usage converges (temporary overage allowed). Not the physical disk size |
+| `RWCache:FlushToDiskOnPublish` | Single flush setting for both RW-cache article publication and migration destination publication. When true: dump worker `FlushAsync` + `Flush(true)` on hot `.hsg.tmp` before close/rename/SQLite, and migration `Flush(true)` on cold temp before rename. Default `false` (page-cache / no forced flush). See [Hot publication durability](#hot-publication-durability) |
+| `RWCache:Migration:CopyBufferBytes` | Async migration copy buffer (default `4194304` = 4 MiB). Migration itself is always on |
+| `RWCache:Migration:PollInterval` | Idle poll when no eligible hot segment (default `00:00:05`) |
+| `RWCache:Migration:RetryBackoff` | Delay after a failed migration attempt (default `00:00:15`) |
 | `MonitorInterval` | Filesystem probe interval (default `00:00:05`, max one hour) |
 
-Cold segment files for a JBOD entry live under `{Jbod[n]:Path}/{shard}/seg-NNNNNNNN.hsg` where
+There is no separate `FlushDestinationBeforePublish` setting. Migration destination flush uses the
+same `RWCache:FlushToDiskOnPublish` value.
+
+Cold segment files for an ROCache entry live under `{ROCache[n]:Path}/{shard}/seg-NNNNNNNN.hsg` where
 `shard` is two lowercase hex digits (`00`…`ff`) from `SegmentPathLayout.GetColdShard(segmentId)`.
 Preparation, migration temps, atomic publish, recovery, and cold-tier reads share
 `SegmentPathLayout.GetColdSegmentPath` / `EnumerateColdSegmentFiles`.
 
 Hot capacity is **not** included in `cache.broadcast` fields (Reader has no hot-spool fields).
 
-### JBOD spools and volume identity
+### ROCache volumes and volume identity
 
-`Jbod` is an array of `{ "Path": "...", "VolumeId": "jbod-NNNN" }` entries. There is no eight-disk
+`ROCache` is an array of `{ "Path": "...", "VolumeId": "jbod-NNNN" }` entries. There is no eight-disk
 maximum. Paths are configuration hints for mount locations; they are **not** permanent disk
 identity. Authoritative identity lives in `{StorageServer:DbDir}/StorageMetadataDB.sqlite` (stable
 `VolumeId`, not mount path). Historical `volume-inventory` / `volume-index` JSON files are ignored.
@@ -519,7 +527,7 @@ volume-health policy** above). Migration destination writes use `IJbodMigrationD
 not IoGate admission. Replacement requires explicit `StorageVolumeProvisioning` confirmation and
 bumps generation. No automatic format, fsck, or adoption of unknown disks.
 
-### Native SMART monitoring (section `StorageSmart`)
+### Native SMART monitoring (section `StorageServer:MetadataDb`)
 
 `Storage/Smart/` collects ATA SMART and NVMe Health Information through **native** OS interfaces
 only (no `smartctl`, PowerShell, or shell). Linux uses SG_IO ATA PASS-THROUGH and NVMe admin
@@ -545,7 +553,7 @@ volume health:
 
 | Condition | Rule (defaults) |
 |---|---|
-| Warning entry | temperature °C `>= StorageSmart:WarningTemperatureCelsius` (default 50) |
+| Warning entry | temperature °C `>= StorageServer:MetadataDb:WarningTemperatureCelsius` (default 50) |
 | Warning recovery | temperature °C `<= WarningTemperatureCelsius - TemperatureWarningHysteresisCelsius` (default hysteresis 2 → recover at ≤ 48) |
 | Critical entry | temperature °C `>= CriticalTemperatureCelsius` (default 60); **never** delayed by hysteresis |
 | Leaving critical | temperature falls below the critical threshold; residual warning still requires the recovery rule |
@@ -599,19 +607,27 @@ Duplicate paths (after normalization) and a hot path that matches a JBOD path ar
 
 ### Development spool example (`VectorNNTPD.StorageService.Development.json`)
 
-`DbDir` is not duplicated here; it comes from the base JSON.
+`DbDir` / `ArticleDB` / `MetadataDb` are not duplicated here; they come from the base JSON.
 
 ```json
 {
-  "StorageSpool": {
-    "Hot": {
-      "Directory": "C:\\VectorNNTP\\hot",
-      "MaxBytes": 1099511627776
-    },
-    "Jbod": [
-      { "Path": "E:\\", "VolumeId": "jbod-0000" }
-    ],
-    "MonitorInterval": "00:00:05"
+  "StorageServer": {
+    "StorageSpool": {
+      "MonitorInterval": "00:00:05",
+      "ROCache": [
+        { "Path": "E:\\", "VolumeId": "jbod-0000" }
+      ],
+      "RWCache": {
+        "FlushToDiskOnPublish": false,
+        "MaxBytes": 1099511627776,
+        "Migration": {
+          "CopyBufferBytes": 4194304,
+          "PollInterval": "00:00:05",
+          "RetryBackoff": "00:00:15"
+        },
+        "Path": "C:\\VectorNNTP\\hot"
+      }
+    }
   }
 }
 ```
@@ -623,16 +639,24 @@ Replace every path for the real host; do not treat `/mnt/storageN` as authoritat
 
 ```json
 {
-  "StorageSpool": {
-    "Hot": {
-      "Directory": "/var/lib/vectornntp/storage/hot",
-      "MaxBytes": 1099511627776
-    },
-    "Jbod": [
-      { "Path": "/mnt/storage0", "VolumeId": "jbod-0000" },
-      { "Path": "/mnt/storage1", "VolumeId": "jbod-0001" }
-    ],
-    "MonitorInterval": "00:00:05"
+  "StorageServer": {
+    "StorageSpool": {
+      "MonitorInterval": "00:00:05",
+      "ROCache": [
+        { "Path": "/mnt/storage0", "VolumeId": "jbod-0000" },
+        { "Path": "/mnt/storage1", "VolumeId": "jbod-0001" }
+      ],
+      "RWCache": {
+        "FlushToDiskOnPublish": false,
+        "MaxBytes": 1099511627776,
+        "Migration": {
+          "CopyBufferBytes": 4194304,
+          "PollInterval": "00:00:05",
+          "RetryBackoff": "00:00:15"
+        },
+        "Path": "/var/lib/vectornntp/storage/hot"
+      }
+    }
   }
 }
 ```

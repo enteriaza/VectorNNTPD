@@ -15,7 +15,7 @@ namespace VectorNNTPD.StorageService.Configuration
     /// primary <c>{assembly}.json</c>, optional <c>{assembly}.{environment}.json</c>, then host
     /// environment variables and command-line. Later providers override earlier ones for the same key.
     /// JSON array indices are merged across providers, so array-valued sections such as
-    /// <c>StorageSpool:Jbod</c> must be owned by a single environment overlay (not shortened in a
+    /// <c>StorageServer:StorageSpool:ROCache</c> must be owned by a single environment overlay (not shortened in a
     /// later file while longer indices remain in the base file).
     /// </remarks>
     internal static class StorageServerConfigurationBootstrap
@@ -109,23 +109,23 @@ namespace VectorNNTPD.StorageService.Configuration
                 string.Join(", ", jsonFiles));
 
             var spool = BindStorageSpool(configuration);
-            var hot = spool.Hot?.Directory ?? string.Empty;
-            var hotMax = spool.Hot?.MaxBytes ?? 0L;
-            var jbod = spool.Jbod ?? [];
+            var rwPath = spool.RWCache?.Path ?? string.Empty;
+            var rwMax = spool.RWCache?.MaxBytes ?? 0L;
+            var roCache = spool.ROCache ?? [];
             StorageServerConfigurationLogMessages.BootstrapStorageSpool(
                 logger,
                 environment.EnvironmentName,
-                hot,
-                hotMax,
-                jbod.Length,
+                rwPath,
+                rwMax,
+                roCache.Length,
                 environmentFilePresent);
 
-            for (var i = 0; i < jbod.Length; i++)
+            for (var i = 0; i < roCache.Length; i++)
             {
                 StorageServerConfigurationLogMessages.BootstrapJbodPath(
                     logger,
                     i,
-                    jbod[i]?.Path?.Trim() ?? string.Empty);
+                    roCache[i]?.Path?.Trim() ?? string.Empty);
             }
         }
 

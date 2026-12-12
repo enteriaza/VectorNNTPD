@@ -29,18 +29,20 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 ApplicationJsonConfiguration.PrimaryJsonFileName(),
                 """
                 {
-                  "StorageSpool": {
-                    "Hot": { "Directory": "/var/lib/vectornntp/storage/hot", "MaxBytes": 1099511627776 },
-                    "Jbod": [
-                      { "Path": "/mnt/storage0" },
-                      { "Path": "/mnt/storage1" },
-                      { "Path": "/mnt/storage2" },
-                      { "Path": "/mnt/storage3" },
-                      { "Path": "/mnt/storage4" },
-                      { "Path": "/mnt/storage5" },
-                      { "Path": "/mnt/storage6" },
-                      { "Path": "/mnt/storage7" }
-                    ]
+                  "StorageServer": {
+                    "StorageSpool": {
+                      "RWCache": { "Path": "/var/lib/vectornntp/storage/hot", "MaxBytes": 1099511627776 },
+                      "ROCache": [
+                        { "Path": "/mnt/storage0" },
+                        { "Path": "/mnt/storage1" },
+                        { "Path": "/mnt/storage2" },
+                        { "Path": "/mnt/storage3" },
+                        { "Path": "/mnt/storage4" },
+                        { "Path": "/mnt/storage5" },
+                        { "Path": "/mnt/storage6" },
+                        { "Path": "/mnt/storage7" }
+                      ]
+                    }
                   }
                 }
                 """);
@@ -48,9 +50,11 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 ApplicationJsonConfiguration.EnvironmentJsonFileName(Environments.Development),
                 """
                 {
-                  "StorageSpool": {
-                    "Hot": { "Directory": "C:\\VectorNNTP\\hot", "MaxBytes": 1099511627776 },
-                    "Jbod": [ { "Path": "E:\\" } ]
+                  "StorageServer": {
+                    "StorageSpool": {
+                      "RWCache": { "Path": "C:\\VectorNNTP\\hot", "MaxBytes": 1099511627776 },
+                      "ROCache": [ { "Path": "E:\\" } ]
+                    }
                   }
                 }
                 """);
@@ -59,10 +63,10 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             var spool = StorageServerConfigurationBootstrap.BindStorageSpool(
                 host.Services.GetRequiredService<IConfiguration>());
 
-            Assert.Equal(@"C:\VectorNNTP\hot", spool.Hot.Directory);
-            Assert.Equal(8, spool.Jbod.Length);
-            Assert.Equal(@"E:\", spool.Jbod[0].Path);
-            Assert.Equal("/mnt/storage7", spool.Jbod[7].Path);
+            Assert.Equal(@"C:\VectorNNTP\hot", spool.RWCache.Path);
+            Assert.Equal(8, spool.ROCache.Length);
+            Assert.Equal(@"E:\", spool.ROCache[0].Path);
+            Assert.Equal("/mnt/storage7", spool.ROCache[7].Path);
         }
         /// <summary>Development host loads the environment overlay spool paths, not production mount paths.</summary>
 
@@ -75,10 +79,12 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 ApplicationJsonConfiguration.EnvironmentJsonFileName(Environments.Development),
                 """
                 {
-                  "StorageSpool": {
-                    "Hot": { "Directory": "C:\\VectorNNTP\\hot", "MaxBytes": 1099511627776 },
-                    "Jbod": [ { "Path": "E:\\" } ],
-                    "MonitorInterval": "00:00:05"
+                  "StorageServer": {
+                    "StorageSpool": {
+                      "RWCache": { "Path": "C:\\VectorNNTP\\hot", "MaxBytes": 1099511627776 },
+                      "ROCache": [ { "Path": "E:\\" } ],
+                      "MonitorInterval": "00:00:05"
+                    }
                   }
                 }
                 """);
@@ -99,9 +105,9 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.Contains(
                 developmentFile,
                 StorageServerConfigurationBootstrap.ListJsonConfigurationFileNames(configuration));
-            Assert.Equal(@"C:\VectorNNTP\hot", spool.Hot.Directory);
-            Assert.Equal(1L << 40, spool.Hot.MaxBytes);
-            var jbod = Assert.Single(spool.Jbod);
+            Assert.Equal(@"C:\VectorNNTP\hot", spool.RWCache.Path);
+            Assert.Equal(1L << 40, spool.RWCache.MaxBytes);
+            var jbod = Assert.Single(spool.ROCache);
             Assert.Equal(@"E:\", jbod.Path);
             Assert.DoesNotContain("/mnt/storage", jbod.Path, StringComparison.Ordinal);
             Assert.True(StorageServerConfigurationBootstrap.HasEnvironmentVariablesSource(configuration));
@@ -117,9 +123,11 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 ApplicationJsonConfiguration.EnvironmentJsonFileName(Environments.Development),
                 """
                 {
-                  "StorageSpool": {
-                    "Hot": { "Directory": "C:\\VectorNNTP\\hot", "MaxBytes": 1099511627776 },
-                    "Jbod": [ { "Path": "E:\\" } ]
+                  "StorageServer": {
+                    "StorageSpool": {
+                      "RWCache": { "Path": "C:\\VectorNNTP\\hot", "MaxBytes": 1099511627776 },
+                      "ROCache": [ { "Path": "E:\\" } ]
+                    }
                   }
                 }
                 """);
@@ -127,18 +135,20 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 ApplicationJsonConfiguration.EnvironmentJsonFileName(Environments.Production),
                 """
                 {
-                  "StorageSpool": {
-                    "Hot": { "Directory": "/var/lib/vectornntp/storage/hot", "MaxBytes": 1099511627776 },
-                    "Jbod": [
-                      { "Path": "/mnt/storage0" },
-                      { "Path": "/mnt/storage1" },
-                      { "Path": "/mnt/storage2" },
-                      { "Path": "/mnt/storage3" },
-                      { "Path": "/mnt/storage4" },
-                      { "Path": "/mnt/storage5" },
-                      { "Path": "/mnt/storage6" },
-                      { "Path": "/mnt/storage7" }
-                    ]
+                  "StorageServer": {
+                    "StorageSpool": {
+                      "RWCache": { "Path": "/var/lib/vectornntp/storage/hot", "MaxBytes": 1099511627776 },
+                      "ROCache": [
+                        { "Path": "/mnt/storage0" },
+                        { "Path": "/mnt/storage1" },
+                        { "Path": "/mnt/storage2" },
+                        { "Path": "/mnt/storage3" },
+                        { "Path": "/mnt/storage4" },
+                        { "Path": "/mnt/storage5" },
+                        { "Path": "/mnt/storage6" },
+                        { "Path": "/mnt/storage7" }
+                      ]
+                    }
                   }
                 }
                 """);
@@ -158,10 +168,10 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.DoesNotContain(
                 StorageServerConfigurationBootstrap.ListJsonConfigurationFileNames(configuration),
                 static name => name.Contains("Development", StringComparison.OrdinalIgnoreCase));
-            Assert.Equal("/var/lib/vectornntp/storage/hot", spool.Hot.Directory);
-            Assert.Equal(8, spool.Jbod.Length);
-            Assert.Equal("/mnt/storage0", spool.Jbod[0].Path);
-            Assert.Equal("/mnt/storage7", spool.Jbod[7].Path);
+            Assert.Equal("/var/lib/vectornntp/storage/hot", spool.RWCache.Path);
+            Assert.Equal(8, spool.ROCache.Length);
+            Assert.Equal("/mnt/storage0", spool.ROCache[0].Path);
+            Assert.Equal("/mnt/storage7", spool.ROCache[7].Path);
         }
         /// <summary>Missing Development overlay leaves hot directory blank and JBOD empty (no invented paths).</summary>
 
@@ -182,8 +192,8 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                     directory.Path,
                     Environments.Development));
             var spool = StorageServerConfigurationBootstrap.BindStorageSpool(configuration);
-            Assert.True(string.IsNullOrWhiteSpace(spool.Hot.Directory));
-            Assert.Empty(spool.Jbod);
+            Assert.True(string.IsNullOrWhiteSpace(spool.RWCache.Path));
+            Assert.Empty(spool.ROCache);
         }
         /// <summary>Environment variables override Development.json hot directory while retaining JBOD from JSON.</summary>
 
@@ -196,15 +206,17 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 ApplicationJsonConfiguration.EnvironmentJsonFileName(Environments.Development),
                 """
                 {
-                  "StorageSpool": {
-                    "Hot": { "Directory": "C:\\VectorNNTP\\hot", "MaxBytes": 1099511627776 },
-                    "Jbod": [ { "Path": "E:\\" } ]
+                  "StorageServer": {
+                    "StorageSpool": {
+                      "RWCache": { "Path": "C:\\VectorNNTP\\hot", "MaxBytes": 1099511627776 },
+                      "ROCache": [ { "Path": "E:\\" } ]
+                    }
                   }
                 }
                 """);
 
             const string overridePath = @"D:\override-hot";
-            using var scope = new EnvironmentVariableScope("StorageSpool__Hot__Directory", overridePath);
+            using var scope = new EnvironmentVariableScope("StorageServer__StorageSpool__RWCache__Path", overridePath);
             var builder = StorageServerConfigurationBootstrap.CreateConfiguredHostBuilder(
                 directory.Path,
                 Environments.Development);
@@ -212,8 +224,8 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             var spool = StorageServerConfigurationBootstrap.BindStorageSpool(
                 host.Services.GetRequiredService<IConfiguration>());
 
-            Assert.Equal(overridePath, spool.Hot.Directory);
-            Assert.Equal(@"E:\", Assert.Single(spool.Jbod).Path);
+            Assert.Equal(overridePath, spool.RWCache.Path);
+            Assert.Equal(@"E:\", Assert.Single(spool.ROCache).Path);
         }
         /// <summary>Command-line configuration overrides JSON hot directory per Generic Host conventions.</summary>
 
@@ -226,9 +238,11 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 ApplicationJsonConfiguration.EnvironmentJsonFileName(Environments.Development),
                 """
                 {
-                  "StorageSpool": {
-                    "Hot": { "Directory": "C:\\VectorNNTP\\hot", "MaxBytes": 1099511627776 },
-                    "Jbod": [ { "Path": "E:\\" } ]
+                  "StorageServer": {
+                    "StorageSpool": {
+                      "RWCache": { "Path": "C:\\VectorNNTP\\hot", "MaxBytes": 1099511627776 },
+                      "ROCache": [ { "Path": "E:\\" } ]
+                    }
                   }
                 }
                 """);
@@ -236,13 +250,13 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             var builder = StorageServerConfigurationBootstrap.CreateConfiguredHostBuilder(
                 directory.Path,
                 Environments.Development,
-                args: ["--StorageSpool:Hot:Directory=C:\\cli-hot"]);
+                args: ["--StorageServer:StorageSpool:RWCache:Path=C:\\cli-hot"]);
             using var host = builder.Build();
             var configuration = host.Services.GetRequiredService<IConfiguration>();
             var spool = StorageServerConfigurationBootstrap.BindStorageSpool(configuration);
 
             Assert.True(StorageServerConfigurationBootstrap.HasCommandLineSource(configuration));
-            Assert.Equal(@"C:\cli-hot", spool.Hot.Directory);
+            Assert.Equal(@"C:\cli-hot", spool.RWCache.Path);
         }
         /// <summary>Shipped project JSON keeps StorageSpool out of base and enforces Development CopyToPublishDirectory=Never.</summary>
 
@@ -254,15 +268,41 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
 
             var baseJson = File.ReadAllText(Path.Combine(projectDir, "VectorNNTPD.StorageService.json"));
             Assert.DoesNotContain("StorageSpool", baseJson, StringComparison.Ordinal);
+            Assert.Contains("\"ArticleDB\"", baseJson, StringComparison.Ordinal);
+            Assert.Contains("\"MetadataDb\"", baseJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"StorageIndex\"", baseJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"StorageSmart\"", baseJson, StringComparison.Ordinal);
 
             var development = File.ReadAllText(Path.Combine(projectDir, "VectorNNTPD.StorageService.Development.json"));
+            Assert.Contains("\"StorageSpool\"", development, StringComparison.Ordinal);
+            Assert.Contains("\"RWCache\"", development, StringComparison.Ordinal);
+            Assert.Contains("\"ROCache\"", development, StringComparison.Ordinal);
             Assert.Contains("C:\\\\VectorNNTP\\\\hot", development, StringComparison.Ordinal);
             Assert.Contains("E:\\\\", development, StringComparison.Ordinal);
             Assert.DoesNotContain("/mnt/storage1", development, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"Hot\"", development, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"Jbod\"", development, StringComparison.Ordinal);
+            Assert.DoesNotContain("ArticleStore", development, StringComparison.Ordinal);
+            Assert.DoesNotContain("FlushDestinationBeforePublish", development, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"ArticleDB\"", development, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"MetadataDb\"", development, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"StorageIndex\"", development, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"StorageSmart\"", development, StringComparison.Ordinal);
 
             var production = File.ReadAllText(Path.Combine(projectDir, "VectorNNTPD.StorageService.Production.json"));
+            Assert.Contains("\"StorageSpool\"", production, StringComparison.Ordinal);
+            Assert.Contains("\"RWCache\"", production, StringComparison.Ordinal);
+            Assert.Contains("\"ROCache\"", production, StringComparison.Ordinal);
             Assert.Contains("/mnt/storage0", production, StringComparison.Ordinal);
             Assert.Contains("/mnt/storage7", production, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"Hot\"", production, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"Jbod\"", production, StringComparison.Ordinal);
+            Assert.DoesNotContain("ArticleStore", production, StringComparison.Ordinal);
+            Assert.DoesNotContain("FlushDestinationBeforePublish", production, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"ArticleDB\"", production, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"MetadataDb\"", production, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"StorageIndex\"", production, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"StorageSmart\"", production, StringComparison.Ordinal);
 
             var csproj = File.ReadAllText(Path.Combine(projectDir, "VectorNNTPD.StorageService.csproj"));
             Assert.Contains("VectorNNTPD.StorageService.Development.json", csproj, StringComparison.Ordinal);

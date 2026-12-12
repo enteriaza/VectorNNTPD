@@ -190,13 +190,13 @@ namespace VectorNNTPD.StorageService.Hosting
             builder.Services.TryAddSingleton(static sp =>
             {
                 var spool = sp.GetRequiredService<IOptions<StorageSpoolOptions>>().Value;
-                var hot = spool.Hot ?? throw new InvalidOperationException("StorageSpool:Hot is required.");
-                var article = hot.ArticleStore ?? new HotArticleStoreOptions();
-                var jbodEntries = spool.Jbod ?? [];
-                var cold = new List<(string VolumeId, string JbodPath)>(jbodEntries.Length);
-                for (var i = 0; i < jbodEntries.Length; i++)
+                var rwCache = spool.RWCache
+                    ?? throw new InvalidOperationException("StorageServer:StorageSpool:RWCache is required.");
+                var roCacheEntries = spool.ROCache ?? [];
+                var cold = new List<(string VolumeId, string JbodPath)>(roCacheEntries.Length);
+                for (var i = 0; i < roCacheEntries.Length; i++)
                 {
-                    var entry = jbodEntries[i];
+                    var entry = roCacheEntries[i];
                     if (entry is null || string.IsNullOrWhiteSpace(entry.Path))
                     {
                         continue;
@@ -211,9 +211,9 @@ namespace VectorNNTPD.StorageService.Hosting
                 return new MemoryDumpSegmentStore(
                     new MemoryDumpSegmentOptions
                     {
-                        RootDirectory = Path.GetFullPath(hot.Directory.Trim()),
-                        LogicalMaxBytes = hot.MaxBytes,
-                        PersistenceMode = article.FlushToDiskOnPublish
+                        RootDirectory = Path.GetFullPath(rwCache.Path.Trim()),
+                        LogicalMaxBytes = rwCache.MaxBytes,
+                        PersistenceMode = rwCache.FlushToDiskOnPublish
                             ? MemoryDumpPersistenceMode.FlushBeforePublish
                             : MemoryDumpPersistenceMode.NoForcedFlush,
                     },

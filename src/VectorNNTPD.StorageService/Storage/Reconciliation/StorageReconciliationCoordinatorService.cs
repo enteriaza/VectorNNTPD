@@ -249,12 +249,12 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                 await _progress.OpenAsync(progressDir, opts.ProgressFileName, cancellationToken)
                     .ConfigureAwait(false);
 
-                var jbod = _spool.Value.Jbod ?? [];
+                var jbod = _spool.Value.ROCache ?? [];
                 var entries = new List<(string Path, string Label)>(jbod.Length);
                 for (var i = 0; i < jbod.Length; i++)
                 {
                     var entry = jbod[i] ?? throw new InvalidOperationException(
-                        "StorageSpool:Jbod[" + i.ToString() + "] is null.");
+                        "StorageServer:StorageSpool:ROCache[" + i.ToString() + "] is null.");
                     if (string.IsNullOrWhiteSpace(entry.Path))
                     {
                         continue;
@@ -292,7 +292,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
 
                 _cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
-                var hotDirectory = _spool.Value.Hot?.Directory;
+                var hotDirectory = _spool.Value.RWCache?.Path;
                 if (!string.IsNullOrWhiteSpace(hotDirectory))
                 {
                     var hotPath = Path.GetFullPath(hotDirectory.Trim());

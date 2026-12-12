@@ -19,17 +19,17 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             var configuration = new ConfigurationBuilder()
                 .AddInMemoryCollection(new Dictionary<string, string?>
                 {
-                    ["StorageSpool:Hot:Directory"] = @"C:\VectorNNTP\hot",
-                    ["StorageSpool:Hot:MaxBytes"] = "1099511627776",
-                    ["StorageSpool:Jbod:0:Path"] = @"E:\",
-                    ["StorageSpool:MonitorInterval"] = "00:00:05",
+                    ["StorageServer:StorageSpool:RWCache:Path"] = @"C:\VectorNNTP\hot",
+                    ["StorageServer:StorageSpool:RWCache:MaxBytes"] = "1099511627776",
+                    ["StorageServer:StorageSpool:ROCache:0:Path"] = @"E:\",
+                    ["StorageServer:StorageSpool:MonitorInterval"] = "00:00:05",
                 })
                 .Build();
 
             var options = Bind(configuration);
-            Assert.Equal(@"C:\VectorNNTP\hot", options.Hot.Directory);
-            Assert.Equal(StorageSpoolOptions.DefaultHotSpoolMaxBytes, options.Hot.MaxBytes);
-            Assert.Equal(@"E:\", Assert.Single(options.Jbod).Path);
+            Assert.Equal(@"C:\VectorNNTP\hot", options.RWCache.Path);
+            Assert.Equal(StorageSpoolOptions.DefaultHotSpoolMaxBytes, options.RWCache.MaxBytes);
+            Assert.Equal(@"E:\", Assert.Single(options.ROCache).Path);
             Assert.Equal(TimeSpan.FromSeconds(5), options.MonitorInterval);
         }
 
@@ -42,18 +42,18 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             var configuration = new ConfigurationBuilder()
                 .AddInMemoryCollection(new Dictionary<string, string?>
                 {
-                    ["StorageSpool:Hot:Directory"] = "/var/lib/vectornntp/storage/hot",
-                    ["StorageSpool:Jbod:0:Path"] = "/mnt/storage0",
-                    ["StorageSpool:Jbod:1:Path"] = "/mnt/storage1",
+                    ["StorageServer:StorageSpool:RWCache:Path"] = "/var/lib/vectornntp/storage/hot",
+                    ["StorageServer:StorageSpool:ROCache:0:Path"] = "/mnt/storage0",
+                    ["StorageServer:StorageSpool:ROCache:1:Path"] = "/mnt/storage1",
                 })
                 .Build();
 
             var options = Bind(configuration);
-            Assert.Equal("/var/lib/vectornntp/storage/hot", options.Hot.Directory);
-            Assert.Equal(StorageSpoolOptions.DefaultHotSpoolMaxBytes, options.Hot.MaxBytes);
-            Assert.Equal(2, options.Jbod.Length);
-            Assert.Equal("/mnt/storage0", options.Jbod[0].Path);
-            Assert.Equal("/mnt/storage1", options.Jbod[1].Path);
+            Assert.Equal("/var/lib/vectornntp/storage/hot", options.RWCache.Path);
+            Assert.Equal(StorageSpoolOptions.DefaultHotSpoolMaxBytes, options.RWCache.MaxBytes);
+            Assert.Equal(2, options.ROCache.Length);
+            Assert.Equal("/mnt/storage0", options.ROCache[0].Path);
+            Assert.Equal("/mnt/storage1", options.ROCache[1].Path);
         }
 
         /// <summary>
@@ -66,11 +66,11 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 null,
                 new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions { Directory = " ", MaxBytes = 1024 },
-                    Jbod = [new StorageJbodSpoolOptions { Path = @"E:\" }],
+                    RWCache = new StorageRWCacheOptions { Path = " ", MaxBytes = 1024 },
+                    ROCache = [new StorageROCacheOptions { Path = @"E:\" }],
                 });
             Assert.True(result.Failed);
-            Assert.Contains(result.Failures, static f => f.Contains("Hot.Directory", StringComparison.Ordinal));
+            Assert.Contains(result.Failures, static f => f.Contains("RWCache.Path", StringComparison.Ordinal));
         }
 
         /// <summary>
@@ -83,8 +83,8 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 null,
                 new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions { Directory = @"C:\hot", MaxBytes = 0 },
-                    Jbod = [new StorageJbodSpoolOptions { Path = @"E:\" }],
+                    RWCache = new StorageRWCacheOptions { Path = @"C:\hot", MaxBytes = 0 },
+                    ROCache = [new StorageROCacheOptions { Path = @"E:\" }],
                 });
             Assert.True(result.Failed);
             Assert.Contains(result.Failures, static f => f.Contains("MaxBytes", StringComparison.Ordinal));
@@ -100,15 +100,15 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 null,
                 new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions { Directory = @"C:\hot", MaxBytes = 1024 },
-                    Jbod = [],
+                    RWCache = new StorageRWCacheOptions { Path = @"C:\hot", MaxBytes = 1024 },
+                    ROCache = [],
                 });
             Assert.True(result.Failed);
-            Assert.Contains(result.Failures, static f => f.Contains("Jbod", StringComparison.Ordinal));
+            Assert.Contains(result.Failures, static f => f.Contains("ROCache", StringComparison.Ordinal));
         }
 
         /// <summary>
-        /// Rejects duplicate JBOD paths that normalize to the same location.
+        /// Rejects duplicate ROCache paths that normalize to the same location.
         /// </summary>
         [Fact]
         public void Validate_RejectsDuplicateJbodPaths()
@@ -117,11 +117,11 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 null,
                 new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions { Directory = @"C:\hot", MaxBytes = 1024 },
-                    Jbod =
+                    RWCache = new StorageRWCacheOptions { Path = @"C:\hot", MaxBytes = 1024 },
+                    ROCache =
                     [
-                        new StorageJbodSpoolOptions { Path = @"E:\data" },
-                        new StorageJbodSpoolOptions { Path = @"E:\data\" },
+                        new StorageROCacheOptions { Path = @"E:\data" },
+                        new StorageROCacheOptions { Path = @"E:\data\" },
                     ],
                 });
             Assert.True(result.Failed);
@@ -138,8 +138,8 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 null,
                 new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions { Directory = @"E:\", MaxBytes = 1024 },
-                    Jbod = [new StorageJbodSpoolOptions { Path = @"E:\" }],
+                    RWCache = new StorageRWCacheOptions { Path = @"E:\", MaxBytes = 1024 },
+                    ROCache = [new StorageROCacheOptions { Path = @"E:\" }],
                 });
             Assert.True(result.Failed);
             Assert.Contains(result.Failures, static f => f.Contains("must not match", StringComparison.Ordinal));
@@ -157,8 +157,8 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 null,
                 new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions { Directory = Path.Combine(Path.GetTempPath(), "hot"), MaxBytes = 1024 },
-                    Jbod = [new StorageJbodSpoolOptions { Path = missing }],
+                    RWCache = new StorageRWCacheOptions { Path = Path.Combine(Path.GetTempPath(), "hot"), MaxBytes = 1024 },
+                    ROCache = [new StorageROCacheOptions { Path = missing }],
                 });
             Assert.False(result.Failed);
             Assert.False(Directory.Exists(missing));

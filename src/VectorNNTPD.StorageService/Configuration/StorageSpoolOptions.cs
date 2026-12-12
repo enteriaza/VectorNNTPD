@@ -6,30 +6,32 @@ namespace VectorNNTPD.StorageService.Configuration
     /// Bindable physical storage layout under section <see cref="SectionName"/>.
     /// </summary>
     /// <remarks>
-    /// Hot spool is a size-capped working area. JBOD entries are independent filesystems
-    /// (no RAID/aggregation). Configuration validity does not require paths to exist or be mounted.
+    /// <see cref="RWCache"/> is a size-capped writable working area. <see cref="ROCache"/> entries are
+    /// independent filesystems (no RAID/aggregation). Configuration validity does not require paths
+    /// to exist or be mounted. Bound from <c>VectorNNTPD.StorageService.{Environment}.json</c> under
+    /// <c>StorageServer:StorageSpool</c>.
     /// </remarks>
     public sealed class StorageSpoolOptions
     {
-        /// <summary>JSON / options section name bound by the host.</summary>
-        public const string SectionName = "StorageSpool";
+        /// <summary>JSON / options section path bound by the host.</summary>
+        public const string SectionName = "StorageServer:StorageSpool";
 
-        /// <summary>Default hot-spool logical retention target (1 TiB).</summary>
+        /// <summary>Default RW-cache logical retention target (1 TiB).</summary>
         public const long DefaultHotSpoolMaxBytes = 1L << 40;
 
         /// <summary>Default filesystem capacity monitor interval (5 seconds).</summary>
         public static readonly TimeSpan DefaultMonitorInterval = TimeSpan.FromSeconds(5);
 
-        /// <summary>Hot-spool directory, logical size cap, article-store durability, and migration settings.</summary>
+        /// <summary>Writable RW-cache path, logical size cap, flush durability, and migration settings.</summary>
         [Required]
-        public StorageHotSpoolOptions Hot { get; set; } = new();
+        public StorageRWCacheOptions RWCache { get; set; } = new();
 
-        /// <summary>Independent JBOD filesystem roots (no RAID aggregation).</summary>
+        /// <summary>Independent read-only/cold filesystem roots (no RAID aggregation).</summary>
         [Required]
         [MinLength(1)]
-        public StorageJbodSpoolOptions[] Jbod { get; set; } = [];
+        public StorageROCacheOptions[] ROCache { get; set; } = [];
 
-        /// <summary>How often filesystem capacity is refreshed for healthy-JBOD aggregation.</summary>
+        /// <summary>How often filesystem capacity is refreshed for healthy cold-volume aggregation.</summary>
         public TimeSpan MonitorInterval { get; set; } = DefaultMonitorInterval;
 
         /// <summary>Default per-volume outstanding I/O admission limit.</summary>
@@ -59,12 +61,14 @@ namespace VectorNNTPD.StorageService.Configuration
         public int VolumeRecoveryMaxConcurrency { get; set; } = 2;
     }
 
-    /// <summary>Hot-spool directory, logical retention target, durability, and migration settings.</summary>
-    public sealed class StorageHotSpoolOptions
+    /// <summary>
+    /// Writable RW-cache directory, logical retention target, single flush setting, and migration settings.
+    /// </summary>
+    public sealed class StorageRWCacheOptions
     {
-        /// <summary>Hot spool directory path (Windows or Linux; need not exist at bind time).</summary>
+        /// <summary>RW-cache directory path (Windows or Linux; need not exist at bind time).</summary>
         [Required]
-        public string Directory { get; set; } = string.Empty;
+        public string Path { get; set; } = string.Empty;
 
         /// <summary>
         /// Gets or sets the retention target for aggregate retained hot segment files in bytes
@@ -75,20 +79,34 @@ namespace VectorNNTPD.StorageService.Configuration
         [Range(1, long.MaxValue)]
         public long MaxBytes { get; set; } = StorageSpoolOptions.DefaultHotSpoolMaxBytes;
 
-        /// <summary>Hot segment durability settings (flush-before-publish).</summary>
-        public HotArticleStoreOptions ArticleStore { get; set; } = new();
+        /// <summary>
+        /// Single operator-facing flush setting for both RW-cache article publication and migration
+        /// destination publication before the cold segment becomes authoritative.
+        /// </summary>
+        /// <value>
+        /// Default <see langword="false"/>: page-cache durability (no forced flush before rename).
+        /// When <see langword="true"/>, forces <c>Flush(flushToDisk: true)</c> on the respective
+        /// temp file before publish (hot dump path and migration cold temp).
+        /// </value>
+        /// <remarks>
+        /// Maps to <see cref="Storage.Hot.Segments.MemoryDumpPersistenceMode.FlushBeforePublish"/>
+        /// for RW-cache dumps, and drives migration destination flush before cold rename.
+        /// Forced flush is an OS durable-writeback request; it does not prove power-loss survival
+        /// against hardware that incorrectly acknowledges flushes. See <c>docs/storage.md</c>.
+        /// </remarks>
+        public bool FlushToDiskOnPublish { get; set; }
 
         /// <summary>
         /// Mandatory NVMe→SATA sealed-segment migration settings.
-        /// Startup always validates distinct physical disks and destination usability per JBOD entry.
+        /// Startup always validates distinct physical disks and destination usability per ROCache entry.
         /// </summary>
         public HotSegmentMigrationOptions Migration { get; set; } = new();
     }
 
-    /// <summary>One independent JBOD filesystem path.</summary>
-    public sealed class StorageJbodSpoolOptions
+    /// <summary>One independent ROCache / cold filesystem path.</summary>
+    public sealed class StorageROCacheOptions
     {
-        /// <summary>JBOD root path (for example <c>E:\</c> or a Linux mount; need not exist at bind time).</summary>
+        /// <summary>ROCache root path (for example <c>E:\</c> or a Linux mount; need not exist at bind time).</summary>
         [Required]
         public string Path { get; set; } = string.Empty;
 

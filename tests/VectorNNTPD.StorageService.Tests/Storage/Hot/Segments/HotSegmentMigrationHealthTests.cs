@@ -286,9 +286,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             await using var svc = new HotSegmentMigrationService(
                 Microsoft.Extensions.Options.Options.Create(new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions
+                    RWCache = new StorageRWCacheOptions
                     {
-                        Directory = h.Root,
+                        Path = h.Root,
                         MaxBytes = 1L << 40,
                         Migration = new HotSegmentMigrationOptions
                         {
@@ -297,10 +297,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                             RetryBackoff = TimeSpan.FromMilliseconds(50),
                         },
                     },
-                    Jbod =
+                    ROCache =
                     [
-                        new StorageJbodSpoolOptions { Path = jbod0, VolumeId = "jbod-0000" },
-                        new StorageJbodSpoolOptions { Path = jbod1, VolumeId = "jbod-0001" },
+                        new StorageROCacheOptions { Path = jbod0, VolumeId = "jbod-0000" },
+                        new StorageROCacheOptions { Path = jbod1, VolumeId = "jbod-0001" },
                     ],
                 }),
                 h.Store,
@@ -344,9 +344,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             await using var svc = new HotSegmentMigrationService(
                 Microsoft.Extensions.Options.Options.Create(new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions
+                    RWCache = new StorageRWCacheOptions
                     {
-                        Directory = h.Root,
+                        Path = h.Root,
                         MaxBytes = 1L << 40,
                         Migration = new HotSegmentMigrationOptions
                         {
@@ -355,10 +355,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                             RetryBackoff = TimeSpan.FromMilliseconds(50),
                         },
                     },
-                    Jbod =
+                    ROCache =
                     [
-                        new StorageJbodSpoolOptions { Path = jbod0, VolumeId = "jbod-0000" },
-                        new StorageJbodSpoolOptions { Path = jbod1, VolumeId = "jbod-0001" },
+                        new StorageROCacheOptions { Path = jbod0, VolumeId = "jbod-0000" },
+                        new StorageROCacheOptions { Path = jbod1, VolumeId = "jbod-0001" },
                     ],
                 }),
                 h.Store,
@@ -400,9 +400,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             await using var svc = new HotSegmentMigrationService(
                 Microsoft.Extensions.Options.Options.Create(new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions
+                    RWCache = new StorageRWCacheOptions
                     {
-                        Directory = h.Root,
+                        Path = h.Root,
                         MaxBytes = 1L << 40,
                         Migration = new HotSegmentMigrationOptions
                         {
@@ -411,7 +411,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                             RetryBackoff = TimeSpan.FromMilliseconds(50),
                         },
                     },
-                    Jbod = [new StorageJbodSpoolOptions { Path = jbod, VolumeId = "jbod-0000" }],
+                    ROCache = [new StorageROCacheOptions { Path = jbod, VolumeId = "jbod-0000" }],
                 }),
                 h.Store,
                 resolver,
@@ -508,9 +508,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             return new HotSegmentMigrationService(
                 Microsoft.Extensions.Options.Options.Create(new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions
+                    RWCache = new StorageRWCacheOptions
                     {
-                        Directory = h.Root,
+                        Path = h.Root,
                         MaxBytes = 1L << 40,
                         Migration = new HotSegmentMigrationOptions
                         {
@@ -519,7 +519,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                             RetryBackoff = TimeSpan.FromMilliseconds(50),
                         },
                     },
-                    Jbod = [new StorageJbodSpoolOptions { Path = jbod, VolumeId = volumeId }],
+                    ROCache = [new StorageROCacheOptions { Path = jbod, VolumeId = volumeId }],
                 }),
                 h.Store,
                 resolver,

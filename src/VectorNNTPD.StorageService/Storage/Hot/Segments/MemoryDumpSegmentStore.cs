@@ -359,7 +359,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>Configured store root (same as <see cref="MemoryDumpSegmentOptions.RootDirectory"/>).</summary>
         public string RetentionRootDirectory => _options.RootDirectory;
 
-        /// <summary>Retention target (<c>StorageSpool:Hot:MaxBytes</c> / <see cref="MemoryDumpSegmentOptions.LogicalMaxBytes"/>).</summary>
+        /// <summary>Retention target (<c>StorageServer:StorageSpool:RWCache:MaxBytes</c> / <see cref="MemoryDumpSegmentOptions.LogicalMaxBytes"/>).</summary>
         public long RetentionMaxBytes => _retention.MaxBytes;
 
         /// <summary>Aggregate actual length of retained completed <c>.hsg</c> files (includes pending delete).</summary>

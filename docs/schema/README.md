@@ -18,7 +18,7 @@ database when enabling the corresponding features.
 |-------------------|---------|----------------|
 | `nntpsharedconfig` (single row) | All hosts (column subsets differ) | External ops; base table not CREATE'd here. Connectivity columns: [nntpsharedconfig-rabbitmq-connectivity.sql](nntpsharedconfig-rabbitmq-connectivity.sql). |
 | `nntpbackfilleraccounts` | BackFiller only | External ops; `MySqlProviderAccountSource` SELECTs. |
-| Local article index / spool | StorageService `{StorageServer:DbDir}/ArticlesDB.sqlite` | Durable article→segment and segment→volume map for published `.hsg` files; see [../storage.md](../storage.md#durable-sqlite-articlesegment-index-storageindex). Not the removed file-per-article spool. Volume inventory and SMART history share `{StorageServer:DbDir}/StorageMetadataDB.sqlite`. |
+| Local article index / spool | StorageService `{StorageServer:DbDir}/ArticlesDB.sqlite` | Durable article→segment and segment→volume map for published `.hsg` files; see [../storage.md](../storage.md#durable-sqlite-articlesegment-index-storageserverarticledb). Not the removed file-per-article spool. Volume inventory and SMART history share `{StorageServer:DbDir}/StorageMetadataDB.sqlite`. Options bind under `StorageServer:ArticleDB` and `StorageServer:MetadataDb`. |
 
 ## Deployment notes
 

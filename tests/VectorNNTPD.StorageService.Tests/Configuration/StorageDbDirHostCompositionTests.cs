@@ -15,20 +15,35 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
     /// </summary>
     public sealed class StorageDbDirHostCompositionTests
     {
-        /// <summary>Base JSON defines StorageServer:DbDir; Dev/Prod do not duplicate it.</summary>
+        /// <summary>
+        /// Base JSON owns <c>DbDir</c>, <c>ArticleDB</c>, and <c>MetadataDb</c>; Dev/Prod do not
+        /// duplicate them or resurrect root-level <c>StorageIndex</c>/<c>StorageSmart</c>.
+        /// </summary>
         [Fact]
-        public void Base_json_owns_DbDir_and_environment_files_do_not_duplicate()
+        public void Base_json_owns_DbDir_ArticleDB_MetadataDb_and_environment_files_do_not_duplicate()
         {
             var root = FindRepoRoot();
             var baseJson = File.ReadAllText(Path.Combine(root, "src", "VectorNNTPD.StorageService", "VectorNNTPD.StorageService.json"));
             Assert.Contains("\"DbDir\"", baseJson, StringComparison.Ordinal);
+            Assert.Contains("\"ArticleDB\"", baseJson, StringComparison.Ordinal);
+            Assert.Contains("\"MetadataDb\"", baseJson, StringComparison.Ordinal);
             Assert.Contains("\"StorageServer\"", baseJson, StringComparison.Ordinal);
             Assert.DoesNotContain("\"Storage\"", baseJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"StorageIndex\"", baseJson, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"StorageSmart\"", baseJson, StringComparison.Ordinal);
 
             var development = File.ReadAllText(Path.Combine(root, "src", "VectorNNTPD.StorageService", "VectorNNTPD.StorageService.Development.json"));
             var production = File.ReadAllText(Path.Combine(root, "src", "VectorNNTPD.StorageService", "VectorNNTPD.StorageService.Production.json"));
             Assert.DoesNotContain("\"DbDir\"", development, StringComparison.Ordinal);
             Assert.DoesNotContain("\"DbDir\"", production, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"ArticleDB\"", development, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"ArticleDB\"", production, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"MetadataDb\"", development, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"MetadataDb\"", production, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"StorageIndex\"", development, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"StorageIndex\"", production, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"StorageSmart\"", development, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"StorageSmart\"", production, StringComparison.Ordinal);
             Assert.DoesNotContain("\"Storage\"", development, StringComparison.Ordinal);
             Assert.DoesNotContain("\"Storage\"", production, StringComparison.Ordinal);
         }
@@ -51,8 +66,8 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 var configuration = StorageServerTestOptions.CreateValidConfiguration(new Dictionary<string, string?>
                 {
                     ["StorageServer:DbDir"] = dbDir,
-                    ["StorageSmart:HistoryDirectory"] = smartHistoryJunk,
-                    ["StorageSpool:InventoryDirectory"] = volumeIndexJunk,
+                    ["StorageServer:MetadataDb:HistoryDirectory"] = smartHistoryJunk,
+                    ["StorageServer:StorageSpool:InventoryDirectory"] = volumeIndexJunk,
                 });
 
                 var builder = Host.CreateApplicationBuilder();

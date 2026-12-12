@@ -49,7 +49,7 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
         /// <returns>Key/value map for <see cref="ConfigurationBuilder.AddInMemoryCollection"/>.</returns>
         /// <remarks>
         /// Creates unique temp directories for logs, ACME state, hot spool, JBOD, inventory, and index.
-        /// <c>StorageIndex:Enabled</c> defaults to false; SQLite durability tests enable it explicitly.
+        /// <c>StorageServer:ArticleDB:Enabled</c> defaults to false; SQLite durability tests enable it explicitly.
         /// </remarks>
         internal static Dictionary<string, string?> CreateValidConfigurationPairs()
         {
@@ -76,14 +76,14 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
                 ["StorageServer:CertificateDirectory"] = acmeDir,
                 ["StorageServer:GracefulShutdownTimeout"] = "00:00:30",
                 ["StorageServer:DbDir"] = dbDir,
-                ["StorageSpool:Hot:Directory"] = hotDir,
-                ["StorageSpool:Hot:MaxBytes"] = "1099511627776",
-                ["StorageSpool:Hot:ArticleStore:FlushToDiskOnPublish"] = "false",
-                ["StorageSpool:Jbod:0:Path"] = jbodDir,
-                ["StorageSpool:MonitorInterval"] = "00:00:05",
+                ["StorageServer:StorageSpool:RWCache:Path"] = hotDir,
+                ["StorageServer:StorageSpool:RWCache:MaxBytes"] = "1099511627776",
+                ["StorageServer:StorageSpool:RWCache:FlushToDiskOnPublish"] = "false",
+                ["StorageServer:StorageSpool:ROCache:0:Path"] = jbodDir,
+                ["StorageServer:StorageSpool:MonitorInterval"] = "00:00:05",
                 // Host composition tests default to a disabled index; SQLite durability tests enable
                 // explicitly with an isolated DbDir.
-                ["StorageIndex:Enabled"] = "false",
+                ["StorageServer:ArticleDB:Enabled"] = "false",
                 ["ConnectionStrings:NntpDB"] = FakeNntpDbConnectionFactory.ConnectionString,
                 ["RabbitMQ:Hosts:0"] = "127.0.0.1",
                 ["RabbitMQ:Port"] = "5672",

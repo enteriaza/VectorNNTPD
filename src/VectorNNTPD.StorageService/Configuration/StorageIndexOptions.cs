@@ -6,17 +6,18 @@ namespace VectorNNTPD.StorageService.Configuration
     /// Persistent SQLite article/segment index options under <see cref="SectionName"/>.
     /// </summary>
     /// <remarks>
+    /// Bound from base <c>VectorNNTPD.StorageService.json</c> as <c>StorageServer:ArticleDB</c>.
     /// The database file is always <c>{StorageServer:DbDir}/ArticlesDB.sqlite</c>. There is no
     /// per-database path override on this section.
     /// </remarks>
     public sealed class StorageIndexOptions
     {
-        /// <summary>JSON / options section name bound by the host.</summary>
-        public const string SectionName = "StorageIndex";
+        /// <summary>JSON / options section path bound by the host.</summary>
+        public const string SectionName = "StorageServer:ArticleDB";
 
         /// <summary>
         /// When false, the index opens in a no-op mode (tests that do not exercise durability).
-        /// Production and Development enable the index.
+        /// Base JSON enables the index under <c>StorageServer:ArticleDB</c>.
         /// </summary>
         public bool Enabled { get; set; } = true;
 

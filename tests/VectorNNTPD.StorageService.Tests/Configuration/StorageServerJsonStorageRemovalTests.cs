@@ -24,9 +24,13 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.DoesNotContain("SegmentPools", json, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("SpoolPersistence", json, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("\"DbDir\"", json, StringComparison.Ordinal);
+            Assert.Contains("\"ArticleDB\"", json, StringComparison.Ordinal);
+            Assert.Contains("\"MetadataDb\"", json, StringComparison.Ordinal);
             Assert.DoesNotContain("SegmentDir", json, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("SegmentPath", json, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("\"Storage\"", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"StorageIndex\"", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"StorageSmart\"", json, StringComparison.Ordinal);
             Assert.Contains("\"StorageServer\"", json, StringComparison.Ordinal);
             Assert.Contains("\"Listener\"", json, StringComparison.Ordinal);
             Assert.Contains("\"BindPortTls\"", json, StringComparison.Ordinal);

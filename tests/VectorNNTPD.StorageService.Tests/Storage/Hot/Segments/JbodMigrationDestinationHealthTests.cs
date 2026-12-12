@@ -426,8 +426,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 const string volumeIdText = "jbod-2000";
                 var spool = Options.Create(new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions { Directory = Path.Combine(inventory, "hot"), MaxBytes = 100 },
-                    Jbod = [new StorageJbodSpoolOptions { Path = jbodPath, VolumeId = volumeIdText }],
+                    RWCache = new StorageRWCacheOptions { Path = Path.Combine(inventory, "hot"), MaxBytes = 100 },
+                    ROCache = [new StorageROCacheOptions { Path = jbodPath, VolumeId = volumeIdText }],
                                         MonitorInterval = TimeSpan.FromSeconds(5),
                 });
                 var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Combine(inventory, "StorageMetadataDB.sqlite")));

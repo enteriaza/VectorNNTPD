@@ -51,7 +51,7 @@ namespace VectorNNTPD.StorageService.Configuration
         /// Information: records one effective JBOD root path by configuration index.
         /// </summary>
         /// <param name="logger">Logger that emits the event when Information is enabled.</param>
-        /// <param name="Index">Zero-based index in <c>StorageSpool:Jbod</c>.</param>
+        /// <param name="Index">Zero-based index in <c>StorageServer:StorageSpool:ROCache</c>.</param>
         /// <param name="Path">Bound JBOD root path for that index (trimmed; empty when missing).</param>
         [LoggerMessage(
             EventId = 2962,

@@ -105,7 +105,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             try
             {
                 var spool = _options.Value;
-                var migration = spool.Hot?.Migration ?? new HotSegmentMigrationOptions();
+                var rwCache = spool.RWCache ?? new StorageRWCacheOptions();
+                var migration = rwCache.Migration ?? new HotSegmentMigrationOptions();
+                var flushToDiskOnPublish = rwCache.FlushToDiskOnPublish;
 
                 if (!_store.IsReady)
                 {
@@ -113,11 +115,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                         "HotSegmentMigration requires HotArticleDatastore to open MemoryDumpSegmentStore first.");
                 }
 
-                var jbod = spool.Jbod ?? [];
+                var jbod = spool.ROCache ?? [];
                 if (jbod.Length == 0)
                 {
                     throw new InvalidOperationException(
-                        "HotSegmentMigration requires at least one StorageSpool:Jbod entry.");
+                        "HotSegmentMigration requires at least one StorageServer:StorageSpool:ROCache entry.");
                 }
 
                 var entries = new List<(string Path, string Label)>(jbod.Length);
@@ -125,11 +127,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                 for (var i = 0; i < jbod.Length; i++)
                 {
                     var entry = jbod[i] ?? throw new InvalidOperationException(
-                        "StorageSpool:Jbod[" + i.ToString() + "] is null.");
+                        "StorageServer:StorageSpool:ROCache[" + i.ToString() + "] is null.");
                     if (string.IsNullOrWhiteSpace(entry.Path))
                     {
                         throw new InvalidOperationException(
-                            "StorageSpool:Jbod[" + i.ToString() + "].Path is required for migration.");
+                            "StorageServer:StorageSpool:ROCache[" + i.ToString() + "].Path is required for migration.");
                     }
 
                     var path = Path.GetFullPath(entry.Path.Trim());
@@ -201,6 +203,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                     var worker = new Worker(
                         dest,
                         migration,
+                        flushToDiskOnPublish,
                         _store,
                         _diskIdentity,
                         _destinationHealth,
@@ -216,7 +219,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                     _logger,
                     _workers.Count,
                     migration.CopyBufferBytes,
-                    migration.FlushDestinationBeforePublish);
+                    flushToDiskOnPublish);
                 return Task.CompletedTask;
             }
             catch
@@ -302,6 +305,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             /// <summary>Migration timing and copy options.</summary>
             private readonly HotSegmentMigrationOptions _options;
 
+            /// <summary>
+            /// When true, <c>Flush(true)</c> the cold temp before rename (same setting as RW-cache publish).
+            /// </summary>
+            private readonly bool _flushToDiskOnPublish;
+
             /// <summary>Segment store for claims and cold publish.</summary>
             private readonly MemoryDumpSegmentStore _store;
 
@@ -341,6 +349,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             /// <summary>Creates a worker for one destination.</summary>
             /// <param name="destination">Bound JBOD destination.</param>
             /// <param name="options">Migration options.</param>
+            /// <param name="flushToDiskOnPublish">Shared flush setting from <see cref="StorageRWCacheOptions"/>.</param>
             /// <param name="store">Segment store.</param>
             /// <param name="diskIdentity">Physical identity resolver.</param>
             /// <param name="destinationHealth">Destination health gate.</param>
@@ -351,6 +360,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             public Worker(
                 Destination destination,
                 HotSegmentMigrationOptions options,
+                bool flushToDiskOnPublish,
                 MemoryDumpSegmentStore store,
                 IJbodPhysicalDiskIdentityResolver diskIdentity,
                 IJbodMigrationDestinationHealth destinationHealth,
@@ -361,6 +371,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             {
                 _destination = destination;
                 _options = options;
+                _flushToDiskOnPublish = flushToDiskOnPublish;
                 _store = store;
                 _diskIdentity = diskIdentity;
                 _destinationHealth = destinationHealth;
@@ -547,7 +558,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                         RequireEligible("post-copy");
                         EnsureBoundPhysicalIdentity();
 
-                        if (_options.FlushDestinationBeforePublish)
+                        if (_flushToDiskOnPublish)
                         {
                             var flushStart = Stopwatch.GetTimestamp();
                             await using (var fs = new FileStream(

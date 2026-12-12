@@ -41,8 +41,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 await using var store = await OpenStoreAsync(index, root);
                 var spool = Options.Create(new StorageSpoolOptions
                 {
-                                        Hot = new StorageHotSpoolOptions { Directory = NewDir("rec-start-hot") },
-                    Jbod = [new StorageJbodSpoolOptions { Path = root, VolumeId = "jbod-0000" }],
+                                        RWCache = new StorageRWCacheOptions { Path = NewDir("rec-start-hot") },
+                    ROCache = [new StorageROCacheOptions { Path = root, VolumeId = "jbod-0000" }],
                 });
                 var reconcile = Options.Create(new StorageReconciliationOptions
                 {
@@ -437,11 +437,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 await using var store = await OpenStoreAsync(index, good);
                 var spool = Options.Create(new StorageSpoolOptions
                 {
-                                        Hot = new StorageHotSpoolOptions { Directory = NewDir("rec-iso-hot") },
-                    Jbod =
+                                        RWCache = new StorageRWCacheOptions { Path = NewDir("rec-iso-hot") },
+                    ROCache =
                     [
-                        new StorageJbodSpoolOptions { Path = good, VolumeId = "jbod-0000" },
-                        new StorageJbodSpoolOptions { Path = missing, VolumeId = "jbod-0001" },
+                        new StorageROCacheOptions { Path = good, VolumeId = "jbod-0000" },
+                        new StorageROCacheOptions { Path = missing, VolumeId = "jbod-0001" },
                     ],
                 });
                 var reconcile = Options.Create(new StorageReconciliationOptions
