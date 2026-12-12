@@ -92,6 +92,17 @@ namespace VectorNNTPD.StorageService.RabbitMq
             string? ReplyTo);
 
         [LoggerMessage(
+            EventId = 2966,
+            Level = LogLevel.Warning,
+            Message = "cache.requests reply unroutable — terminal NACK without requeue (requestId={RequestId} correlationId={CorrelationId} replyTo={ReplyTo})")]
+        public static partial void ReplyUnroutableTerminal(
+            ILogger logger,
+            Exception exception,
+            Guid RequestId,
+            string? CorrelationId,
+            string? ReplyTo);
+
+        [LoggerMessage(
             EventId = 2962,
             Level = LogLevel.Information,
             Message = "cache shared-queue consumers reattached after connection replacement (generation={Generation} queue={Queue})")]

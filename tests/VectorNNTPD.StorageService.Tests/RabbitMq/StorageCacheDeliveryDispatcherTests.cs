@@ -137,6 +137,49 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
         }
 
         [Fact]
+        public async Task RequestsExchange_UnroutableReply_MapsToNackNoRequeue()
+        {
+            var connection = new RecordingStorageServerRabbitMqConnection("127.0.0.1", 5672, "/", "test");
+            connection.BeforePublish = static (_, _) =>
+                throw new RabbitMqPublicationUnroutableException();
+            var channel = new RecordingManualAckChannel(generation: 1);
+            var publish = new RecordingPublishChannel(generation: 1, connection);
+            var registry = new StorageFleetRegistry();
+            var runtime = StorageServerRuntimeOptionsFactory.Create(StorageServerTestOptions.CreateValid());
+            var articleId = ArticleId.ParseLowerHex(
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb01");
+            var store = new PresenceHotArticleStore();
+            store.Add(HashedMessageId.FromArticleId(articleId));
+            var delivery = CreateDelivery(
+                44,
+                StorageArticleLookupWireProtocol.SerializeRequestV1(
+                    new StorageArticleLookupRequest(
+                        StorageArticleLookupWireProtocol.CurrentVersion,
+                        Guid.NewGuid(),
+                        articleId)),
+                CacheFleetTopology.RequestsExchangeName,
+                correlationId: Guid.NewGuid().ToString("D"),
+                replyTo: "vanished-reply");
+
+            var settlement = await StorageCacheDeliveryDispatcher.DispatchAsync(
+                delivery,
+                channel,
+                publish,
+                store,
+                runtime,
+                static () => true,
+                registry,
+                runtime.Fqdn,
+                TimeProvider.System,
+                NullLogger.Instance,
+                CancellationToken.None);
+
+            Assert.Equal(StorageCacheDeliveryDispatcher.Settlement.NackNoRequeue, settlement);
+            Assert.Empty(channel.Acks);
+            Assert.Equal([(44UL, false)], channel.Nacks);
+        }
+
+        [Fact]
         public async Task UnknownExchange_IsAckDropped_WithoutRegistryUpdate()
         {
             var channel = new RecordingManualAckChannel(generation: 4);

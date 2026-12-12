@@ -81,6 +81,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
                     StorageCacheRequestsProcessor.Settlement.Acknowledged => Settlement.Acknowledged,
                     StorageCacheRequestsProcessor.Settlement.Cancelled => Settlement.Cancelled,
                     StorageCacheRequestsProcessor.Settlement.NackRequeue => Settlement.NackRequeue,
+                    StorageCacheRequestsProcessor.Settlement.NackNoRequeue => Settlement.NackNoRequeue,
                     _ => Settlement.Acknowledged,
                 };
             }

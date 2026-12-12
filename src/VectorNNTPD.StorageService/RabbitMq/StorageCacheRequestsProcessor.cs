@@ -13,8 +13,11 @@ namespace VectorNNTPD.StorageService.RabbitMq
     /// <see cref="StorageArticleLookupResponse"/> wire contract. Misses, invalid bodies, and
     /// not-ready states are silence-on-miss (ACK without reply). A positive reply is published
     /// to the request <c>ReplyTo</c> queue on the default exchange with the request
-    /// <c>CorrelationId</c>; ACK occurs only after a successful publisher confirm. Publish
-    /// failure leaves the delivery unsettled via NACK-requeue so the broker can redeliver.
+    /// <c>CorrelationId</c> (<c>mandatory: true</c>); ACK occurs only after a successful
+    /// publisher confirm (not a return). A confirmed mandatory unroutable return
+    /// (<see cref="RabbitMqPublicationUnroutableException"/>) is terminal: NACK without requeue
+    /// (no DLX on <c>cache.{fqdn}</c> → broker discard). Other publish failures NACK-requeue
+    /// (at-least-once). Cancellation before settlement leaves the delivery unsettled.
     /// </remarks>
     internal static class StorageCacheRequestsProcessor
     {
@@ -27,8 +30,13 @@ namespace VectorNNTPD.StorageService.RabbitMq
             /// <summary>Cancellation observed before settlement; caller must not ACK.</summary>
             Cancelled = 1,
 
-            /// <summary>Reply publish failed; delivery NACK'd with requeue.</summary>
+            /// <summary>Uncertain/transient reply publish failure; delivery NACK'd with requeue.</summary>
             NackRequeue = 2,
+
+            /// <summary>
+            /// Mandatory reply returned unroutable; delivery NACK'd without requeue (terminal discard).
+            /// </summary>
+            NackNoRequeue = 3,
         }
 
         /// <summary>
@@ -138,7 +146,21 @@ namespace VectorNNTPD.StorageService.RabbitMq
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                // Publication outcome uncertain — leave the original delivery unsettled.
                 return Settlement.Cancelled;
+            }
+            catch (RabbitMqPublicationUnroutableException ex)
+            {
+                // Definitive mandatory basic.return: ReplyTo is gone. Do not requeue (storm).
+                StorageCacheRequestsLogMessages.ReplyUnroutableTerminal(
+                    logger,
+                    ex,
+                    request.RequestId,
+                    delivery.CorrelationId,
+                    delivery.ReplyTo);
+                await consumeChannel.BasicNackAsync(delivery.DeliveryTag, requeue: false, CancellationToken.None)
+                    .ConfigureAwait(false);
+                return Settlement.NackNoRequeue;
             }
             catch (Exception ex)
             {

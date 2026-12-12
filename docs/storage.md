@@ -618,7 +618,7 @@ queue.
 | Wire (outbound) | Positive `StorageArticleLookupResponse` only (`serverId`, `fqdn`, `articleId`, `ListenerPort` = `BindPortTls`). Miss / not-ready / invalid → silence (no body) |
 | Lookup | RAM-only via `IHotArticleStore.ContainsPublished` after store readiness. No SQLite or filesystem on this path. Pending-delete segments are already unindexed |
 | Endpoint | Advertises runtime FQDN + `BindPortTls` only while the NNTP listener is accepting (`IsAcceptingConnections`) |
-| Settlement | Confirm-publish reply (when present) then ACK. Publish failure → NACK-requeue. Cancellation before settlement leaves the delivery unsettled. At-least-once; not exactly-once |
+| Settlement | Mandatory confirm-publish of the positive reply, then ACK the original request only after broker confirmation (not a basic.return). **Confirmed unroutable** ReplyTo (`RabbitMqPublicationUnroutableException`) → NACK **without** requeue (terminal discard; `cache.{fqdn}` has no DLX). Other publish failures (connection/channel loss, confirm NACK, ambiguous errors) → NACK-requeue (at-least-once). Cancellation while awaiting confirmation leaves the delivery unsettled. Duplicate positive replies remain possible under uncertain outcomes; Reader/Transit first-wins correlation remains the existing mitigation. Not exactly-once |
 | Retrieval | RPC does not carry article bytes. Reader/Transit dial the advertised NNTP TLS `listenerPort` and issue `ARTICLE` |
 
 ## Temporary boundaries
