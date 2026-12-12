@@ -10,6 +10,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot
         public bool IsReady => false;
 
         /// <inheritdoc />
+        public bool ContainsPublished(HashedMessageId id) => false;
+
+        /// <inheritdoc />
         public ValueTask<HotArticlePublishResult> PublishAsync(
             HashedMessageId id,
             Stream content,

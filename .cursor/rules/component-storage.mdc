@@ -34,7 +34,7 @@ Authoritative documents: `docs/storage.md` and `docs/storage-nntp-feed.md`. `doc
 ## Messaging
 
 - Shared Common `RabbitMqService` connection; username and password come from `nntpsharedconfig`. Storage registers connectivity, one shared cache consumer, volume health monitor, capacity monitor, and the advertisement publisher.
-- One durable queue per instance: `cache.{fqdn}`, bound to both `cache.requests` and `cache.broadcast`. Workers dispatch by AMQP exchange. Request path remains ACK-only; broadcast path updates `IStorageFleetRegistry`. Reader and Transit consume advertisements on their own ephemeral queues (`StorageServerFleetConsumerService`), so wire changes in Common `Messaging.Cache` types must be coordinated with both.
+- One durable queue per instance: `cache.{fqdn}`, bound to both `cache.requests` and `cache.broadcast`. Workers dispatch by AMQP exchange. Request path: RAM presence lookup via `IHotArticleStore.ContainsPublished`, positive `StorageArticleLookupResponse` (silence-on-miss), ACK after confirmed reply publish. Broadcast path updates `IStorageFleetRegistry`. Reader and Transit consume advertisements on their own ephemeral queues (`StorageServerFleetConsumerService`), so wire changes in Common `Messaging.Cache` types must be coordinated with both.
 - Advertised capacity is the Healthy-JBOD aggregate from `StorageVolumeRegistry` (`StorageCapacitySnapshotState`). Hot spool is local-only. Reader contract fields: `totalBytes` / `usedBytes` / `availableBytes`.
 
 ## Configuration and paths

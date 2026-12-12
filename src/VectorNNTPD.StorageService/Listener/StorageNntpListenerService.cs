@@ -134,6 +134,13 @@ namespace VectorNNTPD.StorageService.Listener
         /// <summary>Gets currently admitted connections.</summary>
         public int ActiveConnections => Volatile.Read(ref _activeConnections);
 
+        /// <summary>
+        /// True while sockets are bound and the accept loops are running. Used to gate
+        /// <c>cache.requests</c> positive replies so Storage does not advertise a port that is
+        /// not yet listening.
+        /// </summary>
+        internal bool IsAcceptingConnections => State == StorageNntpListenerState.Running;
+
         /// <summary>Gets bound listen endpoints (tests).</summary>
         internal IReadOnlyList<EndPoint?> LocalEndPoints
         {

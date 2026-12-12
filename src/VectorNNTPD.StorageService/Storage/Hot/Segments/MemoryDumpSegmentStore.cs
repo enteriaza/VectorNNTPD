@@ -142,6 +142,10 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         public bool IsReady => Volatile.Read(ref _ready) == 1;
 
         /// <inheritdoc />
+        public bool ContainsPublished(HashedMessageId id) =>
+            IsReady && _index.Contains(id);
+
+        /// <inheritdoc />
         public SegmentRecoveryReport? LastRecoveryReport => _recovery;
 
         /// <summary>Operational metrics for benches and diagnostics.</summary>

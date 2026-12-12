@@ -1,8 +1,12 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using VectorNNTPD.Common.Articles;
 using VectorNNTPD.Common.Messaging.Cache;
 using VectorNNTPD.Common.Messaging.RabbitMq;
+using VectorNNTPD.StorageService.Configuration;
 using VectorNNTPD.StorageService.RabbitMq;
 using VectorNNTPD.StorageService.Storage;
+using VectorNNTPD.StorageService.Storage.Hot;
+using VectorNNTPD.StorageService.Tests.Fixtures;
 using VectorNNTPD.StorageService.Tests.TestDoubles;
 
 namespace VectorNNTPD.StorageService.Tests.RabbitMq
@@ -10,28 +14,44 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
     public sealed class StorageCacheDeliveryDispatcherTests
     {
         [Fact]
-        public async Task RequestsExchange_AcksOnly_WithoutPublishingOrTouchingRegistry()
+        public async Task RequestsExchange_Hit_PublishesAndAcks()
         {
             var channel = new RecordingManualAckChannel(generation: 1);
+            var publish = new RecordingPublishChannel(generation: 1);
             var registry = new StorageFleetRegistry();
+            var runtime = StorageServerRuntimeOptionsFactory.Create(StorageServerTestOptions.CreateValid());
+            var articleId = ArticleId.ParseLowerHex(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+            var store = new PresenceHotArticleStore();
+            store.Add(HashedMessageId.FromArticleId(articleId));
+            var correlationId = Guid.NewGuid().ToString("D");
             var delivery = CreateDelivery(
                 11,
-                "request"u8.ToArray(),
+                StorageArticleLookupWireProtocol.SerializeRequestV1(
+                    new StorageArticleLookupRequest(
+                        StorageArticleLookupWireProtocol.CurrentVersion,
+                        Guid.NewGuid(),
+                        articleId)),
                 CacheFleetTopology.RequestsExchangeName,
-                correlationId: Guid.NewGuid().ToString("D"));
+                correlationId: correlationId,
+                replyTo: "nntpd.reply");
 
             var settlement = await StorageCacheDeliveryDispatcher.DispatchAsync(
                 delivery,
                 channel,
+                publish,
+                store,
+                runtime,
+                static () => true,
                 registry,
-                "cache01.usenet.ninja",
+                runtime.Fqdn,
                 TimeProvider.System,
                 NullLogger.Instance,
                 CancellationToken.None);
 
             Assert.Equal(StorageCacheDeliveryDispatcher.Settlement.Acknowledged, settlement);
             Assert.Equal([11UL], channel.Acks);
-            Assert.Empty(channel.Nacks);
+            Assert.Single(publish.Publications);
             Assert.Empty(registry.Snapshot());
         }
 
@@ -39,7 +59,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
         public async Task BroadcastExchange_UpdatesRegistry_AndAcks()
         {
             var channel = new RecordingManualAckChannel(generation: 2);
+            var publish = new RecordingPublishChannel(generation: 2);
             var registry = new StorageFleetRegistry();
+            var runtime = StorageServerRuntimeOptionsFactory.Create(StorageServerTestOptions.CreateValid());
             var peer = new StorageServerAdvertisement(
                 1,
                 2,
@@ -58,6 +80,10 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             var settlement = await StorageCacheDeliveryDispatcher.DispatchAsync(
                 delivery,
                 channel,
+                publish,
+                new PresenceHotArticleStore(),
+                runtime,
+                static () => true,
                 registry,
                 "cache01.usenet.ninja",
                 TimeProvider.System,
@@ -68,13 +94,16 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.Equal([7UL], channel.Acks);
             Assert.True(registry.TryGet("cache02.usenet.ninja", out var entry));
             Assert.Equal(10_000, entry.TotalBytes);
+            Assert.Empty(publish.Publications);
         }
 
         [Fact]
         public async Task SelfBroadcast_IsIgnored_ButAcked()
         {
             var channel = new RecordingManualAckChannel(generation: 3);
+            var publish = new RecordingPublishChannel(generation: 3);
             var registry = new StorageFleetRegistry();
+            var runtime = StorageServerRuntimeOptionsFactory.Create(StorageServerTestOptions.CreateValid());
             var self = new StorageServerAdvertisement(
                 1,
                 1,
@@ -93,6 +122,10 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             await StorageCacheDeliveryDispatcher.DispatchAsync(
                 delivery,
                 channel,
+                publish,
+                new PresenceHotArticleStore(),
+                runtime,
+                static () => true,
                 registry,
                 "cache01.usenet.ninja",
                 TimeProvider.System,
@@ -107,7 +140,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
         public async Task UnknownExchange_IsAckDropped_WithoutRegistryUpdate()
         {
             var channel = new RecordingManualAckChannel(generation: 4);
+            var publish = new RecordingPublishChannel(generation: 4);
             var registry = new StorageFleetRegistry();
+            var runtime = StorageServerRuntimeOptionsFactory.Create(StorageServerTestOptions.CreateValid());
             var delivery = CreateDelivery(
                 9,
                 "nope"u8.ToArray(),
@@ -116,6 +151,10 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             var settlement = await StorageCacheDeliveryDispatcher.DispatchAsync(
                 delivery,
                 channel,
+                publish,
+                new PresenceHotArticleStore(),
+                runtime,
+                static () => true,
                 registry,
                 "cache01.usenet.ninja",
                 TimeProvider.System,
@@ -131,7 +170,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
         public async Task MalformedBroadcast_IsAckDropped()
         {
             var channel = new RecordingManualAckChannel(generation: 5);
+            var publish = new RecordingPublishChannel(generation: 5);
             var registry = new StorageFleetRegistry();
+            var runtime = StorageServerRuntimeOptionsFactory.Create(StorageServerTestOptions.CreateValid());
             var delivery = CreateDelivery(
                 5,
                 "{not-json"u8.ToArray(),
@@ -141,6 +182,10 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             await StorageCacheDeliveryDispatcher.DispatchAsync(
                 delivery,
                 channel,
+                publish,
+                new PresenceHotArticleStore(),
+                runtime,
+                static () => true,
                 registry,
                 "cache01.usenet.ninja",
                 TimeProvider.System,
@@ -157,12 +202,13 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             byte[] body,
             string exchange,
             string? correlationId = null,
+            string? replyTo = null,
             string? contentType = null) =>
             new(
                 tag,
                 body,
                 correlationId,
-                null,
+                replyTo,
                 contentType,
                 null,
                 Redelivered: false,

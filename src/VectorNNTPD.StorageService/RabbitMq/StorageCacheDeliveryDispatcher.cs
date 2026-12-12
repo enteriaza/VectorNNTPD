@@ -1,6 +1,8 @@
 using VectorNNTPD.Common.Messaging.Cache;
 using VectorNNTPD.Common.Messaging.RabbitMq;
+using VectorNNTPD.StorageService.Configuration;
 using VectorNNTPD.StorageService.Storage;
+using VectorNNTPD.StorageService.Storage.Hot;
 
 namespace VectorNNTPD.StorageService.RabbitMq
 {
@@ -25,6 +27,9 @@ namespace VectorNNTPD.StorageService.RabbitMq
 
             /// <summary>Cancellation before settlement.</summary>
             Cancelled = 2,
+
+            /// <summary>Delivery NACK'd with requeue (retryable reply failure).</summary>
+            NackRequeue = 3,
         }
 
         /// <summary>
@@ -33,6 +38,10 @@ namespace VectorNNTPD.StorageService.RabbitMq
         internal static async Task<Settlement> DispatchAsync(
             RabbitMqManualAckDelivery delivery,
             IRabbitMqManualAckChannel consumeChannel,
+            IRabbitMqPublishChannel publishChannel,
+            IHotArticleStore store,
+            StorageServerRuntimeOptions runtime,
+            Func<bool> isRetrievalEndpointReady,
             IStorageFleetRegistry registry,
             string localFqdn,
             TimeProvider timeProvider,
@@ -40,6 +49,10 @@ namespace VectorNNTPD.StorageService.RabbitMq
             CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(consumeChannel);
+            ArgumentNullException.ThrowIfNull(publishChannel);
+            ArgumentNullException.ThrowIfNull(store);
+            ArgumentNullException.ThrowIfNull(runtime);
+            ArgumentNullException.ThrowIfNull(isRetrievalEndpointReady);
             ArgumentNullException.ThrowIfNull(registry);
             ArgumentNullException.ThrowIfNull(timeProvider);
             ArgumentNullException.ThrowIfNull(logger);
@@ -56,6 +69,10 @@ namespace VectorNNTPD.StorageService.RabbitMq
                 var request = await StorageCacheRequestsProcessor.ProcessAsync(
                         delivery,
                         consumeChannel,
+                        publishChannel,
+                        store,
+                        runtime,
+                        isRetrievalEndpointReady,
                         logger,
                         cancellationToken)
                     .ConfigureAwait(false);
@@ -63,6 +80,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
                 {
                     StorageCacheRequestsProcessor.Settlement.Acknowledged => Settlement.Acknowledged,
                     StorageCacheRequestsProcessor.Settlement.Cancelled => Settlement.Cancelled,
+                    StorageCacheRequestsProcessor.Settlement.NackRequeue => Settlement.NackRequeue,
                     _ => Settlement.Acknowledged,
                 };
             }

@@ -22,8 +22,9 @@ StorageService is a **TLS-only NNTP feed / cache host**:
   advertisements on RabbitMQ exchange `cache.broadcast`.
 - Consumes peer StorageService capacity advertisements from `cache.broadcast` into a local fleet
   registry (for future placement/retrieval; no article routing yet).
-- Consumes Reader/Transit article-presence lookup requests from the `cache.requests` fanout
-  (interim consume-and-ACK only; no RPC replies and no storage/article presence yet).
+- Consumes Reader/Transit article-presence lookup requests from the `cache.requests` fanout,
+  looks up presence in the in-memory published article index, and publishes positive
+  `StorageArticleLookupResponse` replies (silence-on-miss).
 - Loads ACME / Cloudflare / RabbitMQ credentials from MySQL `nntpsharedconfig` (selected columns).
 
 It does **not** implement NNTPD Reader/Transit command sets, PostFilter, Redis quota, or
@@ -420,7 +421,7 @@ That queue is bound to **both** durable fanout exchanges with empty routing keys
 
 | Exchange | Purpose | Processor |
 |----------|---------|-----------|
-| `cache.requests` | Article-presence RPC requests from Reader/Transit | `StorageCacheRequestsProcessor` (ACK-only interim) |
+| `cache.requests` | Article-presence RPC requests from Reader/Transit | `StorageCacheRequestsProcessor` (RAM lookup + positive reply) |
 | `cache.broadcast` | Capacity advertisements / Draining | `StorageCacheBroadcastProcessor` → `IStorageFleetRegistry` |
 
 Workers dispatch by the AMQP delivery `Exchange` property (`StorageCacheDeliveryDispatcher`).
@@ -448,14 +449,17 @@ queue.
 | Storage publish | `StorageServerAdvertisementPublisherService` (after listener). Stop publishes transient Draining |
 | Storage consume | Same shared `cache.{fqdn}` queue; self FQDN ignored; malformed ACK-dropped |
 
-### `cache.requests` interim semantics
+### `cache.requests` presence RPC
 
 | Element | Contract |
 |---------|----------|
 | Exchange | Durable fanout `cache.requests` |
-| Wire (inbound) | Reader/Transit publish RPC lookup requests (JSON body, `CorrelationId`, `ReplyTo`). Storage currently **does not** publish `StorageArticleLookupResponse` or any other RPC reply |
-| Settlement | Explicit manual ACK after the delivery is accepted by the interim processor (receive → log → ACK). No response publication is part of settlement. Cancellation before ACK leaves the delivery unsettled. At-least-once; not exactly-once |
-| Interim handler | Consume-and-ACK only. `ReplyTo` is ignored. CorrelationId is logged when present. Request consumption and RPC response publication are separate responsibilities |
+| Wire (inbound) | Reader/Transit `StorageArticleLookupRequest` (JSON, `CorrelationId`, `ReplyTo`) |
+| Wire (outbound) | Positive `StorageArticleLookupResponse` only (`serverId`, `fqdn`, `articleId`, `vatpPort` = `BindPortTls`). Miss / not-ready / invalid → silence (no body) |
+| Lookup | RAM-only via `IHotArticleStore.ContainsPublished` after store readiness. No SQLite or filesystem on this path. Pending-delete segments are already unindexed |
+| Endpoint | Advertises runtime FQDN + `BindPortTls` only while the NNTP listener is accepting (`IsAcceptingConnections`) |
+| Settlement | Confirm-publish reply (when present) then ACK. Publish failure → NACK-requeue. Cancellation before settlement leaves the delivery unsettled. At-least-once; not exactly-once |
+| Retrieval | RPC does not carry article bytes. Reader/Transit dial the advertised endpoint (VATP client today). Storage NNTP `ARTICLE` / VATP server data plane is not yet wired |
 
 ## Temporary boundaries
 

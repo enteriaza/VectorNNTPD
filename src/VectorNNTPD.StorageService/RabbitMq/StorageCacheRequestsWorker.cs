@@ -1,10 +1,13 @@
 using VectorNNTPD.Common.Messaging.RabbitMq;
+using VectorNNTPD.StorageService.Configuration;
 using VectorNNTPD.StorageService.Storage;
+using VectorNNTPD.StorageService.Storage.Hot;
 
 namespace VectorNNTPD.StorageService.RabbitMq
 {
     /// <summary>
-    /// One shared-queue consumer: owns a manual-ack consume channel for <c>cache.{fqdn}</c>.
+    /// One shared-queue consumer: owns a manual-ack consume channel and a confirm publish channel
+    /// for <c>cache.{fqdn}</c>.
     /// </summary>
     /// <remarks>
     /// Channels are not shared across workers. Prefetch matches BackFiller
@@ -18,11 +21,14 @@ namespace VectorNNTPD.StorageService.RabbitMq
         private readonly string _queueName;
         private readonly ushort _prefetch;
         private readonly IStorageFleetRegistry _registry;
-        private readonly Func<string> _localFqdn;
+        private readonly IHotArticleStore _store;
+        private readonly Func<StorageServerRuntimeOptions> _runtime;
+        private readonly Func<bool> _isRetrievalEndpointReady;
         private readonly TimeProvider _timeProvider;
         private readonly ILogger _logger;
         private readonly SemaphoreSlim _settlementGate = new(1, 1);
         private IRabbitMqManualAckChannel? _consumeChannel;
+        private IRabbitMqPublishChannel? _publishChannel;
         private string? _consumerTag;
         private int _disposed;
         private CancellationTokenSource? _shutdownCts;
@@ -34,20 +40,26 @@ namespace VectorNNTPD.StorageService.RabbitMq
             string queueName,
             ushort prefetch,
             IStorageFleetRegistry registry,
-            Func<string> localFqdn,
+            IHotArticleStore store,
+            Func<StorageServerRuntimeOptions> runtime,
+            Func<bool> isRetrievalEndpointReady,
             TimeProvider timeProvider,
             ILogger logger)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(queueName);
             ArgumentNullException.ThrowIfNull(registry);
-            ArgumentNullException.ThrowIfNull(localFqdn);
+            ArgumentNullException.ThrowIfNull(store);
+            ArgumentNullException.ThrowIfNull(runtime);
+            ArgumentNullException.ThrowIfNull(isRetrievalEndpointReady);
             ArgumentNullException.ThrowIfNull(timeProvider);
             ArgumentNullException.ThrowIfNull(logger);
             _workerIndex = workerIndex;
             _queueName = queueName;
             _prefetch = prefetch;
             _registry = registry;
-            _localFqdn = localFqdn;
+            _store = store;
+            _runtime = runtime;
+            _isRetrievalEndpointReady = isRetrievalEndpointReady;
             _timeProvider = timeProvider;
             _logger = logger;
         }
@@ -57,7 +69,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
             _fault?.Task ?? Task.CompletedTask;
 
         /// <summary>
-        /// Opens a consume channel on <paramref name="handle"/>, starts the consumer, and arms fault observation.
+        /// Opens consume and publish channels on <paramref name="handle"/>, starts the consumer, and arms fault observation.
         /// </summary>
         internal async Task StartAsync(RabbitMqConnectionHandle handle, CancellationToken cancellationToken)
         {
@@ -71,6 +83,11 @@ namespace VectorNNTPD.StorageService.RabbitMq
                 .ConfigureAwait(false);
             _consumeChannel.ChannelFaulted += OnChannelFaulted;
 
+            _publishChannel = await handle.Connection
+                .CreatePublishChannelAsync(handle.Generation, cancellationToken)
+                .ConfigureAwait(false);
+            _publishChannel.ChannelFaulted += OnChannelFaulted;
+
             _consumerTag = await _consumeChannel.BasicConsumeAsync(
                     _queueName,
                     _prefetch,
@@ -79,7 +96,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
                 .ConfigureAwait(false);
         }
 
-        /// <summary>Cancels the consumer and disposes the owned consume channel.</summary>
+        /// <summary>Cancels the consumer and disposes the owned channels.</summary>
         internal async Task StopAsync(CancellationToken cancellationToken)
         {
             var cts = _shutdownCts;
@@ -127,6 +144,13 @@ namespace VectorNNTPD.StorageService.RabbitMq
                 await consume.DisposeAsync().ConfigureAwait(false);
             }
 
+            var publish = Interlocked.Exchange(ref _publishChannel, null);
+            if (publish is not null)
+            {
+                publish.ChannelFaulted -= OnChannelFaulted;
+                await publish.DisposeAsync().ConfigureAwait(false);
+            }
+
             _shutdownCts?.Dispose();
             _settlementGate.Dispose();
             _fault?.TrySetResult();
@@ -145,16 +169,22 @@ namespace VectorNNTPD.StorageService.RabbitMq
             {
                 if (shutdown.IsCancellationRequested
                     || Volatile.Read(ref _disposed) == 1
-                    || _consumeChannel is not { IsOpen: true } consume)
+                    || _consumeChannel is not { IsOpen: true } consume
+                    || _publishChannel is not { IsOpen: true } publish)
                 {
                     return;
                 }
 
+                var runtime = _runtime();
                 await StorageCacheDeliveryDispatcher.DispatchAsync(
                         delivery,
                         consume,
+                        publish,
+                        _store,
+                        runtime,
+                        _isRetrievalEndpointReady,
                         _registry,
-                        _localFqdn(),
+                        runtime.Fqdn,
                         _timeProvider,
                         _logger,
                         shutdown)

@@ -46,16 +46,50 @@ namespace VectorNNTPD.StorageService.RabbitMq
         public static partial void RequestReceived(ILogger logger, string? CorrelationId, string? RequestId);
 
         [LoggerMessage(
+            EventId = 2957,
+            Level = LogLevel.Debug,
+            Message = "cache.requests request rejected (reason={Reason})")]
+        public static partial void RequestRejected(ILogger logger, string Reason);
+
+        [LoggerMessage(
             EventId = 2958,
             Level = LogLevel.Debug,
             Message = "cache.requests delivery acknowledged (deliveryTag={DeliveryTag} correlationId={CorrelationId})")]
         public static partial void DeliveryAcknowledged(ILogger logger, ulong DeliveryTag, string? CorrelationId);
 
         [LoggerMessage(
+            EventId = 2959,
+            Level = LogLevel.Debug,
+            Message = "cache.requests miss acknowledged without reply (requestId={RequestId} correlationId={CorrelationId})")]
+        public static partial void RequestMiss(ILogger logger, Guid RequestId, string? CorrelationId);
+
+        [LoggerMessage(
+            EventId = 2960,
+            Level = LogLevel.Debug,
+            Message = "cache.requests positive reply published (requestId={RequestId} correlationId={CorrelationId} fqdn={Fqdn} vatpPort={VatpPort})")]
+        public static partial void ReplyPublished(
+            ILogger logger,
+            Guid RequestId,
+            string? CorrelationId,
+            string Fqdn,
+            int VatpPort);
+
+        [LoggerMessage(
             EventId = 2961,
             Level = LogLevel.Warning,
             Message = "cache.requests worker failed (worker={WorkerIndex} queue={Queue})")]
         public static partial void WorkerFailed(ILogger logger, Exception exception, int WorkerIndex, string Queue);
+
+        [LoggerMessage(
+            EventId = 2965,
+            Level = LogLevel.Warning,
+            Message = "cache.requests reply publish failed (requestId={RequestId} correlationId={CorrelationId} replyTo={ReplyTo})")]
+        public static partial void ReplyPublishFailed(
+            ILogger logger,
+            Exception exception,
+            Guid RequestId,
+            string? CorrelationId,
+            string? ReplyTo);
 
         [LoggerMessage(
             EventId = 2962,

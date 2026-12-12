@@ -10,7 +10,7 @@ using VectorNNTPD.StorageService.Tests.TestDoubles;
 
 namespace VectorNNTPD.StorageService.Tests.RabbitMq
 {
-    /// <summary>Regresses shared-queue consumer orchestration and consume-and-ACK workers.</summary>
+    /// <summary>Regresses shared-queue consumer orchestration and presence-RPC workers.</summary>
     public sealed class StorageCacheRequestsConsumerServiceTests
     {
         [Fact]
@@ -71,12 +71,13 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 Assert.Equal(consumer.QueueName, channel.ConsumedQueue);
                 Assert.Equal((ushort)1, channel.PrefetchCount);
             });
-            Assert.Empty(connection.PublishChannels);
+            Assert.Equal(3, connection.PublishChannels.Count);
             Assert.Equal(3 + 1, connection.ManualAckChannels.Count);
 
             await consumer.StopAsync(CancellationToken.None);
             Assert.All(consumeChannels, static channel => Assert.Equal(1, channel.CancelCount));
             Assert.All(consumeChannels, static channel => Assert.Equal(1, channel.DisposeCount));
+            Assert.All(connection.PublishChannels, static channel => Assert.Equal(1, channel.DisposeCount));
             Assert.Equal(0, consumer.WorkerCount);
         }
 
@@ -109,7 +110,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
         }
 
         [Fact]
-        public async Task RequestDelivery_Acks_WithoutPublishingResponse()
+        public async Task RequestDelivery_InvalidBody_AcksWithoutPublishingResponse()
         {
             var factory = new RecordingStorageServerRabbitMqConnectionFactory();
             await using var rabbit = CreateRabbitMq(factory, hosts: ["127.0.0.1"]);
@@ -127,6 +128,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
 
             var connection = factory.LastConnection!;
             var consume = Assert.Single(connection.ManualAckChannels, static c => c.ConsumeCount > 0);
+            var publish = Assert.Single(connection.PublishChannels);
             var correlationId = Guid.NewGuid().ToString("D");
 
             await consume.DeliverAsync(
@@ -138,7 +140,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
 
             Assert.Equal([11UL], consume.Acks);
             Assert.Empty(consume.Rejects);
-            Assert.Empty(connection.PublishChannels);
+            Assert.Empty(publish.Publications);
             Assert.Empty(registry.Snapshot());
 
             await consumer.StopAsync(CancellationToken.None);
@@ -182,7 +184,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.Equal([21UL], consume.Acks);
             Assert.True(registry.TryGet("cache02.usenet.ninja", out var entry));
             Assert.Equal(9_000, entry.TotalBytes);
-            Assert.Empty(factory.LastConnection.PublishChannels);
+            Assert.Empty(Assert.Single(factory.LastConnection!.PublishChannels).Publications);
 
             await consumer.StopAsync(CancellationToken.None);
         }

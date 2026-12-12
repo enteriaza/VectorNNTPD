@@ -40,6 +40,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot
         public static HashedMessageId FromDigest(ReadOnlySpan<byte> digest) =>
             new(ArticleId.FromSpan(digest));
 
+        /// <summary>
+        /// Wraps an existing <see cref="ArticleId"/> (identical 32-byte BLAKE3 digest contract).
+        /// </summary>
+        public static HashedMessageId FromArticleId(ArticleId articleId) => new(articleId);
+
         /// <summary>Parses the canonical 64-character lowercase hex representation.</summary>
         public static bool TryParse(ReadOnlySpan<char> hex, out HashedMessageId id)
         {

@@ -3,7 +3,9 @@ using VectorNNTPD.Common.Core;
 using VectorNNTPD.Common.Messaging.Cache;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 using VectorNNTPD.StorageService.Configuration;
+using VectorNNTPD.StorageService.Listener;
 using VectorNNTPD.StorageService.Storage;
+using VectorNNTPD.StorageService.Storage.Hot;
 
 namespace VectorNNTPD.StorageService.RabbitMq
 {
@@ -14,10 +16,10 @@ namespace VectorNNTPD.StorageService.RabbitMq
     /// Startup: resolve runtime FQDN → declare <c>cache.requests</c> and <c>cache.broadcast</c>
     /// fanouts → declare one durable queue → bind both exchanges → start
     /// <see cref="StorageServerOptions.CacheRequestsWorkerCount"/> workers. Each worker owns an
-    /// independent consume channel and dispatches by AMQP exchange to request (ACK-only) or
-    /// advertisement processors. Connection replacement redeclares both exchanges, the queue, and
-    /// both bindings before restarting workers. <see cref="Execution"/> faults when any worker
-    /// faults so the lifecycle manager can stop the host.
+    /// independent consume channel and a confirm publish channel, and dispatches by AMQP exchange
+    /// to request (presence RPC) or advertisement processors. Connection replacement redeclares
+    /// both exchanges, the queue, and both bindings before restarting workers.
+    /// <see cref="Execution"/> faults when any worker faults so the lifecycle manager can stop the host.
     /// </remarks>
     public sealed class StorageCacheRequestsConsumerService : IApplicationService
     {
@@ -26,6 +28,8 @@ namespace VectorNNTPD.StorageService.RabbitMq
         private readonly IOptions<RabbitMqOptions> _rabbitMqOptions;
         private readonly IOptions<StorageServerOptions> _storageOptions;
         private readonly IStorageFleetRegistry _registry;
+        private readonly IHotArticleStore _store;
+        private readonly Func<bool> _isRetrievalEndpointReady;
         private readonly TimeProvider _timeProvider;
         private readonly ILogger<StorageCacheRequestsConsumerService> _logger;
         private StorageServerRuntimeOptions? _runtime;
@@ -45,6 +49,8 @@ namespace VectorNNTPD.StorageService.RabbitMq
             IOptions<StorageServerOptions> storageOptions,
             IStorageFleetRegistry registry,
             ILogger<StorageCacheRequestsConsumerService> logger,
+            IHotArticleStore? store = null,
+            Func<bool>? isRetrievalEndpointReady = null,
             TimeProvider? timeProvider = null)
         {
             ArgumentNullException.ThrowIfNull(rabbitMq);
@@ -58,6 +64,8 @@ namespace VectorNNTPD.StorageService.RabbitMq
             _rabbitMqOptions = rabbitMqOptions;
             _storageOptions = storageOptions;
             _registry = registry;
+            _store = store ?? UnavailableHotArticleStore.Instance;
+            _isRetrievalEndpointReady = isRetrievalEndpointReady ?? (() => false);
             _logger = logger;
             _timeProvider = timeProvider ?? TimeProvider.System;
         }
@@ -69,6 +77,8 @@ namespace VectorNNTPD.StorageService.RabbitMq
             IOptions<RabbitMqOptions> rabbitMqOptions,
             IOptions<StorageServerOptions> storageOptions,
             IStorageFleetRegistry registry,
+            IHotArticleStore store,
+            StorageNntpListenerService listener,
             ILogger<StorageCacheRequestsConsumerService> logger,
             TimeProvider? timeProvider = null)
         {
@@ -77,12 +87,16 @@ namespace VectorNNTPD.StorageService.RabbitMq
             ArgumentNullException.ThrowIfNull(rabbitMqOptions);
             ArgumentNullException.ThrowIfNull(storageOptions);
             ArgumentNullException.ThrowIfNull(registry);
+            ArgumentNullException.ThrowIfNull(store);
+            ArgumentNullException.ThrowIfNull(listener);
             ArgumentNullException.ThrowIfNull(logger);
             _rabbitMq = rabbitMq;
             _runtimeSource = runtimeSource;
             _rabbitMqOptions = rabbitMqOptions;
             _storageOptions = storageOptions;
             _registry = registry;
+            _store = store;
+            _isRetrievalEndpointReady = () => listener.IsAcceptingConnections;
             _logger = logger;
             _timeProvider = timeProvider ?? TimeProvider.System;
         }
@@ -249,7 +263,9 @@ namespace VectorNNTPD.StorageService.RabbitMq
                         _queueName,
                         prefetch,
                         _registry,
-                        () => _runtime!.Fqdn,
+                        _store,
+                        () => _runtime!,
+                        _isRetrievalEndpointReady,
                         _timeProvider,
                         _logger);
                     await worker.StartAsync(handle, cancellationToken).ConfigureAwait(false);

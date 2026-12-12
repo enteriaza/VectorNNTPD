@@ -10,6 +10,17 @@ namespace VectorNNTPD.StorageService.Storage.Hot
         bool IsReady { get; }
 
         /// <summary>
+        /// Returns <see langword="true"/> when <paramref name="id"/> is present in the in-memory
+        /// published article index. Lock-free; never queries SQLite or the filesystem.
+        /// </summary>
+        /// <remarks>
+        /// Pending-delete and missing segments have already been removed from the index, so a hit
+        /// means the article maps to a currently published, readable segment location (hot or cold).
+        /// Returns <see langword="false"/> when the store is not ready.
+        /// </remarks>
+        bool ContainsPublished(HashedMessageId id);
+
+        /// <summary>
         /// Publishes article bytes from <paramref name="content"/> under <paramref name="id"/>.
         /// Streams content; does not require the full article buffered in memory by the caller.
         /// </summary>
