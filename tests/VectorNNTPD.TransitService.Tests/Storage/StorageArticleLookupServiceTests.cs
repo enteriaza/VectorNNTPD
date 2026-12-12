@@ -302,7 +302,7 @@ public sealed class StorageArticleLookupServiceTests
             9,
             first.Fqdn,
             request.ArticleId,
-            first.VatpPort);
+            first .ListenerPort);
         Assert.False(service.TryDispatchResponse(publication.CorrelationId, duplicateServer));
         Assert.False(service.TryDispatchResponse(publication.CorrelationId, sameEndpoint));
 

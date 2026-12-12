@@ -66,13 +66,13 @@ namespace VectorNNTPD.StorageService.RabbitMq
         [LoggerMessage(
             EventId = 2960,
             Level = LogLevel.Debug,
-            Message = "cache.requests positive reply published (requestId={RequestId} correlationId={CorrelationId} fqdn={Fqdn} vatpPort={VatpPort})")]
+            Message = "cache.requests positive reply published (requestId={RequestId} correlationId={CorrelationId} fqdn={Fqdn} ListenerPort={ListenerPort})")]
         public static partial void ReplyPublished(
             ILogger logger,
             Guid RequestId,
             string? CorrelationId,
             string Fqdn,
-            int VatpPort);
+            int ListenerPort);
 
         [LoggerMessage(
             EventId = 2961,

@@ -7,7 +7,7 @@
     <OutputType>Exe</OutputType>
     <RootNamespace>VectorNNTPD.StorageService</RootNamespace>
     <AssemblyName>VectorNNTPD.StorageService</AssemblyName>
-    <Description>VATP article ingress and cache advertisement host (VectorNNTPD.StorageService).</Description>
+    <Description>TLS-only NNTP article ingress and cache advertisement host (VectorNNTPD.StorageService).</Description>
     <IsPackable>false</IsPackable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Platforms>x64</Platforms>

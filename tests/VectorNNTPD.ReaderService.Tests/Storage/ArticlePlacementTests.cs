@@ -1,5 +1,3 @@
-using System.Buffers;
-using System.IO.Pipelines;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
@@ -9,12 +7,10 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using VectorNNTPD.Common.Articles;
 using VectorNNTPD.Common.Messaging.Cache;
-using VectorNNTPD.Common.Transport.ArticleTransfer;
 using VectorNNTPD.ReaderService.ArticleIngestion;
 using VectorNNTPD.ReaderService.Configuration;
 using VectorNNTPD.ReaderService.Storage;
 using VectorNNTPD.ReaderService.Tests.Fixtures;
-using VectorNNTPD.ReaderService.Transport.Vatp;
 
 namespace VectorNNTPD.ReaderService.Tests.Storage;
 
@@ -507,68 +503,36 @@ public sealed class ArticlePlacementTests
     public void PlacementClient_DoesNotUseReadConnectionPool()
     {
         var fields = typeof(ArticlePlacementClient).GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-        Assert.DoesNotContain(fields, static field => field.FieldType == typeof(VatpConnectionPool));
-        Assert.False(typeof(VatpArticleClient).IsAssignableTo(typeof(IArticlePlacementClient)));
+        Assert.DoesNotContain(fields, static field => field.FieldType.Name.Contains("Vatp", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            typeof(ArticlePlacementClient).GetInterfaces().Concat([typeof(ArticlePlacementClient)]),
+            static type => type.Name.Contains("Vatp", StringComparison.Ordinal));
+        Assert.False(typeof(IArticlePlacementClient).Name.Contains("Vatp", StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task Transfer_ResultAccepted_AndWindowPacing()
+    public void PlacementWire_ValidatesCanonicalRecord()
     {
-        var article = CanonicalArticleText.CreateQueued("<xfer@example.test>", InboundArticleProducer.TakeThis).Record;
-        Assert.True(ArticlePlacementMeta.TryFromRecord(article, out var meta));
-        var limits = new ArticleTransferLimits
+        var article = CanonicalArticleText.CreateQueued("<wire@example.test>", InboundArticleProducer.TakeThis).Record;
+        Assert.True(ArticlePlacementWire.TryValidate(in article));
+        Assert.Equal(ArticlePlacementKind.Accepted, ArticlePlacementResult.FromTakeThisStatus(239).Kind);
+        Assert.Equal(ArticlePlacementKind.RejectedInvalid, ArticlePlacementResult.FromTakeThisStatus(439).Kind);
+        Assert.Equal(ArticlePlacementKind.TransportFailure, ArticlePlacementResult.FromTakeThisStatus(500).Kind);
+    }
+
+    [Fact]
+    public async Task Transfer_CancelBeforeDial_DoesNotReportSuccess()
+    {
+        var article = CanonicalArticleText.CreateQueued("<cancel@example.test>", InboundArticleProducer.TakeThis);
+        await using var client = new ArticlePlacementClient(NullLogger<ArticlePlacementClient>.Instance)
         {
-            InitialStreamWindowBytes = 32,
-            MaxStreamCreditBytes = 1024 * 1024,
-            DefaultMaxFramePayload = 64,
+            TestTcpConnectHost = "127.0.0.1",
         };
-        Assert.True(article.ArtSize > 32);
-        await using var link = new Link();
-        var server = Task.Run(() => ScriptedServer.RunAsync(link.Server, result: (byte)ArticlePlacementKind.Accepted));
-        var result = await VatpPlacementTransfer.PlaceAsync(
-            link.Client,
-            article,
-            meta,
-            limits,
-            TimeSpan.FromSeconds(5),
-            CancellationToken.None);
-        Assert.Equal(ArticlePlacementKind.Accepted, result.Kind);
-        Assert.True(await server.WaitAsync(TimeSpan.FromSeconds(5)));
-    }
-
-    [Fact]
-    public async Task Transfer_DropAfterEnd_IsAcknowledgementNotObserved()
-    {
-        var article = CanonicalArticleText.CreateQueued("<drop@example.test>", InboundArticleProducer.IHave).Record;
-        Assert.True(ArticlePlacementMeta.TryFromRecord(article, out var meta));
-        await using var link = new Link();
-        var server = Task.Run(() => ScriptedServer.RunAsync(link.Server, result: null));
-        var placed = await VatpPlacementTransfer.PlaceAsync(
-            link.Client,
-            article,
-            meta,
-            ArticleTransferLimits.Default,
-            TimeSpan.FromSeconds(5),
-            CancellationToken.None);
-        Assert.Equal(ArticlePlacementKind.AcknowledgementNotObserved, placed.Kind);
-        Assert.False(placed.Succeeded);
-        await server.WaitAsync(TimeSpan.FromSeconds(5));
-    }
-
-    [Fact]
-    public async Task Transfer_CancelBeforeSend_DoesNotReportSuccess()
-    {
-        var article = CanonicalArticleText.CreateQueued("<cancel@example.test>", InboundArticleProducer.TakeThis).Record;
-        Assert.True(ArticlePlacementMeta.TryFromRecord(article, out var meta));
-        await using var link = new Link();
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
-        var placed = await VatpPlacementTransfer.PlaceAsync(
-            link.Client,
-            article,
-            meta,
-            ArticleTransferLimits.Default,
-            TimeSpan.FromSeconds(5),
+        var placed = await client.PlaceAsync(
+            article.Record,
+            Entry("cache01.usenet.ninja", 1, 100, 9),
             cts.Token);
         Assert.Equal(ArticlePlacementKind.Cancelled, placed.Kind);
         Assert.False(placed.Succeeded);
@@ -751,7 +715,7 @@ public sealed class ArticlePlacementTests
         AssertOriginalTarget(producer, client.Targets[0]);
         Assert.Equal(client.Targets[0].ServerId, client.Targets[1].ServerId);
         Assert.Equal(client.Targets[0].Fqdn, client.Targets[1].Fqdn);
-        Assert.Equal(client.Targets[0].VatpPort, client.Targets[1].VatpPort);
+        Assert.Equal(client.Targets[0] .ListenerPort, client.Targets[1] .ListenerPort);
         Assert.Equal(article.Record.ArtId, client.Records[0].ArtId);
         Assert.Equal(article.Record.ArtId, client.Records[1].ArtId);
         AssertSameArtData(article.Record, client.Records[0]);
@@ -999,185 +963,4 @@ public sealed class ArticlePlacementTests
         }
     }
 
-    private sealed class Link : IAsyncDisposable
-    {
-        private readonly Pipe _toServer = new();
-        private readonly Pipe _toClient = new();
-
-        public Link()
-        {
-            Client = new PipeStream(_toClient.Reader, _toServer.Writer);
-            Server = new PipeStream(_toServer.Reader, _toClient.Writer);
-        }
-
-        public Stream Client { get; }
-
-        public Stream Server { get; }
-
-        public async ValueTask DisposeAsync()
-        {
-            await Client.DisposeAsync();
-            await Server.DisposeAsync();
-        }
-    }
-
-    private sealed class PipeStream(PipeReader reader, PipeWriter writer) : Stream
-    {
-        public override bool CanRead => true;
-
-        public override bool CanSeek => false;
-
-        public override bool CanWrite => true;
-
-        public override long Length => throw new NotSupportedException();
-
-        public override long Position
-        {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
-        }
-
-        public override void Flush()
-        {
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) =>
-            throw new NotSupportedException();
-
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-
-        public override void SetLength(long value) => throw new NotSupportedException();
-
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-
-        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-        {
-            var result = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-            if (result.Buffer.IsEmpty && result.IsCompleted)
-            {
-                return 0;
-            }
-
-            var length = (int)Math.Min(buffer.Length, result.Buffer.Length);
-            var written = 0;
-            foreach (var segment in result.Buffer.Slice(0, length))
-            {
-                segment.Span.CopyTo(buffer.Span[written..]);
-                written += segment.Length;
-            }
-
-            reader.AdvanceTo(result.Buffer.GetPosition(length));
-            return length;
-        }
-
-        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
-        {
-            var copied = buffer.ToArray();
-            await writer.WriteAsync(copied, cancellationToken).ConfigureAwait(false);
-            var flushed = await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
-            if (flushed.IsCompleted)
-            {
-                throw new IOException("peer closed");
-            }
-        }
-
-        public override async ValueTask DisposeAsync()
-        {
-            try
-            {
-                await writer.CompleteAsync().ConfigureAwait(false);
-            }
-            catch (InvalidOperationException ex)
-            {
-                _ = ex.GetType(); // observed: expected during test teardown/cleanup
-            }
-
-            try
-            {
-                await reader.CompleteAsync().ConfigureAwait(false);
-            }
-            catch (InvalidOperationException ex)
-            {
-                _ = ex.GetType(); // observed: expected during test teardown/cleanup
-            }
-        }
-    }
-
-    private static class ScriptedServer
-    {
-        public static async Task<bool> RunAsync(Stream stream, byte? result)
-        {
-            var pending = new List<byte>();
-            var buffer = new byte[8192];
-            var windows = 0;
-            while (true)
-            {
-                var read = await stream.ReadAsync(buffer);
-                if (read == 0)
-                {
-                    return windows > 0 || result is null;
-                }
-
-                pending.AddRange(buffer.AsSpan(0, read).ToArray());
-                while (pending.Count > 0)
-                {
-                    var parsed = VatpFrameParser.ParseOneFrame(pending.ToArray(), VatpProtocol.DefaultMaxFramePayload);
-                    if (parsed.Status == VatpFrameParseStatus.Incomplete)
-                    {
-                        break;
-                    }
-
-                    if (parsed.Status != VatpFrameParseStatus.Success || parsed.Frame is not { } frame)
-                    {
-                        return false;
-                    }
-
-                    pending.RemoveRange(0, checked((int)parsed.ConsumedBytes));
-                    if (frame.Header.Type == VatpFrameType.Hello)
-                    {
-                        var hello = VatpFrameEncoder.ToSingleBuffer(
-                            VatpFrameEncoder.EncodeHello(VatpProtocol.DefaultMaxFramePayload));
-                        await stream.WriteAsync(hello);
-                    }
-                    else if (frame.Header.Type == VatpFrameType.Meta
-                        && TryDecodeMeta(frame.Payload, out var meta)
-                        && meta.ArtSize > 0)
-                    {
-                        var grant = VatpFrameEncoder.ToSingleBuffer(
-                            VatpFrameEncoder.EncodeWindow(frame.Header.StreamId, (uint)meta.ArtSize));
-                        await stream.WriteAsync(grant);
-                    }
-                    else if (frame.Header.Type == VatpFrameType.Data && frame.Payload.Length > 0)
-                    {
-                        windows++;
-                        var window = VatpFrameEncoder.ToSingleBuffer(
-                            VatpFrameEncoder.EncodeWindow(frame.Header.StreamId, checked((uint)frame.Payload.Length)));
-                        await stream.WriteAsync(window);
-                    }
-                    else if (frame.Header.Type == VatpFrameType.End)
-                    {
-                        if (result is byte outcome)
-                        {
-                            var encoded = VatpFrameEncoder.ToSingleBuffer(
-                                VatpFrameEncoder.EncodeResult(frame.Header.StreamId, outcome));
-                            await stream.WriteAsync(encoded);
-                        }
-                        else
-                        {
-                            await stream.DisposeAsync();
-                        }
-
-                        return true;
-                    }
-                }
-            }
-        }
-
-        private static bool TryDecodeMeta(ReadOnlySequence<byte> payload, out ArticleCanonicalTransferMeta meta)
-        {
-            var bytes = new byte[payload.Length];
-            payload.CopyTo(bytes);
-            return VatpMetaCodec.TryDecode(bytes, out meta, out _);
-        }
-    }
 }

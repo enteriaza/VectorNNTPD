@@ -9,8 +9,8 @@ namespace VectorNNTPD.ReaderService.Storage
     /// <summary>One validated StorageServer presence response retained for a single lookup.</summary>
     /// <param name="ServerId">Responding StorageServer id.</param>
     /// <param name="Fqdn">Responding StorageServer FQDN.</param>
-    /// <param name="VatpPort">TLS VATP listen port for retrieval.</param>
-    internal readonly record struct StorageArticleCandidate(int ServerId, string Fqdn, int VatpPort);
+    /// <param name="ListenerPort">TLS NNTP listen port for retrieval.</param>
+    internal readonly record struct StorageArticleCandidate(int ServerId, string Fqdn, int ListenerPort);
 
     /// <summary>
     /// Later positives for one in-flight lookup. Completes when an alternate arrives or the
@@ -44,7 +44,7 @@ namespace VectorNNTPD.ReaderService.Storage
     /// <param name="ArticleId">Queried article identity.</param>
     /// <param name="ServerId">Winning StorageServer id when found.</param>
     /// <param name="Fqdn">Winning StorageServer FQDN when found.</param>
-    /// <param name="VatpPort">TLS VATP listen port when found.</param>
+    /// <param name="ListenerPort">TLS NNTP listen port when found.</param>
     /// <param name="Error">Detail when not found.</param>
     public sealed record StorageArticleLookupResult(
         StorageArticleLookupOutcome Outcome,
@@ -52,7 +52,7 @@ namespace VectorNNTPD.ReaderService.Storage
         ArticleId ArticleId,
         int? ServerId,
         string? Fqdn,
-        int? VatpPort,
+        int? ListenerPort,
         string? Error)
     {
         /// <summary>
@@ -334,14 +334,14 @@ namespace VectorNNTPD.ReaderService.Storage
             }
 
             if (response.ArticleId != ArticleId
-                || !VatpEndpointFields.IsCanonicalFqdn(response.Fqdn)
-                || !VatpEndpointFields.IsCanonicalPort(response.VatpPort))
+                || !CacheEndpointFields.IsCanonicalFqdn(response.Fqdn)
+                || !CacheEndpointFields.IsCanonicalPort(response.ListenerPort))
             {
                 return false;
             }
 
-            candidate = new StorageArticleCandidate(response.ServerId, response.Fqdn, response.VatpPort);
-            endpointKey = response.Fqdn + ":" + response.VatpPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            candidate = new StorageArticleCandidate(response.ServerId, response.Fqdn, response.ListenerPort);
+            endpointKey = response.Fqdn + ":" + response.ListenerPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
             return true;
         }
     }

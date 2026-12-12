@@ -44,7 +44,7 @@ Two kinds of rule sit beside it in this directory:
 ## Authoritative contracts
 
 - Per-component architecture and configuration: the primary docs in the table above. `docs/architecture.md` and `docs/configuration.md` are BackFiller documents; their byte-oriented data plane and structured logging sections are solution-wide rules.
-- Shared library: `docs/common/` (`README.md`, `architecture.md`, `configuration.md`, `ArticleRecord.md`, `vatp.md`).
+- Shared library: `docs/common/` (`README.md`, `architecture.md`, `configuration.md`, `ArticleRecord.md`).
 - Logging: `docs/logging.md`; systemd: `docs/systemd.md`; operator DDL: `docs/schema/`.
 - Standards library: `docs/standards/rfcs/` (NNTP/Netnews), `docs/standards/spamd/`, `docs/standards/pgpverify/`, `docs/standards/haproxy/`. Read the applicable text before protocol work.
 - Style and logging conventions: `CONTRIBUTING.md` and each project's `.editorconfig`. There is no root `.editorconfig`.

@@ -28,7 +28,7 @@ Permanent docs live under [`docs/`](docs/). Start with [`docs/README.md`](docs/R
 | [docs/storage-nntp-feed.md](docs/storage-nntp-feed.md) | Storage NNTP feed (ARTICLE / TAKETHIS / QUIT) |
 | [docs/logging.md](docs/logging.md) | Serilog for BackFiller and StorageService |
 | [docs/systemd.md](docs/systemd.md) | systemd notify/watchdog for BackFiller/Storage |
-| [docs/common/](docs/common/) | Shared library contracts (ArticleRecord, VATP, Common config) |
+| [docs/common/](docs/common/) | Shared library contracts (ArticleRecord, Common config, cache wire types) |
 | [docs/standards/](docs/standards/) | Local RFC and protocol standards library |
 | [docs/schema/](docs/schema/) | Transit / PostFilter / account-art-type SQL (operator-applied; no migrator) |
 | [docs/reference/upstream-nntpd/](docs/reference/upstream-nntpd/) | Historical monolith NNTPD notes |

@@ -1,6 +1,6 @@
 namespace VectorNNTPD.TransitService.Session.Commands
 {
-    /// <summary>Source-generated log messages for ARTICLE/HEAD/BODY/STAT BackFiller retrieval.</summary>
+    /// <summary>Source-generated log messages for ARTICLE/HEAD/BODY/STAT BackFiller and Storage retrieval.</summary>
     internal static partial class ArticleRetrievalLogMessages
     {
         [LoggerMessage(
@@ -12,14 +12,14 @@ namespace VectorNNTPD.TransitService.Session.Commands
         [LoggerMessage(
             EventId = 2611,
             Level = LogLevel.Warning,
-            Message = "VATP article fetch failed for {Fqdn}:{VatpPort} request {RequestId}")]
-        public static partial void VatpFetchFailed(ILogger logger, Exception ex, string Fqdn, int VatpPort, Guid RequestId);
+            Message = "Storage NNTP article fetch failed for {Fqdn}:{ListenerPort} request {RequestId}")]
+        public static partial void StorageNntpFetchFailed(ILogger logger, Exception ex, string Fqdn, int ListenerPort, Guid RequestId);
 
         [LoggerMessage(
             EventId = 2612,
             Level = LogLevel.Warning,
-            Message = "VATP article fetch unsuccessful ({Kind}): {Detail} ({ErrorCode})")]
-        public static partial void VatpFetchUnsuccessful(ILogger logger, string Kind, string? Detail, string? ErrorCode);
+            Message = "Storage NNTP article fetch unsuccessful ({Kind}): {Detail}")]
+        public static partial void StorageNntpFetchUnsuccessful(ILogger logger, string Kind, string? Detail);
 
         [LoggerMessage(
             EventId = 2613,
@@ -83,5 +83,35 @@ namespace VectorNNTPD.TransitService.Session.Commands
             string ArticleId,
             Guid RequestId,
             int Attempt);
+
+        [LoggerMessage(
+            EventId = 2858,
+            Level = LogLevel.Warning,
+            Message = "BackFiller NNTP article fetch failed for {Fqdn}:{ListenerPort} request {RequestId}")]
+        public static partial void BackFillerNntpFetchFailed(
+            ILogger logger,
+            Exception ex,
+            string Fqdn,
+            int ListenerPort,
+            Guid RequestId);
+
+        [LoggerMessage(
+            EventId = 2859,
+            Level = LogLevel.Warning,
+            Message = "BackFiller NNTP article fetch unsuccessful ({Kind}): {Detail}")]
+        public static partial void BackFillerNntpFetchUnsuccessful(ILogger logger, string Kind, string? Detail);
+
+        /// <summary>
+        /// Article Work Success was confirmed, but CacheListener collection returned NotFound (for example retention
+        /// expiry) or an identity mismatch. The customer receives temporary, not NotFound.
+        /// </summary>
+        /// <param name="logger">Destination logger.</param>
+        /// <param name="Kind">Fetch kind string (typically <c>NotFound</c>).</param>
+        /// <param name="Detail">Diagnostic text without article payload.</param>
+        [LoggerMessage(
+            EventId = 2860,
+            Level = LogLevel.Warning,
+            Message = "BackFiller NNTP post-Success collection failed ({Kind}): {Detail}; answering temporary")]
+        public static partial void BackFillerNntpPostSuccessCollectionFailed(ILogger logger, string Kind, string? Detail);
     }
 }

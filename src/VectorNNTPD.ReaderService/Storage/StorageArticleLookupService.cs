@@ -160,7 +160,7 @@ namespace VectorNNTPD.ReaderService.Storage
                         articleId,
                         first.ServerId,
                         first.Fqdn,
-                        first.VatpPort,
+                        first .ListenerPort,
                         Error: null)
                     {
                         Alternates = operation,

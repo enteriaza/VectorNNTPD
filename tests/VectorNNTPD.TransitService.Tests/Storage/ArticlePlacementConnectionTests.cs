@@ -3,16 +3,12 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
-using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
-using VectorNNTPD.Common.Articles;
-using VectorNNTPD.Common.Transport.ArticleTransfer;
 using VectorNNTPD.TransitService.ArticleIngestion;
-using VectorNNTPD.TransitService.Configuration;
 using VectorNNTPD.TransitService.Storage;
 using VectorNNTPD.TransitService.Tests.Fixtures;
-using VectorNNTPD.TransitService.Tests.Transport.Vatp;
-using VectorNNTPD.TransitService.Transport.Vatp;
+using VectorNNTPD.TransitService.Tests.TestDoubles;
 
 namespace VectorNNTPD.TransitService.Tests.Storage;
 
@@ -21,7 +17,7 @@ public sealed class ArticlePlacementConnectionTests
     [Fact]
     public async Task Several_articles_reuse_one_connection()
     {
-        await using var server = StoreServer.Start();
+        await using var server = TakeThisServer.Start();
         await using var client = Client(maxOutstanding: 2);
         var target = Entry(server.Port);
         for (var i = 0; i < 3; i++)
@@ -39,8 +35,8 @@ public sealed class ArticlePlacementConnectionTests
     [Fact]
     public async Task Two_targets_do_not_share_a_connection()
     {
-        await using var left = StoreServer.Start();
-        await using var right = StoreServer.Start();
+        await using var left = TakeThisServer.Start();
+        await using var right = TakeThisServer.Start();
         await using var client = Client(maxOutstanding: 1);
         var a = CanonicalArticleText.CreateQueued("<left@example.test>", InboundArticleProducer.TakeThis);
         var b = CanonicalArticleText.CreateQueued("<right@example.test>", InboundArticleProducer.TakeThis);
@@ -54,7 +50,7 @@ public sealed class ArticlePlacementConnectionTests
     [Fact]
     public async Task Fqdn_case_uses_one_connection()
     {
-        await using var server = StoreServer.Start();
+        await using var server = TakeThisServer.Start();
         await using var client = Client(maxOutstanding: 1);
         var lower = CanonicalArticleText.CreateQueued("<case-a@example.test>", InboundArticleProducer.TakeThis);
         var upper = CanonicalArticleText.CreateQueued("<case-b@example.test>", InboundArticleProducer.TakeThis);
@@ -65,15 +61,15 @@ public sealed class ArticlePlacementConnectionTests
     }
 
     [Fact]
-    public async Task Limit_one_does_not_overlap_stores()
+    public async Task Limit_one_does_not_overlap_transfers()
     {
-        await using var server = StoreServer.Start(holdResult: true);
+        await using var server = TakeThisServer.Start(holdResult: true);
         await using var client = Client(maxOutstanding: 1);
         var target = Entry(server.Port);
         var first = CanonicalArticleText.CreateQueued("<seq-a@example.test>", InboundArticleProducer.TakeThis);
         var second = CanonicalArticleText.CreateQueued("<seq-b@example.test>", InboundArticleProducer.TakeThis);
         var firstTask = client.PlaceAsync(first.Record, target, CancellationToken.None).AsTask();
-        await server.WaitForStoresAsync(1);
+        await server.WaitForTransfersAsync(1);
         var secondTask = client.PlaceAsync(second.Record, target, CancellationToken.None).AsTask();
         await Task.Delay(50);
         Assert.Equal(1, server.PeakOutstanding);
@@ -85,21 +81,21 @@ public sealed class ArticlePlacementConnectionTests
     }
 
     [Fact]
-    public async Task Two_stores_complete_with_the_result_for_their_stream()
+    public async Task Two_pipelined_transfers_complete_with_ordered_status()
     {
-        await using var server = StoreServer.Start(holdResult: true, duplicateSecond: true);
+        await using var server = TakeThisServer.Start(holdResult: true, rejectSecond: true);
         await using var client = Client(maxOutstanding: 2);
         var target = Entry(server.Port);
         var first = CanonicalArticleText.CreateQueued("<mux-a@example.test>", InboundArticleProducer.TakeThis);
         var second = CanonicalArticleText.CreateQueued("<mux-b@example.test>", InboundArticleProducer.TakeThis);
         var firstTask = client.PlaceAsync(first.Record, target, CancellationToken.None).AsTask();
         var secondTask = client.PlaceAsync(second.Record, target, CancellationToken.None).AsTask();
-        await server.WaitForStoresAsync(2);
+        await server.WaitForTransfersAsync(2);
         Assert.Equal(2, server.PeakOutstanding);
         server.ReleaseResults();
         var results = await Task.WhenAll(firstTask, secondTask);
         Assert.Contains(results, static result => result.Kind == ArticlePlacementKind.Accepted);
-        Assert.Contains(results, static result => result.Kind == ArticlePlacementKind.Duplicate);
+        Assert.Contains(results, static result => result.Kind == ArticlePlacementKind.RejectedInvalid);
         Assert.Equal(1, client.ConnectCount);
         Assert.Equal(0, server.ParseFailures);
     }
@@ -107,7 +103,7 @@ public sealed class ArticlePlacementConnectionTests
     [Fact]
     public async Task Dead_connection_is_replaced_once()
     {
-        await using var server = StoreServer.Start(closeAfterAccepted: 1);
+        await using var server = TakeThisServer.Start(closeAfterAccepted: 1);
         await using var client = Client(maxOutstanding: 1);
         var target = Entry(server.Port);
         var first = CanonicalArticleText.CreateQueued("<replace-a@example.test>", InboundArticleProducer.TakeThis);
@@ -130,8 +126,7 @@ public sealed class ArticlePlacementConnectionTests
     {
         await using var client = new ArticlePlacementClient(
             NullLogger<ArticlePlacementClient>.Instance,
-            new VatpClientOptions(),
-            ArticleTransferLimits.Default,
+            new ArticlePlacementClientOptions(),
             maxOutstandingStores: 1)
         {
             TestTcpConnectHost = "127.0.0.1",
@@ -151,9 +146,9 @@ public sealed class ArticlePlacementConnectionTests
     }
 
     [Fact]
-    public async Task Drop_after_end_is_not_success()
+    public async Task Drop_after_body_is_not_success()
     {
-        await using var server = StoreServer.Start(dropAfterEnd: true);
+        await using var server = TakeThisServer.Start(dropAfterBody: true);
         await using var client = Client(maxOutstanding: 1);
         var article = CanonicalArticleText.CreateQueued("<ambiguous@example.test>", InboundArticleProducer.TakeThis);
         var result = await client.PlaceAsync(article.Record, Entry(server.Port), CancellationToken.None);
@@ -164,7 +159,7 @@ public sealed class ArticlePlacementConnectionTests
     [Fact]
     public async Task Remote_rejection_is_not_success()
     {
-        await using var server = StoreServer.Start(reject: true);
+        await using var server = TakeThisServer.Start(reject: true);
         await using var client = Client(maxOutstanding: 1);
         var article = CanonicalArticleText.CreateQueued("<reject@example.test>", InboundArticleProducer.TakeThis);
         var result = await client.PlaceAsync(article.Record, Entry(server.Port), CancellationToken.None);
@@ -175,30 +170,30 @@ public sealed class ArticlePlacementConnectionTests
     [Fact]
     public async Task Cancel_while_waiting_for_a_slot_sends_nothing()
     {
-        await using var server = StoreServer.Start(holdResult: true);
+        await using var server = TakeThisServer.Start(holdResult: true);
         await using var client = Client(maxOutstanding: 1);
         var target = Entry(server.Port);
         var held = CanonicalArticleText.CreateQueued("<held@example.test>", InboundArticleProducer.TakeThis);
         var heldTask = client.PlaceAsync(held.Record, target, CancellationToken.None).AsTask();
-        await server.WaitForStoresAsync(1);
+        await server.WaitForTransfersAsync(1);
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
         var queued = CanonicalArticleText.CreateQueued("<queued@example.test>", InboundArticleProducer.TakeThis);
         var result = await client.PlaceAsync(queued.Record, target, cts.Token);
         Assert.Equal(ArticlePlacementKind.Cancelled, result.Kind);
-        Assert.Equal(1, server.Stores);
+        Assert.Equal(1, server.Transfers);
         server.ReleaseResults();
         Assert.Equal(ArticlePlacementKind.Accepted, (await heldTask).Kind);
     }
 
     [Fact]
-    public async Task Shutdown_cancels_an_outstanding_store_and_rejects_new_calls()
+    public async Task Shutdown_cancels_an_outstanding_transfer_and_rejects_new_calls()
     {
-        await using var server = StoreServer.Start(holdResult: true);
+        await using var server = TakeThisServer.Start(holdResult: true);
         await using var client = Client(maxOutstanding: 1);
         var article = CanonicalArticleText.CreateQueued("<stop@example.test>", InboundArticleProducer.TakeThis);
         var pending = client.PlaceAsync(article.Record, Entry(server.Port), CancellationToken.None).AsTask();
-        await server.WaitForStoresAsync(1);
+        await server.WaitForTransfersAsync(1);
         await client.DisposeAsync();
         var result = await pending;
         Assert.NotEqual(ArticlePlacementKind.Accepted, result.Kind);
@@ -208,9 +203,9 @@ public sealed class ArticlePlacementConnectionTests
     }
 
     [Fact]
-    public async Task Stream_ids_are_not_reused_on_a_live_connection()
+    public async Task Message_ids_are_command_ordered()
     {
-        await using var server = StoreServer.Start();
+        await using var server = TakeThisServer.Start();
         await using var client = Client(maxOutstanding: 2);
         var target = Entry(server.Port);
         for (var i = 0; i < 3; i++)
@@ -219,17 +214,14 @@ public sealed class ArticlePlacementConnectionTests
             Assert.Equal(ArticlePlacementKind.Accepted, (await client.PlaceAsync(article.Record, target, CancellationToken.None)).Kind);
         }
 
-        var ids = server.StreamIds;
-        Assert.Equal(new uint[] { 1, 2, 3 }, ids);
+        Assert.Equal(["<id-0@example.test>", "<id-1@example.test>", "<id-2@example.test>"], server.MessageIds);
         Assert.Equal(1, client.ConnectCount);
     }
 
     [Fact]
     public async Task Cancel_during_dial_does_not_open_a_second_connection()
     {
-        // Hold TLS handshake with an explicit gate so dial stays shared without racing the
-        // client's 2s TLS timeout (RSA cert creation + wall-clock delay was flaky under Linux CI load).
-        await using var server = StoreServer.Start(holdHandshake: true);
+        await using var server = TakeThisServer.Start(handshakeDelay: TimeSpan.FromMilliseconds(400));
         await using var client = Client(maxOutstanding: 2);
         var target = Entry(server.Port);
         using var cts = new CancellationTokenSource();
@@ -237,11 +229,11 @@ public sealed class ArticlePlacementConnectionTests
         var secondArticle = CanonicalArticleText.CreateQueued("<dial-b@example.test>", InboundArticleProducer.TakeThis);
         var first = client.PlaceAsync(firstArticle.Record, target, cts.Token).AsTask();
         var started = DateTime.UtcNow;
-        while (server.AcceptedConnections < 1)
+        while (client.DialAttempts < 1)
         {
             if (DateTime.UtcNow - started > TimeSpan.FromSeconds(2))
             {
-                throw new TimeoutException("Dial did not reach the held handshake.");
+                throw new TimeoutException("Dial did not start.");
             }
 
             await Task.Delay(5);
@@ -249,10 +241,8 @@ public sealed class ArticlePlacementConnectionTests
 
         var second = client.PlaceAsync(secondArticle.Record, target, CancellationToken.None).AsTask();
         await cts.CancelAsync();
-        server.ReleaseHandshake();
-        using var safety = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var firstResult = await first.WaitAsync(safety.Token);
-        var secondResult = await second.WaitAsync(safety.Token);
+        var firstResult = await first;
+        var secondResult = await second;
         Assert.Equal(ArticlePlacementKind.Cancelled, firstResult.Kind);
         Assert.Equal(ArticlePlacementKind.Accepted, secondResult.Kind);
         Assert.Equal(1, client.ConnectCount);
@@ -260,34 +250,35 @@ public sealed class ArticlePlacementConnectionTests
     }
 
     [Fact]
-    public async Task Two_streams_keep_independent_window_credit()
+    public async Task Two_pipelined_transfers_both_accept()
     {
-        var limits = new ArticleTransferLimits { InitialStreamWindowBytes = 32 };
-        await using var server = StoreServer.Start(initialCredit: 32);
-        await using var client = Client(maxOutstanding: 2, limits: limits);
+        await using var server = TakeThisServer.Start(holdResult: true);
+        await using var client = Client(maxOutstanding: 2);
         var target = Entry(server.Port);
         var first = CanonicalArticleText.CreateQueued("<win-a@example.test>", InboundArticleProducer.TakeThis, body: new string('a', 200) + "\r\n");
         var second = CanonicalArticleText.CreateQueued("<win-b@example.test>", InboundArticleProducer.TakeThis, body: new string('b', 200) + "\r\n");
-        var results = await Task.WhenAll(
-            client.PlaceAsync(first.Record, target, CancellationToken.None).AsTask(),
-            client.PlaceAsync(second.Record, target, CancellationToken.None).AsTask());
+        var firstTask = client.PlaceAsync(first.Record, target, CancellationToken.None).AsTask();
+        var secondTask = client.PlaceAsync(second.Record, target, CancellationToken.None).AsTask();
+        await server.WaitForTransfersAsync(2);
+        Assert.Equal(2, server.PeakOutstanding);
+        server.ReleaseResults();
+        var results = await Task.WhenAll(firstTask, secondTask);
         Assert.All(results, static result => Assert.Equal(ArticlePlacementKind.Accepted, result.Kind));
         Assert.Equal(0, server.ParseFailures);
-        Assert.Equal(2, server.PeakOutstanding);
         Assert.Equal(1, client.ConnectCount);
     }
 
     [Fact]
-    public async Task Connection_loss_after_end_is_ambiguous_for_every_outstanding_store()
+    public async Task Connection_loss_after_body_is_ambiguous_for_every_outstanding_transfer()
     {
-        await using var server = StoreServer.Start(holdResult: true);
+        await using var server = TakeThisServer.Start(holdResult: true);
         await using var client = Client(maxOutstanding: 2);
         var target = Entry(server.Port);
         var first = CanonicalArticleText.CreateQueued("<loss-a@example.test>", InboundArticleProducer.TakeThis);
         var second = CanonicalArticleText.CreateQueued("<loss-b@example.test>", InboundArticleProducer.TakeThis);
         var firstTask = client.PlaceAsync(first.Record, target, CancellationToken.None).AsTask();
         var secondTask = client.PlaceAsync(second.Record, target, CancellationToken.None).AsTask();
-        await server.WaitForEndsAsync(2);
+        await server.WaitForTransfersAsync(2);
         server.DropConnections();
         var results = await Task.WhenAll(firstTask, secondTask);
         Assert.All(results, static result => Assert.Equal(ArticlePlacementKind.AcknowledgementNotObserved, result.Kind));
@@ -295,45 +286,9 @@ public sealed class ArticlePlacementConnectionTests
     }
 
     [Fact]
-    public async Task Cancel_while_blocked_on_credit_does_not_report_success()
+    public async Task Timeout_after_body_is_ambiguous()
     {
-        var limits = new ArticleTransferLimits { InitialStreamWindowBytes = 16 };
-        await using var server = StoreServer.Start(grantWindows: false, initialCredit: 16);
-        await using var client = Client(maxOutstanding: 1, limits: limits, ioTimeout: TimeSpan.FromSeconds(5));
-        using var cts = new CancellationTokenSource();
-        var article = CanonicalArticleText.CreateQueued("<credit@example.test>", InboundArticleProducer.TakeThis, body: new string('c', 400) + "\r\n");
-        var pending = client.PlaceAsync(article.Record, Entry(server.Port), cts.Token).AsTask();
-        await server.WaitForDataAsync(1);
-        await cts.CancelAsync();
-        var result = await pending;
-        Assert.Equal(ArticlePlacementKind.Cancelled, result.Kind);
-        Assert.Equal(0, server.Ends);
-        Assert.False(result.Succeeded);
-    }
-
-    [Fact]
-    public async Task Client_does_not_send_the_body_before_window_credit()
-    {
-        await using var server = StoreServer.Start(initialCredit: 0);
-        await using var client = Client(maxOutstanding: 1, ioTimeout: TimeSpan.FromSeconds(5));
-        using var cts = new CancellationTokenSource();
-        var article = CanonicalArticleText.CreateQueued(
-            "<no-body-yet@example.test>",
-            InboundArticleProducer.TakeThis,
-            body: new string('d', 400) + "\r\n");
-        var pending = client.PlaceAsync(article.Record, Entry(server.Port), cts.Token).AsTask();
-        await server.WaitForStoresAsync(1);
-        Assert.Equal(0, server.DataFrames);
-        await cts.CancelAsync();
-        var result = await pending;
-        Assert.Equal(ArticlePlacementKind.Cancelled, result.Kind);
-        Assert.Equal(0, server.DataFrames);
-    }
-
-    [Fact]
-    public async Task Timeout_after_end_is_ambiguous()
-    {
-        await using var server = StoreServer.Start(holdResult: true);
+        await using var server = TakeThisServer.Start(holdResult: true);
         await using var client = Client(maxOutstanding: 1, ioTimeout: TimeSpan.FromMilliseconds(300));
         var article = CanonicalArticleText.CreateQueued("<late@example.test>", InboundArticleProducer.TakeThis);
         var result = await client.PlaceAsync(article.Record, Entry(server.Port), CancellationToken.None);
@@ -350,13 +305,12 @@ public sealed class ArticlePlacementConnectionTests
         var accept = listener.AcceptTcpClientAsync();
         await using var client = new ArticlePlacementClient(
             NullLogger<ArticlePlacementClient>.Instance,
-            new VatpClientOptions
+            new ArticlePlacementClientOptions
             {
                 ConnectTimeout = TimeSpan.FromMilliseconds(200),
                 TlsHandshakeTimeout = TimeSpan.FromMilliseconds(200),
                 IoTimeout = TimeSpan.FromMilliseconds(200),
             },
-            ArticleTransferLimits.Default,
             maxOutstandingStores: 1)
         {
             TestTcpConnectHost = "127.0.0.1",
@@ -375,7 +329,7 @@ public sealed class ArticlePlacementConnectionTests
     [Fact]
     public void Production_placement_stays_disabled()
     {
-        var property = typeof(VectorNNTPD.TransitService.ArticleIngestion.IncomingSpoolWriterService)
+        var property = typeof(IncomingSpoolWriterService)
             .GetProperty("ArticlePlacementEnabled", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
         Assert.NotNull(property);
         Assert.False((bool)property.GetValue(null)!);
@@ -388,19 +342,15 @@ public sealed class ArticlePlacementConnectionTests
             new ArticlePlacementClient(NullLogger<ArticlePlacementClient>.Instance, 64));
     }
 
-    private static ArticlePlacementClient Client(
-        int maxOutstanding,
-        ArticleTransferLimits? limits = null,
-        TimeSpan? ioTimeout = null) =>
+    private static ArticlePlacementClient Client(int maxOutstanding, TimeSpan? ioTimeout = null) =>
         new(
             NullLogger<ArticlePlacementClient>.Instance,
-            new VatpClientOptions
+            new ArticlePlacementClientOptions
             {
                 ConnectTimeout = TimeSpan.FromSeconds(2),
                 TlsHandshakeTimeout = TimeSpan.FromSeconds(2),
                 IoTimeout = ioTimeout ?? TimeSpan.FromSeconds(2),
             },
-            limits ?? ArticleTransferLimits.Default,
             maxOutstanding)
         {
             TestTcpConnectHost = "127.0.0.1",
@@ -410,52 +360,39 @@ public sealed class ArticlePlacementConnectionTests
     private static StorageServerFleetEntry Entry(int port, string fqdn = "cache01.usenet.ninja") =>
         new(1, fqdn, 10_000, 0, 10_000, DateTimeOffset.UtcNow, port);
 
-    private sealed class StoreServer : IAsyncDisposable
+    private sealed class TakeThisServer : IAsyncDisposable
     {
-        private static readonly X509Certificate2 SharedServerCertificate =
-            VatpTestCertificates.CreateServerCertificate();
+        private static readonly byte[] Greeting = "200 VectorNNTP StorageServer ready\r\n"u8.ToArray();
+        private static readonly byte[] TakeThisPrefix = "TAKETHIS "u8.ToArray();
 
         private readonly TcpListener _listener;
         private readonly CancellationTokenSource _stop = new();
         private readonly Task _accept;
         private readonly ConcurrentDictionary<SslStream, byte> _streams = new();
-        private readonly ConcurrentQueue<uint> _streamIds = new();
-        private readonly TaskCompletionSource? _handshakeHold;
+        private readonly ConcurrentQueue<string> _messageIds = new();
         private int _outstanding;
         private int _peak;
-        private int _stores;
-        private int _ends;
-        private int _dataFrames;
+        private int _transfers;
         private int _results;
         private int _acceptedConnections;
         private int _parseFailures;
 
-        private StoreServer(
+        private TakeThisServer(
             TcpListener listener,
             bool holdResult,
-            bool duplicateSecond,
-            bool dropAfterEnd,
+            bool rejectSecond,
+            bool dropAfterBody,
             bool reject,
             int closeAfterAccepted,
-            bool grantWindows,
-            int initialCredit,
-            TimeSpan handshakeDelay,
-            bool holdHandshake)
+            TimeSpan handshakeDelay)
         {
             _listener = listener;
             HoldResult = holdResult;
-            DuplicateSecond = duplicateSecond;
-            DropAfterEnd = dropAfterEnd;
+            RejectSecond = rejectSecond;
+            DropAfterBody = dropAfterBody;
             Reject = reject;
             CloseAfterAccepted = closeAfterAccepted;
-            GrantWindows = grantWindows;
-            InitialCredit = initialCredit;
             HandshakeDelay = handshakeDelay;
-            if (holdHandshake)
-            {
-                _handshakeHold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            }
-
             Port = ((IPEndPoint)listener.LocalEndpoint).Port;
             _accept = Task.Run(AcceptLoop);
         }
@@ -464,29 +401,21 @@ public sealed class ArticlePlacementConnectionTests
 
         public bool HoldResult { get; }
 
-        public bool DuplicateSecond { get; }
+        public bool RejectSecond { get; }
 
-        public bool DropAfterEnd { get; }
+        public bool DropAfterBody { get; }
 
         public bool Reject { get; }
 
         public int CloseAfterAccepted { get; }
 
-        public bool GrantWindows { get; }
-
-        public int InitialCredit { get; }
-
         public TimeSpan HandshakeDelay { get; }
 
         public int PeakOutstanding => Volatile.Read(ref _peak);
 
-        public int Stores => Volatile.Read(ref _stores);
+        public int Transfers => Volatile.Read(ref _transfers);
 
-        public int Ends => Volatile.Read(ref _ends);
-
-        public int DataFrames => Volatile.Read(ref _dataFrames);
-
-        public uint[] StreamIds => _streamIds.ToArray();
+        public string[] MessageIds => _messageIds.ToArray();
 
         public int Results => Volatile.Read(ref _results);
 
@@ -496,30 +425,24 @@ public sealed class ArticlePlacementConnectionTests
 
         private TaskCompletionSource ResultsReleased { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public static StoreServer Start(
+        public static TakeThisServer Start(
             bool holdResult = false,
-            bool duplicateSecond = false,
-            bool dropAfterEnd = false,
+            bool rejectSecond = false,
+            bool dropAfterBody = false,
             bool reject = false,
             int closeAfterAccepted = 0,
-            bool grantWindows = true,
-            int initialCredit = 1024 * 1024,
-            TimeSpan handshakeDelay = default,
-            bool holdHandshake = false)
+            TimeSpan handshakeDelay = default)
         {
             var listener = new TcpListener(IPAddress.Loopback, 0);
             listener.Start();
-            return new StoreServer(
+            return new TakeThisServer(
                 listener,
                 holdResult,
-                duplicateSecond,
-                dropAfterEnd,
+                rejectSecond,
+                dropAfterBody,
                 reject,
                 closeAfterAccepted,
-                grantWindows,
-                initialCredit,
-                handshakeDelay,
-                holdHandshake);
+                handshakeDelay);
         }
 
         public void DropConnections()
@@ -530,11 +453,7 @@ public sealed class ArticlePlacementConnectionTests
             }
         }
 
-        public Task WaitForStoresAsync(int count) => WaitForAsync(() => Stores, count, "STORE frames did not arrive.");
-
-        public Task WaitForEndsAsync(int count) => WaitForAsync(() => Ends, count, "END frames did not arrive.");
-
-        public Task WaitForDataAsync(int count) => WaitForAsync(() => DataFrames, count, "DATA frames did not arrive.");
+        public Task WaitForTransfersAsync(int count) => WaitForAsync(() => Transfers, count, "TAKETHIS transfers did not arrive.");
 
         private static async Task WaitForAsync(Func<int> read, int count, string message)
         {
@@ -552,11 +471,8 @@ public sealed class ArticlePlacementConnectionTests
 
         public void ReleaseResults() => ResultsReleased.TrySetResult();
 
-        public void ReleaseHandshake() => _handshakeHold?.TrySetResult();
-
         public async ValueTask DisposeAsync()
         {
-            _handshakeHold?.TrySetCanceled();
             await _stop.CancelAsync();
             _listener.Stop();
             try
@@ -565,7 +481,7 @@ public sealed class ArticlePlacementConnectionTests
             }
             catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or SocketException or ObjectDisposedException)
             {
-                _ = ex.GetType(); // observed: expected during test teardown/cleanup
+                _ = ex.GetType();
             }
         }
 
@@ -590,198 +506,262 @@ public sealed class ArticlePlacementConnectionTests
 
         private async Task HandleAsync(TcpClient tcp)
         {
+            var certificate = TlsTestCertificates.CreateServerCertificate("cache01.usenet.ninja");
             using var tcpDisposable = tcp;
-            // codeql[cs/local-not-disposed] SslStream ownership transfers to the VATP/TLS session fixture for connection lifetime.
             var ssl = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false);
             _streams.TryAdd(ssl, 0);
             try
             {
-                if (_handshakeHold is not null)
-                {
-                    await _handshakeHold.Task.WaitAsync(_stop.Token);
-                }
-                else if (HandshakeDelay > TimeSpan.Zero)
+                if (HandshakeDelay > TimeSpan.Zero)
                 {
                     await Task.Delay(HandshakeDelay, _stop.Token);
                 }
 
                 await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
                 {
-                    ServerCertificate = SharedServerCertificate,
+                    ServerCertificate = certificate,
                     EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
                 });
+
+                await ssl.WriteAsync(Greeting, _stop.Token);
+                await ssl.FlushAsync(_stop.Token);
+
+                var pending = new List<byte>();
                 var buffer = new byte[64 * 1024];
-                var held = new List<byte>();
-                var credit = new Dictionary<uint, long>();
-                var order = new List<uint>();
-                var pendingResults = new List<uint>();
-                Task<int>? readTask = null;
+                var pendingResults = new List<(string MessageId, bool Accept)>();
+                var pendingGate = new object();
+                var writeGate = new SemaphoreSlim(1, 1);
+                var transferIndex = 0;
+                Task? releaseWatcher = null;
+                if (HoldResult)
+                {
+                    releaseWatcher = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await ResultsReleased.Task.WaitAsync(_stop.Token);
+                            while (!_stop.IsCancellationRequested)
+                            {
+                                (string MessageId, bool Accept)[] batch;
+                                lock (pendingGate)
+                                {
+                                    batch = pendingResults.ToArray();
+                                    pendingResults.Clear();
+                                }
+
+                                if (batch.Length == 0)
+                                {
+                                    // Wait briefly for late arrivals after ReleaseResults, then exit.
+                                    await Task.Delay(20, _stop.Token);
+                                    lock (pendingGate)
+                                    {
+                                        if (pendingResults.Count == 0)
+                                        {
+                                            return;
+                                        }
+                                    }
+
+                                    continue;
+                                }
+
+                                await writeGate.WaitAsync(_stop.Token);
+                                try
+                                {
+                                    foreach (var item in batch)
+                                    {
+                                        await WriteStatusAsync(ssl, item.Accept, item.MessageId);
+                                        Interlocked.Increment(ref _results);
+                                        Interlocked.Decrement(ref _outstanding);
+                                    }
+                                }
+                                finally
+                                {
+                                    writeGate.Release();
+                                }
+                            }
+                        }
+                        catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
+                        {
+                            _ = ex.GetType();
+                        }
+                    });
+                }
+
                 while (!_stop.IsCancellationRequested)
                 {
-                    if (HoldResult && ResultsReleased.Task.IsCompleted)
+                    var read = await ssl.ReadAsync(buffer.AsMemory(), _stop.Token);
+                    if (read == 0)
                     {
-                        await WritePendingResultsAsync(ssl, pendingResults, order);
+                        break;
                     }
 
-                    var parsed = VatpFrameParser.ParseOneFrame(held.ToArray(), VatpProtocol.DefaultMaxFramePayload);
-                    if (parsed.Status == VatpFrameParseStatus.Invalid)
+                    pending.AddRange(buffer.AsSpan(0, read).ToArray());
+                    while (TryConsumeTransfer(pending, out var messageId, out var ok))
                     {
-                        Interlocked.Increment(ref _parseFailures);
-                        return;
-                    }
-
-                    if (parsed.Status != VatpFrameParseStatus.Success || parsed.Frame is not { } frame)
-                    {
-                        readTask ??= ssl.ReadAsync(buffer, _stop.Token).AsTask();
-                        if (HoldResult && !ResultsReleased.Task.IsCompleted)
-                        {
-                            await Task.WhenAny(readTask, ResultsReleased.Task);
-                            if (!readTask.IsCompleted)
-                            {
-                                continue;
-                            }
-                        }
-
-                        var read = await readTask;
-                        readTask = null;
-                        if (read == 0)
-                        {
-                            return;
-                        }
-
-                        for (var i = 0; i < read; i++)
-                        {
-                            held.Add(buffer[i]);
-                        }
-
-                        continue;
-                    }
-
-                    held.RemoveRange(0, checked((int)parsed.ConsumedBytes));
-                    if (frame.Header.Type == VatpFrameType.Hello)
-                    {
-                        await WriteAsync(ssl, VatpFrameEncoder.EncodeHello(VatpProtocol.DefaultMaxFramePayload));
-                        continue;
-                    }
-
-                    if (frame.Header.Type == VatpFrameType.Store)
-                    {
-                        var now = Interlocked.Increment(ref _outstanding);
-                        int previous;
-                        do
-                        {
-                            previous = Volatile.Read(ref _peak);
-                            if (now <= previous)
-                            {
-                                break;
-                            }
-                        }
-                        while (Interlocked.CompareExchange(ref _peak, now, previous) != previous);
-
-                        Interlocked.Increment(ref _stores);
-                        credit[frame.Header.StreamId] = InitialCredit;
-                        _streamIds.Enqueue(frame.Header.StreamId);
-                        order.Add(frame.Header.StreamId);
-                        if (InitialCredit > 0)
-                        {
-                            await WriteAsync(ssl, VatpFrameEncoder.EncodeWindow(frame.Header.StreamId, (uint)InitialCredit));
-                        }
-
-                        continue;
-                    }
-
-                    if (frame.Header.Type == VatpFrameType.Data)
-                    {
-                        var length = frame.Payload.Length;
-                        if (!credit.TryGetValue(frame.Header.StreamId, out var available) || length > available)
+                        if (!ok)
                         {
                             Interlocked.Increment(ref _parseFailures);
                             return;
                         }
 
-                        credit[frame.Header.StreamId] = available - length;
-                        Interlocked.Increment(ref _dataFrames);
-                        if (length > 0 && GrantWindows)
+                        _messageIds.Enqueue(messageId);
+                        var now = Interlocked.Increment(ref _transfers);
+                        var outstanding = Interlocked.Increment(ref _outstanding);
+                        int previousPeak;
+                        do
                         {
-                            await WriteAsync(ssl, VatpFrameEncoder.EncodeWindow(frame.Header.StreamId, (uint)length));
-                            credit[frame.Header.StreamId] += length;
+                            previousPeak = Volatile.Read(ref _peak);
+                            if (outstanding <= previousPeak)
+                            {
+                                break;
+                            }
+                        }
+                        while (Interlocked.CompareExchange(ref _peak, outstanding, previousPeak) != previousPeak);
+
+                        var accept = !Reject && !(RejectSecond && transferIndex == 1);
+                        transferIndex++;
+
+                        if (DropAfterBody)
+                        {
+                            Interlocked.Decrement(ref _outstanding);
+                            ssl.Close();
+                            return;
                         }
 
-                        continue;
-                    }
+                        if (CloseAfterAccepted > 0 && now >= CloseAfterAccepted)
+                        {
+                            if (!HoldResult)
+                            {
+                                await writeGate.WaitAsync(_stop.Token);
+                                try
+                                {
+                                    await WriteStatusAsync(ssl, accept, messageId);
+                                    Interlocked.Increment(ref _results);
+                                }
+                                finally
+                                {
+                                    writeGate.Release();
+                                }
+                            }
 
-                    if (frame.Header.Type != VatpFrameType.End)
-                    {
-                        continue;
-                    }
+                            Interlocked.Decrement(ref _outstanding);
+                            ssl.Close();
+                            return;
+                        }
 
-                    Interlocked.Increment(ref _ends);
-                    if (DropAfterEnd)
-                    {
-                        return;
-                    }
+                        if (HoldResult)
+                        {
+                            lock (pendingGate)
+                            {
+                                pendingResults.Add((messageId, accept));
+                            }
+                        }
+                        else
+                        {
+                            await writeGate.WaitAsync(_stop.Token);
+                            try
+                            {
+                                await WriteStatusAsync(ssl, accept, messageId);
+                                Interlocked.Increment(ref _results);
+                            }
+                            finally
+                            {
+                                writeGate.Release();
+                            }
 
-                    if (HoldResult && !ResultsReleased.Task.IsCompleted)
-                    {
-                        pendingResults.Add(frame.Header.StreamId);
-                        continue;
+                            Interlocked.Decrement(ref _outstanding);
+                        }
                     }
+                }
 
-                    if (await WriteResultAsync(ssl, frame.Header.StreamId, order))
+                if (releaseWatcher is not null)
+                {
+                    try
                     {
-                        return;
+                        await releaseWatcher.WaitAsync(TimeSpan.FromSeconds(2));
+                    }
+                    catch (TimeoutException ex)
+                    {
+                        _ = ex.GetType();
                     }
                 }
             }
-            catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException or AuthenticationException)
             {
-                _ = ex.GetType(); // observed: expected during test teardown/cleanup
+                _ = ex.GetType();
             }
             finally
             {
                 _streams.TryRemove(ssl, out _);
                 await ssl.DisposeAsync();
+                certificate.Dispose();
             }
         }
 
-        private async Task WritePendingResultsAsync(SslStream ssl, List<uint> pendingResults, List<uint> order)
+        private static async Task WriteStatusAsync(SslStream ssl, bool accept, string messageId)
         {
-            while (pendingResults.Count > 0)
+            var line = Encoding.ASCII.GetBytes(accept
+                ? $"239 {messageId}\r\n"
+                : $"439 {messageId}\r\n");
+            await ssl.WriteAsync(line);
+            await ssl.FlushAsync();
+        }
+
+        private static bool TryConsumeTransfer(List<byte> pending, out string messageId, out bool ok)
+        {
+            messageId = string.Empty;
+            ok = false;
+            var span = CollectionsMarshalAsSpan(pending);
+            var crlf = IndexOfCrlf(span);
+            if (crlf < 0)
             {
-                var streamId = pendingResults[0];
-                pendingResults.RemoveAt(0);
-                if (await WriteResultAsync(ssl, streamId, order))
+                return false;
+            }
+
+            if (crlf < TakeThisPrefix.Length || !span[..TakeThisPrefix.Length].SequenceEqual(TakeThisPrefix))
+            {
+                ok = false;
+                return true;
+            }
+
+            messageId = Encoding.ASCII.GetString(span[TakeThisPrefix.Length..crlf]);
+            var afterCommand = crlf + 2;
+            var article = span[afterCommand..];
+            int consume;
+            if (article.StartsWith(".\r\n"u8))
+            {
+                consume = 3;
+            }
+            else
+            {
+                var term = article.IndexOf("\r\n.\r\n"u8);
+                if (term < 0)
                 {
-                    return;
+                    return false;
+                }
+
+                consume = term + 5;
+            }
+
+            pending.RemoveRange(0, afterCommand + consume);
+            ok = true;
+            return true;
+        }
+
+        private static int IndexOfCrlf(ReadOnlySpan<byte> span)
+        {
+            for (var i = 0; i < span.Length - 1; i++)
+            {
+                if (span[i] == (byte)'\r' && span[i + 1] == (byte)'\n')
+                {
+                    return i;
                 }
             }
+
+            return -1;
         }
 
-        private async Task<bool> WriteResultAsync(SslStream ssl, uint streamId, List<uint> order)
-        {
-            var index = order.IndexOf(streamId);
-            var outcome = Reject
-                ? (byte)ArticlePlacementKind.RejectedInvalid
-                : DuplicateSecond && index == 1
-                    ? (byte)ArticlePlacementKind.Duplicate
-                    : (byte)ArticlePlacementKind.Accepted;
-            await WriteAsync(ssl, VatpFrameEncoder.EncodeResult(streamId, outcome));
-            Interlocked.Decrement(ref _outstanding);
-            var sent = Interlocked.Increment(ref _results);
-            return CloseAfterAccepted > 0 && sent >= CloseAfterAccepted;
-        }
-
-        private static async Task WriteAsync(Stream stream, VatpFrameEncoder.EncodedFrame frame)
-        {
-            if (!frame.Header.IsEmpty)
-            {
-                await stream.WriteAsync(frame.Header);
-            }
-
-            if (!frame.Payload.IsEmpty)
-            {
-                await stream.WriteAsync(frame.Payload);
-            }
-        }
+        private static Span<byte> CollectionsMarshalAsSpan(List<byte> list) =>
+            System.Runtime.InteropServices.CollectionsMarshal.AsSpan(list);
     }
 }

@@ -2,9 +2,9 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
-namespace VectorNNTPD.ReaderService.Tests.Transport.Vatp;
+namespace VectorNNTPD.ReaderService.Tests.TestDoubles;
 
-internal static class VatpTestCertificates
+internal static class TlsTestCertificates
 {
     internal static X509Certificate2 CreateServerCertificate(string commonName = "backfiller.test")
     {

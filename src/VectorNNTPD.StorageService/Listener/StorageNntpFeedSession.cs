@@ -16,7 +16,8 @@ namespace VectorNNTPD.StorageService.Listener
     /// is pipelined (RFC 4644 §2.1 / §2.5; RFC 3977 §3.5): the RX loop continues framing while
     /// prior articles publish under <see cref="StorageTakeThisPipeline"/>. Success is <c>239</c>
     /// after the record is indexed; failures use <c>439</c>. Responses remain command-ordered and
-    /// carry the command Message-ID. <c>ARTICLE</c> remains unavailable until the read path is wired.
+    /// carry the command Message-ID. <c>ARTICLE &lt;message-id&gt;</c> reads from the published
+    /// in-memory index and segment store (exact stuffed wire octets).
     /// </remarks>
     public sealed partial class StorageNntpFeedSession : IAsyncDisposable
     {
@@ -27,6 +28,11 @@ namespace VectorNNTPD.StorageService.Listener
         private static readonly byte[] SyntaxError = "501 Syntax error\r\n"u8.ToArray();
         private static readonly byte[] UnknownCommand = "500 Unknown command\r\n"u8.ToArray();
         private static readonly byte[] StorageUnavailable = "500 Storage unavailable\r\n"u8.ToArray();
+        private static readonly byte[] NoSuchArticle = "430 No Such Article Found\r\n"u8.ToArray();
+        private static readonly byte[] ArticleNotAvailable = "403 Article not available\r\n"u8.ToArray();
+        private static readonly byte[] ArticlePrefix = "220 0 "u8.ToArray();
+        private static readonly byte[] ArticleFollowsSuffix = " article follows\r\n"u8.ToArray();
+        private static readonly byte[] ArticleTerminator = ".\r\n"u8.ToArray();
 
         private static readonly byte[] TakeThisKeyword = "TAKETHIS"u8.ToArray();
         private static readonly byte[] ArticleKeyword = "ARTICLE"u8.ToArray();
@@ -146,16 +152,17 @@ namespace VectorNNTPD.StorageService.Listener
 
                     if (TryMatchKeyword(line, ArticleKeyword, out var articleRest))
                     {
-                        var articleOk = TryParseMessageIdArgument(articleRest, out _);
-                        await takeThis.DrainAsync(cancellationToken).ConfigureAwait(false);
-                        if (!articleOk)
+                        if (!TryParseMessageIdArgument(articleRest, out var messageIdSpan))
                         {
+                            await takeThis.DrainAsync(cancellationToken).ConfigureAwait(false);
                             await response.WriteLineAsync(SyntaxError, cancellationToken).ConfigureAwait(false);
                             continue;
                         }
 
-                        StorageNntpFeedSessionLogMessages.StorageUnavailable(_logger, "ARTICLE");
-                        await response.WriteLineAsync(StorageUnavailable, cancellationToken).ConfigureAwait(false);
+                        var ownedArticleId = messageIdSpan.ToArray();
+                        await takeThis.DrainAsync(cancellationToken).ConfigureAwait(false);
+                        await HandleArticleAsync(response, ownedArticleId, cancellationToken)
+                            .ConfigureAwait(false);
                         continue;
                     }
 
@@ -177,6 +184,78 @@ namespace VectorNNTPD.StorageService.Listener
         {
             _ = Interlocked.Exchange(ref _disposed, 1);
             return ValueTask.CompletedTask;
+        }
+
+        /// <summary>
+        /// Serves one <c>ARTICLE &lt;message-id&gt;</c> from the in-memory published index and segment store.
+        /// </summary>
+        private async Task HandleArticleAsync(
+            StorageNntpResponseWriter response,
+            byte[] messageId,
+            CancellationToken cancellationToken)
+        {
+            var key = HashedMessageId.FromMessageId(messageId);
+            HotArticleOpenResult open;
+            try
+            {
+                open = await _hotStore.OpenReadAsync(key, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            // codeql[cs/catch-of-all-exceptions] ARTICLE must answer the peer; store faults map to temporary unavailable.
+            catch (Exception ex)
+            {
+                StorageNntpFeedSessionLogMessages.ArticleOpenFailed(_logger, ex, key.ToLowerHexString());
+                await response.WriteLineAsync(ArticleNotAvailable, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            switch (open.Status)
+            {
+                case HotArticleOpenStatus.NotFound:
+                    await response.WriteLineAsync(NoSuchArticle, cancellationToken).ConfigureAwait(false);
+                    return;
+                case HotArticleOpenStatus.Unavailable:
+                    StorageNntpFeedSessionLogMessages.StorageUnavailable(_logger, "ARTICLE");
+                    await response.WriteLineAsync(StorageUnavailable, cancellationToken).ConfigureAwait(false);
+                    return;
+                case HotArticleOpenStatus.Found:
+                    break;
+                default:
+                    await response.WriteLineAsync(ArticleNotAvailable, cancellationToken).ConfigureAwait(false);
+                    return;
+            }
+
+            await using var stream = open.Stream!;
+            var status = BuildArticleFollowsLine(messageId);
+            try
+            {
+                await response.WriteArticleAsync(status, stream, ArticleTerminator, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            // codeql[cs/catch-of-all-exceptions] Mid-write failure: connection is already compromised; log and stop.
+            catch (Exception ex)
+            {
+                StorageNntpFeedSessionLogMessages.ArticleWriteFailed(_logger, ex, key.ToLowerHexString());
+                throw;
+            }
+        }
+
+        /// <summary>Builds <c>220 0 &lt;message-id&gt; article follows\r\n</c>.</summary>
+        private static byte[] BuildArticleFollowsLine(ReadOnlyMemory<byte> messageId)
+        {
+            var length = ArticlePrefix.Length + messageId.Length + ArticleFollowsSuffix.Length;
+            var buffer = new byte[length];
+            ArticlePrefix.CopyTo(buffer);
+            messageId.Span.CopyTo(buffer.AsSpan(ArticlePrefix.Length));
+            ArticleFollowsSuffix.CopyTo(buffer.AsSpan(ArticlePrefix.Length + messageId.Length));
+            return buffer;
         }
 
         private async Task<CommandRead> ReadCommandAsync(CancellationToken cancellationToken)
@@ -387,7 +466,19 @@ namespace VectorNNTPD.StorageService.Listener
         [LoggerMessage(
             EventId = 1,
             Level = LogLevel.Warning,
-            Message = "Storage NNTP {Command} rejected: storage subsystem removed")]
+            Message = "Storage NNTP {Command} rejected: storage not ready")]
         public static partial void StorageUnavailable(ILogger logger, string command);
+
+        [LoggerMessage(
+            EventId = 2,
+            Level = LogLevel.Warning,
+            Message = "Storage NNTP ARTICLE open failed (articleId={ArticleId})")]
+        public static partial void ArticleOpenFailed(ILogger logger, Exception exception, string ArticleId);
+
+        [LoggerMessage(
+            EventId = 3,
+            Level = LogLevel.Warning,
+            Message = "Storage NNTP ARTICLE write failed (articleId={ArticleId})")]
+        public static partial void ArticleWriteFailed(ILogger logger, Exception exception, string ArticleId);
     }
 }

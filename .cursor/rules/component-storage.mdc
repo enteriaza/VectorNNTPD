@@ -10,9 +10,9 @@ Solution-wide rules in `vectornntp-core.mdc` and the glob-scoped standards still
 
 ## Role
 
-StorageService is a TLS-only NNTP feed and cache **host shell**. It accepts TLS sessions, speaks `ARTICLE` / `TAKETHIS` / `QUIT`, measures StorageSpool capacity, publishes capacity advertisements to RabbitMQ `cache.broadcast`, consumes peer advertisements, and loads shared MySQL configuration.
+StorageService is a TLS-only NNTP feed and cache host. It accepts TLS sessions, speaks `ARTICLE` / `TAKETHIS` / `QUIT`, measures StorageSpool capacity, publishes capacity advertisements to RabbitMQ `cache.broadcast`, answers `cache.requests` presence lookups from the in-memory published index, and loads shared MySQL configuration.
 
-The previous SQLite / segment-pool / accepted-article queue subsystem remains **removed** and must not be resurrected. The NVMe **hot** datastore accepts `TAKETHIS` via `MemoryDumpSegmentStore` (BLAKE3-256 keys, double-buffered in-memory segments dumped to `.hsg` files; `StorageSpool:Hot:MaxBytes` is a retention target with oldest-first eviction after publish). `ARTICLE` still returns `500 Storage unavailable` until the feed read path is wired. JBOD article placement/eviction is not implemented yet.
+The NVMe **hot** datastore accepts `TAKETHIS` and serves `ARTICLE` via `MemoryDumpSegmentStore` (BLAKE3-256 keys, `CompactArticleIndex`, segment leases, hot/cold locations). SQLite is the durable index for startup recovery; the RabbitMQ availability path and NNTP `ARTICLE` path are RAM-only after readiness.
 
 It does not implement Reader/Transit command sets, PostFilter, Redis quota, or Article Work settlement.
 
@@ -28,7 +28,7 @@ Authoritative documents: `docs/storage.md` and `docs/storage-nntp-feed.md`. `doc
 
 - TLS 1.2/1.3 before the session. Greeting `200 VectorNNTP StorageServer ready`. Commands: `ARTICLE`, `TAKETHIS`, `QUIT`. No `CAPABILITIES`, `AUTHINFO`, `MODE STREAM`, `CHECK`, or STARTTLS.
 - Command lines are capped at 512 octets including CRLF.
-- Session consumes `INntpConnection` `PipeReader`/`PipeWriter` directly (no stream adapter receive loop). `TAKETHIS` is pipelined (depth 16 + aggregate in-flight byte budget); RX frames with Common stuffed-article pipe helpers; publication and ordered `239`/`439` (command Message-ID) run off the RX stack. No article-content validation or size policy. Sealed segments dump to disk with atomic `.hsg` publish; default durability is `FlushToDiskOnPublish=false`. `ARTICLE` remains `500 Storage unavailable` for now.
+- Session consumes `INntpConnection` `PipeReader`/`PipeWriter` directly (no stream adapter receive loop). `TAKETHIS` is pipelined (depth 16 + aggregate in-flight byte budget); RX frames with Common stuffed-article pipe helpers; publication and ordered `239`/`439` (command Message-ID) run off the RX stack. No article-content validation or size policy. Sealed segments dump to disk with atomic `.hsg` publish; default durability is `FlushToDiskOnPublish=false`. `ARTICLE <message-id>` serves exact stored stuffed octets from the published index under a segment lease.
 - Reject / not-ready TAKETHIS paths still drain/frame the body before writing the status so the next command is not contaminated.
 
 ## Messaging

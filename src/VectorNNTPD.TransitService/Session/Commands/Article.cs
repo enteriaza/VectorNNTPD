@@ -9,7 +9,7 @@ using VectorNNTPD.TransitService.RabbitMq.ArticleWork;
 using VectorNNTPD.TransitService.Session.CommandProcessor;
 using VectorNNTPD.TransitService.Session.Framing;
 using VectorNNTPD.TransitService.Storage;
-using VectorNNTPD.TransitService.Transport.Vatp;
+using VectorNNTPD.TransitService.Transport.BackFillerNntp;
 
 namespace VectorNNTPD.TransitService.Session.Commands
 {
@@ -19,9 +19,12 @@ namespace VectorNNTPD.TransitService.Session.Commands
     /// <remarks>
     /// <para>
     /// Message-id form asks <see cref="IStorageArticleLookupClient"/> first. A positive
-    /// StorageServer response is fetched with the existing VATP client
-    /// (<see cref="IVatpArticleClient"/>). Only a completed lookup with no positive
-    /// response calls ArticleWork. When <see cref="IStorageServerRegistry"/> has no
+    /// StorageServer response is fetched with <c>ARTICLE</c> over TLS from the Storage
+    /// listener at its <c>fqdn</c>/<c>listenerPort</c> using
+    /// <see cref="IBackFillerNntpArticleClient"/>. Only a completed lookup with no positive
+    /// response calls ArticleWork. An ArticleWork Success is fetched with <c>ARTICLE</c> from the
+    /// BackFiller TLS NNTP cache listener at its <c>fqdn</c>/<c>listenerPort</c>
+    /// (same client). When <see cref="IStorageServerRegistry"/> has no
     /// entries, that client does not publish a StorageServer request and the same miss
     /// continues to ArticleWork. An empty registry is not an article-not-found result.
     /// Transport, malformed, and invalid StorageServer results stay on that path. A validated CanonicalV1
@@ -291,9 +294,9 @@ namespace VectorNNTPD.TransitService.Session.Commands
 
             if (lookup.Outcome != ArticleWorkOutcome.Success
                 || lookup.ArticleId is not { } expectedArtId
-                || !VatpEndpointFields.IsCanonicalFqdn(lookup.Fqdn)
-                || lookup.VatpPort is not int vatpPort
-                || !VatpEndpointFields.IsCanonicalPort(vatpPort))
+                || !CacheEndpointFields.IsCanonicalFqdn(lookup.Fqdn)
+                || lookup.ListenerPort is not int listenerPort
+                || !CacheEndpointFields.IsCanonicalPort(listenerPort))
             {
                 ArticleRetrievalLogMessages.TransferUnavailable(
                     Logger,
@@ -302,24 +305,25 @@ namespace VectorNNTPD.TransitService.Session.Commands
                 return ResolveResult.Temporary();
             }
 
-            var vatp = context.Session.VatpArticleClient;
-            if (vatp is null)
+            var backFiller = context.Session.BackFillerNntpArticleClient;
+            if (backFiller is null)
             {
                 ArticleRetrievalLogMessages.TransferUnavailable(
                     Logger,
-                    "VatpClientMissing",
-                    EndpointDetail(lookup.Fqdn, vatpPort));
+                    "BackFillerNntpClientMissing",
+                    EndpointDetail(lookup.Fqdn, listenerPort));
                 return ResolveResult.Temporary();
             }
 
-            VatpFetchResult fetch;
+            BackFillerNntpFetchResult fetch;
             try
             {
-                fetch = await vatp.FetchArticleAsync(
+                fetch = await backFiller.FetchArticleAsync(
                     lookup.Fqdn,
-                    vatpPort,
-                    lookup.RequestId,
+                    listenerPort,
+                    messageId,
                     expectedArtId,
+                    context.Session.ArticleParser,
                     cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -329,11 +333,60 @@ namespace VectorNNTPD.TransitService.Session.Commands
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
             catch (Exception ex)
             {
-                ArticleRetrievalLogMessages.VatpFetchFailed(Logger, ex, lookup.Fqdn, vatpPort, lookup.RequestId);
+                ArticleRetrievalLogMessages.BackFillerNntpFetchFailed(Logger, ex, lookup.Fqdn, listenerPort, lookup.RequestId);
                 return ResolveResult.Temporary();
             }
 
-            return WithSource(MapFetch(fetch, messageId.Span, expectedArtId), RetrievalSource.BackFiller);
+            return WithSource(MapBackFillerFetch(fetch, messageId.Span, expectedArtId, cancellationToken), RetrievalSource.BackFiller);
+        }
+
+        /// <summary>
+        /// Maps a BackFiller NNTP cache result after a validated Article Work Success.
+        /// </summary>
+        /// <remarks>
+        /// Cancellation becomes <see cref="OperationCanceledException"/>. Every unsuccessful collection outcome —
+        /// including CacheListener <c>430</c> and identity mismatch — maps to temporary: Success already
+        /// established that upstream retrieval retained the article, so a later collection miss does not prove
+        /// NotFound. Genuine upstream NotFound is handled from the Article Work outcome before this method runs.
+        /// </remarks>
+        private static ResolveResult MapBackFillerFetch(
+            BackFillerNntpFetchResult fetch,
+            ReadOnlySpan<byte> requestedMessageId,
+            ArticleId expectedArtId,
+            CancellationToken cancellationToken)
+        {
+            switch (fetch.Kind)
+            {
+                case BackFillerNntpFetchKind.Success:
+                    {
+                        var validated = ValidateFetchedRecord(
+                            fetch.Record,
+                            requestedMessageId,
+                            expectedArtId,
+                            fetch.Detail);
+                        if (validated.Kind == ResolveKind.NotFound)
+                        {
+                            ArticleRetrievalLogMessages.BackFillerNntpPostSuccessCollectionFailed(
+                                Logger,
+                                "IdentityMismatch",
+                                fetch.Detail ?? "BackFiller article identity does not match the Article Work Success.");
+                            return ResolveResult.Temporary();
+                        }
+
+                        return validated;
+                    }
+                case BackFillerNntpFetchKind.Cancelled:
+                    throw new OperationCanceledException(cancellationToken);
+                case BackFillerNntpFetchKind.NotFound:
+                    ArticleRetrievalLogMessages.BackFillerNntpPostSuccessCollectionFailed(
+                        Logger,
+                        fetch.Kind.ToString(),
+                        fetch.Detail);
+                    return ResolveResult.Temporary();
+                default:
+                    ArticleRetrievalLogMessages.BackFillerNntpFetchUnsuccessful(Logger, fetch.Kind.ToString(), fetch.Detail);
+                    return ResolveResult.Temporary();
+            }
         }
 
         /// <summary>
@@ -350,7 +403,7 @@ namespace VectorNNTPD.TransitService.Session.Commands
             CancellationToken cancellationToken)
         {
             var logger = Logger;
-            if (fleet.ArticleId != articleId || !TryBindStorageEndpoint(fleet.Fqdn, fleet.VatpPort, out var host, out var port))
+            if (fleet.ArticleId != articleId || !TryBindStorageEndpoint(fleet.Fqdn, fleet.ListenerPort, out var host, out var port))
             {
                 if (logger.IsEnabled(LogLevel.Debug))
                 {
@@ -362,12 +415,12 @@ namespace VectorNNTPD.TransitService.Session.Commands
                         fleet.RequestId);
                 }
 
-                ArticleRetrievalLogMessages.TransferUnavailable(Logger, "StorageEndpoint", EndpointDetail(fleet.Fqdn, fleet.VatpPort));
+                ArticleRetrievalLogMessages.TransferUnavailable(Logger, "StorageEndpoint", EndpointDetail(fleet.Fqdn, fleet.ListenerPort));
                 return ResolveResult.Temporary();
             }
 
-            var vatp = context.Session.VatpArticleClient;
-            if (vatp is null)
+            var nntp = context.Session.BackFillerNntpArticleClient;
+            if (nntp is null)
             {
                 if (logger.IsEnabled(LogLevel.Debug))
                 {
@@ -379,7 +432,7 @@ namespace VectorNNTPD.TransitService.Session.Commands
                         fleet.RequestId);
                 }
 
-                ArticleRetrievalLogMessages.TransferUnavailable(Logger, "VatpClientMissing", EndpointDetail(host, port));
+                ArticleRetrievalLogMessages.TransferUnavailable(Logger, "BackFillerNntpClientMissing", EndpointDetail(host, port));
                 return ResolveResult.Temporary();
             }
 
@@ -394,17 +447,19 @@ namespace VectorNNTPD.TransitService.Session.Commands
             }
 
             var serverId = fleet.ServerId ?? 0;
-            VatpFetchResult fetch;
+            BackFillerNntpFetchResult fetch;
             try
             {
                 fetch = await FetchStorageCandidateAsync(
-                    vatp,
+                    nntp,
                     host,
                     port,
-                    fleet.RequestId,
+                    messageId,
                     articleId,
+                    fleet.RequestId,
                     serverId,
                     attempt: 1,
+                    context.Session.ArticleParser,
                     cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -419,8 +474,6 @@ namespace VectorNNTPD.TransitService.Session.Commands
 
             if (IsAlternateEligible(fetch) && fleet.Alternates is not null)
             {
-                // Caller cancellation is terminal even when an alternate is already retained
-                // or the same cancel has already closed the lookup window.
                 cancellationToken.ThrowIfCancellationRequested();
                 var alternate = await fleet.Alternates.WaitForAlternateAsync(cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
@@ -430,13 +483,15 @@ namespace VectorNNTPD.TransitService.Session.Commands
                     try
                     {
                         fetch = await FetchStorageCandidateAsync(
-                            vatp,
+                            nntp,
                             next.Fqdn,
-                            next.VatpPort,
-                            fleet.RequestId,
+                            next.ListenerPort,
+                            messageId,
                             articleId,
+                            fleet.RequestId,
                             next.ServerId,
                             attempt: 2,
+                            context.Session.ArticleParser,
                             cancellationToken).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException)
@@ -463,17 +518,19 @@ namespace VectorNNTPD.TransitService.Session.Commands
                 }
             }
 
-            return WithSource(MapFetch(fetch, messageId.Span, articleId), RetrievalSource.StorageServer);
+            return WithSource(MapStorageFetch(fetch, messageId.Span, articleId, cancellationToken), RetrievalSource.StorageServer);
         }
 
-        private static async ValueTask<VatpFetchResult> FetchStorageCandidateAsync(
-            IVatpArticleClient vatp,
+        private static async ValueTask<BackFillerNntpFetchResult> FetchStorageCandidateAsync(
+            IBackFillerNntpArticleClient nntp,
             string fqdn,
-            int vatpPort,
-            Guid requestId,
+            int listenerPort,
+            ReadOnlyMemory<byte> messageId,
             ArticleId articleId,
+            Guid requestId,
             int serverId,
             int attempt,
+            NntpArticleParser parser,
             CancellationToken cancellationToken)
         {
             var logger = Logger;
@@ -489,9 +546,14 @@ namespace VectorNNTPD.TransitService.Session.Commands
             }
             try
             {
-                var fetch = await vatp.FetchArticleAsync(fqdn, vatpPort, requestId, articleId, cancellationToken)
-                    .ConfigureAwait(false);
-                if (fetch.Kind != VatpFetchKind.Success && logger.IsEnabled(LogLevel.Debug))
+                var fetch = await nntp.FetchArticleAsync(
+                    fqdn,
+                    listenerPort,
+                    messageId,
+                    articleId,
+                    parser,
+                    cancellationToken).ConfigureAwait(false);
+                if (fetch.Kind != BackFillerNntpFetchKind.Success && logger.IsEnabled(LogLevel.Debug))
                 {
                     var articleIdText = articleId.ToLowerHexString();
                     var kind = fetch.Kind.ToString();
@@ -503,7 +565,7 @@ namespace VectorNNTPD.TransitService.Session.Commands
                         serverId,
                         attempt,
                         kind,
-                        fetch.AcceptedDataBytes,
+                        AcceptedDataBytes: 0,
                         failoverEligible);
                 }
 
@@ -516,26 +578,23 @@ namespace VectorNNTPD.TransitService.Session.Commands
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
             catch (Exception ex)
             {
-                ArticleRetrievalLogMessages.VatpFetchFailed(Logger, ex, fqdn, vatpPort, requestId);
+                ArticleRetrievalLogMessages.StorageNntpFetchFailed(Logger, ex, fqdn, listenerPort, requestId);
                 throw;
             }
         }
 
         /// <summary>
-        /// A second candidate is allowed only when no DATA payload was copied and the failure
-        /// is connection, remote transfer, or protocol. Every other result is terminal.
+        /// A second Storage candidate is allowed for temporary collection failure or a cache <c>430</c>
+        /// (article may still exist on another fleet member). Cancellation is never eligible.
         /// </summary>
-        private static bool IsAlternateEligible(VatpFetchResult fetch) =>
-            fetch.AcceptedDataBytes == 0
-            && fetch.Kind is VatpFetchKind.ConnectionFailure
-                or VatpFetchKind.RemoteTransferFailure
-                or VatpFetchKind.ProtocolFailure;
+        private static bool IsAlternateEligible(BackFillerNntpFetchResult fetch) =>
+            fetch.Kind is BackFillerNntpFetchKind.Temporary or BackFillerNntpFetchKind.NotFound;
 
-        private static bool TryBindStorageEndpoint(string? fqdn, int? vatpPort, out string host, out int port)
+        private static bool TryBindStorageEndpoint(string? fqdn, int? listenerPort, out string host, out int port)
         {
             host = string.Empty;
             port = 0;
-            if (!VatpEndpointFields.IsCanonicalFqdn(fqdn) || vatpPort is not int parsed || !VatpEndpointFields.IsCanonicalPort(parsed))
+            if (!CacheEndpointFields.IsCanonicalFqdn(fqdn) || listenerPort is not int parsed || !CacheEndpointFields.IsCanonicalPort(parsed))
             {
                 return false;
             }
@@ -545,44 +604,60 @@ namespace VectorNNTPD.TransitService.Session.Commands
             return true;
         }
 
-        private static string EndpointDetail(string? fqdn, int? vatpPort) =>
-            FormattableString.Invariant($"fqdn={fqdn} port={vatpPort}");
+        private static string EndpointDetail(string? fqdn, int? listenerPort) =>
+            FormattableString.Invariant($"fqdn={fqdn} port={listenerPort}");
 
-        private static ResolveResult MapFetch(
-            VatpFetchResult fetch,
+        /// <summary>
+        /// Maps a Storage TLS NNTP fetch after a positive fleet lookup.
+        /// </summary>
+        private static ResolveResult MapStorageFetch(
+            BackFillerNntpFetchResult fetch,
             ReadOnlySpan<byte> requestedMessageId,
-            ArticleId expectedArtId)
+            ArticleId expectedArtId,
+            CancellationToken cancellationToken)
         {
             switch (fetch.Kind)
             {
-                case VatpFetchKind.Success:
-                    break;
-                case VatpFetchKind.Cancelled:
-                    throw new OperationCanceledException();
+                case BackFillerNntpFetchKind.Success:
+                    return ValidateFetchedRecord(
+                        fetch.Record,
+                        requestedMessageId,
+                        expectedArtId,
+                        fetch.Detail);
+                case BackFillerNntpFetchKind.Cancelled:
+                    throw new OperationCanceledException(cancellationToken);
                 default:
-                    ArticleRetrievalLogMessages.VatpFetchUnsuccessful(
+                    ArticleRetrievalLogMessages.StorageNntpFetchUnsuccessful(
                         Logger,
                         fetch.Kind.ToString(),
-                        fetch.Error,
-                        fetch.ErrorCode?.ToString());
+                        fetch.Detail);
                     return ResolveResult.Temporary();
             }
+        }
 
-            var record = fetch.Record;
+        /// <summary>
+        /// Requires a non-empty CanonicalV1 record (else temporary) whose ArticleId and Message-ID match the
+        /// request (else not-found).
+        /// </summary>
+        private static ResolveResult ValidateFetchedRecord(
+            ArticleRecord record,
+            ReadOnlySpan<byte> requestedMessageId,
+            ArticleId expectedArtId,
+            string? detail)
+        {
             if (record.ParseStatus != ArticleParseStatus.CanonicalV1 || record.ArtSize <= 0)
             {
-                ArticleRetrievalLogMessages.VatpFetchUnsuccessful(
+                ArticleRetrievalLogMessages.StorageNntpFetchUnsuccessful(
                     Logger,
                     "IncompleteOrMalformedArticle",
-                    fetch.Error,
-                    fetch.ErrorCode?.ToString());
+                    detail);
                 return ResolveResult.Temporary();
             }
 
             if (!record.ArtId.Equals(expectedArtId)
                 || !NntpArticleIdentity.MatchesRequest(record.MessageId, requestedMessageId))
             {
-                ArticleRetrievalLogMessages.IdentityMismatch(Logger, fetch.Error);
+                ArticleRetrievalLogMessages.IdentityMismatch(Logger, detail);
                 return ResolveResult.NotFound();
             }
 

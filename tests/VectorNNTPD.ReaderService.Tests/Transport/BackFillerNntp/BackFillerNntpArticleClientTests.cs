@@ -9,7 +9,7 @@ using VectorNNTPD.Common.Articles;
 using VectorNNTPD.Common.Articles.Parsing;
 using VectorNNTPD.ReaderService.Configuration;
 using VectorNNTPD.ReaderService.Tests.Fixtures;
-using VectorNNTPD.ReaderService.Tests.Transport.Vatp;
+using VectorNNTPD.ReaderService.Tests.TestDoubles;
 using VectorNNTPD.ReaderService.Transport.BackFillerNntp;
 
 namespace VectorNNTPD.ReaderService.Tests.Transport.BackFillerNntp;
@@ -627,7 +627,7 @@ public sealed class BackFillerNntpArticleClientTests
     public async Task Fetch_OverTlsLoopback_ReusesOneConnection()
     {
         var prepared = PrepareArticle(MessageId, "tls body\r\n.leading\r\n");
-        using var certificate = VatpTestCertificates.CreateServerCertificate("backfiller.test");
+        using var certificate = TlsTestCertificates.CreateServerCertificate("backfiller.test");
         using var tcp = new TcpListener(IPAddress.Loopback, 0);
         tcp.Start();
         var port = ((IPEndPoint)tcp.LocalEndpoint).Port;

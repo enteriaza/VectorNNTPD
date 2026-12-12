@@ -45,8 +45,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <exception cref="ArticleWorkResponseValidationException">
         /// Thrown when <paramref name="intent"/> is not a publishable v1 response (<see cref="ArticleWorkResponseValidationException"/>).
         /// <see cref="ArticleWorkOutcome.Cancelled"/> is rejected (cancel settles by NACK-requeue without a terminal reply).
-        /// Success requires a canonical FQDN from <see cref="VatpEndpointFields.IsCanonicalFqdn"/>,
-        /// a port accepted by <see cref="VatpEndpointFields.IsCanonicalPort"/>, and a 64-character lowercase
+        /// Success requires a canonical FQDN from <see cref="CacheEndpointFields.IsCanonicalFqdn"/>,
+        /// a port accepted by <see cref="CacheEndpointFields.IsCanonicalPort"/>, and a 64-character lowercase
         /// hexadecimal article id, and must not include <c>error</c>. Other publishable outcomes require a
         /// non-empty <c>error</c> and must not include success fields.
         /// </exception>
@@ -146,12 +146,12 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             {
                 case ArticleWorkOutcome.Success:
                     RequireIdentity(intent);
-                    if (!VatpEndpointFields.IsCanonicalFqdn(intent.Fqdn))
+                    if (!CacheEndpointFields.IsCanonicalFqdn(intent.Fqdn))
                     {
                         throw new ArticleWorkResponseValidationException("Success response requires a lowercase dotted DNS fqdn.");
                     }
 
-                    if (intent.ListenerPort is not { } listenerPort || !VatpEndpointFields.IsCanonicalPort(listenerPort))
+                    if (intent.ListenerPort is not { } listenerPort || !CacheEndpointFields.IsCanonicalPort(listenerPort))
                     {
                         throw new ArticleWorkResponseValidationException("Success response requires a listenerPort in the range 1–65535.");
                     }

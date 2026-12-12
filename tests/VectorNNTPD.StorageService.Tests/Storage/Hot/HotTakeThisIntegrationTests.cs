@@ -18,14 +18,15 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             var messageId = "<take@example>"u8.ToArray();
             var article = "Message-ID: <take@example>\r\nSubject: t\r\n\r\nhello\r\n"u8.ToArray();
             await using var transport = new DuplexPipeStorageListenerTransport();
+            var inbox = CreateInbox();
             var session = CreateSession(transport, harness.Store);
             var run = session.RunAsync(CancellationToken.None);
 
-            await ExpectGreetingAsync(transport);
+            await ExpectGreetingAsync(transport, inbox);
             await WriteTakeThisAsync(transport, messageId, article);
-            Assert.Equal("239 <take@example>", await ReadLineAsync(transport));
+            Assert.Equal("239 <take@example>", await ReadLineAsync(transport, inbox));
             await WriteAsync(transport, "QUIT\r\n"u8.ToArray());
-            Assert.Equal("205 Connection closing", await ReadLineAsync(transport));
+            Assert.Equal("205 Connection closing", await ReadLineAsync(transport, inbox));
             Assert.Equal(StorageNntpFeedSessionEndReason.Closed, await run.WaitAsync(Safety));
 
             var id = HashedMessageId.FromMessageId(messageId);
@@ -49,14 +50,15 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             var messageId = "<cmd@example>"u8.ToArray();
             var article = "Message-ID: <other@example>\r\n\r\nbody\r\n"u8.ToArray();
             await using var transport = new DuplexPipeStorageListenerTransport();
+            var inbox = CreateInbox();
             var session = CreateSession(transport, harness.Store);
             var run = session.RunAsync(CancellationToken.None);
 
-            await ExpectGreetingAsync(transport);
+            await ExpectGreetingAsync(transport, inbox);
             await WriteTakeThisAsync(transport, messageId, article);
-            Assert.Equal("239 <cmd@example>", await ReadLineAsync(transport));
+            Assert.Equal("239 <cmd@example>", await ReadLineAsync(transport, inbox));
             await WriteAsync(transport, "QUIT\r\n"u8.ToArray());
-            Assert.Equal("205 Connection closing", await ReadLineAsync(transport));
+            Assert.Equal("205 Connection closing", await ReadLineAsync(transport, inbox));
             await run.WaitAsync(Safety);
 
             var open = await harness.Store.OpenReadAsync(HashedMessageId.FromMessageId(messageId), CancellationToken.None);
@@ -76,14 +78,15 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             var messageId = "<stuff@example>"u8.ToArray();
             var article = "Message-ID: <stuff@example>\r\n\r\n..dotted-line\r\n"u8.ToArray();
             await using var transport = new DuplexPipeStorageListenerTransport();
+            var inbox = CreateInbox();
             var session = CreateSession(transport, harness.Store);
             var run = session.RunAsync(CancellationToken.None);
 
-            await ExpectGreetingAsync(transport);
+            await ExpectGreetingAsync(transport, inbox);
             await WriteTakeThisAsync(transport, messageId, article);
-            Assert.Equal("239 <stuff@example>", await ReadLineAsync(transport));
+            Assert.Equal("239 <stuff@example>", await ReadLineAsync(transport, inbox));
             await WriteAsync(transport, "QUIT\r\n"u8.ToArray());
-            Assert.Equal("205 Connection closing", await ReadLineAsync(transport));
+            Assert.Equal("205 Connection closing", await ReadLineAsync(transport, inbox));
             await run.WaitAsync(Safety);
 
             var open = await harness.Store.OpenReadAsync(HashedMessageId.FromMessageId(messageId), CancellationToken.None);
@@ -101,14 +104,73 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
         {
             await using var harness = await StoreHarness.CreateAsync();
             await using var transport = new DuplexPipeStorageListenerTransport();
+            var inbox = CreateInbox();
             var session = CreateSession(transport, harness.Store);
             var run = session.RunAsync(CancellationToken.None);
 
-            await ExpectGreetingAsync(transport);
+            await ExpectGreetingAsync(transport, inbox);
             await WriteAsync(transport, "TAKETHIS not-a-msgid\r\n"u8.ToArray());
-            Assert.Equal("501 Syntax error", await ReadLineAsync(transport));
+            Assert.Equal("501 Syntax error", await ReadLineAsync(transport, inbox));
             await WriteAsync(transport, "QUIT\r\n"u8.ToArray());
-            Assert.Equal("205 Connection closing", await ReadLineAsync(transport));
+            Assert.Equal("205 Connection closing", await ReadLineAsync(transport, inbox));
+            await run.WaitAsync(Safety);
+        }
+
+        [Fact]
+        public async Task TakeThis_ThenArticle_ReturnsExactStoredWireBytes()
+        {
+            await using var harness = await StoreHarness.CreateAsync();
+            var messageId = "<roundtrip@example>"u8.ToArray();
+            var article = "Message-ID: <roundtrip@example>\r\nSubject: rt\r\n\r\n..stuffed\r\nbody\r\n"u8.ToArray();
+            await using var transport = new DuplexPipeStorageListenerTransport();
+            var inbox = CreateInbox();
+            var session = CreateSession(transport, harness.Store);
+            var run = session.RunAsync(CancellationToken.None);
+
+            await ExpectGreetingAsync(transport, inbox);
+            await WriteTakeThisAsync(transport, messageId, article);
+            Assert.Equal("239 <roundtrip@example>", await ReadLineAsync(transport, inbox));
+
+            await WriteAsync(transport, "ARTICLE <roundtrip@example>\r\n"u8.ToArray());
+            Assert.Equal("220 0 <roundtrip@example> article follows", await ReadLineAsync(transport, inbox));
+            var returned = await ReadMultilinePayloadAsync(transport, inbox);
+            Assert.Equal(article, returned);
+
+            await WriteAsync(transport, "QUIT\r\n"u8.ToArray());
+            Assert.Equal("205 Connection closing", await ReadLineAsync(transport, inbox));
+            await run.WaitAsync(Safety);
+        }
+
+        [Fact]
+        public async Task Article_Miss_Returns430()
+        {
+            await using var harness = await StoreHarness.CreateAsync();
+            await using var transport = new DuplexPipeStorageListenerTransport();
+            var inbox = CreateInbox();
+            var session = CreateSession(transport, harness.Store);
+            var run = session.RunAsync(CancellationToken.None);
+
+            await ExpectGreetingAsync(transport, inbox);
+            await WriteAsync(transport, "ARTICLE <missing@example>\r\n"u8.ToArray());
+            Assert.Equal("430 No Such Article Found", await ReadLineAsync(transport, inbox));
+            await WriteAsync(transport, "QUIT\r\n"u8.ToArray());
+            Assert.Equal("205 Connection closing", await ReadLineAsync(transport, inbox));
+            await run.WaitAsync(Safety);
+        }
+
+        [Fact]
+        public async Task Article_WhenStoreNotReady_Returns500()
+        {
+            await using var transport = new DuplexPipeStorageListenerTransport();
+            var inbox = CreateInbox();
+            var session = CreateSession(transport, UnavailableHotArticleStore.Instance);
+            var run = session.RunAsync(CancellationToken.None);
+
+            await ExpectGreetingAsync(transport, inbox);
+            await WriteAsync(transport, "ARTICLE <want@example>\r\n"u8.ToArray());
+            Assert.Equal("500 Storage unavailable", await ReadLineAsync(transport, inbox));
+            await WriteAsync(transport, "QUIT\r\n"u8.ToArray());
+            Assert.Equal("205 Connection closing", await ReadLineAsync(transport, inbox));
             await run.WaitAsync(Safety);
         }
 
@@ -127,9 +189,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
                 NullLogger.Instance,
                 "cache01.test");
 
-        private static async Task ExpectGreetingAsync(DuplexPipeStorageListenerTransport transport)
+        private static async Task ExpectGreetingAsync(
+            DuplexPipeStorageListenerTransport transport,
+            ClientInbox inbox)
         {
-            var greeting = await ReadLineAsync(transport).WaitAsync(Safety);
+            var greeting = await ReadLineAsync(transport, inbox).WaitAsync(Safety);
             Assert.StartsWith("200 ", greeting, StringComparison.Ordinal);
         }
 
@@ -151,9 +215,22 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             await transport.ClientWriter.FlushAsync().ConfigureAwait(false);
         }
 
-        private static async Task<string> ReadLineAsync(DuplexPipeStorageListenerTransport transport)
+        /// <summary>
+        /// Shared receive scratch for one client connection so line and multiline framing
+        /// do not discard bytes already pulled from the pipe.
+        /// </summary>
+        private sealed class ClientInbox
         {
-            var pending = new List<byte>();
+            public List<byte> Pending { get; } = [];
+        }
+
+        private static ClientInbox CreateInbox() => new();
+
+        private static async Task<string> ReadLineAsync(
+            DuplexPipeStorageListenerTransport transport,
+            ClientInbox inbox)
+        {
+            var pending = inbox.Pending;
             using var timeout = new CancellationTokenSource(Safety);
             while (true)
             {
@@ -167,19 +244,53 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
                     }
                 }
 
-                var result = await transport.ClientReader.ReadAsync(timeout.Token).ConfigureAwait(false);
-                if (result.Buffer.IsEmpty && result.IsCompleted)
-                {
-                    throw new EndOfStreamException("Server closed without a response line.");
-                }
-
-                foreach (var segment in result.Buffer)
-                {
-                    pending.AddRange(segment.ToArray());
-                }
-
-                transport.ClientReader.AdvanceTo(result.Buffer.End);
+                await ReadMoreAsync(transport, pending, timeout.Token).ConfigureAwait(false);
             }
+        }
+
+        /// <summary>Reads multiline ARTICLE payload until a lone <c>.CRLF</c> terminator; returns body without terminator.</summary>
+        private static async Task<byte[]> ReadMultilinePayloadAsync(
+            DuplexPipeStorageListenerTransport transport,
+            ClientInbox inbox)
+        {
+            var pending = inbox.Pending;
+            using var timeout = new CancellationTokenSource(Safety);
+            while (true)
+            {
+                for (var i = 0; i < pending.Count - 2; i++)
+                {
+                    if (pending[i] == (byte)'.'
+                        && pending[i + 1] == (byte)'\r'
+                        && pending[i + 2] == (byte)'\n'
+                        && (i == 0 || pending[i - 1] == (byte)'\n'))
+                    {
+                        var payload = pending.GetRange(0, i).ToArray();
+                        pending.RemoveRange(0, i + 3);
+                        return payload;
+                    }
+                }
+
+                await ReadMoreAsync(transport, pending, timeout.Token).ConfigureAwait(false);
+            }
+        }
+
+        private static async Task ReadMoreAsync(
+            DuplexPipeStorageListenerTransport transport,
+            List<byte> pending,
+            CancellationToken cancellationToken)
+        {
+            var result = await transport.ClientReader.ReadAsync(cancellationToken).ConfigureAwait(false);
+            if (result.Buffer.IsEmpty && result.IsCompleted)
+            {
+                throw new EndOfStreamException("Server closed without completing the response.");
+            }
+
+            foreach (var segment in result.Buffer)
+            {
+                pending.AddRange(segment.ToArray());
+            }
+
+            transport.ClientReader.AdvanceTo(result.Buffer.End);
         }
 
         private sealed class StoreHarness : IAsyncDisposable

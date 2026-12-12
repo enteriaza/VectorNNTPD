@@ -11,7 +11,7 @@ namespace VectorNNTPD.StorageService.Storage
         long UsedBytes,
         long AvailableBytes,
         DateTimeOffset LastSeen,
-        int? VatpPort,
+        int? ListenerPort,
         bool IsDraining,
         DateTimeOffset NewestMessageTimestamp)
     {
@@ -84,7 +84,7 @@ namespace VectorNNTPD.StorageService.Storage
                 || prior.TotalBytes != after.TotalBytes
                 || prior.UsedBytes != after.UsedBytes
                 || prior.AvailableBytes != after.AvailableBytes
-                || prior.VatpPort != after.VatpPort
+                || prior .ListenerPort != after .ListenerPort
                 || prior.IsDraining != after.IsDraining;
         }
 
@@ -114,7 +114,7 @@ namespace VectorNNTPD.StorageService.Storage
                     0,
                     0,
                     receivedAt,
-                    announcement.VatpPort,
+                    announcement.ListenerPort,
                     IsDraining: true,
                     announcement.Timestamp.ToUniversalTime()),
                 (_, existing) =>
@@ -129,7 +129,7 @@ namespace VectorNNTPD.StorageService.Storage
                     {
                         ServerId = announcement.ServerId,
                         LastSeen = receivedAt,
-                        VatpPort = announcement.VatpPort,
+                        ListenerPort = announcement.ListenerPort,
                         IsDraining = true,
                         NewestMessageTimestamp = timestamp,
                     };
@@ -144,7 +144,7 @@ namespace VectorNNTPD.StorageService.Storage
             return !prior.IsDraining
                 || prior.NewestMessageTimestamp != after.NewestMessageTimestamp
                 || prior.ServerId != after.ServerId
-                || prior.VatpPort != after.VatpPort;
+                || prior .ListenerPort != after .ListenerPort;
         }
 
         /// <inheritdoc />
@@ -191,7 +191,7 @@ namespace VectorNNTPD.StorageService.Storage
                 advertisement.UsedBytes,
                 advertisement.AvailableBytes,
                 receivedAt,
-                advertisement.VatpPort,
+                advertisement.ListenerPort,
                 IsDraining: false,
                 advertisement.Timestamp.ToUniversalTime());
 
@@ -219,7 +219,7 @@ namespace VectorNNTPD.StorageService.Storage
                 advertisement.UsedBytes,
                 advertisement.AvailableBytes,
                 receivedAt,
-                advertisement.VatpPort,
+                advertisement.ListenerPort,
                 IsDraining: false,
                 timestamp);
         }

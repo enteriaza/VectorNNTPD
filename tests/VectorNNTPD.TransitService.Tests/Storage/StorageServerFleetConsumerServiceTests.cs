@@ -145,7 +145,7 @@ public sealed class StorageServerFleetConsumerServiceTests
         await channel.DeliverAsync(1, advertisement);
         var selected = Assert.Single(registry.GetActive(DateTimeOffset.Parse("2026-09-29T12:00:01Z")));
         Assert.Equal(900, selected.AvailableBytes);
-        Assert.Equal(1191, selected.VatpPort);
+        Assert.Equal(1191, selected .ListenerPort);
         Assert.False(selected.IsDraining);
 
         var draining = StorageServerLifecycleWireProtocol.SerializeV1(
@@ -161,9 +161,9 @@ public sealed class StorageServerFleetConsumerServiceTests
         Assert.True(registry.TryGet("cache07.usenet.ninja", out var drained));
         Assert.True(drained.IsDraining);
         Assert.Equal(900, drained.AvailableBytes);
-        Assert.Equal(1191, drained.VatpPort);
+        Assert.Equal(1191, drained .ListenerPort);
 
-        var ready = """{"version":1,"serverId":7,"fqdn":"cache07.usenet.ninja","state":"Ready","timestamp":"2026-09-29T12:00:04.0000000Z","vatpPort":1191}"""u8.ToArray();
+        var ready = """{"version":1,"serverId":7,"fqdn":"cache07.usenet.ninja","state":"Ready","timestamp":"2026-09-29T12:00:04.0000000Z","listenerPort":1191}"""u8.ToArray();
         await channel.DeliverAsync(3, ready);
         Assert.Contains(3UL, channel.Acks);
         Assert.Empty(registry.GetActive(DateTimeOffset.Parse("2026-09-29T12:00:04Z")));
@@ -171,7 +171,7 @@ public sealed class StorageServerFleetConsumerServiceTests
         Assert.True(drained.IsDraining);
         Assert.Equal(900, drained.AvailableBytes);
 
-        var invalid = """{"version":1,"serverId":7,"fqdn":"cache07.usenet.ninja","state":"Offline","timestamp":"2026-09-29T12:00:03.0000000Z","vatpPort":1191}"""u8.ToArray();
+        var invalid = """{"version":1,"serverId":7,"fqdn":"cache07.usenet.ninja","state":"Offline","timestamp":"2026-09-29T12:00:03.0000000Z","listenerPort":1191}"""u8.ToArray();
         await channel.DeliverAsync(4, invalid);
         Assert.Contains(4UL, channel.Acks);
         Assert.Empty(registry.GetActive(DateTimeOffset.Parse("2026-09-29T12:00:03Z")));

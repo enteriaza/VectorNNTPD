@@ -434,8 +434,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.Unavailable, null, null));
             }
 
-            if (!_index.TryGet(id, out var entry)
-                && !TryResolveArticleFromSqlite(id, out entry))
+            // Published presence is RAM-only after readiness. Do not miss-fill from SQLite on the
+            // NNTP ARTICLE / availability path (durable index is for startup recovery and dump commit).
+            if (!_index.TryGet(id, out var entry))
             {
                 return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.NotFound, null, null));
             }

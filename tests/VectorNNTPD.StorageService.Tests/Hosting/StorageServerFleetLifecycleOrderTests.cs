@@ -31,7 +31,7 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
     public sealed class StorageServerFleetLifecycleOrderTests
     {
         [Fact]
-        public async Task AdvertisementPublisher_DoesNotStartBeforeVatpListener()
+        public async Task AdvertisementPublisher_DoesNotStartBeforeNntpListener()
         {
             await using var session = await FleetSession.StartHeldAtListenerAsync();
             Assert.NotEqual(StorageNntpListenerState.Running, session.Listener.State);
@@ -43,7 +43,7 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
         }
 
         [Fact]
-        public async Task AdvertisementPublisher_StartsAfterVatpListener()
+        public async Task AdvertisementPublisher_StartsAfterNntpListener()
         {
             await using var session = await FleetSession.StartAsync();
             Assert.Equal(StorageNntpListenerState.Running, session.Listener.State);
@@ -54,7 +54,7 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
         }
 
         [Fact]
-        public async Task AdvertisementPublisher_StopsBeforeVatpListener()
+        public async Task AdvertisementPublisher_StopsBeforeNntpListener()
         {
             await using var session = await FleetSession.StartAsync(traceStops: true);
             await WaitForAsync(() => session.Publisher.PublishedCount >= 1, TimeSpan.FromSeconds(5));

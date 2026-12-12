@@ -64,7 +64,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             Assert.Equal(runtime.ServerId, response.ServerId);
             Assert.Equal(runtime.Fqdn, response.Fqdn);
             Assert.Equal(articleId, response.ArticleId);
-            Assert.Equal(runtime.BindPortTls, response.VatpPort);
+            Assert.Equal(runtime.BindPortTls, response.ListenerPort);
         }
 
         [Fact]
@@ -305,7 +305,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                     publication.Body.Span,
                     out var response,
                     out _));
-            Assert.Equal(2443, response!.VatpPort);
+            Assert.Equal(2443, response! .ListenerPort);
             Assert.Equal(7, response.ServerId);
             Assert.Equal(runtime.Fqdn, response.Fqdn);
         }

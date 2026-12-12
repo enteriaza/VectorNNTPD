@@ -70,7 +70,7 @@ public sealed class StorageServerRegistryTests
 
         var selected = Assert.Single(registry.GetActive(t0));
         Assert.Equal(1, selected.ServerId);
-        Assert.Equal(1191, selected.VatpPort);
+        Assert.Equal(1191, selected .ListenerPort);
         Assert.False(selected.IsDraining);
         Assert.True(StorageServerPlacementSelector.TrySelect(registry.GetActive(t0), out var target));
         Assert.Equal("cache01.usenet.ninja", target.Fqdn);

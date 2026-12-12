@@ -30,7 +30,6 @@ Permanent documentation for the **VectorNNTPD** solution in `VectorNNTPD.slnx`:
 | [common/architecture.md](common/architecture.md) | Common boundaries |
 | [common/configuration.md](common/configuration.md) | Shared configuration helpers |
 | [common/ArticleRecord.md](common/ArticleRecord.md) | Canonical article envelope |
-| [common/vatp.md](common/vatp.md) | Vector Article Transfer Protocol |
 | [common/systemd-host-abstraction.md](common/systemd-host-abstraction.md) | **Proposal only** — Storage vs BackFiller systemd stacks |
 
 ## Common ownership vs Reader/Transit duplication

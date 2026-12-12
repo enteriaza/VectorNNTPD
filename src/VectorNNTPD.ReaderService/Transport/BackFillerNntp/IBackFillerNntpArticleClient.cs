@@ -4,11 +4,10 @@ using VectorNNTPD.Common.Articles.Parsing;
 namespace VectorNNTPD.ReaderService.Transport.BackFillerNntp
 {
     /// <summary>
-    /// Fetches an Article Work Success article from the BackFiller TLS NNTP cache listener named in that response.
+    /// Fetches an article over TLS NNTP <c>ARTICLE</c> from a BackFiller cache listener or a Storage fleet listener.
     /// </summary>
     /// <remarks>
-    /// StorageServer retrieval does not use this client. RequestId is not part of the NNTP exchange: the listener
-    /// looks the article up by Message-ID only.
+    /// RequestId is not part of the NNTP exchange: the listener looks the article up by Message-ID only.
     /// </remarks>
     public interface IBackFillerNntpArticleClient
     {

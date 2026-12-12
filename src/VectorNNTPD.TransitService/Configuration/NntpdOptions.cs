@@ -432,5 +432,15 @@ namespace VectorNNTPD.TransitService.Configuration
         /// </remarks>
         [Required]
         public ArticleIngestionOptions ArticleIngestion { get; set; } = new();
+
+        /// <summary>
+        /// Gets or sets the TLS NNTP <c>ARTICLE</c> client pool options (<c>Nntpd:BackFillerNntp</c>).
+        /// </summary>
+        /// <remarks>
+        /// Used after an Article Work Success and for positive Storage fleet fetches against the
+        /// named <c>fqdn</c>/<c>listenerPort</c> listener.
+        /// </remarks>
+        [Required]
+        public BackFillerNntpOptions BackFillerNntp { get; set; } = new();
     }
 }

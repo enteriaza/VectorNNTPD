@@ -20,8 +20,8 @@ using VectorNNTPD.Common.Networking.Proxy;
 namespace VectorNNTPD.ReaderService.Tests.Session;
 
 /// <summary>
-/// ARTICLE/HEAD/BODY/STAT argument-form failure codes and message-id RPC/VATP wiring prerequisites.
-/// Successful message-id retrieval is covered by <see cref="ArticleRetrievalVatpCommandTests"/>.
+/// ARTICLE/HEAD/BODY/STAT argument-form failure codes and message-id RPC/Storage NNTP TLS wiring prerequisites.
+/// Successful message-id retrieval is covered by <see cref="ArticleRetrievalStorageNntpCommandTests"/>.
 /// </summary>
 public sealed class ArticleRetrievalCommandTests
 {
@@ -42,7 +42,7 @@ public sealed class ArticleRetrievalCommandTests
         };
 
     [Fact]
-    public async Task ArticleMessageId_InvokesRpc_WithoutVatp_Returns400()
+    public async Task ArticleMessageId_InvokesRpc_WithoutStorageNntpFetch_Returns400()
     {
         await using var duplex = await ArticleDuplex.CreateAsync();
         var rpc = new RecordingArticleWorkRpcClient();

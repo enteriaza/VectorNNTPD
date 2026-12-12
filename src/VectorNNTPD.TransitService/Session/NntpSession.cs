@@ -24,7 +24,7 @@ using VectorNNTPD.TransitService.Newsgroups;
 using VectorNNTPD.TransitService.Transit;
 using VectorNNTPD.TransitService.RabbitMq.ArticleWork;
 using VectorNNTPD.TransitService.Storage;
-using VectorNNTPD.TransitService.Transport.Vatp;
+using VectorNNTPD.TransitService.Transport.BackFillerNntp;
 using VectorNNTPD.TransitService.SessionState.RateLimiting;
 using VectorNNTPD.Common.Networking.Proxy;
 namespace VectorNNTPD.TransitService.Session
@@ -112,14 +112,14 @@ namespace VectorNNTPD.TransitService.Session
             IAccountByteAccountant? accountBytes = null,
             IAccountRateAllocator? accountRates = null,
             IArticleWorkRpcClient? articleWorkRpc = null,
-            IVatpArticleClient? vatpArticleClient = null,
             IStorageArticleLookupClient? storageArticleLookup = null,
             IPostFilter? postFilter = null,
             PostFilterMetrics? postFilterMetrics = null,
             IPostFilterRejectionEvidenceQueue? postFilterEvidence = null,
             INewsLogWriter? newsLog = null,
             TransitOptions? transit = null,
-            NntpServerRole serverRole = NntpServerRole.Transit)
+            NntpServerRole serverRole = NntpServerRole.Transit,
+            IBackFillerNntpArticleClient? backFillerNntpArticleClient = null)
         {
             ArgumentNullException.ThrowIfNull(connection);
             ArgumentNullException.ThrowIfNull(logger);
@@ -188,7 +188,7 @@ namespace VectorNNTPD.TransitService.Session
             AccountBytes = accountBytes ?? NullAccountByteAccountant.Instance;
             AccountRates = accountRates ?? NullAccountRateAllocator.Instance;
             ArticleWorkRpc = articleWorkRpc;
-            VatpArticleClient = vatpArticleClient;
+            BackFillerNntpArticleClient = backFillerNntpArticleClient;
             StorageArticleLookup = storageArticleLookup;
             PostFilter = postFilter ?? DisabledPostFilter.Instance;
             PostFilterMetrics = postFilterMetrics ?? new PostFilterMetrics();
@@ -216,10 +216,10 @@ namespace VectorNNTPD.TransitService.Session
         internal IArticleWorkRpcClient? ArticleWorkRpc { get; }
 
         /// <summary>
-        /// Gets the VATP article client used after ArticleWork Success, or
-        /// <see langword="null"/> when tests construct a session without VATP.
+        /// Gets the TLS NNTP <c>ARTICLE</c> client used for positive StorageServer fetches and after
+        /// ArticleWork Success, or <see langword="null"/> when tests construct a session without it.
         /// </summary>
-        internal IVatpArticleClient? VatpArticleClient { get; }
+        internal IBackFillerNntpArticleClient? BackFillerNntpArticleClient { get; }
 
         /// <summary>
         /// Gets the StorageServer fleet lookup used after a definitive ArticleWork miss, or

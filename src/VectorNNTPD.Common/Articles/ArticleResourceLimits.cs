@@ -11,7 +11,7 @@ namespace VectorNNTPD.Common.Articles
     internal static class ArticleResourceLimits
     {
         /// <summary>
-        /// StorageServer and VATP article-size ceiling, and the parser default when the caller does not supply
+        /// StorageServer article-size ceiling, and the parser default when the caller does not supply
         /// <c>nntpsharedconfig.maxartsize</c>. NNTPD and BackFiller pass that database value into parse and materialize.
         /// </summary>
         public const int MaxArticleBytes = 5 * 1024 * 1024;

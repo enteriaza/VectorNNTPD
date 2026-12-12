@@ -1,40 +1,42 @@
 using VectorNNTPD.Common.Articles;
-using VectorNNTPD.Common.Articles.Parsing;
-using VectorNNTPD.Common.Transport.ArticleTransfer;
+using VectorNNTPD.Common.Articles.Validation;
 
 namespace VectorNNTPD.TransitService.Storage
 {
     /// <summary>Observable result of one single-copy placement attempt.</summary>
     public enum ArticlePlacementKind : byte
     {
-        /// <summary>Journal accept completed. Matches <c>ArticleAcceptOutcome.Accepted</c> (1).</summary>
+        /// <summary>Storage accepted the article (<c>239</c>), or a local path recorded accept.</summary>
         Accepted = 1,
 
-        /// <summary>Identical article already represented. Matches <c>ArticleAcceptOutcome.Duplicate</c> (2).</summary>
+        /// <summary>Identical article already represented. Wire <c>239</c> cannot distinguish this; used by local recording.</summary>
         Duplicate = 2,
 
-        /// <summary>Conflicting ArtHash or ArtSize. Matches <c>ArticleAcceptOutcome.Conflict</c> (3).</summary>
+        /// <summary>Conflicting ArtHash or ArtSize. Not produced by Storage NNTP; used by local recording.</summary>
         Conflict = 3,
 
-        /// <summary>Journal pressure rejection. Matches <c>ArticleAcceptOutcome.RejectedPressure</c> (4).</summary>
+        /// <summary>Journal pressure rejection. Not produced by Storage NNTP; used by local recording and retry.</summary>
         RejectedPressure = 4,
 
-        /// <summary>Canonical or integrity rejection. Matches <c>ArticleAcceptOutcome.RejectedInvalid</c> (5).</summary>
+        /// <summary>Canonical, integrity, or Storage <c>439</c> rejection.</summary>
         RejectedInvalid = 5,
 
-        /// <summary>Capacity rejection. Matches <c>ArticleAcceptOutcome.RejectedCapacity</c> (6).</summary>
+        /// <summary>Capacity rejection. Not produced by Storage NNTP; used by local recording.</summary>
         RejectedCapacity = 6,
 
         /// <summary>No eligible registry entry. No dial.</summary>
         NoActiveServer = 7,
 
-        /// <summary>Connect, TLS, protocol FAIL, or I/O failure before END was fully written.</summary>
+        /// <summary>Connect, TLS, greeting, I/O, or unexpected status before the article was fully written.</summary>
         TransportFailure = 8,
 
         /// <summary>Caller cancelled before the server could accept.</summary>
         Cancelled = 9,
 
-        /// <summary>END was written and RESULT was not observed. The journal may already hold the article.</summary>
+        /// <summary>
+        /// The stuffed article and terminator were written and no <c>239</c>/<c>439</c> was observed.
+        /// Storage may already hold the article.
+        /// </summary>
         AcknowledgementNotObserved = 10,
     }
 
@@ -46,16 +48,17 @@ namespace VectorNNTPD.TransitService.Storage
         /// <summary>Gets whether the StorageServer accepted responsibility or already held the same article.</summary>
         public bool Succeeded => Kind is ArticlePlacementKind.Accepted or ArticlePlacementKind.Duplicate;
 
-        /// <summary>Maps a RESULT outcome byte. Unknown bytes are transport failures.</summary>
-        public static ArticlePlacementResult FromOutcomeByte(byte outcome) => outcome switch
+        /// <summary>
+        /// Maps a Storage TAKETHIS status code.
+        /// <c>239</c> is <see cref="ArticlePlacementKind.Accepted"/> (Storage also returns <c>239</c> for
+        /// already-present articles; the wire cannot separate Duplicate).
+        /// <c>439</c> is <see cref="ArticlePlacementKind.RejectedInvalid"/>.
+        /// </summary>
+        public static ArticlePlacementResult FromTakeThisStatus(int code) => code switch
         {
-            (byte)ArticlePlacementKind.Accepted => new(ArticlePlacementKind.Accepted),
-            (byte)ArticlePlacementKind.Duplicate => new(ArticlePlacementKind.Duplicate),
-            (byte)ArticlePlacementKind.Conflict => new(ArticlePlacementKind.Conflict),
-            (byte)ArticlePlacementKind.RejectedPressure => new(ArticlePlacementKind.RejectedPressure),
-            (byte)ArticlePlacementKind.RejectedInvalid => new(ArticlePlacementKind.RejectedInvalid),
-            (byte)ArticlePlacementKind.RejectedCapacity => new(ArticlePlacementKind.RejectedCapacity),
-            _ => new(ArticlePlacementKind.TransportFailure, "result-outcome"),
+            239 => new(ArticlePlacementKind.Accepted),
+            439 => new(ArticlePlacementKind.RejectedInvalid),
+            _ => new(ArticlePlacementKind.TransportFailure, "status"),
         };
     }
 
@@ -73,7 +76,7 @@ namespace VectorNNTPD.TransitService.Storage
             var found = false;
             foreach (var entry in active)
             {
-                if (entry.VatpPort is not (>= 1 and <= 65535))
+                if (entry.ListenerPort is not (>= 1 and <= 65535))
                 {
                     continue;
                 }
@@ -104,42 +107,27 @@ namespace VectorNNTPD.TransitService.Storage
         }
     }
 
-    /// <summary>Builds VATP META from a CanonicalV1 record.</summary>
-    public static class ArticlePlacementMeta
+    /// <summary>Validates a CanonicalV1 record for NNTP TAKETHIS placement.</summary>
+    public static class ArticlePlacementWire
     {
-        private static readonly NntpArticleHeaderName[] DateHeaders =
-        [
-            NntpArticleHeaderName.Date,
-            NntpArticleHeaderName.InjectionDate,
-            NntpArticleHeaderName.NntpPostingDate,
-            NntpArticleHeaderName.Posted,
-            NntpArticleHeaderName.XDate,
-            NntpArticleHeaderName.DeliveryDate,
-        ];
-
         /// <summary>
-        /// Recovers the winning Date-family header by locating fields that match the record,
-        /// then builds META with <see cref="ArticleCanonicalTransferMeta.FromRecord"/>.
+        /// Requires CanonicalV1, a valid Message-ID header, positive size, and frameable ArtData
+        /// (CRLF lines, no NUL, header stuffing rules from <see cref="CanonicalArticleDeliveryFraming"/>).
         /// </summary>
-        public static bool TryFromRecord(in ArticleRecord record, out ArticleCanonicalTransferMeta meta)
+        public static bool TryValidate(in ArticleRecord record)
         {
-            meta = default;
             if (record.ParseStatus != ArticleParseStatus.CanonicalV1 || record.ArtSize <= 0)
             {
                 return false;
             }
 
-            var artData = record.ArtData.Span;
-            foreach (var name in DateHeaders)
+            var messageId = record.MessageId;
+            if (messageId.IsEmpty || !NntpMessageIdValidation.IsValidMessageId(messageId))
             {
-                if (ArticleFieldTable.Locate(artData, name).Equals(record.Fields))
-                {
-                    meta = ArticleCanonicalTransferMeta.FromRecord(in record, name);
-                    return true;
-                }
+                return false;
             }
 
-            return false;
+            return record.Framing.IsFrameable;
         }
     }
 }

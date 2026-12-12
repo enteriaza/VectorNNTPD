@@ -6,7 +6,7 @@ This document describes the migrated NNTP server split in VectorNNTPD. It does n
 
 | Project | Role |
 |---------|------|
-| `VectorNNTPD.Common` | Shared connectivity and domain primitives (ACME, Cloudflare, NntpDB, articles, VATP, RabbitMQ connection lifecycle) **and** the authoritative high-performance listen/accept + `System.IO.Pipelines` duplex transport (`SocketAcceptListener`, `NntpConnection`, related pipe/rate-limit helpers). Not an NNTP session/command server library. |
+| `VectorNNTPD.Common` | Shared connectivity and domain primitives (ACME, Cloudflare, NntpDB, articles, RabbitMQ connection lifecycle, cache-fleet wire types) **and** the authoritative high-performance listen/accept + `System.IO.Pipelines` duplex transport (`SocketAcceptListener`, `NntpConnection`, related pipe/rate-limit helpers). Not an NNTP session/command server library. |
 | `VectorNNTPD.ReaderService` | Reader executable **and** Reader NNTP implementation (session/commands, listeners, auth, PostFilter, moderation, email, Redis session state, ingestion, RabbitMQ topology) |
 | `VectorNNTPD.TransitService` | Transit executable **and** Transit NNTP implementation (peer DNS/auth, CHECK/TAKETHIS/IHAVE, transit peer state, shared plumbing duplicated for independence) |
 | `tests/VectorNNTPD.ReaderService.Tests` | Reader protocol, hosting, PostFilter, session-state, and related tests |

@@ -65,7 +65,7 @@ namespace VectorNNTPD.TransitService.RabbitMq.ArticleWork
                 MessageId,
                 response.Backbone,
                 response.Fqdn,
-                response.VatpPort,
+                response.ListenerPort,
                 response.ArticleId,
                 response.Error,
                 exchange));

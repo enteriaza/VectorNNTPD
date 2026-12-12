@@ -2862,6 +2862,17 @@
   "Nntpd": {
     "AcmeStateDir": "certs/",
     "AllowCleartextAuth": true,
+    "BackFillerNntp": {
+      "ArticleIoTimeoutSeconds": 60,
+      "ConnectTimeoutSeconds": 15,
+      "IdleTimeoutSeconds": 45,
+      "MaxConcurrentEstablishments": 8,
+      "MaxConnectionsPerEndpoint": 32,
+      "MaxConnectionsPerProcess": 256,
+      "MaxPendingPerEndpoint": 64,
+      "MinWarmConnectionsPerEndpoint": 0,
+      "TlsHandshakeTimeoutSeconds": 15
+    },
     "BindAddress": [
       "198.18.0.66",
       "2c0f:f030:1442:502:198:18:0:66"

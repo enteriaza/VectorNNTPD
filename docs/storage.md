@@ -5,7 +5,7 @@ Claims below are verified against `src/VectorNNTPD.StorageService/` and related 
 on the current tree. This is **not** BackFiller documentation and **not** upstream NNTPD.
 
 Related docs (do not duplicate): [logging.md](logging.md), [systemd.md](systemd.md),
-[common/configuration.md](common/configuration.md), [common/vatp.md](common/vatp.md),
+[common/configuration.md](common/configuration.md),
 [common/ArticleRecord.md](common/ArticleRecord.md), feed wire behaviour
 [storage-nntp-feed.md](storage-nntp-feed.md), root [../README.md](../README.md).
 
@@ -398,7 +398,7 @@ from aggregation (they are not advertised as zero capacity without the unavailab
 | `usedBytes` | Sum of used bytes for those same Healthy volumes |
 | `availableBytes` | Sum of available bytes for those same Healthy volumes |
 | `serverId` / `fqdn` | Storage identity (`cache{id}.{DnsSuffix}`) |
-| `vatpPort` | `BindPortTls` |
+| `ListenerPort` | `BindPortTls` |
 | `timestamp` | Strictly increasing UTC publish time from this process |
 
 Hot spool is measured and logged locally only. Aggregation uses checked arithmetic; overflow is
@@ -455,22 +455,22 @@ queue.
 |---------|----------|
 | Exchange | Durable fanout `cache.requests` |
 | Wire (inbound) | Reader/Transit `StorageArticleLookupRequest` (JSON, `CorrelationId`, `ReplyTo`) |
-| Wire (outbound) | Positive `StorageArticleLookupResponse` only (`serverId`, `fqdn`, `articleId`, `vatpPort` = `BindPortTls`). Miss / not-ready / invalid → silence (no body) |
+| Wire (outbound) | Positive `StorageArticleLookupResponse` only (`serverId`, `fqdn`, `articleId`, `ListenerPort` = `BindPortTls`). Miss / not-ready / invalid → silence (no body) |
 | Lookup | RAM-only via `IHotArticleStore.ContainsPublished` after store readiness. No SQLite or filesystem on this path. Pending-delete segments are already unindexed |
 | Endpoint | Advertises runtime FQDN + `BindPortTls` only while the NNTP listener is accepting (`IsAcceptingConnections`) |
 | Settlement | Confirm-publish reply (when present) then ACK. Publish failure → NACK-requeue. Cancellation before settlement leaves the delivery unsettled. At-least-once; not exactly-once |
-| Retrieval | RPC does not carry article bytes. Reader/Transit dial the advertised endpoint (VATP client today). Storage NNTP `ARTICLE` / VATP server data plane is not yet wired |
+| Retrieval | RPC does not carry article bytes. Reader/Transit dial the advertised NNTP TLS endpoint. Storage NNTP `ARTICLE` serving is not yet wired |
 
 ## Temporary boundaries
 
 | Operation | Current behaviour |
 |-----------|-------------------|
-| `ARTICLE` | `500 Storage unavailable` (does not imply the article is missing from a cache); feed read path not wired yet |
+| `ARTICLE` | Serves from in-memory published index + segment leases; exact stuffed wire octets; see [storage-nntp-feed.md](storage-nntp-feed.md) |
 | `TAKETHIS` | Hot datastore ingest: `239` after atomic publish (background durability default), `439` on reject/failure; see [storage-nntp-feed.md](storage-nntp-feed.md) |
 | `QUIT` | Normal close |
 | JBOD cold capacity (80% fill) / oldest-first cold eviction | Enforced on the migration write path via `IColdJbodCapacityCoordinator` (per-JBOD; not LFU) |
-| Feed `ARTICLE` retrieval / CacheListener workflow | **Not implemented** (basic hot `OpenReadAsync` exists) |
-| Spool / SQLite index / segment pools | **Removed** — not present in this host |
+| Reader/Transit retrieval | RabbitMQ `cache.requests` presence → NNTP TLS `ARTICLE` to advertised `listenerPort` |
+| SQLite article/segment index | Durable published index for startup recovery; not on the RabbitMQ or ARTICLE hot path |
 
 ## Logging and systemd
 

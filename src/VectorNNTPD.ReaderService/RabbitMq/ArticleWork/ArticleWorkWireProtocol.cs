@@ -278,13 +278,13 @@ namespace VectorNNTPD.ReaderService.RabbitMq.ArticleWork
                     return false;
                 }
 
-                if (!hasFqdn || !VatpEndpointFields.IsCanonicalFqdn(fqdn))
+                if (!hasFqdn || !CacheEndpointFields.IsCanonicalFqdn(fqdn))
                 {
                     reason = "Success response payload requires a lowercase dotted DNS 'fqdn'.";
                     return false;
                 }
 
-                if (!hasListenerPort || listenerPort is not int port || !VatpEndpointFields.IsCanonicalPort(port))
+                if (!hasListenerPort || listenerPort is not int port || !CacheEndpointFields.IsCanonicalPort(port))
                 {
                     reason = "Success response payload requires a 'listenerPort' in the range 1–65535.";
                     return false;

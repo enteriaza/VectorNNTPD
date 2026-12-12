@@ -11,7 +11,7 @@ using VectorNNTPD.Common.Articles.Parsing;
 using VectorNNTPD.ReaderService.Configuration;
 using VectorNNTPD.ReaderService.RabbitMq.ArticleWork;
 using VectorNNTPD.ReaderService.Tests.Fixtures;
-using VectorNNTPD.ReaderService.Tests.Transport.Vatp;
+using VectorNNTPD.ReaderService.Tests.TestDoubles;
 using VectorNNTPD.ReaderService.Transport.BackFillerNntp;
 
 namespace VectorNNTPD.ReaderService.Tests.Transport.BackFillerNntp;
@@ -63,7 +63,7 @@ public sealed class BackFillerNntpLiveDataPlaneBench
 
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         budget.CancelAfter(TimeSpan.FromMinutes(30));
-        using var certificate = VatpTestCertificates.CreateServerCertificate(Host);
+        using var certificate = TlsTestCertificates.CreateServerCertificate(Host);
         await using var listener = new LoopbackTlsCacheListener(certificate);
 
         var corpus = ResolveCorpusDirectory();

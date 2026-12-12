@@ -12,14 +12,14 @@ namespace VectorNNTPD.ReaderService.Session.Commands
         [LoggerMessage(
             EventId = 2611,
             Level = LogLevel.Warning,
-            Message = "VATP article fetch failed for {Fqdn}:{VatpPort} request {RequestId}")]
-        public static partial void VatpFetchFailed(ILogger logger, Exception ex, string Fqdn, int VatpPort, Guid RequestId);
+            Message = "Storage NNTP article fetch failed for {Fqdn}:{ListenerPort} request {RequestId}")]
+        public static partial void StorageNntpFetchFailed(ILogger logger, Exception ex, string Fqdn, int ListenerPort, Guid RequestId);
 
         [LoggerMessage(
             EventId = 2612,
             Level = LogLevel.Warning,
-            Message = "VATP article fetch unsuccessful ({Kind}): {Detail} ({ErrorCode})")]
-        public static partial void VatpFetchUnsuccessful(ILogger logger, string Kind, string? Detail, string? ErrorCode);
+            Message = "Storage NNTP article fetch unsuccessful ({Kind}): {Detail}")]
+        public static partial void StorageNntpFetchUnsuccessful(ILogger logger, string Kind, string? Detail);
 
         [LoggerMessage(
             EventId = 2613,

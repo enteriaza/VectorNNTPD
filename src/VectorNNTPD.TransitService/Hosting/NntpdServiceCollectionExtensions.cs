@@ -39,7 +39,7 @@ using VectorNNTPD.TransitService.Logging;
 using VectorNNTPD.TransitService.Ninpaths;
 using VectorNNTPD.TransitService.Telemetry;
 using VectorNNTPD.TransitService.Transit;
-using VectorNNTPD.TransitService.Transport.Vatp;
+using VectorNNTPD.TransitService.Transport.BackFillerNntp;
 using VectorNNTPD.Common.Configuration;
 using VectorNNTPD.TransitService.SessionState.RateLimiting;
 using VectorNNTPD.Common.Networking.Listeners;
@@ -213,6 +213,7 @@ namespace VectorNNTPD.TransitService.Hosting
                     options.HostApplicationPrefix = applicationPrefix;
                     options.Systemd ??= new SystemdOptions();
                     options.ArticleIngestion ??= new ArticleIngestionOptions();
+                    options.BackFillerNntp ??= new BackFillerNntpOptions();
                     options.Transit ??= new TransitOptions();
                     options.SpeedTest ??= new SpeedTestOptions();
                     options.FeedDiagnostics ??= new FeedDiagnosticsOptions();
@@ -417,8 +418,7 @@ namespace VectorNNTPD.TransitService.Hosting
                 ServiceDescriptor.Singleton<IApplicationService, StorageArticleLookupService>(static sp =>
                     sp.GetRequiredService<StorageArticleLookupService>()));
 
-            services.TryAddSingleton<VatpConnectionPool>();
-            services.TryAddSingleton<IVatpArticleClient, VatpArticleClient>();
+            // Placement uses NNTP TLS TAKETHIS against StorageServer (not VATP).
             services.TryAddSingleton<IArticlePlacementClient>(static provider =>
             {
                 var ingestion = provider.GetRequiredService<IOptions<NntpdOptions>>().Value.ArticleIngestion
@@ -434,6 +434,12 @@ namespace VectorNNTPD.TransitService.Hosting
             services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, ArticleWorkRpcService>(
                     static sp => sp.GetRequiredService<ArticleWorkRpcService>()));
+
+            services.TryAddSingleton<BackFillerNntpConnectionManager>();
+            services.TryAddSingleton<IBackFillerNntpArticleClient, BackFillerNntpArticleClient>();
+            services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<IApplicationService, BackFillerNntpConnectionManager>(
+                    static sp => sp.GetRequiredService<BackFillerNntpConnectionManager>()));
 
             services.TryAddSingleton<NewsgroupCatalogueService>();
             services.TryAddSingleton<INewsgroupCatalogue>(static sp =>

@@ -3,9 +3,9 @@ using System.Diagnostics.CodeAnalysis;
 namespace VectorNNTPD.Common.Messaging.Cache
 {
     /// <summary>
-    /// Validates the structured VATP dial fields carried by Article Work and storage lookup.
+    /// Validates structured TLS NNTP dial fields carried by Article Work and storage lookup.
     /// </summary>
-    internal static class VatpEndpointFields
+    internal static class CacheEndpointFields
     {
         /// <summary>
         /// Returns whether <paramref name="fqdn"/> is a lowercase dotted DNS name.

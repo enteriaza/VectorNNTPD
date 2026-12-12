@@ -40,7 +40,6 @@ using VectorNNTPD.ReaderService.Ninpaths;
 using VectorNNTPD.ReaderService.Telemetry;
 using VectorNNTPD.ReaderService.Transit;
 using VectorNNTPD.ReaderService.Transport.BackFillerNntp;
-using VectorNNTPD.ReaderService.Transport.Vatp;
 using VectorNNTPD.Common.Configuration;
 using VectorNNTPD.ReaderService.SessionState.RateLimiting;
 using VectorNNTPD.Common.Networking.Listeners;
@@ -407,8 +406,7 @@ namespace VectorNNTPD.ReaderService.Hosting
                 ServiceDescriptor.Singleton<IApplicationService, StorageArticleLookupService>(static sp =>
                     sp.GetRequiredService<StorageArticleLookupService>()));
 
-            services.TryAddSingleton<VatpConnectionPool>();
-            services.TryAddSingleton<IVatpArticleClient, VatpArticleClient>();
+            // Placement uses NNTP TLS TAKETHIS against StorageServer (not VATP).
             services.TryAddSingleton<IArticlePlacementClient>(static provider =>
             {
                 var ingestion = provider.GetRequiredService<IOptions<NntpdOptions>>().Value.ArticleIngestion

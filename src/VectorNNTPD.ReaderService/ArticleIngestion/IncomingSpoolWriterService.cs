@@ -21,7 +21,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion
     /// <para>
     /// Article workers encode OverviewArticleV1, enqueue the owned bytes onto a bounded
     /// in-process <see cref="IOverviewDbWorkQueue"/>, then write the news log and Path
-    /// survey. The article body is then discarded. StorageServer/VATP placement remains
+    /// survey. The article body is then discarded. StorageServer NNTP TAKETHIS placement remains
     /// on this type and is temporarily not invoked.
     /// Workers do <b>not</b> await RabbitMQ publication or publisher confirmation.
     /// Successful enqueue is not durable RabbitMQ handoff; broker confirmation remains
@@ -301,10 +301,10 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion
         }
 
         /// <summary>
-        /// One VATP STORE of a BackFiller article to one active StorageServer.
+        /// One NNTP TAKETHIS of a BackFiller article to one active StorageServer.
         /// </summary>
         /// <remarks>
-        /// The target is the active registry entry with a dialable VATP port and the lowest
+        /// The target is the active registry entry with a dialable NNTP TLS listener port and the lowest
         /// <see cref="StorageServerFleetEntry.ServerId"/>, then ordinal FQDN. Advertised free
         /// space is ignored. This method does not call
         /// <see cref="StorageServerPlacementSelector"/> or <see cref="PlaceAfterPersistAsync"/>.
@@ -332,7 +332,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion
                 }
 
                 if (!TrySelectBackFillerTarget(_placementRegistry.GetActive(_time.GetUtcNow()), out var target)
-                    || target.VatpPort is not int port)
+                    || target .ListenerPort is not int port)
                 {
                     ArticlePlacementLogMessages.NoActiveServer(_logger, artId, Elapsed(started), Attempt: 1);
                     return;
@@ -365,7 +365,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion
         /// </summary>
         /// <remarks>
         /// Lowest <see cref="StorageServerFleetEntry.ServerId"/>, then ordinal FQDN.
-        /// Entries without a VATP port from 1 through 65535 are skipped. Free space
+        /// Entries without a listener port from 1 through 65535 are skipped. Free space
         /// and placement persistence are not used.
         /// </remarks>
         private static bool TrySelectBackFillerTarget(
@@ -377,7 +377,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion
             var found = false;
             foreach (var entry in active)
             {
-                if (entry.VatpPort is not (>= 1 and <= 65535))
+                if (entry .ListenerPort is not (>= 1 and <= 65535))
                 {
                     continue;
                 }
@@ -427,7 +427,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion
                 }
 
                 var active = _placementRegistry.GetActive(_time.GetUtcNow());
-                if (!StorageServerPlacementSelector.TrySelect(active, out var target) || target.VatpPort is not int port)
+                if (!StorageServerPlacementSelector.TrySelect(active, out var target) || target .ListenerPort is not int port)
                 {
                     ArticlePlacementLogMessages.NoActiveServer(_logger, artId, Elapsed(started), Attempt: 1);
                     return;
@@ -589,7 +589,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion
 
         /// <summary>
         /// Drops <paramref name="article"/> after Path survey. The body is not copied,
-        /// written, or passed to StorageServer selection or VATP placement.
+        /// written, or passed to StorageServer selection or NNTP TAKETHIS placement.
         /// </summary>
         private static void DiscardAcceptedArticle(InboundArticle article)
         {

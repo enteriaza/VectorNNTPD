@@ -1,22 +1,20 @@
-using System.Buffers;
 using System.Globalization;
 using System.Net.Security;
 using System.Net.Sockets;
 using Microsoft.Extensions.Logging;
 using VectorNNTPD.Common.Articles;
-using VectorNNTPD.Common.Transport.ArticleTransfer;
+using VectorNNTPD.Common.Core;
 using VectorNNTPD.ReaderService.Configuration;
-using VectorNNTPD.ReaderService.Transport.Vatp;
 
 namespace VectorNNTPD.ReaderService.Storage
 {
-    using VectorNNTPD.Common.Core;
     /// <summary>
-    /// Long-lived STORE client. One TLS connection per placement target. Does not use <see cref="VatpConnectionPool"/>.
+    /// Long-lived NNTP TLS <c>TAKETHIS</c> placement client. One connection per placement target.
     /// </summary>
     /// <remarks>
-    /// Connections stay open while they are healthy. Each connection has one frame writer and at most
-    /// <see cref="MaxOutstandingStores"/> outstanding STORE streams. A lost RESULT after END is
+    /// Connections stay open while they are healthy. Each connection has one writer and at most
+    /// <see cref="MaxOutstandingStores"/> outstanding pipelined TAKETHIS transfers. A lost
+    /// <c>239</c>/<c>439</c> after the article terminator is
     /// <see cref="ArticlePlacementKind.AcknowledgementNotObserved"/> and is not retried. Placement itself
     /// stays disabled in the spool writer.
     /// </remarks>
@@ -26,8 +24,7 @@ namespace VectorNNTPD.ReaderService.Storage
         private static readonly TimeSpan MaximumBackoff = TimeSpan.FromSeconds(5);
 
         private readonly ILogger<ArticlePlacementClient> _logger;
-        private readonly VatpClientOptions _options;
-        private readonly ArticleTransferLimits _limits;
+        private readonly ArticlePlacementClientOptions _options;
         private readonly TimeProvider _time;
         private readonly object _gate = new();
         private readonly Dictionary<string, ArticlePlacementConnection> _connections = new(StringComparer.OrdinalIgnoreCase);
@@ -50,10 +47,10 @@ namespace VectorNNTPD.ReaderService.Storage
         /// <summary>Gets how many dial attempts have started, including failures.</summary>
         internal int DialAttempts => Volatile.Read(ref _dials);
 
-        /// <summary>Gets the outstanding STORE limit applied to each connection.</summary>
+        /// <summary>Gets the outstanding TAKETHIS limit applied to each connection.</summary>
         internal int MaxOutstandingStores { get; }
 
-        /// <summary>Sums wait and RESULT counters across connections still owned by this client.</summary>
+        /// <summary>Sums wait and status counters across connections still owned by this client.</summary>
         internal PlacementTransportCounters Snapshot()
         {
             lock (_gate)
@@ -68,39 +65,36 @@ namespace VectorNNTPD.ReaderService.Storage
             }
         }
 
-        /// <summary>Initializes a placement client with two outstanding STOREs and the production VATP limits.</summary>
+        /// <summary>Initializes a placement client with two outstanding TAKETHIS transfers.</summary>
         public ArticlePlacementClient(ILogger<ArticlePlacementClient> logger)
             : this(logger, ArticleIngestionOptions.DefaultMaxOutstandingStoresPerConnection)
         {
         }
 
-        /// <summary>Initializes a placement client with an explicit outstanding-STORE limit.</summary>
+        /// <summary>Initializes a placement client with an explicit outstanding-TAKETHIS limit.</summary>
         public ArticlePlacementClient(ILogger<ArticlePlacementClient> logger, int maxOutstandingStores)
-            : this(logger, new VatpClientOptions(), ArticleTransferLimits.Default, maxOutstandingStores, TimeProvider.System)
+            : this(logger, new ArticlePlacementClientOptions(), maxOutstandingStores, TimeProvider.System)
         {
         }
 
         internal ArticlePlacementClient(
             ILogger<ArticlePlacementClient> logger,
-            VatpClientOptions options,
-            ArticleTransferLimits limits,
+            ArticlePlacementClientOptions options,
             int maxOutstandingStores = ArticleIngestionOptions.DefaultMaxOutstandingStoresPerConnection,
             TimeProvider? time = null)
         {
             ArgumentNullException.ThrowIfNull(logger);
             ArgumentNullException.ThrowIfNull(options);
-            ArgumentNullException.ThrowIfNull(limits);
             if (maxOutstandingStores is not (1 or 2))
             {
                 throw new ArgumentOutOfRangeException(
                     nameof(maxOutstandingStores),
                     maxOutstandingStores,
-                    "Outstanding STORE operations per connection must be 1 or 2.");
+                    "Outstanding TAKETHIS operations per connection must be 1 or 2.");
             }
 
             _logger = logger;
             _options = options;
-            _limits = limits;
             _time = time ?? TimeProvider.System;
             MaxOutstandingStores = maxOutstandingStores;
         }
@@ -116,14 +110,14 @@ namespace VectorNNTPD.ReaderService.Storage
                 return new ArticlePlacementResult(ArticlePlacementKind.TransportFailure, "shutdown");
             }
 
-            if (target.VatpPort is not int port || port is < 1 or > 65535)
+            if (target.ListenerPort is not int port || port is < 1 or > 65535)
             {
-                return new ArticlePlacementResult(ArticlePlacementKind.TransportFailure, "vatp-port");
+                return new ArticlePlacementResult(ArticlePlacementKind.TransportFailure, "listener-port");
             }
 
-            if (!ArticlePlacementMeta.TryFromRecord(in record, out var meta))
+            if (!ArticlePlacementWire.TryValidate(in record))
             {
-                return new ArticlePlacementResult(ArticlePlacementKind.RejectedInvalid, "meta");
+                return new ArticlePlacementResult(ArticlePlacementKind.RejectedInvalid, "wire");
             }
 
             try
@@ -137,7 +131,7 @@ namespace VectorNNTPD.ReaderService.Storage
 
                 var connection = leased.Connection
                     ?? throw new InvalidOperationException("Placement lease returned neither a connection nor a failure.");
-                var result = await connection.PlaceAsync(record, meta, cancellationToken).ConfigureAwait(false);
+                var result = await connection.PlaceAsync(record, cancellationToken).ConfigureAwait(false);
                 if (connection.IsDead)
                 {
                     Forget(target.Fqdn, port, connection);
@@ -319,7 +313,6 @@ namespace VectorNNTPD.ReaderService.Storage
                     TestTcpConnectHost ?? fqdn,
                     _logger,
                     _options,
-                    _limits,
                     MaxOutstandingStores,
                     ServerCertificateValidationCallback,
                     CancellationToken.None)
@@ -382,292 +375,23 @@ namespace VectorNNTPD.ReaderService.Storage
         }
     }
 
-    /// <summary>Wait and RESULT totals for connections still held by one placement client.</summary>
+    /// <summary>Wait and status totals for connections still held by one placement client.</summary>
     internal readonly record struct PlacementTransportCounters(
         long SlotWaitTicks,
-        long CreditWaitTicks,
         long ResultCount,
         long ResultTicks,
         long ResultMaxTicks,
         int PeakActive,
-        long DataFramesWritten)
+        long TakeThisWritten)
     {
         /// <summary>Adds one connection's counters.</summary>
         internal PlacementTransportCounters Add(ArticlePlacementConnection connection) =>
             new(
                 SlotWaitTicks + connection.SlotWaitTicks,
-                CreditWaitTicks + connection.CreditWaitTicks,
                 ResultCount + connection.ResultCount,
                 ResultTicks + connection.ResultTicks,
                 Math.Max(ResultMaxTicks, connection.ResultMaxTicks),
                 Math.Max(PeakActive, connection.PeakActive),
-                DataFramesWritten + connection.DataFramesWritten);
-    }
-
-    /// <summary>STORE/META/DATA/END sender over an already connected stream.</summary>
-    internal static class VatpPlacementTransfer
-    {
-        public static async Task<ArticlePlacementResult> PlaceAsync(
-            Stream stream,
-            ArticleRecord record,
-            ArticleCanonicalTransferMeta meta,
-            ArticleTransferLimits limits,
-            TimeSpan ioTimeout,
-            CancellationToken cancellationToken)
-        {
-            ArgumentNullException.ThrowIfNull(stream);
-            var reader = new FrameReader(stream, ioTimeout);
-            var endWritten = false;
-            try
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var maxFrame = limits.DefaultMaxFramePayload;
-                await WriteAsync(stream, VatpFrameEncoder.EncodeHello(maxFrame), cancellationToken).ConfigureAwait(false);
-                var hello = await reader.ReadAsync(maxFrame, cancellationToken).ConfigureAwait(false);
-                if (hello is null)
-                {
-                    return new ArticlePlacementResult(ArticlePlacementKind.TransportFailure, "hello-closed");
-                }
-
-                if (hello.Value.Header.Type != VatpFrameType.Hello
-                    || !VatpHello.TryDecode(hello.Value.Payload, out var decodedHello, out _))
-                {
-                    return new ArticlePlacementResult(ArticlePlacementKind.TransportFailure, "hello");
-                }
-
-                maxFrame = Math.Min(decodedHello.MaxFramePayload, VatpProtocol.DefaultMaxFramePayload);
-                const uint streamId = 1;
-                var id = new byte[ArticleId.Length];
-                record.ArtId.CopyTo(id);
-                await WriteAsync(stream, VatpFrameEncoder.EncodeStore(streamId, id), cancellationToken).ConfigureAwait(false);
-                var metaBytes = VatpMetaCodec.Encode(in meta);
-                await WriteAsync(stream, VatpFrameEncoder.EncodeMeta(streamId, metaBytes), cancellationToken).ConfigureAwait(false);
-
-                var window = new ArticleTransferWindow(0, limits.MaxStreamCreditBytes);
-                var offset = 0;
-                var artData = record.ArtData;
-                while (offset < record.ArtSize)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var length = ArticleTransferReadyRing.ComputeDataPayloadLength(
-                        record.ArtSize - offset,
-                        window.Credit,
-                        maxFrame);
-                    if (length <= 0)
-                    {
-                        var paced = await ReadControlAsync(reader, maxFrame, endWritten: false, cancellationToken)
-                            .ConfigureAwait(false);
-                        if (paced.Terminal is { } terminal)
-                        {
-                            return terminal;
-                        }
-
-                        if (paced.AddedCredit > 0)
-                        {
-                            _ = window.Add(paced.AddedCredit);
-                        }
-
-                        continue;
-                    }
-
-                    if (!window.TryConsume(length))
-                    {
-                        return new ArticlePlacementResult(ArticlePlacementKind.TransportFailure, "window");
-                    }
-
-                    var fin = offset + length == record.ArtSize;
-                    await WriteAsync(
-                            stream,
-                            VatpFrameEncoder.EncodeData(streamId, artData.Slice(offset, length), fin),
-                            cancellationToken)
-                        .ConfigureAwait(false);
-                    offset += length;
-                }
-
-                await WriteAsync(stream, VatpFrameEncoder.EncodeEnd(streamId), cancellationToken).ConfigureAwait(false);
-                endWritten = true;
-                while (true)
-                {
-                    var final = await ReadControlAsync(reader, maxFrame, endWritten: true, cancellationToken)
-                        .ConfigureAwait(false);
-                    if (final.Terminal is { } terminal)
-                    {
-                        return terminal;
-                    }
-
-                    if (final.AddedCredit > 0)
-                    {
-                        _ = window.Add(final.AddedCredit);
-                    }
-                }
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                if (!endWritten)
-                {
-                    try
-                    {
-                        await WriteAsync(stream, VatpFrameEncoder.EncodeCancel(1), CancellationToken.None)
-                            .ConfigureAwait(false);
-                    }
-                    // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                    catch (Exception ex) when (ex is IOException or ObjectDisposedException)
-                    {
-                        _ = ex; // observed; intentionally ignored at this boundary
-                    }
-
-                    return new ArticlePlacementResult(ArticlePlacementKind.Cancelled);
-                }
-
-                return new ArticlePlacementResult(ArticlePlacementKind.AcknowledgementNotObserved);
-            }
-            // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex) when (ex is IOException or TimeoutException or ObjectDisposedException)
-            {
-                return endWritten
-                    ? new ArticlePlacementResult(ArticlePlacementKind.AcknowledgementNotObserved)
-                    : new ArticlePlacementResult(ArticlePlacementKind.TransportFailure, ex.GetType().Name);
-            }
-        }
-
-        private readonly record struct ControlRead(ArticlePlacementResult? Terminal, uint AddedCredit);
-
-        private static async Task<ControlRead> ReadControlAsync(
-            FrameReader reader,
-            uint maxFrame,
-            bool endWritten,
-            CancellationToken cancellationToken)
-        {
-            var frame = await reader.ReadAsync(maxFrame, cancellationToken).ConfigureAwait(false);
-            if (frame is null)
-            {
-                return new ControlRead(
-                    endWritten
-                        ? new ArticlePlacementResult(ArticlePlacementKind.AcknowledgementNotObserved)
-                        : new ArticlePlacementResult(ArticlePlacementKind.TransportFailure, "closed"),
-                    0);
-            }
-
-            switch (frame.Value.Header.Type)
-            {
-                case VatpFrameType.Window:
-                    return VatpControlPayload.TryDecodeWindow(Copy(frame.Value.Payload), out var add)
-                        ? new ControlRead(null, add)
-                        : new ControlRead(new ArticlePlacementResult(ArticlePlacementKind.TransportFailure, "window"), 0);
-                case VatpFrameType.Result:
-                    if (!VatpResultPayload.TryDecode(frame.Value.Payload, out var outcome, out _))
-                    {
-                        return new ControlRead(new ArticlePlacementResult(ArticlePlacementKind.TransportFailure, "result"), 0);
-                    }
-
-                    return new ControlRead(ArticlePlacementResult.FromOutcomeByte(outcome), 0);
-                case VatpFrameType.Fail:
-                    if (!VatpControlPayload.TryDecodeFail(Copy(frame.Value.Payload), out var error, out _))
-                    {
-                        return new ControlRead(
-                            new ArticlePlacementResult(
-                                endWritten
-                                    ? ArticlePlacementKind.AcknowledgementNotObserved
-                                    : ArticlePlacementKind.TransportFailure,
-                                "fail"),
-                            0);
-                    }
-
-                    if (error == VatpErrorCode.Cancelled)
-                    {
-                        return new ControlRead(new ArticlePlacementResult(ArticlePlacementKind.Cancelled), 0);
-                    }
-
-                    return new ControlRead(new ArticlePlacementResult(ArticlePlacementKind.TransportFailure, error.ToString()), 0);
-                default:
-                    return new ControlRead(
-                        new ArticlePlacementResult(ArticlePlacementKind.TransportFailure, frame.Value.Header.Type.ToString()),
-                        0);
-            }
-        }
-
-        private static byte[] Copy(ReadOnlySequence<byte> payload)
-        {
-            var bytes = new byte[payload.Length];
-            payload.CopyTo(bytes);
-            return bytes;
-        }
-
-        private static async Task WriteAsync(
-            Stream stream,
-            VatpFrameEncoder.EncodedFrame frame,
-            CancellationToken cancellationToken)
-        {
-            if (!frame.Header.IsEmpty)
-            {
-                await stream.WriteAsync(frame.Header, cancellationToken).ConfigureAwait(false);
-            }
-
-            if (!frame.Payload.IsEmpty)
-            {
-                await stream.WriteAsync(frame.Payload, cancellationToken).ConfigureAwait(false);
-            }
-        }
-
-        private sealed class FrameReader
-        {
-            private readonly Stream _stream;
-            private readonly TimeSpan _ioTimeout;
-            private readonly byte[] _buffer = new byte[64 * 1024];
-            private readonly List<byte> _pending = [];
-
-            public FrameReader(Stream stream, TimeSpan ioTimeout)
-            {
-                _stream = stream;
-                _ioTimeout = ioTimeout;
-            }
-
-            public async Task<VatpParsedFrame?> ReadAsync(uint maxFramePayload, CancellationToken cancellationToken)
-            {
-                while (true)
-                {
-                    var parsed = VatpFrameParser.ParseOneFrame(new ReadOnlySequence<byte>(_pending.ToArray()), maxFramePayload);
-                    if (parsed.Status == VatpFrameParseStatus.Invalid)
-                    {
-                        throw new IOException(parsed.Error.ToString());
-                    }
-
-                    if (parsed.Status == VatpFrameParseStatus.Success && parsed.Frame is { } frame)
-                    {
-                        _pending.RemoveRange(0, checked((int)parsed.ConsumedBytes));
-                        return CopyFrame(frame);
-                    }
-
-                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    timeout.CancelAfter(_ioTimeout);
-                    int read;
-                    try
-                    {
-                        read = await _stream.ReadAsync(_buffer, timeout.Token).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-                    {
-                        throw new TimeoutException("placement-io");
-                    }
-
-                    if (read == 0)
-                    {
-                        return null;
-                    }
-
-                    for (var i = 0; i < read; i++)
-                    {
-                        _pending.Add(_buffer[i]);
-                    }
-                }
-            }
-
-            private static VatpParsedFrame CopyFrame(VatpParsedFrame frame)
-            {
-                var payload = new byte[frame.Payload.Length];
-                frame.Payload.CopyTo(payload);
-                return new VatpParsedFrame(frame.Header, new ReadOnlySequence<byte>(payload));
-            }
-        }
+                TakeThisWritten + connection.TakeThisWritten);
     }
 }

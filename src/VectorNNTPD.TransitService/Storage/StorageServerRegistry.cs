@@ -22,8 +22,8 @@ namespace VectorNNTPD.TransitService.Storage
     /// <param name="UsedBytes">Latest advertised used storage bytes.</param>
     /// <param name="AvailableBytes">Latest advertised available storage bytes.</param>
     /// <param name="LastSeen">UTC time when the latest accepted advertisement or Draining announcement was applied.</param>
-    /// <param name="VatpPort">
-    /// Advertised TLS VATP port. Null entries stay in the liveness view and are not placement targets.
+    /// <param name="ListenerPort">
+    /// Advertised TLS NNTP listen port. Null entries stay in the liveness view and are not placement targets.
     /// </param>
     /// <param name="IsDraining">
     /// When <see langword="true"/>, the entry is excluded from <see cref="IStorageServerRegistry.GetActive"/>
@@ -40,7 +40,7 @@ namespace VectorNNTPD.TransitService.Storage
         long UsedBytes,
         long AvailableBytes,
         DateTimeOffset LastSeen,
-        int? VatpPort = null,
+        int? ListenerPort = null,
         bool IsDraining = false,
         DateTimeOffset NewestMessageTimestamp = default)
     {
@@ -63,7 +63,7 @@ namespace VectorNNTPD.TransitService.Storage
     /// <remarks>
     /// Hot-path lookups must use this registry only. Do not call RabbitMQ, disk, or network from
     /// selection logic merely to learn which StorageServers are alive.
-    /// A periodic advertisement is the readiness, liveness, capacity, and VATP endpoint signal.
+    /// A periodic advertisement is the readiness, liveness, capacity, and NNTP listen-port signal.
     /// Draining removes the FQDN from <see cref="GetActive"/> immediately and does not change
     /// capacity bytes. There is no separate Ready announcement and no process epoch.
     /// </remarks>
@@ -160,7 +160,7 @@ namespace VectorNNTPD.TransitService.Storage
                 advertisement.UsedBytes,
                 advertisement.AvailableBytes,
                 receivedAt,
-                advertisement.VatpPort,
+                advertisement.ListenerPort,
                 IsDraining: false,
                 timestamp);
         }
@@ -178,7 +178,7 @@ namespace VectorNNTPD.TransitService.Storage
                 UsedBytes: 0,
                 AvailableBytes: 0,
                 receivedAt,
-                announcement.VatpPort,
+                announcement.ListenerPort,
                 IsDraining: true,
                 timestamp);
         }
@@ -207,7 +207,7 @@ namespace VectorNNTPD.TransitService.Storage
                 advertisement.UsedBytes,
                 advertisement.AvailableBytes,
                 receivedAt,
-                advertisement.VatpPort,
+                advertisement.ListenerPort,
                 IsDraining: false,
                 timestamp);
         }
@@ -229,7 +229,7 @@ namespace VectorNNTPD.TransitService.Storage
                 ServerId = announcement.ServerId,
                 Fqdn = key,
                 LastSeen = receivedAt,
-                VatpPort = announcement.VatpPort,
+                ListenerPort = announcement.ListenerPort,
                 IsDraining = true,
                 NewestMessageTimestamp = timestamp,
             };

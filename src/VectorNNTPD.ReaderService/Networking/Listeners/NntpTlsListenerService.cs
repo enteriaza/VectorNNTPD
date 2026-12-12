@@ -28,7 +28,6 @@ using VectorNNTPD.ReaderService.Newsgroups;
 using VectorNNTPD.ReaderService.RabbitMq.ArticleWork;
 using VectorNNTPD.ReaderService.Storage;
 using VectorNNTPD.ReaderService.Transport.BackFillerNntp;
-using VectorNNTPD.ReaderService.Transport.Vatp;
 using VectorNNTPD.Common.Configuration;
 using VectorNNTPD.Common.Networking.Listeners;
 using VectorNNTPD.Common.Cloudflare;
@@ -71,7 +70,6 @@ namespace VectorNNTPD.ReaderService.Networking.Listeners
         private readonly IAccountByteAccountant _accountBytes;
         private readonly IAccountRateAllocator _accountRates;
         private readonly IArticleWorkRpcClient? _articleWorkRpc;
-        private readonly IVatpArticleClient? _vatpArticleClient;
         private readonly IBackFillerNntpArticleClient? _backFillerNntpArticleClient;
         private readonly IStorageArticleLookupClient? _storageArticleLookup;
         private readonly IPostFilter _postFilter;
@@ -122,7 +120,6 @@ namespace VectorNNTPD.ReaderService.Networking.Listeners
             IAccountByteAccountant? accountBytes = null,
             IAccountRateAllocator? accountRates = null,
             IArticleWorkRpcClient? articleWorkRpc = null,
-            IVatpArticleClient? vatpArticleClient = null,
             IStorageArticleLookupClient? storageArticleLookup = null,
             IPostFilter? postFilter = null,
             PostFilterMetrics? postFilterMetrics = null,
@@ -164,7 +161,6 @@ namespace VectorNNTPD.ReaderService.Networking.Listeners
             _accountBytes = accountBytes ?? NullAccountByteAccountant.Instance;
             _accountRates = accountRates ?? NullAccountRateAllocator.Instance;
             _articleWorkRpc = articleWorkRpc;
-            _vatpArticleClient = vatpArticleClient;
             _backFillerNntpArticleClient = backFillerNntpArticleClient;
             _storageArticleLookup = storageArticleLookup;
             _postFilter = postFilter ?? DisabledPostFilter.Instance;
@@ -435,7 +431,6 @@ namespace VectorNNTPD.ReaderService.Networking.Listeners
                     accountBytes: _accountBytes,
                     accountRates: _accountRates,
                     articleWorkRpc: _articleWorkRpc,
-                    vatpArticleClient: _vatpArticleClient,
                     storageArticleLookup: _storageArticleLookup,
                     postFilter: _postFilter,
                     postFilterMetrics: _postFilterMetrics,
