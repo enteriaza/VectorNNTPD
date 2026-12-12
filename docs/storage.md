@@ -556,7 +556,7 @@ queue.
 | `QUIT` | Normal close |
 | JBOD cold capacity (80% fill) / oldest-first cold eviction | Enforced on the migration write path via `IColdJbodCapacityCoordinator` (per-JBOD; not LFU) |
 | Reader/Transit retrieval | RabbitMQ `cache.requests` presence → NNTP TLS `ARTICLE` to advertised `listenerPort` |
-| SQLite article/segment index | Durable published index for startup recovery; not on the RabbitMQ or ARTICLE hot path |
+| SQLite article/segment index | Durable published index loaded at process startup from SQLite only (not automatic orphan `.hsg` import); not on the RabbitMQ or ARTICLE hot path |
 
 ## Logging and systemd
 
