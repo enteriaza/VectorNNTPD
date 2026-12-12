@@ -27,6 +27,12 @@ StorageService is a **TLS-only NNTP feed / cache host**:
 - Consumes Reader/Transit article-presence lookup requests from the `cache.requests` fanout,
   looks up presence in the same in-memory index (including RAM-only articles), and publishes
   positive `StorageArticleLookupResponse` replies (silence-on-miss).
+- Claims exclusive logical identity via the request queue itself: `ServerId` (1–255) plus
+  `nntpsharedconfig` DNS suffix generate FQDN `cache{ServerId:00}.{DnsSuffix}`; the request
+  queue is `cache.{fqdn}` (normalized lowercase), declared non-durable, exclusive, and
+  auto-delete on the shared RabbitMQ connection used for consumption. RabbitMQ rejects a
+  second live owner of the same queue. When the owning connection disappears, the queue is
+  deleted and offline cache requests are not retained.
 - Loads ACME / Cloudflare / RabbitMQ credentials from MySQL `nntpsharedconfig` (selected columns).
 
 It does **not** implement NNTPD Reader/Transit command sets, PostFilter, Redis quota, or
@@ -65,7 +71,7 @@ assume the SX135 eight-disk layout exists on the development machine.
 | Native SMART monitoring | `SmartMonitoringService` (`Storage/Smart/`, Linux SG_IO / Windows `DeviceIoControl`) |
 | Capacity monitor | `StorageCapacityMonitorService` → `StorageCapacitySnapshotState` (JBOD from registry) |
 | NVMe hot article datastore | `HotArticleDatastoreService` / `MemoryDumpSegmentStore` (`Storage/Hot/`, BLAKE3-256 keys) |
-| Shared cache consumer | `StorageCacheRequestsConsumerService` (one `cache.{fqdn}` queue; dispatch by exchange) |
+| Shared cache consumer | `StorageCacheRequestsConsumerService` (one exclusive auto-delete `cache.{fqdn}` queue on the shared connection; dispatch by exchange) |
 | `cache.broadcast` publish | `StorageServerAdvertisementPublisherService` |
 | Peer capacity registry | `IStorageFleetRegistry` / `StorageFleetRegistry` |
 
@@ -485,10 +491,17 @@ clamped for advertisement publication after logging the failure path in the moni
 
 ### Shared per-instance queue
 
-Each StorageService instance declares **one** durable queue:
+Each StorageService instance declares **one** exclusive auto-delete queue on its shared AMQP
+connection:
 
 `cache.{normalized-fqdn}` via `CacheFleetTopology.BuildStorageServerRequestQueueName`
 (for example `cache.cache01.usenet.ninja`).
+
+Declare flags: `durable: false`, `exclusive: true`, `autoDelete: true`. The owning connection
+defines the queue lifetime. Only one live StorageService can own a given FQDN queue; a duplicate
+`ServerId`/FQDN configuration fails at queue declaration and does not start consumers. When the
+owning connection disappears, RabbitMQ deletes the queue — cache requests are **not** retained
+while StorageService is offline. There is no separate identity-lock queue.
 
 That queue is bound to **both** durable fanout exchanges with empty routing keys:
 
@@ -503,12 +516,12 @@ queue.
 
 | Element | Contract |
 |---------|----------|
-| Queue type | Same Hosts rule as BackFiller Article Work: one configured RabbitMQ host → classic; two or more → quorum (`x-quorum-initial-group-size` = unique host count) |
-| Queue arguments | Shared by both flows: `x-max-length` (`ArticleWorkQueueMaxLength`, default `10000`), `x-message-ttl` (`ArticleWorkQueueMessageTtlMilliseconds`, default `60000`), quorum-only `x-delivery-limit` (`ArticleWorkDeliveryLimit`, default `5`). No dead-letter exchange or queue |
-| Workers | `StorageServer:CacheRequestsWorkerCount` concurrent consumers on the **same** instance queue (default `1`, range `1`–`64`). Each worker owns an independent consume channel. Prefetch is `RabbitMQ:ConsumerPrefetchCount` (default `1`) |
+| Queue type | Classic only (exclusive queues cannot be quorum), regardless of configured RabbitMQ host count |
+| Queue arguments | `x-queue-type=classic`, `x-max-length` (`ArticleWorkQueueMaxLength`, default `10000`), `x-message-ttl` (`ArticleWorkQueueMessageTtlMilliseconds`, default `60000`). No dead-letter exchange or queue |
+| Workers | `StorageServer:CacheRequestsWorkerCount` concurrent consumers on the **same** instance queue and **same** owning connection (default `1`, range `1`–`64`). Each worker owns an independent consume channel. Prefetch is `RabbitMQ:ConsumerPrefetchCount` (default `1`) |
 | Fairness | Both message types share queue length/TTL and worker capacity; default prefetch `1` keeps per-worker in-flight bounded. Separate queues are not used for fairness |
-| Startup readiness | Both exchanges, the queue, both bindings, and workers start before this application service reports started |
-| Recovery | Connection replacement stops the previous worker generation, redeclares both exchanges/queue/bindings, then starts new workers |
+| Startup readiness | Both exchanges, exclusive queue declare, both bindings, and workers start before this application service reports started. Duplicate FQDN ownership fails closed at declare |
+| Recovery | Connection loss deletes the exclusive queue. Connection replacement stops the previous worker generation, redeclares both exchanges/queue/bindings on the new connection, then starts new workers |
 
 ### `cache.broadcast` publish / consume semantics
 

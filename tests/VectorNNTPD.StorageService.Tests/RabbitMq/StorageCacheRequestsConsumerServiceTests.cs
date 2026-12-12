@@ -52,6 +52,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 declareChannel.Exchanges);
             var queue = Assert.Single(declareChannel.Queues);
             Assert.Equal(consumer.QueueName, queue.Name);
+            Assert.False(queue.Durable);
+            Assert.True(queue.Exclusive);
+            Assert.True(queue.AutoDelete);
             Assert.Equal("classic", queue.Arguments!["x-queue-type"]);
             Assert.Equal(2, declareChannel.Bindings.Count);
             Assert.Contains(
@@ -82,7 +85,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
         }
 
         [Fact]
-        public async Task MultipleHosts_DeclareQuorumQueue()
+        public async Task MultipleHosts_StillDeclareClassicExclusiveQueue()
         {
             var hosts = new[] { "rmq-a", "rmq-b" };
             var factory = new RecordingStorageServerRabbitMqConnectionFactory();
@@ -102,9 +105,11 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 factory.LastConnection!.ManualAckChannels,
                 static channel => channel.ConsumeCount == 0);
             var queue = Assert.Single(declareChannel.Queues);
-            Assert.Equal("quorum", queue.Arguments!["x-queue-type"]);
-            Assert.Equal(2L, queue.Arguments!["x-quorum-initial-group-size"]);
-            Assert.Equal(5L, queue.Arguments!["x-delivery-limit"]);
+            Assert.False(queue.Durable);
+            Assert.True(queue.Exclusive);
+            Assert.True(queue.AutoDelete);
+            Assert.Equal("classic", queue.Arguments!["x-queue-type"]);
+            Assert.False(queue.Arguments.ContainsKey("x-quorum-initial-group-size"));
 
             await consumer.StopAsync(CancellationToken.None);
         }

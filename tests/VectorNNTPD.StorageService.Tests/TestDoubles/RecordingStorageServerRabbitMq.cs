@@ -1,13 +1,93 @@
+using System.Collections.Concurrent;
 using VectorNNTPD.Common.Messaging.Cache;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 
 namespace VectorNNTPD.StorageService.Tests.TestDoubles
 {
+    /// <summary>
+    /// Process-local simulation of RabbitMQ exclusive-queue ownership for recording doubles.
+    /// Shared across factories when tests model independent StorageService connections.
+    /// </summary>
+    /// <remarks>
+    /// This is not a live broker. Cross-connection exclusivity assertions that use this table prove
+    /// the test double's contract and the production declare flags; they do not substitute for a
+    /// real RabbitMQ exclusive-queue integration test.
+    /// </remarks>
+    internal sealed class RecordingExclusiveQueueOwnershipTable
+    {
+        private readonly ConcurrentDictionary<string, RecordingStorageServerRabbitMqConnection> _owners =
+            new(StringComparer.Ordinal);
+
+        /// <summary>Claims <paramref name="queue"/> for <paramref name="owner"/> or throws when held elsewhere.</summary>
+        public void ClaimExclusive(string queue, RecordingStorageServerRabbitMqConnection owner)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(queue);
+            ArgumentNullException.ThrowIfNull(owner);
+
+            while (true)
+            {
+                if (_owners.TryAdd(queue, owner))
+                {
+                    return;
+                }
+
+                if (_owners.TryGetValue(queue, out var existing) && ReferenceEquals(existing, owner))
+                {
+                    return;
+                }
+
+                throw new InvalidOperationException(
+                    "RESOURCE_LOCKED - cannot declare exclusive queue '"
+                    + queue
+                    + "' because it is owned by another connection.");
+            }
+        }
+
+        /// <summary>Releases every exclusive queue owned by <paramref name="owner"/>.</summary>
+        public void ReleaseOwner(RecordingStorageServerRabbitMqConnection owner)
+        {
+            ArgumentNullException.ThrowIfNull(owner);
+            foreach (var pair in _owners)
+            {
+                if (ReferenceEquals(pair.Value, owner))
+                {
+                    _owners.TryRemove(new KeyValuePair<string, RecordingStorageServerRabbitMqConnection>(pair.Key, owner));
+                }
+            }
+        }
+
+        /// <summary>True when <paramref name="queue"/> is currently exclusively owned.</summary>
+        public bool IsHeld(string queue) =>
+            !string.IsNullOrWhiteSpace(queue) && _owners.ContainsKey(queue);
+    }
 
     /// <summary>Recording RabbitMQ factory for StorageServer advertisement publisher tests.</summary>
     internal sealed class RecordingStorageServerRabbitMqConnectionFactory : IRabbitMqConnectionFactory
     {
-        public RecordingStorageServerRabbitMqConnection? LastConnection { get; private set; }
+        private readonly List<RecordingStorageServerRabbitMqConnection> _connections = [];
+
+        /// <summary>Creates a factory with a private exclusive-ownership table.</summary>
+        public RecordingStorageServerRabbitMqConnectionFactory()
+            : this(new RecordingExclusiveQueueOwnershipTable())
+        {
+        }
+
+        /// <summary>Creates a factory that shares exclusive-ownership with peer factories.</summary>
+        public RecordingStorageServerRabbitMqConnectionFactory(RecordingExclusiveQueueOwnershipTable exclusiveQueues)
+        {
+            ArgumentNullException.ThrowIfNull(exclusiveQueues);
+            ExclusiveQueues = exclusiveQueues;
+        }
+
+        /// <summary>Shared exclusive-queue ownership table used by connections from this factory.</summary>
+        public RecordingExclusiveQueueOwnershipTable ExclusiveQueues { get; }
+
+        /// <summary>Most recently created connection.</summary>
+        public RecordingStorageServerRabbitMqConnection? LastConnection =>
+            _connections.Count == 0 ? null : _connections[^1];
+
+        /// <summary>All connections created by this factory, in order.</summary>
+        public IReadOnlyList<RecordingStorageServerRabbitMqConnection> Connections => _connections;
 
         public int ConnectCount { get; private set; }
 
@@ -45,20 +125,30 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
                 host,
                 options.Port ?? 5672,
                 string.IsNullOrWhiteSpace(options.VirtualHost) ? "/" : options.VirtualHost.Trim(),
-                connectionName);
-            LastConnection = connection;
+                connectionName,
+                ExclusiveQueues);
+            _connections.Add(connection);
             return Task.FromResult<IRabbitMqConnection>(connection);
         }
     }
 
     internal sealed class RecordingStorageServerRabbitMqConnection : IRabbitMqConnection
     {
-        public RecordingStorageServerRabbitMqConnection(string host, int port, string virtualHost, string clientProvidedName)
+        private readonly RecordingExclusiveQueueOwnershipTable _exclusiveQueues;
+        private int _disposed;
+
+        public RecordingStorageServerRabbitMqConnection(
+            string host,
+            int port,
+            string virtualHost,
+            string clientProvidedName,
+            RecordingExclusiveQueueOwnershipTable? exclusiveQueues = null)
         {
             Host = host;
             Port = port;
             VirtualHost = virtualHost;
             ClientProvidedName = clientProvidedName;
+            _exclusiveQueues = exclusiveQueues ?? new RecordingExclusiveQueueOwnershipTable();
         }
 
         public bool IsOpen { get; set; } = true;
@@ -101,7 +191,7 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         public Task<IRabbitMqTopologyChannel> CreateTopologyChannelAsync(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var channel = new RecordingTopologyChannel();
+            var channel = new RecordingTopologyChannel(this, _exclusiveQueues);
             TopologyChannels.Add(channel);
             return Task.FromResult<IRabbitMqTopologyChannel>(channel);
         }
@@ -112,7 +202,7 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         public Task<IRabbitMqManualAckChannel> CreateManualAckChannelAsync(long generation, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var channel = new RecordingManualAckChannel(generation);
+            var channel = new RecordingManualAckChannel(generation, this, _exclusiveQueues);
             ManualAckChannels.Add(channel);
             return Task.FromResult<IRabbitMqManualAckChannel>(channel);
         }
@@ -130,11 +220,32 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 1)
+            {
+                return ValueTask.CompletedTask;
+            }
+
+            IsOpen = false;
+            _exclusiveQueues.ReleaseOwner(this);
+            return ValueTask.CompletedTask;
+        }
     }
 
     internal sealed class RecordingTopologyChannel : IRabbitMqTopologyChannel
     {
+        private readonly RecordingStorageServerRabbitMqConnection? _connection;
+        private readonly RecordingExclusiveQueueOwnershipTable? _exclusiveQueues;
+
+        public RecordingTopologyChannel(
+            RecordingStorageServerRabbitMqConnection? connection = null,
+            RecordingExclusiveQueueOwnershipTable? exclusiveQueues = null)
+        {
+            _connection = connection;
+            _exclusiveQueues = exclusiveQueues;
+        }
+
         public List<(string Name, string Type, bool Durable, bool AutoDelete)> Exchanges { get; } = [];
 
         public List<(string Name, bool Durable, bool Exclusive, bool AutoDelete)> Queues { get; } = [];
@@ -163,6 +274,11 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (exclusive && _connection is not null && _exclusiveQueues is not null)
+            {
+                _exclusiveQueues.ClaimExclusive(queue, _connection);
+            }
+
             Queues.Add((queue, durable, exclusive, autoDelete));
             return Task.CompletedTask;
         }
@@ -263,7 +379,18 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
 
     internal sealed class RecordingManualAckChannel : IRabbitMqManualAckChannel
     {
-        public RecordingManualAckChannel(long generation) => Generation = generation;
+        private readonly RecordingStorageServerRabbitMqConnection? _connection;
+        private readonly RecordingExclusiveQueueOwnershipTable? _exclusiveQueues;
+
+        public RecordingManualAckChannel(
+            long generation,
+            RecordingStorageServerRabbitMqConnection? connection = null,
+            RecordingExclusiveQueueOwnershipTable? exclusiveQueues = null)
+        {
+            Generation = generation;
+            _connection = connection;
+            _exclusiveQueues = exclusiveQueues;
+        }
 
         public long Generation { get; }
 
@@ -325,6 +452,11 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (exclusive && _connection is not null && _exclusiveQueues is not null)
+            {
+                _exclusiveQueues.ClaimExclusive(queue, _connection);
+            }
+
             Queues.Add((queue, durable, exclusive, autoDelete, arguments));
             return Task.CompletedTask;
         }

@@ -160,7 +160,8 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             public StorageServerAdvertisementPublisherService Publisher { get; }
 
             public RecordingStorageServerRabbitMqConnection Connection =>
-                _factory.LastConnection ?? throw new InvalidOperationException("RabbitMQ connection was not created.");
+                _factory.LastConnection
+                ?? throw new InvalidOperationException("RabbitMQ connection was not created.");
 
             public List<string> StopEvents { get; } = [];
 

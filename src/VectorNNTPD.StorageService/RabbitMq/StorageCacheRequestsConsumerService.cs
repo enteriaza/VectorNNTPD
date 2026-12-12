@@ -14,12 +14,13 @@ namespace VectorNNTPD.StorageService.RabbitMq
     /// </summary>
     /// <remarks>
     /// Startup: resolve runtime FQDN → declare <c>cache.requests</c> and <c>cache.broadcast</c>
-    /// fanouts → declare one durable queue → bind both exchanges → start
-    /// <see cref="StorageServerOptions.CacheRequestsWorkerCount"/> workers. Each worker owns an
-    /// independent consume channel and a confirm publish channel, and dispatches by AMQP exchange
-    /// to request (presence RPC) or advertisement processors. Connection replacement redeclares
-    /// both exchanges, the queue, and both bindings before restarting workers.
-    /// <see cref="Execution"/> faults when any worker faults so the lifecycle manager can stop the host.
+    /// fanouts → declare one exclusive auto-delete queue on the shared RabbitMQ connection →
+    /// bind both exchanges → start <see cref="StorageServerOptions.CacheRequestsWorkerCount"/>
+    /// workers on that same connection. RabbitMQ exclusive-queue semantics reject a second live
+    /// owner of the same FQDN before any consume begins. Each worker owns an independent consume
+    /// channel and a confirm publish channel, and dispatches by AMQP exchange to request (presence
+    /// RPC) or advertisement processors. Connection replacement redeclares both exchanges, the
+    /// exclusive queue, and both bindings before restarting workers.
     /// </remarks>
     public sealed class StorageCacheRequestsConsumerService : IApplicationService
     {
@@ -145,11 +146,13 @@ namespace VectorNNTPD.StorageService.RabbitMq
 
             try
             {
+                // Exclusive queue declare fails closed before any consume when another owner exists.
                 await EnsureTopologyAndWorkersAsync(cancellationToken).ConfigureAwait(false);
             }
             catch
             {
                 _rabbitMq.ConnectionReplaced -= OnConnectionReplaced;
+                await StopWorkersAsync(CancellationToken.None).ConfigureAwait(false);
                 Interlocked.Exchange(ref _started, 0);
                 throw;
             }
@@ -180,6 +183,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
             }
 
             await StopWorkersAsync(cancellationToken).ConfigureAwait(false);
+
             _executionFault?.TrySetResult();
             if (_execution is not null)
             {
@@ -207,7 +211,6 @@ namespace VectorNNTPD.StorageService.RabbitMq
             }
 
             var rabbitMq = _rabbitMqOptions.Value;
-            var topology = StorageCacheRequestsTopology.ResolveQueueTopology(rabbitMq);
             await using (var declareChannel = await handle.Connection
                        .CreateManualAckChannelAsync(handle.Generation, cancellationToken)
                        .ConfigureAwait(false))
@@ -231,10 +234,8 @@ namespace VectorNNTPD.StorageService.RabbitMq
             StorageCacheRequestsLogMessages.QueueDeclared(
                 _logger,
                 _queueName,
-                topology.Kind == ArticleWorkQueueKind.Classic
-                    ? StorageCacheRequestsTopology.ClassicQueueType
-                    : StorageCacheRequestsTopology.QuorumQueueType,
-                topology.ConfiguredHostCount);
+                StorageCacheRequestsTopology.ClassicQueueType,
+                rabbitMq.Hosts?.Length ?? 0);
             StorageCacheRequestsLogMessages.QueueBound(
                 _logger,
                 _queueName,
