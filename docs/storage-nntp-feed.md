@@ -18,14 +18,18 @@ Related: [storage.md](storage.md), [standards/rfcs/](standards/rfcs/).
 | Command | Behaviour |
 |---------|-----------|
 | `QUIT` | `205 Connection closing`, session ends |
-| `ARTICLE <message-id>` | Syntax-checked; then **`500 Storage unavailable`**. Does not search a spool or index. Does not mean “no such article”. |
-| `TAKETHIS <message-id>` | Syntax-checked; multiline body is **drained** through `.\r\n`; then **`500 Storage unavailable`**. Never writes `239`. |
+| `ARTICLE <message-id>` | Syntax-checked Message-ID. Resolves BLAKE3 identity via the in-memory published index (`ContainsPublished` / `OpenReadAsync` over live RAM, published hot, or published cold), acquires a segment lease / RAM reader-ref, streams exact stored wire-stuffed octets, then `.\r\n`. Commands are sequential per connection (no ARTICLE pipelining; TAKETHIS pipelining unchanged). **`220 0 <message-id> article follows`** on hit; **`430`** on miss; **`500 Storage unavailable`** when temporarily unavailable; **`403`** on storage I/O / open faults. |
+| `TAKETHIS <message-id>` | Syntax-checked Message-ID (including `<…>`) is the trusted identity (no article header Message-ID compare). Body framed from the connection `PipeReader` as NNTP **wire-stuffed** payload (terminator omitted; no destuff/restuff/header parse) via shared Common `NntpDelimiterSearch` / `NntpStuffedArticleOwnedPipeReader`, then published into `MemoryDumpSegmentStore` (BLAKE3-256 key). **Pipelined** (RFC 4644 §2.1 / §2.5; RFC 3977 §3.5): one connection may have multiple outstanding transfers (depth 16; aggregate in-flight stuffed payload bounded to one default segment). RX continues framing while prior articles publish. Success: **`239 <message-id>`** after the record is appended and indexed; responses are command-ordered and carry the command Message-ID. Sealed segments dump later to `*.hsg` with atomic rename. Reject / not-ready / write failure: **`439 <message-id>`**. |
 
-Article storage (spool, SQLite index, admit queue, segment pools) has been **removed** pending a rewrite.
-Clients must not treat `500 Storage unavailable` as a successful store or a cache miss.
+Hot datastore keys are permanent BLAKE3-256 digests of the exact Message-ID value octets (angle brackets included; no trim/case-fold). On-disk form is append-only segment files directly under `StorageSpool:Hot:Directory` (`seg-*.hsg`), not per-article files. JBOD cold storage uses a separate `{Jbod:Path}/{00…ff}/seg-*.hsg` layout via migration. The old SQLite/segment-pool spool and file-per-article hot store are not resurrected.
 
 ## Limits still enforced
 
 - `StorageServer:Listener:ArticleReceiveTimeoutSeconds` bounds TAKETHIS body receive.
 - `ParserAccumulationMaxBytes`, TLS handshake and I/O progress timeouts still apply.
-- Maximum article size for a future store path remains Common `ArticleResourceLimits.MaxArticleBytes`; the current shell does not assemble or parse article bodies for persistence.
+- Per-connection TAKETHIS window depth is 16 (architectural; not configurable). Aggregate in-flight
+  stuffed payload across occupied slots is bounded to one default segment capacity; exhaustion
+  applies receive-side backpressure (RX does not read while waiting for capacity).
+- Storage does not enforce an article-size policy; Transit owns article validity and size limits.
+  Storage records are length-driven. Reusable segment buffer capacity is a storage layout
+  parameter, not an NNTP limit (oversized records use a temporary solo segment dump).

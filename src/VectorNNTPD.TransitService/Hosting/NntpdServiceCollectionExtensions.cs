@@ -39,7 +39,7 @@ using VectorNNTPD.TransitService.Logging;
 using VectorNNTPD.TransitService.Ninpaths;
 using VectorNNTPD.TransitService.Telemetry;
 using VectorNNTPD.TransitService.Transit;
-using VectorNNTPD.TransitService.Transport.Vatp;
+using VectorNNTPD.TransitService.Transport.BackFillerNntp;
 using VectorNNTPD.Common.Configuration;
 using VectorNNTPD.TransitService.SessionState.RateLimiting;
 using VectorNNTPD.Common.Networking.Listeners;
@@ -213,6 +213,7 @@ namespace VectorNNTPD.TransitService.Hosting
                     options.HostApplicationPrefix = applicationPrefix;
                     options.Systemd ??= new SystemdOptions();
                     options.ArticleIngestion ??= new ArticleIngestionOptions();
+                    options.BackFillerNntp ??= new BackFillerNntpOptions();
                     options.Transit ??= new TransitOptions();
                     options.SpeedTest ??= new SpeedTestOptions();
                     options.FeedDiagnostics ??= new FeedDiagnosticsOptions();
@@ -245,27 +246,19 @@ namespace VectorNNTPD.TransitService.Hosting
                 .AddMysqlExclusiveRabbitMqOptions(services);
             services.AddSingleton<IValidateOptions<RabbitMqOptions>, NntpdRabbitMqOptionsValidator>();
 
-            services.AddHttpClient(RabbitMqManagementHttpClient.HttpClientName, static (sp, client) =>
+            // Do not pin HttpClient.BaseAddress here: options start as the exclusive MySQL Placeholder
+            // (Management http://127.0.0.1:15672) until NntpSharedConfigurationService publishes the
+            // nntpsharedconfig row. RabbitMqManagementHttpClient builds absolute URIs from live options
+            // on each call (same pattern as BackFiller ManagementQueueClient).
+            services.AddHttpClient(RabbitMqManagementHttpClient.HttpClientName, static client =>
                 {
-                    var options = sp.GetRequiredService<IOptions<RabbitMqOptions>>().Value;
-                    var baseUrl = options.Management?.BaseUrl?.Trim().TrimEnd('/');
-                    if (string.IsNullOrWhiteSpace(baseUrl))
-                    {
-                        throw new InvalidOperationException("RabbitMQ:Management:BaseUrl is required.");
-                    }
-
-                    client.BaseAddress = new Uri(baseUrl + "/", UriKind.Absolute);
                     // Stall protection comes from per-request CancelAfter on the Management client.
                     client.Timeout = Timeout.InfiniteTimeSpan;
                 });
             services.TryAddSingleton<IRabbitMqManagementQueueInventory>(static sp =>
-            {
-                var http = sp.GetRequiredService<IHttpClientFactory>()
-                    .CreateClient(RabbitMqManagementHttpClient.HttpClientName);
-                return new RabbitMqManagementHttpClient(
-                    http,
-                    sp.GetRequiredService<IOptions<RabbitMqOptions>>());
-            });
+                new RabbitMqManagementHttpClient(
+                    sp.GetRequiredService<IHttpClientFactory>(),
+                    sp.GetRequiredService<IOptions<RabbitMqOptions>>()));
 
             services
                 .AddOptions<TransitPeersOptions>()
@@ -425,8 +418,7 @@ namespace VectorNNTPD.TransitService.Hosting
                 ServiceDescriptor.Singleton<IApplicationService, StorageArticleLookupService>(static sp =>
                     sp.GetRequiredService<StorageArticleLookupService>()));
 
-            services.TryAddSingleton<VatpConnectionPool>();
-            services.TryAddSingleton<IVatpArticleClient, VatpArticleClient>();
+            // Placement uses NNTP TLS TAKETHIS against StorageServer (not VATP).
             services.TryAddSingleton<IArticlePlacementClient>(static provider =>
             {
                 var ingestion = provider.GetRequiredService<IOptions<NntpdOptions>>().Value.ArticleIngestion
@@ -442,6 +434,12 @@ namespace VectorNNTPD.TransitService.Hosting
             services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, ArticleWorkRpcService>(
                     static sp => sp.GetRequiredService<ArticleWorkRpcService>()));
+
+            services.TryAddSingleton<BackFillerNntpConnectionManager>();
+            services.TryAddSingleton<IBackFillerNntpArticleClient, BackFillerNntpArticleClient>();
+            services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<IApplicationService, BackFillerNntpConnectionManager>(
+                    static sp => sp.GetRequiredService<BackFillerNntpConnectionManager>()));
 
             services.TryAddSingleton<NewsgroupCatalogueService>();
             services.TryAddSingleton<INewsgroupCatalogue>(static sp =>

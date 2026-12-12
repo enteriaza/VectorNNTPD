@@ -15,7 +15,28 @@
       "ParserAccumulationMaxBytes": 262144,
       "TlsHandshakeTimeoutSeconds": 30
     },
+    "Logging": {
+      "File": {
+        "Enabled": true,
+        "LogDir": "logs"
+      },
+      "Json": false,
+      "LogLevel": "Information",
+      "LogRetentionDays": 14,
+      "RabbitMQ": {
+        "Enabled": false,
+        "Exchange": "logs",
+        "RoutingKey": "storage"
+      },
+      "Syslog": {
+        "Enabled": false,
+        "Host": "",
+        "Port": 514,
+        "Protocol": "Udp"
+      }
+    },
     "ServerId": 1,
+    "CacheRequestsWorkerCount": 1,
     "StopHostOnUnexpectedServiceTermination": true,
     "Systemd": {
       "EnableWatchdog": true,
@@ -23,26 +44,6 @@
       "NotifyStoppingOnApplicationShutdown": true,
       "ReportLifecycleStatus": true,
       "WatchdogIntervalFraction": 0.5
-    },
-    "Logging": {
-      "LogLevel": "Information",
-      "LogRetentionDays": 14,
-      "Json": false,
-      "File": {
-        "Enabled": true,
-        "LogDir": "logs"
-      },
-      "Syslog": {
-        "Enabled": false,
-        "Host": "",
-        "Port": 514,
-        "Protocol": "Udp"
-      },
-      "RabbitMQ": {
-        "Enabled": false,
-        "Exchange": "logs",
-        "RoutingKey": "storage"
-      }
     }
   }
 }

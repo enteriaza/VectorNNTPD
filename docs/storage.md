@@ -5,38 +5,69 @@ Claims below are verified against `src/VectorNNTPD.StorageService/` and related 
 on the current tree. This is **not** BackFiller documentation and **not** upstream NNTPD.
 
 Related docs (do not duplicate): [logging.md](logging.md), [systemd.md](systemd.md),
-[common/configuration.md](common/configuration.md), [common/vatp.md](common/vatp.md),
+[common/configuration.md](common/configuration.md),
 [common/ArticleRecord.md](common/ArticleRecord.md), feed wire behaviour
 [storage-nntp-feed.md](storage-nntp-feed.md), root [../README.md](../README.md).
 
 ## Responsibilities
 
-StorageService is a **TLS-only NNTP feed / cache host shell**:
+StorageService is a **TLS-only NNTP feed / cache host**:
 
 - Accepts inbound TLS NNTP sessions and speaks a small command set (`ARTICLE`, `TAKETHIS`, `QUIT`).
-- Recognizes `ARTICLE` and `TAKETHIS` but **does not store or retrieve articles**. Both commands
-  respond with `500 Storage unavailable` (TAKETHIS still drains the multiline body). This is an
-  intentional temporary state after removal of the previous spool/index subsystem; a replacement
-  storage implementation is not part of this host yet.
-- Publishes capacity advertisements to RabbitMQ exchange `cache.broadcast` (connectivity only;
-  this host does not register Article Work consumers). Capacity fields are placeholder zeros.
+- Accepts pipelined `TAKETHIS` over the connection pipes into the NVMe **hot** datastore
+  (`Storage/Hot/`, BLAKE3-256 keys). Success is `239` after the record is appended and indexed in
+  RAM (background `.hsg` dump by default); failures use `439`.
+- Serves `ARTICLE <message-id>` from the unified RAM / hot / cold read path (`OpenReadAsync`):
+  live unpublished segments, published hot `.hsg`, and published cold JBOD shards. Exact stuffed
+  wire octets; `220` / `430` / `500` / `403` as in [storage-nntp-feed.md](storage-nntp-feed.md).
+- Measures configured hot and JBOD filesystem capacity and publishes Reader-compatible capacity
+  advertisements on RabbitMQ exchange `cache.broadcast`.
+- Consumes peer StorageService capacity advertisements from `cache.broadcast` into a local fleet
+  registry (for future placement/retrieval; no article routing yet).
+- Consumes Reader/Transit article-presence lookup requests from the `cache.requests` fanout,
+  looks up presence in the same in-memory index (including RAM-only articles), and publishes
+  positive `StorageArticleLookupResponse` replies (silence-on-miss).
 - Loads ACME / Cloudflare / RabbitMQ credentials from MySQL `nntpsharedconfig` (selected columns).
 
 It does **not** implement NNTPD Reader/Transit command sets, PostFilter, Redis quota, or
 BackFiller Article Work settlement. Upstream SQL under [schema/](schema/) is not applied by this host.
 
+## Hardware model (JBOD, not RAID)
+
+Initial production target is the Hetzner SX135 (eight independent 22 TB disks). The SX295 is a
+possible larger future platform, not an immediate deployment.
+
+Storage is deliberately **not** RAID / software-mirrored / parity-aggregated:
+
+- Each disk is an independent JBOD path.
+- Losing or replacing one disk must not require rebuilding the others.
+- Capacity is measured and aggregated only from independently configured, currently available
+  filesystems.
+- A separate **hot spool** holds incoming / frequently requested articles under a logical size
+  cap independent of the underlying disk size.
+
+Windows development uses a single JBOD path at `E:\` plus a configurable hot directory. Do not
+assume the SX135 eight-disk layout exists on the development machine.
+
 ## Architectural boundaries
 
 | Concern | Owner |
 |---------|--------|
-| Options bind / validate | `StorageServerOptions`, `StorageServerOptionsValidator` |
+| Options bind / validate | `StorageServerOptions`, `StorageSpoolOptions` (+ validators) |
 | Host entry / JSON | `Program.cs`, `ApplicationJsonConfiguration` |
 | Application service order | `StorageServerServiceCollectionExtensions.AddStorageServerHosting` |
 | Lifecycle / READY | Common `ApplicationLifecycle` + Storage `SystemdLifecycleNotifier` |
 | NNTP TLS listener | `StorageNntpListenerService` |
 | Per-connection session | `StorageNntpFeedSession` |
 | Shared MySQL row | `StorageServerSharedConfigurationService` |
-| Capacity ads | `StorageServerAdvertisementPublisherService` → `cache.broadcast` |
+| Filesystem capacity probe | `IFileSystemCapacityProbe` / `DriveInfoFileSystemCapacityProbe` |
+| JBOD volume registry | `StorageVolumeRegistry` + `StorageVolumeHealthMonitorService` (`Storage/Volumes/`) |
+| Native SMART monitoring | `SmartMonitoringService` (`Storage/Smart/`, Linux SG_IO / Windows `DeviceIoControl`) |
+| Capacity monitor | `StorageCapacityMonitorService` → `StorageCapacitySnapshotState` (JBOD from registry) |
+| NVMe hot article datastore | `HotArticleDatastoreService` / `MemoryDumpSegmentStore` (`Storage/Hot/`, BLAKE3-256 keys) |
+| Shared cache consumer | `StorageCacheRequestsConsumerService` (one `cache.{fqdn}` queue; dispatch by exchange) |
+| `cache.broadcast` publish | `StorageServerAdvertisementPublisherService` |
+| Peer capacity registry | `IStorageFleetRegistry` / `StorageFleetRegistry` |
 
 ### Startup order (application services)
 
@@ -46,12 +77,86 @@ Documented in code remarks and registration order:
 2. `nntpsharedconfig`  
 3. Cloudflare DNS reconciliation  
 4. RabbitMQ (connectivity)  
-5. ACME certificates  
-6. NNTP feed listener  
-7. Advertisement publisher  
+5. Shared cache consumer (`cache.{fqdn}` bound to requests + broadcast)  
+6. Volume health monitor (inventory + discovery/validation; missing disks do not fail startup)  
+7. SMART monitoring (native ATA/NVMe; optional; failures do not fail startup)  
+8. Storage capacity monitor (initial measurement before advertisements)  
+9. Hot article datastore (opens `MemoryDumpSegmentStore`; failure fails startup)  
+10. Hot segment migration (mandatory; validates distinct physical disk identity and destination usability for every JBOD entry, recovers interrupted migrations, then starts one worker per entry; each worker gates new writes on fresh Healthy volume + SMART classifications from the existing monitors)  
+11. ACME certificates  
+12. NNTP feed listener  
+13. Advertisement publisher  
 
-Shutdown is the reverse: advertisement stops first; the listener drains accepted connections.
-NntpDB does not migrate schema.
+Shutdown is the reverse. Hot-path unavailability fails startup. Migration startup fails closed when a
+JBOD physical disk identity cannot be resolved, two entries share one physical disk, or a destination
+cannot be prepared for cold publication. After successful startup, a later JBOD volume outage does not
+stop the host: capacity advertising excludes the volume and the affected migration worker pauses (without
+tight retry) while other JBOD workers continue. Migration writes require `StorageVolumeState.Healthy`
+with a fresh successful SMART `Healthy` observation (stale/missing/disabled SMART, Recovering, Warning,
+Critical, and latched media failure are ineligible). Health is re-checked before claim, before write,
+during copy checkpoints, and before publish; degradation aborts without publishing and preserves the
+hot source. Existing cold segments are not deleted for SMART warnings. NntpDB does not migrate schema.
+
+### NVMe hot article datastore (`StorageSpool:Hot`)
+
+Production path: **wire payload → active in-memory segment → sealed segment → atomic `.hsg` disk
+publication → oldest-first retention**.
+
+`TAKETHIS` is framed from the session `PipeReader` as opaque NNTP **wire-stuffed** octets
+(terminating `.\r\n` omitted by framing only; content is not destuffed, restuffed, header-parsed,
+size-limited, or otherwise inspected) and published into `MemoryDumpSegmentStore` under a per-connection
+pipeline (depth 16; aggregate in-flight byte budget). Identity is **BLAKE3-256** of the **command**
+Message-ID octets only.
+Transit owns article validity. Storage uses exactly two reusable segment buffers, one dump worker,
+and one append gate. Record length is the supplied payload length (CRC32 integrity + BLAKE3 index
+identity only). Records larger than an empty reusable buffer publish via a temporary solo segment
+through the same dump worker. Sealed segments become durable after sequential chunked write
+(default 4 MiB) plus atomic rename to `{Hot:Directory}/seg-NNNNNNNN.hsg`.
+`StorageSpool:Hot:MaxBytes` is a **retention target** (publish first, then evict oldest; temporary
+overage allowed). `FlushToDiskOnPublish=false` (default) skips forced device flush before rename.
+Mandatory `Hot:Migration` copies sealed hot `.hsg` files under each JBOD’s configured `Path` into a
+256-way hex shard layout `{Jbod:Path}/{00…ff}/seg-*.hsg` (shard = low 8 bits of segment id) with
+**one concurrent migration per JBOD entry** (concurrency equals the number of distinct physical JBOD
+disks), oldest-first claims coordinated with retention, and transparent cold-tier reads. There is no
+enable/disable switch: StorageService does not start without a valid migration subsystem and usable
+JBOD destinations. Duplicate article identity is first-wins without content comparison. Feed
+`ARTICLE` uses `IHotArticleStore.OpenReadAsync` (RAM → hot → cold) under segment leases.
+
+### Durable SQLite article/segment index (`StorageIndex`)
+
+Authoritative durable map of published articles and segment locations. The in-process
+`SegmentArticleIndex` is a rebuildable cache for live unpublished segments and hot-path
+lookups; SQLite is the authority for **published** `.hsg` content across process restarts.
+
+| Concern | Behaviour |
+|---------|-----------|
+| Article identity | BLAKE3-256 of NNTP command Message-ID octets (`article_key` BLOB PK) |
+| Article locator | `segment_id`, `record_offset`, `record_length`, `payload_offset`, `payload_length` |
+| Segment location | One authoritative row: `storage_volume_id` (`hot` or `jbod-NNNN`), `storage_tier`, path relative to that volume root, `file_name`, `file_length_bytes`, lifecycle `segment_state` |
+| When written | After atomic hot `.hsg` rename (segment + articles in one transaction); after cold publish (location update only — article rows unchanged); on eviction pending-delete then cascade delete after successful physical delete; startup reconciliation imports missing file→DB rows |
+| Hot-path TAKETHIS | Does **not** round-trip SQLite per article; install happens on dump publish |
+| WAL | `PRAGMA journal_mode=WAL`; default `synchronous=NORMAL`; busy timeout configurable. WAL protects committed index transactions against process crash; it is **not** a substitute for segment-file durability. Ordering: publish `.hsg` first, then commit SQLite. Crash before index commit → startup scan imports the file. Index never silently points at a missing readable segment for `Published` lookups |
+| Volume identity | Reuses the existing volume registry / `jbod-NNNN` ids; SQLite does not invent physical-disk identity |
+
+Lifecycle states: `Published` (readable), `PendingDelete` (lookups hidden; physical delete pending), `Missing` (file absent at read-time / maintenance). Migration updates only the segment row’s volume/tier/path; article offsets stay stable. Source hot deletion after migration does not rewrite article rows.
+
+**Normal startup** loads published segment metadata and article locators from SQLite only. It does **not** enumerate, open, parse, or CRC-check published `.hsg` files to rebuild the article index. Hot retention inventory and path maps are reconstructed from SQLite `FileLengthBytes` / relative paths. Incomplete dump/migration temp files may still be deleted. Interrupted migration-index records are reconciled with `File.Exists` on known paths. Orphan published files without SQLite rows are left for an explicit `StorageIndexRebuilder` maintenance pass (not automatic). A missing or corrupt SQLite database fails datastore open with a clear error — there is no silent full-pool scan fallback.
+
+#### Complete in-memory index
+
+After SQLite opens, startup:
+
+1. Loads all `Published` segment rows and installs path maps.
+2. Counts published articles, pre-sizes a compact open-addressing table (`CompactArticleIndex`, 48-byte slots with inline 32-byte BLAKE3 keys).
+3. Streams article rows via `ForEachPublishedArticle` (no full intermediate list).
+4. Atomically publishes the completed table into `SegmentArticleIndex` before `IsReady`.
+5. Normal article/segment lookups then use RAM only (no SQLite round-trip). SQLite remains the durable authority for dump/migration/eviction commits.
+
+Capacity planning (14 × 22 TiB = 308 TiB raw; 750 KiB average article; 512 MiB segment capacity): raw article count ≈ **441×10⁶**. Compact bucket array alone ≈ **48 B × ceil(N/0.70) ≈ 28.2 GiB** steady-state for the article table (no power-of-two inflation), plus small segment maps and runtime headroom. ConcurrentDictionary-style per-entry objects are intentionally avoided. See the measured bench under `.artifacts/storage-sqlite-index/` for host-specific load rates; full-capacity load duration is extrapolated, not claimed as executed.
+
+If the process cannot allocate the pre-sized table, startup fails clearly (OOM / allocation exception) rather than serving a partial published index.
+
+Configuration section `StorageIndex` (environment JSON): `Directory`, `FileName` (default `articles.db`), `Enabled` (default `true`), `Synchronous` (default `NORMAL`), `BusyTimeoutMs` (default `5000`). Put the database on the system volume, not a JBOD disk.
 
 ## Configuration sources and precedence
 
@@ -59,8 +164,8 @@ Content root is `AppContext.BaseDirectory` (executable directory), not the proce
 
 | Source | Role |
 |--------|------|
-| `VectorNNTPD.StorageService.json` | Primary host JSON (`{entry assembly name}.json`) |
-| Optional `VectorNNTPD.StorageService.{Environment}.json` | Environment overlay when present |
+| `VectorNNTPD.StorageService.json` | Primary host JSON (`{entry assembly name}.json`). Does not define `StorageSpool` or `StorageIndex`. |
+| Optional `VectorNNTPD.StorageService.{Environment}.json` | Environment overlay when present. Owns `StorageSpool` and `StorageIndex` (`Development.json` / `Production.json`). |
 | _(none)_ | RabbitMQ settings come from MySQL `nntpsharedconfig` only |
 | Environment variables | Generic Host default environment source (for example `StorageServer__ServerId`, `ConnectionStrings__NntpDB`) plus `AddVectorEnvironmentVariables()` for the shared `VECTOR__` prefix (RabbitMQ/ACME/Cloudflare names documented in [common/configuration.md](common/configuration.md)). Later sources override earlier JSON for the same keys. Bound RabbitMQ user/password and shared ACME/Cloudflare secrets from env are still discarded/projected as described above. |
 | Command-line args | Generic Host args after env |
@@ -76,27 +181,301 @@ Required: `ServerId` (1–255), `BindPortTls` (1–65535). `BindPort` defaults t
 FQDN is generated as `cache{ServerId:00}.{DnsSuffix}` after `nntpsharedconfig` projection.
 
 Local JSON still configures bind addresses, listener bounds, `LogDir`, `AcmeStateDir` /
-`CertificateDirectory`, graceful shutdown, and systemd notify options. There is no `DbDir`,
-`SegmentPools`, or `SpoolPersistence` section: those belonged to the removed storage subsystem.
+`CertificateDirectory`, graceful shutdown, `CacheRequestsWorkerCount` (default `1`, range
+`1`–`64`), and systemd notify options. There is no `DbDir`, `SegmentPools`, or
+`SpoolPersistence` section: those belonged to the removed storage subsystem.
+
+## StorageSpool (section `StorageSpool`)
+
+Two independent storage classes. Configuration validity does **not** require paths to exist or be
+mounted, and validation does not create directories.
+
+### JSON ownership and precedence
+
+`Program` uses `ApplicationJsonConfiguration.UseEntryAssemblyJsonFiles` with content root
+`AppContext.BaseDirectory`. Effective provider order:
+
+1. `VectorNNTPD.StorageService.json` (base host settings; **no** `StorageSpool` section)
+2. `VectorNNTPD.StorageService.{Environment}.json` when present (owns `StorageSpool`)
+3. Environment variables
+4. Command-line arguments
+
+`DOTNET_ENVIRONMENT` / `ASPNETCORE_ENVIRONMENT` select the environment name (launch profile sets
+`Development`). Generic Host `appsettings*.json` sources are removed and are not a fallback.
+
+**Array merge warning:** configuration merges JSON array indices across providers. A shorter
+`StorageSpool:Jbod` overlay cannot remove longer indices from an earlier file. That is why
+`StorageSpool` lives only in environment-specific JSON (`Development.json` / `Production.json`),
+not in the base file. Development publish excludes `Development.json`
+(`CopyToPublishDirectory=Never`); `Production.json` is published with the base file.
+
+At startup the host logs the active environment, whether the environment JSON file is present on
+disk, registered JSON source names, and the effective hot/JBOD values once.
+
+### Hot spool
+
+| Key | Meaning |
+|-----|---------|
+| `Hot:Directory` | Hot spool root (Windows or Linux path); must be available/writable at hot-datastore startup |
+| `Hot:MaxBytes` | Retention target for aggregate retained hot segment files (default `1099511627776` = 1 TiB). Publish first, then evict oldest until usage converges (temporary overage allowed). Not the physical disk size |
+| `Hot:ArticleStore:FlushToDiskOnPublish` | When true, dump worker `Flush(true)` before atomic segment publish; default `false` (`NoForcedFlush`) |
+| `Hot:Migration:CopyBufferBytes` | Async migration copy buffer (default `4194304` = 4 MiB). Migration itself is always on |
+| `Hot:Migration:FlushDestinationBeforePublish` | When true, `Flush(true)` cold temp before rename; default `false` |
+| `Hot:Migration:PollInterval` | Idle poll when no eligible hot segment (default `00:00:05`) |
+| `Hot:Migration:RetryBackoff` | Delay after a failed migration attempt (default `00:00:15`) |
+| `MonitorInterval` | Filesystem probe interval (default `00:00:05`, max one hour) |
+
+Cold segment files for a JBOD entry live under `{Jbod[n]:Path}/{shard}/seg-NNNNNNNN.hsg` where
+`shard` is two lowercase hex digits (`00`…`ff`) from `SegmentPathLayout.GetColdShard(segmentId)`.
+Preparation, migration temps, atomic publish, recovery, and cold-tier reads share
+`SegmentPathLayout.GetColdSegmentPath` / `EnumerateColdSegmentFiles`.
+
+Hot capacity is **not** included in `cache.broadcast` fields (Reader has no hot-spool fields).
+
+### JBOD spools and volume identity
+
+`Jbod` is an array of `{ "Path": "...", "VolumeId": "jbod-NNNN" }` entries. There is no eight-disk
+maximum. Paths are configuration hints for mount locations; they are **not** permanent disk
+identity. Authoritative identity lives in the server-local inventory under `InventoryDirectory`
+(default `volume-inventory` beside the application base directory; Production uses
+`/var/lib/vectornntp/storage/volume-inventory`).
+
+Mandatory hot-segment migration additionally resolves each JBOD path to a **physical disk**
+identity (Windows `IOCTL_STORAGE_GET_DEVICE_NUMBER` + hardware serial from
+`\\.\PhysicalDriveN` / Linux sysfs WWN or serial) at startup and requires a
+one-entry-to-one-physical-disk relationship. Drive letters, mount points, partitions, and volume
+labels alone are not sufficient. Duplicate physical disks or unresolvable identities fail startup.
+Migration health eligibility further requires that the startup-bound disk, the volume registry
+`PhysicalDeviceIdentity.DurableKey`, and the SMART observation durable key all refer to the **same**
+physical disk (shared durable-key namespace: WWN text or `serial:…`). Enumeration-only keys
+(`win-disk:` without serial, `linux-disk:`) cannot associate SMART and keep the worker paused.
+
+Each JBOD destination enforces an independent **80% cold fill ceiling**:
+`MaximumColdBytes = floor(FilesystemTotalBytes * 80 / 100)` from `IFileSystemCapacityProbe`
+(not a hardcoded 22 TB value). Accounted usage is the sum of published cold `.hsg` lengths
+(including pending-delete), observed `.mig.tmp` lengths, and in-flight reservations on that
+JBOD only. Before creating a migration temp, the worker reserves capacity (per-volume
+serialization) and evicts oldest-first cold segments on that same JBOD until the reservation
+fits or fails with `cold-capacity-exhausted` / `filesystem-space-exhausted` (hot source
+preserved). Sibling JBODs are not locked.
+
+Each logical volume has:
+
+- `VolumeId` (for example `jbod-0003`) — permanent logical slot  
+- `Generation` — increments on explicit replacement provisioning  
+- Expected physical identity (WWN/serial when the platform provides them)  
+- Expected filesystem UUID  
+- Explicit state machine (`Unconfigured` → … → `Healthy`, plus `Missing` / `Failed` /
+  `ReplacementPending` / …)
+
+`StorageVolumeHealthMonitorService` discovers and validates volumes. A directory existing under an
+unmounted mount point is **not** sufficient for `Healthy`. Linux verifies `mountinfo` mount points
+and `/dev/disk/by-id` / `by-uuid` identities. Windows resolves hardware serial via
+`PhysicalDriveN` when the driver returns it; otherwise physical identity is reported unavailable
+rather than inventing one from the volume serial.
+
+Capacity advertisements include only volumes in `Healthy`. Per-volume I/O gates
+(`StorageVolumeIoGate`) isolate admission for the future storage engine. Replacement requires
+explicit `StorageVolumeProvisioning` confirmation and bumps generation. No automatic format, fsck,
+or adoption of unknown disks.
+
+### Native SMART monitoring (section `StorageSmart`)
+
+`Storage/Smart/` collects ATA SMART and NVMe Health Information through **native** OS interfaces
+only (no `smartctl`, PowerShell, or shell). Linux uses SG_IO ATA PASS-THROUGH and NVMe admin
+ioctl; Windows uses `DeviceIoControl` (`IOCTL_ATA_PASS_THROUGH` and storage property queries).
+Platform collectors are isolated behind `ISmartCommandTransport` / `ISmartDeviceDiscovery`.
+
+SMART health severity (`Healthy` / `Warning` / `Critical` / `Unavailable`) is distinct from the
+volume state machine and from **condition category**:
+
+| Category | Examples | Default volume action |
+|---|---|---|
+| Collection/transport | permission denied, timeout, unsupported pass-through, malformed response | No volume-state change; retain last successful observation |
+| Environmental | temperature, NVMe spare/wear thresholds, soft counter growth | `Degraded` (recoverable when SMART returns Healthy and no other failure reason remains) |
+| Media/reliability | ATA RETURN STATUS fail, pending/uncorrectable Critical, NVMe reliability/read-only/backup bits, increasing media integrity errors | `Failed` (latched; automatic SMART recovery cannot return to Healthy; cleared only by explicit generation bump / replacement) |
+
+SMART is an independent degradation reason (`SmartEnvironmental` / `SmartMediaFailure`). Clearing a
+SMART environmental condition does **not** clear unrelated volume failures. Capacity advertisements
+still include only `Healthy` volumes; one failed disk does not remove sibling Healthy JBOD capacity.
+Collection failure alone never removes an otherwise Healthy volume from ads.
+
+Temperature warning uses hysteresis so values oscillating around a single threshold do not flap
+volume health:
+
+| Condition | Rule (defaults) |
+|---|---|
+| Warning entry | temperature °C `>= StorageSmart:WarningTemperatureCelsius` (default 50) |
+| Warning recovery | temperature °C `<= WarningTemperatureCelsius - TemperatureWarningHysteresisCelsius` (default hysteresis 2 → recover at ≤ 48) |
+| Critical entry | temperature °C `>= CriticalTemperatureCelsius` (default 60); **never** delayed by hysteresis |
+| Leaving critical | temperature falls below the critical threshold; residual warning still requires the recovery rule |
+| Missing temperature | does **not** clear a prior temperature alert (not treated as healthy) |
+| Media counters / NVMe critical warning bits | **no** temperature hysteresis |
+
+Hysteresis state is carried by retained observation reasons/history for the physical identity key, not
+a separate persistence store.
+
+Per-device transport/collection failures use bounded exponential backoff keyed by the same physical
+history key as observation history (`DurableKey` when Strong/Partial; isolated keys otherwise).
+Defaults: initial `TransportFailureBackoffInitial` 30s, cap `TransportFailureBackoffMaximum` 15m
+(`initial × 2^(n-1)`, capped). Success resets the sequence. One device’s backoff never delays
+another. Backoff skips collection only; it does not suppress policy application of already-collected
+valid observations or invent healthy readings. Overlapping collection for the same history key remains
+forbidden.
+
+History is bounded JSON under `StorageSmart:HistoryDirectory` on the **system** volume (never on the
+monitored JBOD disk). Keys use durable WWN/serial when identity confidence is Strong/Partial;
+Ambiguous (duplicate serial/WWN) and Unavailable (path-only) identities use isolated keys so histories
+cannot merge. Every volume-associated observation records `VolumeId`+`Generation`. In-flight
+collections capture an immutable identity/generation epoch and revalidate before apply; late results
+after replacement cannot update the successor disk’s snapshot, health, or history lineage.
+
+Linux ioctl structures are sized for 64-bit (x64 and ARM64); NVMe admin ioctl uses portable
+`_IOWR` encoding from the marshaled `nvme_admin_cmd` size. Linux ATA SG_IO allocates a 64-byte
+sense buffer and parses only the driver-returned `sb_len_wr` length. Windows ATA uses an explicit x64
+`ATA_PASS_THROUGH_EX` layout (48 bytes) and opens physical disks with read+write desired access
+because `IOCTL_ATA_PASS_THROUGH` is declared with `FILE_READ_ACCESS | FILE_WRITE_ACCESS`
+(read-only `CreateFile` yields Win32 5). Windows ATA responses reject status `ERR`/`DRQ` and
+untouched/magic (`0xCF`) data-in buffers rather than treating DeviceIoControl success as valid SMART.
+Windows NVMe SMART remains `PassThroughUnsupported`
+(honest). Unsupported controllers/bridges report `PassThroughUnsupported` rather than inventing
+health. Elevated process rights are typically required to open `\\.\PhysicalDriveN`.
+Windows physical SATA ATA pass-through was verified live on a WDC WD60EFRX; SX135/Linux
+hardware validation remains outstanding.
+
+Duplicate paths (after normalization) and a hot path that matches a JBOD path are rejected.
+
+### Development example (`VectorNNTPD.StorageService.Development.json`)
+
+```json
+{
+  "StorageSpool": {
+    "Hot": {
+      "Directory": "C:\\VectorNNTP\\hot",
+      "MaxBytes": 1099511627776
+    },
+    "Jbod": [
+      { "Path": "E:\\", "VolumeId": "jbod-0000" }
+    ],
+    "InventoryDirectory": "C:\\VectorNNTP\\volume-inventory",
+    "MonitorInterval": "00:00:05"
+  }
+}
+```
+
+### Linux production-shaped example (`VectorNNTPD.StorageService.Production.json`)
+
+Replace every path for the real host; do not treat `/mnt/storageN` as authoritative production mounts.
+
+```json
+{
+  "StorageSpool": {
+    "Hot": {
+      "Directory": "/var/lib/vectornntp/storage/hot",
+      "MaxBytes": 1099511627776
+    },
+    "Jbod": [
+      { "Path": "/mnt/storage0", "VolumeId": "jbod-0000" },
+      { "Path": "/mnt/storage1", "VolumeId": "jbod-0001" }
+    ],
+    "InventoryDirectory": "/var/lib/vectornntp/storage/volume-inventory",
+    "MonitorInterval": "00:00:05"
+  }
+}
+```
+
+## Capacity measurement and advertisement fields
+
+Probe API: `DriveInfo` via `IFileSystemCapacityProbe` (no recursive directory scans).
+
+Per path when available: filesystem total, available, and used bytes (`used = total - available`),
+plus a volume key for double-count detection. Unavailable paths log a transition and are excluded
+from aggregation (they are not advertised as zero capacity without the unavailable state).
+
+**Advertised `StorageServerAdvertisement` fields (Reader contract, bytes):**
+
+| Field | Calculation |
+|-------|-------------|
+| `totalBytes` | Sum of **Healthy** JBOD filesystem totals for distinct volume keys (UUID/WWN/`VolumeId`) |
+| `usedBytes` | Sum of used bytes for those same Healthy volumes |
+| `availableBytes` | Sum of available bytes for those same Healthy volumes |
+| `serverId` / `fqdn` | Storage identity (`cache{id}.{DnsSuffix}`) |
+| `ListenerPort` | `BindPortTls` |
+| `timestamp` | Strictly increasing UTC publish time from this process |
+
+Hot spool is measured and logged locally only. Aggregation uses checked arithmetic; overflow is
+clamped for advertisement publication after logging the failure path in the monitor.
 
 ## Messaging
 
 - Shared Common `RabbitMqService` connection; username and password come from `nntpsharedconfig`.
-- Storage registers connectivity and the advertisement publisher only.
-- `cache.broadcast` is a durable fanout declared by the publisher. Advertisements are sent every
-  `CacheFleetTopology.AdvertisementInterval` with AMQP expiration. Reader and Transit consume them.
-- Capacity fields are placeholder zeros (`NoSpoolCapacityReader`). Do not describe them as real capacity.
+- Storage registers connectivity, one shared cache consumer, capacity monitor, and the
+  advertisement publisher.
+
+### Shared per-instance queue
+
+Each StorageService instance declares **one** durable queue:
+
+`cache.{normalized-fqdn}` via `CacheFleetTopology.BuildStorageServerRequestQueueName`
+(for example `cache.cache01.usenet.ninja`).
+
+That queue is bound to **both** durable fanout exchanges with empty routing keys:
+
+| Exchange | Purpose | Processor |
+|----------|---------|-----------|
+| `cache.requests` | Article-presence RPC requests from Reader/Transit | `StorageCacheRequestsProcessor` (RAM lookup + positive reply) |
+| `cache.broadcast` | Capacity advertisements / Draining | `StorageCacheBroadcastProcessor` → `IStorageFleetRegistry` |
+
+Workers dispatch by the AMQP delivery `Exchange` property (`StorageCacheDeliveryDispatcher`).
+Unexpected exchanges are logged and ACK-dropped (no DLX). There is no separate `cache.fleet.{fqdn}`
+queue.
+
+| Element | Contract |
+|---------|----------|
+| Queue type | Same Hosts rule as BackFiller Article Work: one configured RabbitMQ host → classic; two or more → quorum (`x-quorum-initial-group-size` = unique host count) |
+| Queue arguments | Shared by both flows: `x-max-length` (`ArticleWorkQueueMaxLength`, default `10000`), `x-message-ttl` (`ArticleWorkQueueMessageTtlMilliseconds`, default `60000`), quorum-only `x-delivery-limit` (`ArticleWorkDeliveryLimit`, default `5`). No dead-letter exchange or queue |
+| Workers | `StorageServer:CacheRequestsWorkerCount` concurrent consumers on the **same** instance queue (default `1`, range `1`–`64`). Each worker owns an independent consume channel. Prefetch is `RabbitMQ:ConsumerPrefetchCount` (default `1`) |
+| Fairness | Both message types share queue length/TTL and worker capacity; default prefetch `1` keeps per-worker in-flight bounded. Separate queues are not used for fairness |
+| Startup readiness | Both exchanges, the queue, both bindings, and workers start before this application service reports started |
+| Recovery | Connection replacement stops the previous worker generation, redeclares both exchanges/queue/bindings, then starts new workers |
+
+### `cache.broadcast` publish / consume semantics
+
+| Element | Contract |
+|---------|----------|
+| Exchange | Durable fanout `cache.broadcast` |
+| Publish interval | `CacheFleetTopology.AdvertisementInterval` (1 s) |
+| AMQP expiration | `CacheFleetTopology.AdvertisementExpirationMilliseconds` (`3000`) |
+| Wire | `StorageServerAdvertisement` / `StorageServerLifecycleAnnouncement` via Common wire protocols |
+| Reader freshness | `CacheFleetTopology.LivenessWindow` (3 s). Stale without Draining → inactive |
+| Storage publish | `StorageServerAdvertisementPublisherService` (after listener). Stop publishes transient Draining |
+| Storage consume | Same shared `cache.{fqdn}` queue; self FQDN ignored; malformed ACK-dropped |
+
+### `cache.requests` presence RPC
+
+| Element | Contract |
+|---------|----------|
+| Exchange | Durable fanout `cache.requests` |
+| Wire (inbound) | Reader/Transit `StorageArticleLookupRequest` (JSON, `CorrelationId`, `ReplyTo`) |
+| Wire (outbound) | Positive `StorageArticleLookupResponse` only (`serverId`, `fqdn`, `articleId`, `ListenerPort` = `BindPortTls`). Miss / not-ready / invalid → silence (no body) |
+| Lookup | RAM-only via `IHotArticleStore.ContainsPublished` after store readiness. No SQLite or filesystem on this path. Pending-delete segments are already unindexed |
+| Endpoint | Advertises runtime FQDN + `BindPortTls` only while the NNTP listener is accepting (`IsAcceptingConnections`) |
+| Settlement | Confirm-publish reply (when present) then ACK. Publish failure → NACK-requeue. Cancellation before settlement leaves the delivery unsettled. At-least-once; not exactly-once |
+| Retrieval | RPC does not carry article bytes. Reader/Transit dial the advertised NNTP TLS `listenerPort` and issue `ARTICLE` |
 
 ## Temporary boundaries
 
 | Operation | Current behaviour |
 |-----------|-------------------|
-| `ARTICLE` | `500 Storage unavailable` (does not imply the article is missing from a cache) |
-| `TAKETHIS` | Body drained, then `500 Storage unavailable` (never `239`) |
+| `ARTICLE` | Serves from in-memory published index + segment leases; exact stuffed wire octets; see [storage-nntp-feed.md](storage-nntp-feed.md) |
+| `TAKETHIS` | Hot datastore ingest: `239` after atomic publish (background durability default), `439` on reject/failure; see [storage-nntp-feed.md](storage-nntp-feed.md) |
 | `QUIT` | Normal close |
-| Spool / SQLite index / segment pools | **Removed** — not present in this host |
+| JBOD cold capacity (80% fill) / oldest-first cold eviction | Enforced on the migration write path via `IColdJbodCapacityCoordinator` (per-JBOD; not LFU) |
+| Reader/Transit retrieval | RabbitMQ `cache.requests` presence → NNTP TLS `ARTICLE` to advertised `listenerPort` |
+| SQLite article/segment index | Durable published index for startup recovery; not on the RabbitMQ or ARTICLE hot path |
 
 ## Logging and systemd
 
 See [logging.md](logging.md) and [systemd.md](systemd.md). READY is sent once when
-`ApplicationLifecycle` reaches `Running`.
+`ApplicationLifecycle` reaches `Running`. Capacity and fleet consumer logs are structured and
+change-oriented (path availability transitions, capacity changes, material peer updates).

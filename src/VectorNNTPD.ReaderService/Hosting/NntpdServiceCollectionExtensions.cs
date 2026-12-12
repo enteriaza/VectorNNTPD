@@ -40,7 +40,6 @@ using VectorNNTPD.ReaderService.Ninpaths;
 using VectorNNTPD.ReaderService.Telemetry;
 using VectorNNTPD.ReaderService.Transit;
 using VectorNNTPD.ReaderService.Transport.BackFillerNntp;
-using VectorNNTPD.ReaderService.Transport.Vatp;
 using VectorNNTPD.Common.Configuration;
 using VectorNNTPD.ReaderService.SessionState.RateLimiting;
 using VectorNNTPD.Common.Networking.Listeners;
@@ -247,27 +246,19 @@ namespace VectorNNTPD.ReaderService.Hosting
                 .AddMysqlExclusiveRabbitMqOptions(services);
             services.AddSingleton<IValidateOptions<RabbitMqOptions>, NntpdRabbitMqOptionsValidator>();
 
-            services.AddHttpClient(RabbitMqManagementHttpClient.HttpClientName, static (sp, client) =>
+            // Do not pin HttpClient.BaseAddress here: options start as the exclusive MySQL Placeholder
+            // (Management http://127.0.0.1:15672) until NntpSharedConfigurationService publishes the
+            // nntpsharedconfig row. RabbitMqManagementHttpClient builds absolute URIs from live options
+            // on each call (same pattern as BackFiller ManagementQueueClient).
+            services.AddHttpClient(RabbitMqManagementHttpClient.HttpClientName, static client =>
                 {
-                    var options = sp.GetRequiredService<IOptions<RabbitMqOptions>>().Value;
-                    var baseUrl = options.Management?.BaseUrl?.Trim().TrimEnd('/');
-                    if (string.IsNullOrWhiteSpace(baseUrl))
-                    {
-                        throw new InvalidOperationException("RabbitMQ:Management:BaseUrl is required.");
-                    }
-
-                    client.BaseAddress = new Uri(baseUrl + "/", UriKind.Absolute);
                     // Stall protection comes from per-request CancelAfter on the Management client.
                     client.Timeout = Timeout.InfiniteTimeSpan;
                 });
             services.TryAddSingleton<IRabbitMqManagementQueueInventory>(static sp =>
-            {
-                var http = sp.GetRequiredService<IHttpClientFactory>()
-                    .CreateClient(RabbitMqManagementHttpClient.HttpClientName);
-                return new RabbitMqManagementHttpClient(
-                    http,
-                    sp.GetRequiredService<IOptions<RabbitMqOptions>>());
-            });
+                new RabbitMqManagementHttpClient(
+                    sp.GetRequiredService<IHttpClientFactory>(),
+                    sp.GetRequiredService<IOptions<RabbitMqOptions>>()));
 
             services
                 .AddOptions<TransitPeersOptions>()
@@ -415,8 +406,7 @@ namespace VectorNNTPD.ReaderService.Hosting
                 ServiceDescriptor.Singleton<IApplicationService, StorageArticleLookupService>(static sp =>
                     sp.GetRequiredService<StorageArticleLookupService>()));
 
-            services.TryAddSingleton<VatpConnectionPool>();
-            services.TryAddSingleton<IVatpArticleClient, VatpArticleClient>();
+            // Placement uses NNTP TLS TAKETHIS against StorageServer (not VATP).
             services.TryAddSingleton<IArticlePlacementClient>(static provider =>
             {
                 var ingestion = provider.GetRequiredService<IOptions<NntpdOptions>>().Value.ArticleIngestion

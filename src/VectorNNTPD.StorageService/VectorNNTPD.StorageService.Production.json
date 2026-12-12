@@ -1,0 +1,63 @@
+{
+  "StorageIndex": {
+    "BusyTimeoutMs": 5000,
+    "Directory": "/var/lib/vectornntp/storage/index",
+    "Enabled": true,
+    "FileName": "articles.db",
+    "Synchronous": "NORMAL"
+  },
+  "StorageSmart": {
+    "Enabled": true,
+    "HistoryDirectory": "/var/lib/vectornntp/storage/smart-history",
+    "MaxConcurrentCollections": 2,
+    "MonitoringInterval": "00:05:00"
+  },
+  "StorageSpool": {
+    "Hot": {
+      "Directory": "/var/lib/vectornntp/storage/hot",
+      "MaxBytes": 1099511627776,
+      "Migration": {
+        "CopyBufferBytes": 4194304,
+        "FlushDestinationBeforePublish": false,
+        "PollInterval": "00:00:05",
+        "RetryBackoff": "00:00:15"
+      }
+    },
+    "InventoryDirectory": "/var/lib/vectornntp/storage/volume-inventory",
+    "Jbod": [
+      {
+        "Path": "/mnt/storage0",
+        "VolumeId": "jbod-0000"
+      },
+      {
+        "Path": "/mnt/storage1",
+        "VolumeId": "jbod-0001"
+      },
+      {
+        "Path": "/mnt/storage2",
+        "VolumeId": "jbod-0002"
+      },
+      {
+        "Path": "/mnt/storage3",
+        "VolumeId": "jbod-0003"
+      },
+      {
+        "Path": "/mnt/storage4",
+        "VolumeId": "jbod-0004"
+      },
+      {
+        "Path": "/mnt/storage5",
+        "VolumeId": "jbod-0005"
+      },
+      {
+        "Path": "/mnt/storage6",
+        "VolumeId": "jbod-0006"
+      },
+      {
+        "Path": "/mnt/storage7",
+        "VolumeId": "jbod-0007"
+      }
+    ],
+    "MonitorInterval": "00:00:05"
+  }
+}

@@ -68,7 +68,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             Assert.Equal(10_000, advertisement.TotalBytes);
             Assert.Equal(4_000, advertisement.UsedBytes);
             Assert.Equal(6_000, advertisement.AvailableBytes);
-            Assert.Equal(runtime.BindPortTls, advertisement.VatpPort);
+            Assert.Equal(runtime.BindPortTls, advertisement.ListenerPort);
 
             time.Advance(CacheFleetTopology.AdvertisementInterval);
             await WaitForAsync(() => publisher.PublishedCount >= 2, TimeSpan.FromSeconds(2));
@@ -113,7 +113,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             Assert.Equal(0, advertisement.TotalBytes);
             Assert.Equal(0, advertisement.UsedBytes);
             Assert.Equal(0, advertisement.AvailableBytes);
-            Assert.Equal(runtime.BindPortTls, advertisement.VatpPort);
+            Assert.Equal(runtime.BindPortTls, advertisement.ListenerPort);
             Assert.Equal(runtime.ServerId, advertisement.ServerId);
             Assert.Equal(runtime.Fqdn, advertisement.Fqdn);
         }
@@ -265,7 +265,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             Assert.NotNull(announcement);
             Assert.Equal(runtime.ServerId, announcement.ServerId);
             Assert.Equal(runtime.Fqdn, announcement.Fqdn);
-            Assert.Equal(runtime.BindPortTls, announcement.VatpPort);
+            Assert.Equal(runtime.BindPortTls, announcement.ListenerPort);
         }
 
         private static bool IsLifecycle(RabbitMqConfirmedPublication publication, StorageServerLifecycleState state) =>

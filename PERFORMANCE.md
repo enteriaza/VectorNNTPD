@@ -793,7 +793,7 @@ corpus and arrival:
 
 BackFiller article processing is an **in-process handler benchmark**. It calls
 `ProviderArticleWorkHandler.HandleAsync` on articles already in memory. It does not open NNTP
-sockets, RabbitMQ, or VATP storage. It is not a TCP ingest measurement and not a substitute for
+sockets, RabbitMQ, or Storage TLS retrieval. It is not a TCP ingest measurement and not a substitute for
 BENCHIT, TAKETHIS, or IHAVE.
 
 The successive rows below use one harness,

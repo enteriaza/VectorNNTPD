@@ -15,6 +15,12 @@ using VectorNNTPD.StorageService.Hosting.Systemd;
 using VectorNNTPD.StorageService.Listener;
 using VectorNNTPD.StorageService.NntpDb;
 using VectorNNTPD.StorageService.Storage;
+using VectorNNTPD.StorageService.Storage.Hot;
+using VectorNNTPD.StorageService.Storage.Hot.Segments;
+using VectorNNTPD.StorageService.Storage.Index;
+using VectorNNTPD.StorageService.Storage.Volumes;
+using VectorNNTPD.StorageService.Storage.Smart;
+using VectorNNTPD.StorageService.RabbitMq;
 using VectorNNTPD.Common.Configuration;
 
 namespace VectorNNTPD.StorageService.Hosting
@@ -30,9 +36,12 @@ namespace VectorNNTPD.StorageService.Hosting
         /// </summary>
         /// <remarks>
         /// Application service start order:
-        /// NntpDB → nntpsharedconfig → Cloudflare DNS → RabbitMQ (connectivity only) → ACME → NNTP feed listener → AdvertisementPublisher.
+        /// NntpDB → nntpsharedconfig → Cloudflare DNS → RabbitMQ (connectivity) →
+        /// shared cache consumer (<c>cache.{fqdn}</c> bound to requests+broadcast) →
+        /// StorageVolumeHealthMonitor → SmartMonitoring → StorageCapacityMonitor →
+        /// HotArticleDatastore → ACME → NNTP feed listener → AdvertisementPublisher.
         /// Shutdown is that order reversed.
-        /// The previous spool/index storage subsystem is not registered. Topology consumers are not registered here.
+        /// The previous spool/index/SQLite/segment-pool subsystem is not registered.
         /// </remarks>
         public static HostApplicationBuilder AddStorageServerHosting(this HostApplicationBuilder builder)
         {
@@ -60,6 +69,25 @@ namespace VectorNNTPD.StorageService.Hosting
                 })
                 .ValidateOnStart();
             builder.Services.AddSingleton<IValidateOptions<StorageServerOptions>, StorageServerOptionsValidator>();
+
+            builder.Services
+                .AddOptions<StorageSpoolOptions>()
+                .BindConfiguration(StorageSpoolOptions.SectionName)
+                .ValidateOnStart();
+            builder.Services.AddSingleton<IValidateOptions<StorageSpoolOptions>, StorageSpoolOptionsValidator>();
+
+            builder.Services
+                .AddOptions<StorageIndexOptions>()
+                .BindConfiguration(StorageIndexOptions.SectionName)
+                .ValidateDataAnnotations()
+                .ValidateOnStart();
+            builder.Services.TryAddSingleton<IStorageSqliteIndex>(static sp =>
+            {
+                var opts = sp.GetRequiredService<IOptions<StorageIndexOptions>>().Value;
+                return opts.Enabled
+                    ? new StorageSqliteIndex(sp.GetRequiredService<IOptions<StorageIndexOptions>>())
+                    : new NullStorageSqliteIndex();
+            });
 
             VectorNNTPD.Common.Hosting.RabbitMqOptionsServiceCollectionExtensions
                 .AddMysqlExclusiveRabbitMqOptions(builder.Services);
@@ -116,8 +144,74 @@ namespace VectorNNTPD.StorageService.Hosting
                         sp.GetRequiredService<IOptions<StorageServerOptions>>().Value.Fqdn)));
             builder.Services.AddRabbitMqInfrastructure();
 
-            builder.Services.TryAddSingleton<IStorageCapacityReader, NoSpoolCapacityReader>();
+            builder.Services.TryAddSingleton<IFileSystemCapacityProbe, DriveInfoFileSystemCapacityProbe>();
+            builder.Services.TryAddSingleton<IStorageVolumeInventoryStore, FileStorageVolumeInventoryStore>();
+            builder.Services.TryAddSingleton<StorageVolumeRegistry>();
+            builder.Services.TryAddSingleton<IStorageVolumeRegistry>(static sp =>
+                sp.GetRequiredService<StorageVolumeRegistry>());
+            builder.Services.TryAddSingleton<IStorageDeviceDiscovery>(static sp =>
+                StorageDeviceDiscoveryFactory.Create(sp.GetRequiredService<IFileSystemCapacityProbe>()));
+            builder.Services.TryAddSingleton<IStorageMountInspector>(static _ =>
+                StorageDeviceDiscoveryFactory.CreateMountInspector());
+            builder.Services.TryAddSingleton(static sp =>
+                new StorageVolumeRecoveryCoordinator(
+                    sp.GetRequiredService<StorageVolumeRegistry>(),
+                    sp.GetRequiredService<IStorageDeviceDiscovery>(),
+                    sp.GetRequiredService<IOptions<StorageSpoolOptions>>().Value.VolumeRecoveryMaxConcurrency <= 0
+                        ? 2
+                        : sp.GetRequiredService<IOptions<StorageSpoolOptions>>().Value.VolumeRecoveryMaxConcurrency));
+            builder.Services.TryAddSingleton<StorageVolumeProvisioning>();
+            builder.Services.TryAddSingleton<StorageVolumeHealthMonitorService>();
+            builder.Services.AddStorageSmartMonitoring();
+            builder.Services.TryAddSingleton<StorageCapacitySnapshotState>();
+            builder.Services.TryAddSingleton<IStorageCapacityReader>(static sp =>
+                sp.GetRequiredService<StorageCapacitySnapshotState>());
+            builder.Services.TryAddSingleton<IStorageFleetRegistry, StorageFleetRegistry>();
+            builder.Services.TryAddSingleton<StorageCapacityMonitorService>();
+            builder.Services.TryAddSingleton(static sp =>
+            {
+                var spool = sp.GetRequiredService<IOptions<StorageSpoolOptions>>().Value;
+                var hot = spool.Hot ?? throw new InvalidOperationException("StorageSpool:Hot is required.");
+                var article = hot.ArticleStore ?? new HotArticleStoreOptions();
+                var jbodEntries = spool.Jbod ?? [];
+                var cold = new List<(string VolumeId, string JbodPath)>(jbodEntries.Length);
+                for (var i = 0; i < jbodEntries.Length; i++)
+                {
+                    var entry = jbodEntries[i];
+                    if (entry is null || string.IsNullOrWhiteSpace(entry.Path))
+                    {
+                        continue;
+                    }
+
+                    var volumeId = string.IsNullOrWhiteSpace(entry.VolumeId)
+                        ? "jbod-" + i.ToString("0000")
+                        : entry.VolumeId.Trim();
+                    cold.Add((volumeId, Path.GetFullPath(entry.Path.Trim())));
+                }
+
+                return new MemoryDumpSegmentStore(
+                    new MemoryDumpSegmentOptions
+                    {
+                        RootDirectory = Path.GetFullPath(hot.Directory.Trim()),
+                        LogicalMaxBytes = hot.MaxBytes,
+                        PersistenceMode = article.FlushToDiskOnPublish
+                            ? MemoryDumpPersistenceMode.FlushBeforePublish
+                            : MemoryDumpPersistenceMode.NoForcedFlush,
+                    },
+                    sp.GetService<ILoggerFactory>()?.CreateLogger(typeof(MemoryDumpSegmentStore).FullName!),
+                    sp.GetRequiredService<IStorageSqliteIndex>(),
+                    cold);
+            });
+            builder.Services.TryAddSingleton<IHotArticleStore>(static sp =>
+                sp.GetRequiredService<MemoryDumpSegmentStore>());
+            builder.Services.TryAddSingleton<HotArticleDatastoreService>();
+            builder.Services.TryAddSingleton<IJbodPhysicalDiskIdentityResolver, JbodPhysicalDiskIdentityResolver>();
+            builder.Services.TryAddSingleton<IJbodMigrationDestinationHealth, JbodMigrationDestinationHealth>();
+            builder.Services.TryAddSingleton<IColdJbodCapacityCoordinator, ColdJbodCapacityCoordinator>();
+            builder.Services.TryAddSingleton<HotSegmentMigrationMetrics>();
+            builder.Services.TryAddSingleton<HotSegmentMigrationService>();
             builder.Services.TryAddSingleton<StorageServerAdvertisementPublisherService>();
+            builder.Services.TryAddSingleton<StorageCacheRequestsConsumerService>();
 
             builder.Services.TryAddSingleton<INntpDbConnectionFactory, MySqlNntpDbConnectionFactory>();
             builder.Services.TryAddSingleton<NntpDbService>();
@@ -125,7 +219,9 @@ namespace VectorNNTPD.StorageService.Hosting
             builder.Services.TryAddSingleton<INntpSharedConfigurationCatalogue>(static provider =>
                 provider.GetRequiredService<StorageServerSharedConfigurationService>());
 
-            // Startup order: NntpDB → nntpsharedconfig → Cloudflare → RabbitMQ → ACME → Listener → AdvertisementPublisher.
+            // Startup order: NntpDB → nntpsharedconfig → Cloudflare → RabbitMQ →
+            // shared cache consumer (requests+broadcast) → VolumeHealthMonitor → SmartMonitoring →
+            // CapacityMonitor → HotArticleDatastore → ACME → Listener → AdvertisementPublisher.
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, NntpDbService>(static provider =>
                     provider.GetRequiredService<NntpDbService>()));
@@ -138,6 +234,24 @@ namespace VectorNNTPD.StorageService.Hosting
                 ServiceDescriptor.Singleton<IApplicationService, RabbitMqService>(static sp =>
                     sp.GetRequiredService<RabbitMqService>()));
             builder.Services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<IApplicationService, StorageCacheRequestsConsumerService>(static sp =>
+                    sp.GetRequiredService<StorageCacheRequestsConsumerService>()));
+            builder.Services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<IApplicationService, StorageVolumeHealthMonitorService>(static sp =>
+                    sp.GetRequiredService<StorageVolumeHealthMonitorService>()));
+            builder.Services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<IApplicationService, SmartMonitoringService>(static sp =>
+                    sp.GetRequiredService<SmartMonitoringService>()));
+            builder.Services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<IApplicationService, StorageCapacityMonitorService>(static sp =>
+                    sp.GetRequiredService<StorageCapacityMonitorService>()));
+            builder.Services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<IApplicationService, HotArticleDatastoreService>(static sp =>
+                    sp.GetRequiredService<HotArticleDatastoreService>()));
+            builder.Services.TryAddEnumerable(
+                ServiceDescriptor.Singleton<IApplicationService, HotSegmentMigrationService>(static sp =>
+                    sp.GetRequiredService<HotSegmentMigrationService>()));
+            builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, AcmeCertificateApplicationService>());
             builder.Services.AddSingleton(static provider =>
             {
@@ -147,7 +261,8 @@ namespace VectorNNTPD.StorageService.Hosting
                     provider.GetRequiredService<Common.Networking.Certificates.ITlsCertificateContextProvider>(),
                     provider.GetRequiredService<IAcmeCertificateReadiness>(),
                     provider.GetRequiredService<ILogger<StorageNntpListenerService>>(),
-                    publishAfterBind: dns.PublishAfterListenerBoundAsync);
+                    publishAfterBind: dns.PublishAfterListenerBoundAsync,
+                    hotStore: provider.GetRequiredService<IHotArticleStore>());
             });
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, StorageNntpListenerService>(static provider =>

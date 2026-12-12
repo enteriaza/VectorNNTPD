@@ -1,34 +1,4 @@
 {
-  "Moderation": {
-    "Source": {
-      "InnUrl": "https://raw.githubusercontent.com/InterNetNews/inn/main/samples/moderators",
-      "RetrievedFrom": "InnUrl",
-      "Url": "https://github.com/InterNetNews/inn/blob/main/samples/moderators"
-    }
-  },
-  "Email": {
-    "Enabled": false,
-    "DefaultFrom": "noreply@usenet.ninja",
-    "EnvelopeSender": "noreply@usenet.ninja",
-    "Smtp": {
-      "Host": "",
-      "Port": 587,
-      "Security": "StartTls",
-      "Username": "",
-      "Password": "",
-      "RequireTlsForAuthentication": true,
-      "ConnectTimeout": "00:00:15",
-      "CommandTimeout": "00:00:30",
-      "MaxAttempts": 3,
-      "InitialRetryDelay": "00:00:02",
-      "MaximumRetryDelay": "00:01:00"
-    },
-    "Spool": {
-      "Directory": "spool/smtp",
-      "ShutdownTimeout": "00:00:15",
-      "ScanInterval": "00:00:01"
-    }
-  },
   "Control": {
     "PgpAuthorities": {
       "Authorities": [
@@ -2859,12 +2829,53 @@
       }
     }
   },
+  "Email": {
+    "Enabled": false,
+    "DefaultFrom": "noreply@usenet.ninja",
+    "EnvelopeSender": "noreply@usenet.ninja",
+    "Smtp": {
+      "Host": "",
+      "Port": 587,
+      "Security": "StartTls",
+      "Username": "",
+      "Password": "",
+      "RequireTlsForAuthentication": true,
+      "ConnectTimeout": "00:00:15",
+      "CommandTimeout": "00:00:30",
+      "MaxAttempts": 3,
+      "InitialRetryDelay": "00:00:02",
+      "MaximumRetryDelay": "00:01:00"
+    },
+    "Spool": {
+      "Directory": "spool/smtp",
+      "ShutdownTimeout": "00:00:15",
+      "ScanInterval": "00:00:01"
+    }
+  },
+  "Moderation": {
+    "Source": {
+      "InnUrl": "https://raw.githubusercontent.com/InterNetNews/inn/main/samples/moderators",
+      "RetrievedFrom": "InnUrl",
+      "Url": "https://github.com/InterNetNews/inn/blob/main/samples/moderators"
+    }
+  },
   "Nntpd": {
     "AcmeStateDir": "certs/",
     "AllowCleartextAuth": true,
+    "BackFillerNntp": {
+      "ArticleIoTimeoutSeconds": 60,
+      "ConnectTimeoutSeconds": 15,
+      "IdleTimeoutSeconds": 45,
+      "MaxConcurrentEstablishments": 8,
+      "MaxConnectionsPerEndpoint": 32,
+      "MaxConnectionsPerProcess": 256,
+      "MaxPendingPerEndpoint": 64,
+      "MinWarmConnectionsPerEndpoint": 0,
+      "TlsHandshakeTimeoutSeconds": 15
+    },
     "BindAddress": [
       "198.18.0.66",
-      "2c0f:f030:1442:501:198:18:0:66"
+      "2c0f:f030:1442:502:198:18:0:66"
     ],
     "BindPort": 1199,
     "BindPortTls": 5633,
@@ -2875,7 +2886,7 @@
     "MailComplaintsTo": "abuse@usenet.ninja",
     "MaxArticleSize": 5242880,
     "ProxyHosts": [],
-    "ServerId": 1,
+    "ServerId": 2,
     "StartupTimeout": null,
     "StopHostOnUnexpectedServiceTermination": true,
     "Top1000": [

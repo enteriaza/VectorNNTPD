@@ -4,7 +4,7 @@ These passages are the Common-owned parts of the VectorNNTP architecture documen
 
 ## Byte-oriented protocol data
 
-Protocol data remains byte-oriented throughout the data plane. NNTP and VATP are byte-oriented wire protocols. A `string` is an application representation. Protocol data must not become a `string` by default, and must not make an unnecessary round trip such as `bytes → string → bytes`.
+Protocol data remains byte-oriented throughout the data plane. NNTP is a byte-oriented wire protocol. A `string` is an application representation. Protocol data must not become a `string` by default, and must not make an unnecessary round trip such as `bytes → string → bytes`.
 
 Incoming bytes are not converted to strings unless an explicit application, API, or logging boundary requires it. Static outgoing protocol text is pre-encoded once and reused. Dynamic outgoing protocol fields remain bytes where practical.
 
@@ -33,12 +33,6 @@ Common does not declare exchanges, queues, or bindings. It does not own Manageme
 `RabbitMqService` owns one process-wide AMQP connection and a monotonic connection generation. Client automatic recovery is disabled. Callers use `TryGetCurrent` for a non-owning snapshot (`RabbitMqConnectionHandle`). The handle does not pin the connection. Callers must not dispose it. After start, reconnect continues until a new generation is installed or shutdown cancels the loop. Shutdown disposes the current connection once. A manual-ack channel has one consumer. A second registration is rejected. A failed or cancelled registration detaches its handler before the error propagates. Disposal waits for in-flight registration, marks the channel closed, then closes the client channel. Expected close failures are written to the Serilog self-log. Any other close failure propagates after the client channel is disposed.
 
 `ApplicationJsonConfiguration` owns the shared JSON source replacement. It removes Generic Host `appsettings` and `*.settings.json` sources and registers `{entry assembly}.json` and `{entry assembly}.{environment}.json`. RabbitMQ settings are not loaded from JSON; MySQL `nntpsharedconfig` is the exclusive RabbitMQ authority via `AddMysqlExclusiveRabbitMqOptions`.
-
-## Vector Article Transfer Protocol
-
-Common owns the multiplexed binary article data plane under `VectorNNTPD.Common.Transport.ArticleTransfer`. The contract is [vatp.md](vatp.md). The shared initial per-stream window is 1 MiB (`ArticleTransferLimits.Default`). HELLO does not negotiate it.
-
-Length-prefixed VATP frames let a receiver detect incomplete frames and discard them before treating a later frame as complete. That framing clarity does not by itself provide exactly-once article delivery: a sender that fails mid-frame still cannot observe whether the peer accepted the logical transfer. The BackFiller cache listener currently speaks NNTP after TLS (see [architecture.md](../architecture.md#cache-article-delivery-guarantee)); VATP is a separate Common data-plane contract consumed by other hosts.
 
 ## Stream write completion vs peer receipt
 

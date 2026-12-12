@@ -1,6 +1,8 @@
 using System.Net;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using VectorNNTPD.StorageService.Configuration;
+using VectorNNTPD.StorageService.Storage.Hot.Segments;
 using VectorNNTPD.StorageService.Tests.TestDoubles;
 using VectorNNTPD.Common.Configuration;
 
@@ -39,6 +41,13 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
             Directory.CreateDirectory(logDir);
             Directory.CreateDirectory(acmeDir);
 
+            var hotDir = Path.Join(Path.GetTempPath(), "vectornntp-storageserver-testhost-hot", Guid.NewGuid().ToString("N"));
+            var jbodDir = Path.Join(Path.GetTempPath(), "vectornntp-storageserver-testhost-jbod", Guid.NewGuid().ToString("N"));
+            var inventoryDir = Path.Join(Path.GetTempPath(), "vectornntp-storageserver-testhost-inventory", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(hotDir);
+            Directory.CreateDirectory(jbodDir);
+            Directory.CreateDirectory(inventoryDir);
+
             return new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
             {
                 ["StorageServer:ServerId"] = "1",
@@ -49,6 +58,17 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
                 ["StorageServer:AcmeStateDir"] = acmeDir,
                 ["StorageServer:CertificateDirectory"] = acmeDir,
                 ["StorageServer:GracefulShutdownTimeout"] = "00:00:30",
+                ["StorageSpool:Hot:Directory"] = hotDir,
+                ["StorageSpool:Hot:MaxBytes"] = "1099511627776",
+                ["StorageSpool:Hot:ArticleStore:FlushToDiskOnPublish"] = "false",
+                ["StorageSpool:Jbod:0:Path"] = jbodDir,
+                ["StorageSpool:InventoryDirectory"] = inventoryDir,
+                ["StorageSpool:MonitorInterval"] = "00:00:05",
+                // Host composition tests default to a disabled index; SQLite durability tests enable
+                // explicitly with an isolated temp directory.
+                ["StorageIndex:Enabled"] = "false",
+                ["StorageIndex:Directory"] = Path.Join(Path.GetTempPath(), "vectornntp-storageserver-testhost-index", Guid.NewGuid().ToString("N")),
+                ["StorageIndex:FileName"] = "articles.db",
                 ["ConnectionStrings:NntpDB"] = FakeNntpDbConnectionFactory.ConnectionString,
                 ["RabbitMQ:Hosts:0"] = "127.0.0.1",
                 ["RabbitMQ:Port"] = "5672",
@@ -102,6 +122,24 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
                 System.Net.Sockets.ProtocolType.Tcp);
             socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
             return ((IPEndPoint)socket.LocalEndPoint!).Port;
+        }
+
+        /// <summary>
+        /// Replaces the production physical-disk resolver so mandatory migration startup
+        /// validation succeeds against temporary JBOD paths in host tests.
+        /// </summary>
+        internal static void UseTestJbodPhysicalDiskIdentity(IServiceCollection services)
+        {
+            ArgumentNullException.ThrowIfNull(services);
+            for (var i = services.Count - 1; i >= 0; i--)
+            {
+                if (services[i].ServiceType == typeof(IJbodPhysicalDiskIdentityResolver))
+                {
+                    services.RemoveAt(i);
+                }
+            }
+
+            services.AddSingleton<IJbodPhysicalDiskIdentityResolver, UniquePathJbodPhysicalDiskIdentityResolver>();
         }
     }
 

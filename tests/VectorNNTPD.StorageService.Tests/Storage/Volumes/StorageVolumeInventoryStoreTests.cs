@@ -1,0 +1,65 @@
+using VectorNNTPD.StorageService.Storage.Volumes;
+
+namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
+{
+    public sealed class StorageVolumeInventoryStoreTests
+    {
+        [Fact]
+        public void Save_IsAtomic_AndSurvivesReload()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "vectornntp-inventory-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var store = new FileStorageVolumeInventoryStore(dir);
+                var document = new StorageVolumeInventoryDocument
+                {
+                    Version = 1,
+                    Volumes =
+                    [
+                        new StorageVolumeInventoryRecord
+                        {
+                            VolumeId = "jbod-0003",
+                            Generation = 2,
+                            ConfiguredPath = "/mnt/storage3",
+                            ExpectedWwn = "0x5000c500abc12345",
+                            ExpectedSerial = "ZRS12345",
+                            ExpectedFilesystemUuid = "f45c-a891",
+                            LastOperationalState = nameof(StorageVolumeState.Healthy),
+                            History =
+                            [
+                                new StorageVolumeHistoryEntry
+                                {
+                                    AtUtc = DateTimeOffset.UtcNow,
+                                    Kind = "Provisioned",
+                                    Generation = 2,
+                                    Detail = "replacement",
+                                },
+                            ],
+                        },
+                    ],
+                };
+
+                store.Save(document);
+                Assert.True(File.Exists(store.InventoryFilePath));
+                Assert.Empty(Directory.GetFiles(dir, "*.tmp"));
+
+                var loaded = store.Load();
+                Assert.Single(loaded.Volumes);
+                Assert.Equal("jbod-0003", loaded.Volumes[0].VolumeId);
+                Assert.Equal(2, loaded.Volumes[0].Generation);
+                Assert.Equal("0x5000c500abc12345", loaded.Volumes[0].ExpectedWwn);
+            }
+            finally
+            {
+                try
+                {
+                    Directory.Delete(dir, recursive: true);
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
+    }
+}

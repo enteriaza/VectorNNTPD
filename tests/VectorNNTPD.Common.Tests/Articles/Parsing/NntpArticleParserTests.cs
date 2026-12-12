@@ -4,7 +4,6 @@ using VectorNNTPD.Common.Articles.DateParser;
 using VectorNNTPD.Common.Articles.OverviewDb;
 using VectorNNTPD.Common.Articles.Parsing;
 using VectorNNTPD.Common.Articles.YEnc;
-using VectorNNTPD.Common.Transport.ArticleTransfer;
 
 namespace VectorNNTPD.Common.Tests.Articles.Parsing
 {
@@ -369,10 +368,10 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
         }
 
         /// <summary>
-        /// One <c>Date</c> still canonicalizes, and overview and transfer re-read that same stored value.
+        /// One <c>Date</c> still canonicalizes, and overview re-reads that same stored value.
         /// </summary>
         [Fact]
-        public void Parse_WhenSingleDateHeader_KeepsCanonicalUtcOverviewAndTransferOnTheSameValue()
+        public void Parse_WhenSingleDateHeader_KeepsCanonicalUtcAndOverviewOnTheSameValue()
         {
             NntpArticleParser parser = new(LocalFqdn);
             byte[] article = BuildArticle(
@@ -398,14 +397,6 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
 
             OverviewArticleV1 overview = OverviewArticleV1Codec.Decode(OverviewArticleV1Codec.Encode(record));
             Assert.True(record.Date.SequenceEqual(overview.Date));
-
-            byte[] artData = record.ArtData.Span[..record.ArtSize].ToArray();
-            ArticleCanonicalTransferMeta meta = ArticleCanonicalTransferMeta.FromRecord(record, created.SelectedDateHeaderName);
-            ArticleRecordCreateResult transferred = ArticleRecordFactory.TryCreateFromCanonicalTransfer(artData, in meta, record.ArtId);
-
-            Assert.True(transferred.IsAccepted);
-            Assert.Equal(record.CanonicalUtc, transferred.Record.CanonicalUtc);
-            Assert.True(record.Date.SequenceEqual(transferred.Record.Date));
         }
 
         /// <summary>

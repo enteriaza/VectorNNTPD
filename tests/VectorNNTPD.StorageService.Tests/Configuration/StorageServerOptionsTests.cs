@@ -98,6 +98,30 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             var result = new StorageServerOptionsValidator().Validate(null, options);
             Assert.True(result.Succeeded);
         }
+
+        [Fact]
+        public void CacheRequestsWorkerCount_defaults_to_one()
+        {
+            var options = StorageServerTestOptions.CreateValid();
+            Assert.Equal(StorageServerOptions.DefaultCacheRequestsWorkerCount, options.CacheRequestsWorkerCount);
+            Assert.Equal(1, options.CacheRequestsWorkerCount);
+            Assert.True(new StorageServerOptionsValidator().Validate(null, options).Succeeded);
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(-1)]
+        [InlineData(65)]
+        public void CacheRequestsWorkerCount_out_of_range_fails(int workers)
+        {
+            var options = StorageServerTestOptions.CreateValid();
+            options.CacheRequestsWorkerCount = workers;
+            var result = new StorageServerOptionsValidator().Validate(null, options);
+            Assert.True(result.Failed);
+            Assert.Contains(
+                result.Failures!,
+                static f => f.Contains(nameof(StorageServerOptions.CacheRequestsWorkerCount), StringComparison.Ordinal));
+        }
     }
 
     public sealed class StorageServerBindAddressValidationTests

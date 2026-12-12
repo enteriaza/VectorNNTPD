@@ -1,0 +1,730 @@
+using System.Globalization;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Options;
+using VectorNNTPD.StorageService.Configuration;
+using VectorNNTPD.StorageService.Storage.Hot;
+using VectorNNTPD.StorageService.Storage.Hot.Segments;
+
+namespace VectorNNTPD.StorageService.Storage.Index
+{
+    /// <summary>
+    /// SQLite-backed durable article/segment index (WAL, shared connection, prepared statements).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Durability contract: segment files are published first; this index is updated only after a
+    /// published <c>.hsg</c> exists. WAL + <c>synchronous=NORMAL</c> protects against process crash
+    /// for committed index transactions; it does not replace segment-file integrity.
+    /// </para>
+    /// <para>
+    /// A single connection is serialized by <see cref="_gate"/>. Hot-path TAKETHIS does not call
+    /// SQLite; dump/migration/eviction/recovery do.
+    /// </para>
+    /// </remarks>
+    public sealed class StorageSqliteIndex : IStorageSqliteIndex
+    {
+        private readonly StorageIndexOptions _options;
+        private readonly object _gate = new();
+        private SqliteConnection? _connection;
+        private string? _databasePath;
+        private int _open;
+
+        /// <summary>Creates an unopened index.</summary>
+        public StorageSqliteIndex(IOptions<StorageIndexOptions> options)
+        {
+            ArgumentNullException.ThrowIfNull(options);
+            _options = options.Value;
+        }
+
+        /// <inheritdoc />
+        public bool IsOpen => Volatile.Read(ref _open) != 0 && _connection is not null;
+
+        /// <inheritdoc />
+        public string? DatabasePath => _databasePath;
+
+        /// <inheritdoc />
+        public Task OpenAsync(CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!_options.Enabled)
+            {
+                return Task.CompletedTask;
+            }
+
+            lock (_gate)
+            {
+                if (_connection is not null)
+                {
+                    return Task.CompletedTask;
+                }
+
+                var dir = _options.Directory.Trim();
+                if (!Path.IsPathRooted(dir))
+                {
+                    dir = Path.Combine(AppContext.BaseDirectory, dir);
+                }
+
+                dir = Path.GetFullPath(dir);
+                Directory.CreateDirectory(dir);
+                var dbPath = Path.Combine(dir, _options.FileName.Trim());
+                _databasePath = dbPath;
+
+                SQLitePCL.Batteries_V2.Init();
+
+                var csb = new SqliteConnectionStringBuilder
+                {
+                    DataSource = dbPath,
+                    Mode = SqliteOpenMode.ReadWriteCreate,
+                    Cache = SqliteCacheMode.Shared,
+                };
+
+                try
+                {
+                    var connection = new SqliteConnection(csb.ConnectionString);
+                    connection.Open();
+                    ApplyPragmas(connection);
+                    EnsureSchema(connection);
+                    _connection = connection;
+                    Volatile.Write(ref _open, 1);
+                }
+                catch (Exception ex)
+                {
+                    throw new InvalidOperationException(
+                        "StorageIndex SQLite database could not be opened at '"
+                        + dbPath
+                        + "'. Normal startup does not rebuild from segment files; repair the database "
+                        + "or run an explicit StorageIndexRebuilder maintenance rebuild.",
+                        ex);
+                }
+            }
+
+            return Task.CompletedTask;
+        }
+
+        /// <inheritdoc />
+        public void CommitHotSegmentPublished(
+            uint segmentId,
+            string relativePath,
+            long fileLengthBytes,
+            IReadOnlyList<(HashedMessageId Key, SegmentIndexEntry Entry)> articles,
+            DateTimeOffset utcNow)
+        {
+            if (!IsOpen)
+            {
+                return;
+            }
+
+            ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
+            ArgumentNullException.ThrowIfNull(articles);
+            var fileName = Path.GetFileName(relativePath.Replace('/', Path.DirectorySeparatorChar));
+            lock (_gate)
+            {
+                using var tx = _connection!.BeginTransaction();
+                UpsertSegment(
+                    tx,
+                    new IndexedSegmentRow(
+                        segmentId,
+                        StorageIndexConstants.HotVolumeId,
+                        IndexedStorageTier.Hot,
+                        NormalizeRelative(relativePath),
+                        fileName,
+                        fileLengthBytes,
+                        IndexedSegmentState.Published,
+                        utcNow,
+                        utcNow,
+                        utcNow));
+                InsertArticlesIgnore(tx, articles, utcNow);
+                tx.Commit();
+            }
+        }
+
+        /// <inheritdoc />
+        public void CommitColdSegmentLocation(
+            uint segmentId,
+            string jbodVolumeId,
+            string relativePath,
+            long fileLengthBytes,
+            DateTimeOffset utcNow)
+        {
+            if (!IsOpen)
+            {
+                return;
+            }
+
+            ArgumentException.ThrowIfNullOrWhiteSpace(jbodVolumeId);
+            ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
+            var fileName = Path.GetFileName(relativePath.Replace('/', Path.DirectorySeparatorChar));
+            lock (_gate)
+            {
+                using var cmd = _connection!.CreateCommand();
+                cmd.CommandText =
+                    """
+                    UPDATE segments
+                    SET storage_volume_id = $vol,
+                        storage_tier = $tier,
+                        relative_path = $rel,
+                        file_name = $name,
+                        file_length_bytes = $len,
+                        segment_state = $state,
+                        published_utc = $pub,
+                        last_verified_utc = $ver
+                    WHERE segment_id = $id;
+                    """;
+                cmd.Parameters.AddWithValue("$vol", jbodVolumeId.Trim());
+                cmd.Parameters.AddWithValue("$tier", (int)IndexedStorageTier.Cold);
+                cmd.Parameters.AddWithValue("$rel", NormalizeRelative(relativePath));
+                cmd.Parameters.AddWithValue("$name", fileName);
+                cmd.Parameters.AddWithValue("$len", fileLengthBytes);
+                cmd.Parameters.AddWithValue("$state", (int)IndexedSegmentState.Published);
+                cmd.Parameters.AddWithValue("$pub", utcNow.UtcDateTime.ToString("o", CultureInfo.InvariantCulture));
+                cmd.Parameters.AddWithValue("$ver", utcNow.UtcDateTime.ToString("o", CultureInfo.InvariantCulture));
+                cmd.Parameters.AddWithValue("$id", unchecked((long)segmentId));
+                var updated = cmd.ExecuteNonQuery();
+                if (updated == 0)
+                {
+                    // Migration of a segment that never made it into SQLite (legacy/crash) — insert row.
+                    UpsertSegment(
+                        null,
+                        new IndexedSegmentRow(
+                            segmentId,
+                            jbodVolumeId.Trim(),
+                            IndexedStorageTier.Cold,
+                            NormalizeRelative(relativePath),
+                            fileName,
+                            fileLengthBytes,
+                            IndexedSegmentState.Published,
+                            utcNow,
+                            utcNow,
+                            utcNow));
+                }
+            }
+        }
+
+        /// <inheritdoc />
+        public void MarkSegmentPendingDelete(uint segmentId, DateTimeOffset utcNow)
+        {
+            if (!IsOpen)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                using var cmd = _connection!.CreateCommand();
+                cmd.CommandText =
+                    """
+                    UPDATE segments
+                    SET segment_state = $state, last_verified_utc = $ver
+                    WHERE segment_id = $id;
+                    """;
+                cmd.Parameters.AddWithValue("$state", (int)IndexedSegmentState.PendingDelete);
+                cmd.Parameters.AddWithValue("$ver", utcNow.UtcDateTime.ToString("o", CultureInfo.InvariantCulture));
+                cmd.Parameters.AddWithValue("$id", unchecked((long)segmentId));
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        /// <inheritdoc />
+        public void DeleteSegmentCascade(uint segmentId)
+        {
+            if (!IsOpen)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                using var tx = _connection!.BeginTransaction();
+                using (var delArts = _connection.CreateCommand())
+                {
+                    delArts.Transaction = tx;
+                    delArts.CommandText = "DELETE FROM articles WHERE segment_id = $id;";
+                    delArts.Parameters.AddWithValue("$id", unchecked((long)segmentId));
+                    delArts.ExecuteNonQuery();
+                }
+
+                using (var delSeg = _connection.CreateCommand())
+                {
+                    delSeg.Transaction = tx;
+                    delSeg.CommandText = "DELETE FROM segments WHERE segment_id = $id;";
+                    delSeg.Parameters.AddWithValue("$id", unchecked((long)segmentId));
+                    delSeg.ExecuteNonQuery();
+                }
+
+                tx.Commit();
+            }
+        }
+
+        /// <inheritdoc />
+        public void MarkSegmentMissing(uint segmentId, DateTimeOffset utcNow)
+        {
+            if (!IsOpen)
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                using var cmd = _connection!.CreateCommand();
+                cmd.CommandText =
+                    """
+                    UPDATE segments
+                    SET segment_state = $state, last_verified_utc = $ver
+                    WHERE segment_id = $id;
+                    """;
+                cmd.Parameters.AddWithValue("$state", (int)IndexedSegmentState.Missing);
+                cmd.Parameters.AddWithValue("$ver", utcNow.UtcDateTime.ToString("o", CultureInfo.InvariantCulture));
+                cmd.Parameters.AddWithValue("$id", unchecked((long)segmentId));
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        /// <inheritdoc />
+        public IReadOnlyList<IndexedSegmentRow> ListPublishedSegments()
+        {
+            if (!IsOpen)
+            {
+                return [];
+            }
+
+            lock (_gate)
+            {
+                return QuerySegments("WHERE segment_state = " + ((int)IndexedSegmentState.Published).ToString(CultureInfo.InvariantCulture));
+            }
+        }
+
+        /// <inheritdoc />
+        public IReadOnlyList<IndexedSegmentRow> ListAllSegments()
+        {
+            if (!IsOpen)
+            {
+                return [];
+            }
+
+            lock (_gate)
+            {
+                return QuerySegments(where: null);
+            }
+        }
+
+        /// <inheritdoc />
+        public uint GetMaxSegmentId()
+        {
+            if (!IsOpen)
+            {
+                return 0;
+            }
+
+            lock (_gate)
+            {
+                using var cmd = _connection!.CreateCommand();
+                cmd.CommandText = "SELECT COALESCE(MAX(segment_id), 0) FROM segments;";
+                var value = cmd.ExecuteScalar();
+                return value is long l ? unchecked((uint)l) : 0;
+            }
+        }
+
+        /// <inheritdoc />
+        public bool TryGetSegment(uint segmentId, out IndexedSegmentRow row)
+        {
+            row = default;
+            if (!IsOpen)
+            {
+                return false;
+            }
+
+            lock (_gate)
+            {
+                using var cmd = _connection!.CreateCommand();
+                cmd.CommandText =
+                    """
+                    SELECT segment_id, storage_volume_id, storage_tier, relative_path, file_name,
+                           file_length_bytes, segment_state, created_utc, published_utc, last_verified_utc
+                    FROM segments WHERE segment_id = $id LIMIT 1;
+                    """;
+                cmd.Parameters.AddWithValue("$id", unchecked((long)segmentId));
+                using var reader = cmd.ExecuteReader();
+                if (!reader.Read())
+                {
+                    return false;
+                }
+
+                row = ReadSegment(reader);
+                return true;
+            }
+        }
+
+        /// <inheritdoc />
+        public bool TryGetArticle(HashedMessageId key, out IndexedArticleRow row)
+        {
+            row = default;
+            if (!IsOpen)
+            {
+                return false;
+            }
+
+            lock (_gate)
+            {
+                using var cmd = _connection!.CreateCommand();
+                cmd.CommandText =
+                    """
+                    SELECT a.article_key, a.segment_id, a.record_offset, a.record_length,
+                           a.payload_offset, a.payload_length, a.created_utc
+                    FROM articles a
+                    INNER JOIN segments s ON s.segment_id = a.segment_id
+                    WHERE a.article_key = $key AND s.segment_state = $published
+                    LIMIT 1;
+                    """;
+                cmd.Parameters.AddWithValue("$key", key.ToByteArray());
+                cmd.Parameters.AddWithValue("$published", (int)IndexedSegmentState.Published);
+                using var reader = cmd.ExecuteReader();
+                if (!reader.Read())
+                {
+                    return false;
+                }
+
+                row = ReadArticle(reader);
+                return true;
+            }
+        }
+
+        /// <inheritdoc />
+        public IReadOnlyList<IndexedArticleRow> ListArticlesForSegment(uint segmentId)
+        {
+            if (!IsOpen)
+            {
+                return [];
+            }
+
+            lock (_gate)
+            {
+                var list = new List<IndexedArticleRow>();
+                using var cmd = _connection!.CreateCommand();
+                cmd.CommandText =
+                    """
+                    SELECT article_key, segment_id, record_offset, record_length,
+                           payload_offset, payload_length, created_utc
+                    FROM articles WHERE segment_id = $id;
+                    """;
+                cmd.Parameters.AddWithValue("$id", unchecked((long)segmentId));
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    list.Add(ReadArticle(reader));
+                }
+
+                return list;
+            }
+        }
+
+        /// <inheritdoc />
+        public IReadOnlyList<(HashedMessageId Key, SegmentIndexEntry Entry)> ListPublishedArticleEntries()
+        {
+            if (!IsOpen)
+            {
+                return [];
+            }
+
+            var list = new List<(HashedMessageId, SegmentIndexEntry)>();
+            ForEachPublishedArticle(
+                (key, segmentId, recordOffset, payloadLength) =>
+                {
+                    list.Add((key, new SegmentIndexEntry(segmentId, recordOffset, payloadLength)));
+                });
+            return list;
+        }
+
+        /// <inheritdoc />
+        public long CountPublishedArticles()
+        {
+            if (!IsOpen)
+            {
+                return 0;
+            }
+
+            lock (_gate)
+            {
+                using var cmd = _connection!.CreateCommand();
+                cmd.CommandText =
+                    """
+                    SELECT COUNT(*)
+                    FROM articles a
+                    INNER JOIN segments s ON s.segment_id = a.segment_id
+                    WHERE s.segment_state = $published;
+                    """;
+                cmd.Parameters.AddWithValue("$published", (int)IndexedSegmentState.Published);
+                var value = cmd.ExecuteScalar();
+                return value is long l ? l : Convert.ToInt64(value, CultureInfo.InvariantCulture);
+            }
+        }
+
+        /// <inheritdoc />
+        public long ForEachPublishedArticle(Action<HashedMessageId, uint, long, int> visitor)
+        {
+            ArgumentNullException.ThrowIfNull(visitor);
+            if (!IsOpen)
+            {
+                return 0;
+            }
+
+            lock (_gate)
+            {
+                using var cmd = _connection!.CreateCommand();
+                cmd.CommandText =
+                    """
+                    SELECT a.article_key, a.segment_id, a.record_offset, a.payload_length
+                    FROM articles a
+                    INNER JOIN segments s ON s.segment_id = a.segment_id
+                    WHERE s.segment_state = $published;
+                    """;
+                cmd.Parameters.AddWithValue("$published", (int)IndexedSegmentState.Published);
+                using var reader = cmd.ExecuteReader();
+                long visited = 0;
+                while (reader.Read())
+                {
+                    var keyBytes = (byte[])reader.GetValue(0);
+                    var key = HashedMessageId.FromDigest(keyBytes);
+                    var segmentId = unchecked((uint)reader.GetInt64(1));
+                    var recordOffset = reader.GetInt64(2);
+                    var payloadLength = reader.GetInt32(3);
+                    visitor(key, segmentId, recordOffset, payloadLength);
+                    visited++;
+                }
+
+                return visited;
+            }
+        }
+
+        /// <inheritdoc />
+        public void CommitRecoveredPublishedSegment(
+            IndexedSegmentRow segment,
+            IReadOnlyList<(HashedMessageId Key, SegmentIndexEntry Entry)> articles)
+        {
+            if (!IsOpen)
+            {
+                return;
+            }
+
+            ArgumentNullException.ThrowIfNull(articles);
+            lock (_gate)
+            {
+                using var tx = _connection!.BeginTransaction();
+                UpsertSegment(tx, segment);
+                InsertArticlesIgnore(tx, articles, segment.PublishedUtc);
+                tx.Commit();
+            }
+        }
+
+        /// <inheritdoc />
+        public async ValueTask DisposeAsync()
+        {
+            lock (_gate)
+            {
+                _connection?.Dispose();
+                _connection = null;
+                Volatile.Write(ref _open, 0);
+            }
+
+            await Task.CompletedTask.ConfigureAwait(false);
+        }
+
+        private void ApplyPragmas(SqliteConnection connection)
+        {
+            Execute(connection, "PRAGMA journal_mode=WAL;");
+            var sync = string.IsNullOrWhiteSpace(_options.Synchronous) ? "NORMAL" : _options.Synchronous.Trim().ToUpperInvariant();
+            if (sync is not ("OFF" or "NORMAL" or "FULL" or "EXTRA"))
+            {
+                sync = "NORMAL";
+            }
+
+            Execute(connection, "PRAGMA synchronous=" + sync + ";");
+            Execute(connection, "PRAGMA temp_store=MEMORY;");
+            Execute(connection, "PRAGMA foreign_keys=ON;");
+            Execute(connection, "PRAGMA busy_timeout=" + _options.BusyTimeoutMs.ToString(CultureInfo.InvariantCulture) + ";");
+        }
+
+        private static void EnsureSchema(SqliteConnection connection)
+        {
+            Execute(
+                connection,
+                """
+                CREATE TABLE IF NOT EXISTS meta (
+                  key TEXT PRIMARY KEY NOT NULL,
+                  value TEXT NOT NULL
+                );
+                """);
+            Execute(
+                connection,
+                """
+                CREATE TABLE IF NOT EXISTS segments (
+                  segment_id INTEGER PRIMARY KEY NOT NULL,
+                  storage_volume_id TEXT NOT NULL,
+                  storage_tier INTEGER NOT NULL,
+                  relative_path TEXT NOT NULL,
+                  file_name TEXT NOT NULL,
+                  file_length_bytes INTEGER NOT NULL,
+                  segment_state INTEGER NOT NULL,
+                  created_utc TEXT NOT NULL,
+                  published_utc TEXT NOT NULL,
+                  last_verified_utc TEXT NULL
+                );
+                """);
+            Execute(
+                connection,
+                """
+                CREATE TABLE IF NOT EXISTS articles (
+                  article_key BLOB PRIMARY KEY NOT NULL,
+                  segment_id INTEGER NOT NULL,
+                  record_offset INTEGER NOT NULL,
+                  record_length INTEGER NOT NULL,
+                  payload_offset INTEGER NOT NULL,
+                  payload_length INTEGER NOT NULL,
+                  created_utc TEXT NOT NULL,
+                  FOREIGN KEY (segment_id) REFERENCES segments(segment_id)
+                );
+                """);
+            Execute(connection, "CREATE INDEX IF NOT EXISTS ix_articles_segment_id ON articles(segment_id);");
+            Execute(connection, "CREATE INDEX IF NOT EXISTS ix_segments_volume ON segments(storage_volume_id);");
+            Execute(connection, "CREATE INDEX IF NOT EXISTS ix_segments_state ON segments(segment_state);");
+
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', $v);";
+            cmd.Parameters.AddWithValue("$v", StorageIndexConstants.SchemaVersion.ToString(CultureInfo.InvariantCulture));
+            cmd.ExecuteNonQuery();
+        }
+
+        private void UpsertSegment(SqliteTransaction? tx, IndexedSegmentRow row)
+        {
+            using var cmd = _connection!.CreateCommand();
+            if (tx is not null)
+            {
+                cmd.Transaction = tx;
+            }
+
+            cmd.CommandText =
+                """
+                INSERT INTO segments (
+                  segment_id, storage_volume_id, storage_tier, relative_path, file_name,
+                  file_length_bytes, segment_state, created_utc, published_utc, last_verified_utc)
+                VALUES ($id, $vol, $tier, $rel, $name, $len, $state, $created, $pub, $ver)
+                ON CONFLICT(segment_id) DO UPDATE SET
+                  storage_volume_id = excluded.storage_volume_id,
+                  storage_tier = excluded.storage_tier,
+                  relative_path = excluded.relative_path,
+                  file_name = excluded.file_name,
+                  file_length_bytes = excluded.file_length_bytes,
+                  segment_state = excluded.segment_state,
+                  published_utc = excluded.published_utc,
+                  last_verified_utc = excluded.last_verified_utc;
+                """;
+            cmd.Parameters.AddWithValue("$id", unchecked((long)row.SegmentId));
+            cmd.Parameters.AddWithValue("$vol", row.StorageVolumeId);
+            cmd.Parameters.AddWithValue("$tier", (int)row.Tier);
+            cmd.Parameters.AddWithValue("$rel", row.RelativePath);
+            cmd.Parameters.AddWithValue("$name", row.FileName);
+            cmd.Parameters.AddWithValue("$len", row.FileLengthBytes);
+            cmd.Parameters.AddWithValue("$state", (int)row.State);
+            cmd.Parameters.AddWithValue("$created", row.CreatedUtc.UtcDateTime.ToString("o", CultureInfo.InvariantCulture));
+            cmd.Parameters.AddWithValue("$pub", row.PublishedUtc.UtcDateTime.ToString("o", CultureInfo.InvariantCulture));
+            cmd.Parameters.AddWithValue(
+                "$ver",
+                row.LastVerifiedUtc?.UtcDateTime.ToString("o", CultureInfo.InvariantCulture) ?? (object)DBNull.Value);
+            cmd.ExecuteNonQuery();
+        }
+
+        private void InsertArticlesIgnore(
+            SqliteTransaction tx,
+            IReadOnlyList<(HashedMessageId Key, SegmentIndexEntry Entry)> articles,
+            DateTimeOffset utcNow)
+        {
+            using var cmd = _connection!.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText =
+                """
+                INSERT OR IGNORE INTO articles (
+                  article_key, segment_id, record_offset, record_length,
+                  payload_offset, payload_length, created_utc)
+                VALUES ($key, $seg, $roff, $rlen, $poff, $plen, $created);
+                """;
+            var pKey = cmd.Parameters.Add("$key", SqliteType.Blob);
+            var pSeg = cmd.Parameters.Add("$seg", SqliteType.Integer);
+            var pRoff = cmd.Parameters.Add("$roff", SqliteType.Integer);
+            var pRlen = cmd.Parameters.Add("$rlen", SqliteType.Integer);
+            var pPoff = cmd.Parameters.Add("$poff", SqliteType.Integer);
+            var pPlen = cmd.Parameters.Add("$plen", SqliteType.Integer);
+            var pCreated = cmd.Parameters.Add("$created", SqliteType.Text);
+            var created = utcNow.UtcDateTime.ToString("o", CultureInfo.InvariantCulture);
+
+            foreach (var (key, entry) in articles)
+            {
+                pKey.Value = key.ToByteArray();
+                pSeg.Value = unchecked((long)entry.SegmentId);
+                pRoff.Value = entry.RecordOffset;
+                pRlen.Value = entry.RecordLength;
+                pPoff.Value = entry.PayloadOffset;
+                pPlen.Value = entry.PayloadLength;
+                pCreated.Value = created;
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        private List<IndexedSegmentRow> QuerySegments(string? where)
+        {
+            var list = new List<IndexedSegmentRow>();
+            using var cmd = _connection!.CreateCommand();
+            cmd.CommandText =
+                """
+                SELECT segment_id, storage_volume_id, storage_tier, relative_path, file_name,
+                       file_length_bytes, segment_state, created_utc, published_utc, last_verified_utc
+                FROM segments
+                """
+                + (string.IsNullOrEmpty(where) ? string.Empty : " " + where)
+                + ";";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                list.Add(ReadSegment(reader));
+            }
+
+            return list;
+        }
+
+        private static IndexedSegmentRow ReadSegment(SqliteDataReader reader) =>
+            new(
+                unchecked((uint)reader.GetInt64(0)),
+                reader.GetString(1),
+                (IndexedStorageTier)reader.GetInt32(2),
+                reader.GetString(3),
+                reader.GetString(4),
+                reader.GetInt64(5),
+                (IndexedSegmentState)reader.GetInt32(6),
+                DateTimeOffset.Parse(reader.GetString(7), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+                DateTimeOffset.Parse(reader.GetString(8), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+                reader.IsDBNull(9)
+                    ? null
+                    : DateTimeOffset.Parse(reader.GetString(9), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind));
+
+        private static IndexedArticleRow ReadArticle(SqliteDataReader reader)
+        {
+            var keyBytes = (byte[])reader.GetValue(0);
+            return new IndexedArticleRow(
+                HashedMessageId.FromDigest(keyBytes),
+                unchecked((uint)reader.GetInt64(1)),
+                reader.GetInt64(2),
+                reader.GetInt64(3),
+                reader.GetInt64(4),
+                reader.GetInt32(5),
+                DateTimeOffset.Parse(reader.GetString(6), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind));
+        }
+
+        private static void Execute(SqliteConnection connection, string sql)
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.ExecuteNonQuery();
+        }
+
+        private static string NormalizeRelative(string relativePath) =>
+            relativePath.Replace('\\', '/').Trim().TrimStart('/');
+    }
+}

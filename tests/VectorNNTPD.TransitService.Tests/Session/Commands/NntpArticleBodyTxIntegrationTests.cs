@@ -254,7 +254,7 @@ public sealed class NntpArticleBodyTxIntegrationTests
         Assert.Contains("WriteCustomerHeadAsync", src, StringComparison.Ordinal);
         Assert.Contains("WriteCustomerBodyFromBodyAsync", src, StringComparison.Ordinal);
         Assert.Contains("WriteCustomerStatAsync", src, StringComparison.Ordinal);
-        Assert.Contains("IVatpArticleClient", src, StringComparison.Ordinal);
+        Assert.Contains("IBackFillerNntpArticleClient", src, StringComparison.Ordinal);
         Assert.Contains("InboundArticleProducer.BackFiller", src, StringComparison.Ordinal);
     }
 

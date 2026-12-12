@@ -17,6 +17,9 @@ using VectorNNTPD.StorageService.Logging;
 using VectorNNTPD.Common.NntpDb;
 using VectorNNTPD.StorageService.NntpDb;
 using VectorNNTPD.StorageService.Storage;
+using VectorNNTPD.StorageService.Storage.Volumes;
+using VectorNNTPD.StorageService.Storage.Smart;
+using VectorNNTPD.StorageService.RabbitMq;
 using VectorNNTPD.StorageService.Tests.Fixtures;
 using VectorNNTPD.StorageService.Tests.TestDoubles;
 using VectorNNTPD.Common.Configuration;
@@ -53,27 +56,78 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                 host.Services.GetRequiredService<IRabbitMqService>());
 
             var application = host.Services.GetServices<IApplicationService>().ToArray();
-            Assert.Equal(7, application.Length);
+            Assert.Equal(13, application.Length);
             Assert.IsType<NntpDbService>(application[0]);
             Assert.IsType<StorageServerSharedConfigurationService>(application[1]);
             Assert.IsType<CloudflareDnsReconciliationApplicationService>(application[2]);
             Assert.IsType<RabbitMqService>(application[3]);
-            Assert.IsType<AcmeCertificateApplicationService>(application[4]);
-            Assert.Same(host.Services.GetRequiredService<StorageNntpListenerService>(), application[5]);
-            Assert.IsType<StorageServerAdvertisementPublisherService>(application[6]);
+            Assert.IsType<StorageCacheRequestsConsumerService>(application[4]);
+            Assert.IsType<StorageVolumeHealthMonitorService>(application[5]);
+            Assert.IsType<SmartMonitoringService>(application[6]);
+            Assert.IsType<StorageCapacityMonitorService>(application[7]);
+            Assert.IsType<VectorNNTPD.StorageService.Storage.Hot.HotArticleDatastoreService>(application[8]);
+            Assert.IsType<VectorNNTPD.StorageService.Storage.Hot.HotSegmentMigrationService>(application[9]);
+            Assert.IsType<AcmeCertificateApplicationService>(application[10]);
+            Assert.Same(host.Services.GetRequiredService<StorageNntpListenerService>(), application[11]);
+            Assert.IsType<StorageServerAdvertisementPublisherService>(application[12]);
             Assert.IsType<StorageNntpListenerService>(host.Services.GetRequiredService<StorageNntpListenerService>());
-            Assert.IsType<NoSpoolCapacityReader>(host.Services.GetRequiredService<IStorageCapacityReader>());
+            Assert.IsType<StorageCapacitySnapshotState>(host.Services.GetRequiredService<IStorageCapacityReader>());
             Assert.NotNull(host.Services.GetRequiredService<StorageServerAdvertisementPublisherService>());
+            Assert.NotNull(host.Services.GetRequiredService<StorageCacheRequestsConsumerService>());
+            Assert.NotNull(host.Services.GetRequiredService<IStorageFleetRegistry>());
+            Assert.NotNull(host.Services.GetRequiredService<IStorageVolumeRegistry>());
+            Assert.NotNull(host.Services.GetRequiredService<SmartMonitoringService>());
+            Assert.NotNull(host.Services.GetRequiredService<VectorNNTPD.StorageService.Storage.Hot.Segments.IJbodMigrationDestinationHealth>());
+            Assert.NotNull(host.Services.GetRequiredService<VectorNNTPD.StorageService.Storage.Hot.Segments.IColdJbodCapacityCoordinator>());
+            Assert.IsType<VectorNNTPD.StorageService.Storage.Index.NullStorageSqliteIndex>(
+                host.Services.GetRequiredService<VectorNNTPD.StorageService.Storage.Index.IStorageSqliteIndex>());
+            // Ban resurrected file-per-article / segment-pool spool types (durable index is StorageIndex).
             Assert.DoesNotContain(
                 typeof(StorageServerServiceCollectionExtensions).Assembly.GetTypes(),
-                static type => type.Name.Contains("Journal", StringComparison.Ordinal)
-                    || type.Name.Contains("SegmentStore", StringComparison.Ordinal)
-                    || type.Name.Contains("SegmentWriter", StringComparison.Ordinal)
-                    || type.Name.Contains("SegmentFile", StringComparison.Ordinal)
-                    || type.Name.Contains("ArticleIndex", StringComparison.Ordinal)
+                static type =>
+                    type.Name is "HotArticleStore"
+                        or "SegmentHotArticleStore"
+                        or "ISegmentHotArticleStore"
+                        or "MemoryDumpHotArticleStoreAdapter"
+                        or "HotArticleBackgroundDurabilityService"
+                        or "StorageCacheBroadcastConsumerService"
+                        or "StorageCacheBroadcastTopology"
                     || type.Name.Contains("AcceptedArticle", StringComparison.Ordinal)
                     || type.Name.Contains("SpoolShard", StringComparison.Ordinal)
                     || type.Name.Contains("SegmentPool", StringComparison.Ordinal));
+
+            // Production TAKETHIS uses MemoryDumpSegmentStore directly as IHotArticleStore.
+            var segmentStore = host.Services.GetRequiredService<VectorNNTPD.StorageService.Storage.Hot.Segments.MemoryDumpSegmentStore>();
+            Assert.Same(
+                segmentStore,
+                host.Services.GetRequiredService<VectorNNTPD.StorageService.Storage.Hot.IHotArticleStore>());
+            var spool = host.Services.GetRequiredService<IOptions<StorageSpoolOptions>>().Value;
+            Assert.Equal(spool.Hot.MaxBytes, segmentStore.RetentionMaxBytes);
+            Assert.Equal(
+                Path.GetFullPath(spool.Hot.Directory),
+                Path.GetFullPath(segmentStore.RetentionRootDirectory));
+        }
+
+        [Fact]
+        public void HotMaxBytes_EnvironmentOverride_ReachesMemoryDumpStore()
+        {
+            using var host = CreateHost(
+                replaceAcme: false,
+                replaceRabbitMq: true,
+                configure: builder =>
+                {
+                    builder.Configuration.AddInMemoryCollection(
+                        new Dictionary<string, string?>
+                        {
+                            ["StorageSpool:Hot:MaxBytes"] = "1234567890",
+                        });
+                });
+
+            var store = host.Services.GetRequiredService<VectorNNTPD.StorageService.Storage.Hot.Segments.MemoryDumpSegmentStore>();
+            Assert.Equal(1234567890L, store.RetentionMaxBytes);
+            Assert.Equal(
+                1234567890L,
+                host.Services.GetRequiredService<IOptions<StorageSpoolOptions>>().Value.Hot.MaxBytes);
         }
 
         [Fact]
@@ -137,16 +191,23 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                     ApplicationState.Running,
                     host.Services.GetRequiredService<ApplicationLifecycle>().State);
                 var application = host.Services.GetServices<IApplicationService>().ToArray();
-                Assert.Equal(7, application.Length);
+                Assert.Equal(13, application.Length);
                 Assert.IsType<NntpDbService>(application[0]);
                 Assert.IsType<StorageServerSharedConfigurationService>(application[1]);
                 Assert.IsType<CloudflareDnsReconciliationApplicationService>(application[2]);
                 Assert.False(host.Services.GetRequiredService<IDnsPublicationLease>().PublishDuringStart);
                 Assert.IsType<RabbitMqService>(application[3]);
-                Assert.IsType<ImmediateAcmeReadyApplicationService>(application[4]);
+                Assert.IsType<StorageCacheRequestsConsumerService>(application[4]);
+                Assert.IsType<StorageVolumeHealthMonitorService>(application[5]);
+                Assert.IsType<SmartMonitoringService>(application[6]);
+                Assert.IsType<StorageCapacityMonitorService>(application[7]);
+                Assert.IsType<VectorNNTPD.StorageService.Storage.Hot.HotArticleDatastoreService>(application[8]);
+                var migration = Assert.IsType<VectorNNTPD.StorageService.Storage.Hot.HotSegmentMigrationService>(application[9]);
+                Assert.Equal(1, migration.WorkerCount);
+                Assert.IsType<ImmediateAcmeReadyApplicationService>(application[10]);
                 var listener = host.Services.GetRequiredService<StorageNntpListenerService>();
-                Assert.Same(listener, application[5]);
-                Assert.IsType<StorageServerAdvertisementPublisherService>(application[6]);
+                Assert.Same(listener, application[11]);
+                Assert.IsType<StorageServerAdvertisementPublisherService>(application[12]);
                 Assert.Equal(StorageNntpListenerState.Running, listener.State);
                 Assert.True(host.Services.GetRequiredService<IRabbitMqService>().IsReady);
             }
@@ -189,6 +250,14 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                     "BroadcastExchangeName",
                     System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
                     ?.GetRawConstantValue());
+            Assert.Null(
+                cacheFleet.GetField(
+                    "StorageFleetQueuePrefix",
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static));
+            Assert.Null(
+                cacheFleet.GetMethod(
+                    "BuildStorageServerFleetQueueName",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static));
 
             // Scan remaining const strings for the excluded topology name. Some literal
             // metadata entries throw NotSupportedException from GetRawConstantValue on
@@ -230,7 +299,10 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             Assert.DoesNotContain("VectorNNTP.NNTPD", referenced);
         }
 
-        private static IHost CreateHost(bool replaceAcme = true, bool replaceRabbitMq = true)
+        private static IHost CreateHost(
+            bool replaceAcme = true,
+            bool replaceRabbitMq = true,
+            Action<HostApplicationBuilder>? configure = null)
         {
             var builder = Host.CreateApplicationBuilder([]);
             var pairs = StorageServerTestOptions.CreateValidConfigurationPairs();
@@ -238,11 +310,13 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             pairs["StorageServer:BindPortTls"] = tlsPort.ToString();
             pairs["StorageServer:BindAddress:0"] = "*";
             builder.Configuration.AddInMemoryCollection(pairs);
+            configure?.Invoke(builder);
             builder.Services.AddSingleton<ILocalIpAddressAssignee>(new FakeLocalIpAddressAssignee(assignAll: true));
             builder.Services.AddSingleton<ICloudflareDnsReconciler>(new NoOpCloudflareDnsReconciler());
             builder.ConfigureStorageServerLogging();
             builder.ConfigureStorageServerPlatformHosting();
             builder.AddStorageServerHosting();
+            StorageServerTestOptions.UseTestJbodPhysicalDiskIdentity(builder.Services);
             builder.Services.AddSingleton<INntpDbConnectionFactory, FakeNntpDbConnectionFactory>();
             if (replaceRabbitMq)
             {

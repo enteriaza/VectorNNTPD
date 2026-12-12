@@ -269,25 +269,39 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
 
         public bool IsOpen { get; set; } = true;
 
-        public event EventHandler<RabbitMqChannelFaultedEventArgs>? ChannelFaulted
-        {
-            add { }
-            remove { }
-        }
+        public event EventHandler<RabbitMqChannelFaultedEventArgs>? ChannelFaulted;
 
         public List<(string Name, string Type, bool Durable, bool AutoDelete)> Exchanges { get; } = [];
 
-        public List<(string Name, bool Durable, bool Exclusive, bool AutoDelete)> Queues { get; } = [];
+        public List<(string Name, bool Durable, bool Exclusive, bool AutoDelete, IReadOnlyDictionary<string, object?>? Arguments)> Queues { get; } = [];
 
         public List<(string Queue, string Exchange, string RoutingKey)> Bindings { get; } = [];
 
         public List<ulong> Acks { get; } = [];
 
+        public List<(ulong DeliveryTag, bool Requeue)> Rejects { get; } = [];
+
+        public List<(ulong DeliveryTag, bool Requeue)> Nacks { get; } = [];
+
         public Func<RabbitMqManualAckDelivery, Task>? DeliveryHandler { get; private set; }
 
         public string? ConsumedQueue { get; private set; }
 
+        public ushort? PrefetchCount { get; private set; }
+
+        public int ConsumeCount { get; private set; }
+
+        public int CancelCount { get; private set; }
+
         public int DisposeCount { get; private set; }
+
+        /// <summary>Raises <see cref="ChannelFaulted"/> for worker-failure tests.</summary>
+        public void RaiseChannelFaulted(string reason = "test channel fault")
+        {
+            ChannelFaulted?.Invoke(
+                this,
+                new RabbitMqChannelFaultedEventArgs(RabbitMqChannelFaultKind.ChannelShutdown, reason));
+        }
 
         public Task ExchangeDeclareAsync(
             string exchange,
@@ -311,7 +325,7 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            Queues.Add((queue, durable, exclusive, autoDelete));
+            Queues.Add((queue, durable, exclusive, autoDelete, arguments));
             return Task.CompletedTask;
         }
 
@@ -335,12 +349,18 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         {
             cancellationToken.ThrowIfCancellationRequested();
             ConsumedQueue = queue;
+            PrefetchCount = prefetchCount;
+            ConsumeCount++;
             DeliveryHandler = onDelivery;
-            return Task.FromResult("recording-manual-ack-consumer");
+            return Task.FromResult("recording-manual-ack-consumer-" + ConsumeCount.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
 
-        public Task BasicCancelAsync(string consumerTag, CancellationToken cancellationToken) =>
-            Task.CompletedTask;
+        public Task BasicCancelAsync(string consumerTag, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CancelCount++;
+            return Task.CompletedTask;
+        }
 
         public Task BasicAckAsync(ulong deliveryTag, CancellationToken cancellationToken)
         {
@@ -348,11 +368,17 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             return Task.CompletedTask;
         }
 
-        public Task BasicNackAsync(ulong deliveryTag, bool requeue, CancellationToken cancellationToken) =>
-            Task.CompletedTask;
+        public Task BasicNackAsync(ulong deliveryTag, bool requeue, CancellationToken cancellationToken)
+        {
+            Nacks.Add((deliveryTag, requeue));
+            return Task.CompletedTask;
+        }
 
-        public Task BasicRejectAsync(ulong deliveryTag, bool requeue, CancellationToken cancellationToken) =>
-            Task.CompletedTask;
+        public Task BasicRejectAsync(ulong deliveryTag, bool requeue, CancellationToken cancellationToken)
+        {
+            Rejects.Add((deliveryTag, requeue));
+            return Task.CompletedTask;
+        }
 
         public void Abort(string reason)
         {
@@ -365,7 +391,8 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             ReadOnlyMemory<byte> body,
             string correlationId,
             string replyTo,
-            string? contentType = StorageArticleLookupWireProtocol.JsonContentType)
+            string? contentType = StorageArticleLookupWireProtocol.JsonContentType,
+            string? exchange = null)
         {
             if (DeliveryHandler is null)
             {
@@ -381,7 +408,7 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
                 RequestIdHeader: null,
                 Redelivered: false,
                 RoutingKey: string.Empty,
-                Exchange: CacheFleetTopology.RequestsExchangeName,
+                Exchange: exchange ?? CacheFleetTopology.RequestsExchangeName,
                 ConsumerTag: "recording-manual-ack-consumer",
                 Generation));
         }

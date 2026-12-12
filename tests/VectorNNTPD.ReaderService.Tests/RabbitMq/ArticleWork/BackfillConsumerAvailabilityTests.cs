@@ -307,15 +307,16 @@ public sealed class BackfillConsumerAvailabilityTests
         options.VirtualHost = "/";
         options.Username = "mgmt-user";
         options.Password = "mgmt-secret";
-        using var http = new HttpClient(handler)
-        {
-            BaseAddress = new Uri("http://127.0.0.1:15672/"),
-        };
-        var client = new RabbitMqManagementHttpClient(http, Options.Create(options));
+        options.Management.BaseUrl = "http://198.18.0.3:15672";
+        using var http = new HttpClient(handler);
+        var client = new RabbitMqManagementHttpClient(
+            new FixedHttpClientFactory(http),
+            Options.Create(options));
 
         var queues = await client.ListQueuesAsync(CancellationToken.None);
 
         Assert.Equal(2, queues.Count);
+        Assert.Equal("http://198.18.0.3:15672/api/queues/%2F", handler.LastAbsoluteUri);
         Assert.Equal("/api/queues/%2F", handler.LastPathAndQuery);
         Assert.NotNull(handler.LastAuthorization);
         Assert.Equal("Basic", handler.LastAuthorization!.Scheme);
@@ -326,14 +327,40 @@ public sealed class BackfillConsumerAvailabilityTests
     }
 
     [Fact]
+    public async Task Http_client_uses_live_management_base_url_after_mysql_publish()
+    {
+        // Regression: DI used to pin HttpClient.BaseAddress from the exclusive Placeholder
+        // (http://127.0.0.1:15672) when ArticleWorkRpcService was constructed before
+        // NntpSharedConfigurationService published nntpsharedconfig.
+        var handler = new CapturingHandler("[]");
+        var options = RabbitMqOptionsTests.CreateValid();
+        options.Management.BaseUrl = "http://127.0.0.1:15672";
+        var optionsMonitor = new MutableOptions(options);
+        using var http = new HttpClient(handler);
+        var client = new RabbitMqManagementHttpClient(
+            new FixedHttpClientFactory(http),
+            optionsMonitor);
+
+        _ = await client.ListQueuesAsync(CancellationToken.None);
+        Assert.Equal("http://127.0.0.1:15672/api/queues/%2F", handler.LastAbsoluteUri);
+
+        options.Management.BaseUrl = "http://198.18.0.3:15672";
+        _ = await client.ListQueuesAsync(CancellationToken.None);
+
+        Assert.Equal("http://198.18.0.3:15672/api/queues/%2F", handler.LastAbsoluteUri);
+    }
+
+    [Fact]
     public async Task Http_client_auth_failure_does_not_embed_credentials_in_exception()
     {
         var handler = new CapturingHandler("{}", HttpStatusCode.Unauthorized);
         var options = RabbitMqOptionsTests.CreateValid();
         options.Username = "mgmt-user";
         options.Password = "super-secret-password";
-        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://127.0.0.1:15672/") };
-        var client = new RabbitMqManagementHttpClient(http, Options.Create(options));
+        using var http = new HttpClient(handler);
+        var client = new RabbitMqManagementHttpClient(
+            new FixedHttpClientFactory(http),
+            Options.Create(options));
 
         var ex = await Assert.ThrowsAsync<HttpRequestException>(
             () => client.ListQueuesAsync(CancellationToken.None));
@@ -348,8 +375,10 @@ public sealed class BackfillConsumerAvailabilityTests
     {
         var handler = new CapturingHandler("{not-json");
         var options = RabbitMqOptionsTests.CreateValid();
-        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://127.0.0.1:15672/") };
-        var client = new RabbitMqManagementHttpClient(http, Options.Create(options));
+        using var http = new HttpClient(handler);
+        var client = new RabbitMqManagementHttpClient(
+            new FixedHttpClientFactory(http),
+            Options.Create(options));
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
             () => client.ListQueuesAsync(CancellationToken.None));
@@ -434,6 +463,8 @@ public sealed class BackfillConsumerAvailabilityTests
             _status = status;
         }
 
+        public string? LastAbsoluteUri { get; private set; }
+
         public string? LastPathAndQuery { get; private set; }
 
         public System.Net.Http.Headers.AuthenticationHeaderValue? LastAuthorization { get; private set; }
@@ -442,6 +473,7 @@ public sealed class BackfillConsumerAvailabilityTests
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
+            LastAbsoluteUri = request.RequestUri?.AbsoluteUri;
             LastPathAndQuery = request.RequestUri?.PathAndQuery;
             LastAuthorization = request.Headers.Authorization;
             // codeql[cs/local-not-disposed] Ownership transfers to the scripted handler queue / HTTP pipeline for the caller to dispose.
@@ -451,6 +483,21 @@ public sealed class BackfillConsumerAvailabilityTests
             };
             return Task.FromResult(response);
         }
+    }
+
+    /// <summary>Returns a fixed <see cref="HttpClient"/> for named factory lookups in unit tests.</summary>
+    private sealed class FixedHttpClientFactory(HttpClient client) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => client;
+    }
+
+    /// <summary>
+    /// Mutable <see cref="IOptions{TOptions}"/> stand-in that mirrors MySQL publish replacing
+    /// <see cref="RabbitMqOptions.Management"/> BaseUrl after construction.
+    /// </summary>
+    private sealed class MutableOptions(RabbitMqOptions value) : IOptions<RabbitMqOptions>
+    {
+        public RabbitMqOptions Value { get; } = value;
     }
 }
 

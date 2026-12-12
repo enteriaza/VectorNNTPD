@@ -7,7 +7,7 @@
     <OutputType>Exe</OutputType>
     <RootNamespace>VectorNNTPD.StorageService</RootNamespace>
     <AssemblyName>VectorNNTPD.StorageService</AssemblyName>
-    <Description>VATP article ingress and cache advertisement host (VectorNNTPD.StorageService).</Description>
+    <Description>TLS-only NNTP article ingress and cache advertisement host (VectorNNTPD.StorageService).</Description>
     <IsPackable>false</IsPackable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Platforms>x64</Platforms>
@@ -16,6 +16,11 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="VectorNNTPD.StorageService.Tests" />
+    <InternalsVisibleTo Include="StorageCacheRequestsLiveVerify" />
+    <InternalsVisibleTo Include="SmartWindowsLiveVerify" />
+    <InternalsVisibleTo Include="HotArticleDatastoreBench" />
+    <InternalsVisibleTo Include="StorageArticleRetrievalBench" />
+    <InternalsVisibleTo Include="FullInMemoryIndexBench" />
   </ItemGroup>
 
   <ItemGroup>
@@ -27,6 +32,10 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>
+    <Content Update="VectorNNTPD.StorageService.Production.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
     <Content Update="VectorNNTPD.StorageService.Development.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>Never</CopyToPublishDirectory>
@@ -34,6 +43,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="11.0.1" />
@@ -53,6 +63,7 @@
     <PackageReference Include="Serilog.Sinks.Console" Version="6.1.2" />
     <PackageReference Include="Serilog.Sinks.File" Version="8.0.0" />
     <PackageReference Include="Serilog.Sinks.SyslogMessages" Version="4.1.0" />
+    <PackageReference Include="System.IO.Hashing" Version="11.0.1" />
   </ItemGroup>
 
 </Project>

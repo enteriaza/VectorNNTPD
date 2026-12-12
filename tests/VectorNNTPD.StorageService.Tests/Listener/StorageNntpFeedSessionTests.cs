@@ -1,9 +1,9 @@
 using System.Text;
-using System.Threading.Channels;
 using Microsoft.Extensions.Logging.Abstractions;
 using VectorNNTPD.Common.Core;
 using VectorNNTPD.StorageService.Configuration;
 using VectorNNTPD.StorageService.Listener;
+using VectorNNTPD.StorageService.Storage.Hot;
 
 namespace VectorNNTPD.StorageService.Tests.Listener
 {
@@ -21,13 +21,13 @@ namespace VectorNNTPD.StorageService.Tests.Listener
         }
 
         [Fact]
-        public async Task TakeThis_returns_storage_unavailable_after_draining_body()
+        public async Task TakeThis_returns_439_when_hot_store_not_ready()
         {
             await using var harness = await Harness.StartAsync();
             var status = await harness.TakeThisAsync(
                 "<take-shell@seg.test>",
                 Encoding.ASCII.GetBytes("Subject: x\r\n\r\nbody\r\n.\r\n")).WaitAsync(Safety);
-            Assert.Equal("500 Storage unavailable", status);
+            Assert.Equal("439 <take-shell@seg.test>", status);
         }
 
         [Fact]
@@ -37,7 +37,7 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             var takeStatus = await harness.TakeThisAsync(
                 "<take-drain@seg.test>",
                 Encoding.ASCII.GetBytes("line-one\r\nline-two\r\n.\r\n")).WaitAsync(Safety);
-            Assert.Equal("500 Storage unavailable", takeStatus);
+            Assert.Equal("439 <take-drain@seg.test>", takeStatus);
 
             var quitStatus = await harness.CommandAsync("QUIT\r\n").WaitAsync(Safety);
             Assert.Equal("205 Connection closing", quitStatus);
@@ -82,7 +82,7 @@ namespace VectorNNTPD.StorageService.Tests.Listener
         }
 
         [Fact]
-        public async Task Concurrent_sessions_each_get_storage_unavailable_for_take_this()
+        public async Task Concurrent_sessions_each_get_439_when_hot_store_not_ready()
         {
             await using var a = await Harness.StartAsync();
             await using var b = await Harness.StartAsync();
@@ -93,8 +93,8 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             var rightTask = b.TakeThisAsync(
                 "<take-right@seg.test>",
                 Encoding.ASCII.GetBytes("right\r\n.\r\n"));
-            Assert.Equal("500 Storage unavailable", await leftTask.WaitAsync(Safety));
-            Assert.Equal("500 Storage unavailable", await rightTask.WaitAsync(Safety));
+            Assert.Equal("439 <take-left@seg.test>", await leftTask.WaitAsync(Safety));
+            Assert.Equal("439 <take-right@seg.test>", await rightTask.WaitAsync(Safety));
         }
 
         [Fact]
@@ -103,9 +103,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             await using var harness = await Harness.StartAsync();
             await harness.WriteClientAsync(Encoding.ASCII.GetBytes("TAKETHIS <take-cut@seg.test>\r\n"));
             await harness.WriteClientAsync(Encoding.ASCII.GetBytes("partial-body\r\n"));
-            await harness.DisposeTransportAsync();
+            await harness.CompleteClientAsync();
 
-            // Session must observe peer disconnect while draining; no further protocol status is owed.
+            // Session must observe peer disconnect while framing; no further protocol status is owed.
             await harness.WaitForSessionEndAsync().WaitAsync(Safety);
         }
 
@@ -113,9 +113,11 @@ namespace VectorNNTPD.StorageService.Tests.Listener
         {
             private readonly CancellationTokenSource _cts = new();
             private readonly Task _run;
-            private readonly PipeTransport _transport;
+            private readonly DuplexPipeStorageListenerTransport _transport;
+            private readonly byte[] _readScratch = new byte[4096];
+            private readonly List<byte> _pendingServer = [];
 
-            private Harness(PipeTransport transport, StorageNntpFeedSession session)
+            private Harness(DuplexPipeStorageListenerTransport transport, StorageNntpFeedSession session)
             {
                 _transport = transport;
                 _run = session.RunAsync(_cts.Token);
@@ -123,7 +125,7 @@ namespace VectorNNTPD.StorageService.Tests.Listener
 
             public static async Task<Harness> StartAsync()
             {
-                var transport = new PipeTransport();
+                var transport = new DuplexPipeStorageListenerTransport();
                 var session = new StorageNntpFeedSession(
                     transport,
                     new StorageServerListenerRuntimeOptions(
@@ -132,6 +134,7 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                         TimeSpan.FromSeconds(30),
                         8,
                         TimeSpan.FromSeconds(300)),
+                    UnavailableHotArticleStore.Instance,
                     NullLogger.Instance,
                     CacheFqdn);
                 var harness = new Harness(transport, session);
@@ -140,45 +143,63 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                 return harness;
             }
 
-            public Task WriteClientAsync(byte[] bytes) => _transport.ClientWriteAsync(bytes);
+            public Task WriteClientAsync(byte[] bytes) => WriteClientAsync(bytes.AsMemory());
 
-            public async Task DisposeTransportAsync()
+            public async Task WriteClientAsync(ReadOnlyMemory<byte> bytes)
             {
-                await _transport.DisposeAsync();
+                var memory = _transport.ClientWriter.GetMemory(bytes.Length);
+                bytes.CopyTo(memory);
+                _transport.ClientWriter.Advance(bytes.Length);
+                await _transport.ClientWriter.FlushAsync().ConfigureAwait(false);
+            }
+
+            public async Task CompleteClientAsync()
+            {
+                await _transport.ClientWriter.CompleteAsync().ConfigureAwait(false);
             }
 
             public Task WaitForSessionEndAsync() => _run;
 
             public async Task<string> CommandAsync(string command)
             {
-                await _transport.ClientWriteAsync(Encoding.ASCII.GetBytes(command));
+                await WriteClientAsync(Encoding.ASCII.GetBytes(command));
                 return await ReadLineAsync();
             }
 
             public async Task<string> TakeThisAsync(string messageId, byte[] stuffedArticleIncludingTerminator)
             {
-                await _transport.ClientWriteAsync(Encoding.ASCII.GetBytes($"TAKETHIS {messageId}\r\n"));
-                await _transport.ClientWriteAsync(stuffedArticleIncludingTerminator);
+                await WriteClientAsync(Encoding.ASCII.GetBytes($"TAKETHIS {messageId}\r\n"));
+                await WriteClientAsync(stuffedArticleIncludingTerminator);
                 return await ReadLineAsync();
             }
 
             public async Task<string> ReadLineAsync()
             {
                 using var timeout = new CancellationTokenSource(Safety);
-                var buffer = new List<byte>();
                 while (true)
                 {
-                    var chunk = await _transport.ReadServerAsync(timeout.Token);
-                    buffer.AddRange(chunk);
-                    for (var i = 0; i < buffer.Count - 1; i++)
+                    for (var i = 0; i < _pendingServer.Count - 1; i++)
                     {
-                        if (buffer[i] == (byte)'\r' && buffer[i + 1] == (byte)'\n')
+                        if (_pendingServer[i] == (byte)'\r' && _pendingServer[i + 1] == (byte)'\n')
                         {
-                            var line = Encoding.ASCII.GetString(buffer.GetRange(0, i).ToArray());
-                            buffer.RemoveRange(0, i + 2);
+                            var line = Encoding.ASCII.GetString(_pendingServer.GetRange(0, i).ToArray());
+                            _pendingServer.RemoveRange(0, i + 2);
                             return line;
                         }
                     }
+
+                    var result = await _transport.ClientReader.ReadAsync(timeout.Token).ConfigureAwait(false);
+                    if (result.Buffer.IsEmpty && result.IsCompleted)
+                    {
+                        throw new EndOfStreamException("Server closed without a response line.");
+                    }
+
+                    foreach (var segment in result.Buffer)
+                    {
+                        _pendingServer.AddRange(segment.ToArray());
+                    }
+
+                    _transport.ClientReader.AdvanceTo(result.Buffer.End);
                 }
             }
 
@@ -200,57 +221,6 @@ namespace VectorNNTPD.StorageService.Tests.Listener
 
                 _cts.Dispose();
                 await _transport.DisposeAsync();
-            }
-        }
-
-        private sealed class PipeTransport : IStorageListenerTransport
-        {
-            private readonly Channel<byte[]> _toServer = Channel.CreateUnbounded<byte[]>();
-            private readonly Channel<byte[]> _toClient = Channel.CreateUnbounded<byte[]>();
-            private byte[] _pending = [];
-            private int _pendingOffset;
-
-            public async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken)
-            {
-                if (_pendingOffset >= _pending.Length)
-                {
-                    while (await _toServer.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
-                    {
-                        if (_toServer.Reader.TryRead(out _pending!))
-                        {
-                            _pendingOffset = 0;
-                            break;
-                        }
-                    }
-
-                    if (_pendingOffset >= _pending.Length)
-                    {
-                        return 0;
-                    }
-                }
-
-                var count = Math.Min(buffer.Length, _pending.Length - _pendingOffset);
-                _pending.AsSpan(_pendingOffset, count).CopyTo(buffer.Span);
-                _pendingOffset += count;
-                return count;
-            }
-
-            public async ValueTask<int> WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken)
-            {
-                await _toClient.Writer.WriteAsync(buffer.ToArray(), cancellationToken).ConfigureAwait(false);
-                return buffer.Length;
-            }
-
-            public Task ClientWriteAsync(byte[] frame) => _toServer.Writer.WriteAsync(frame).AsTask();
-
-            public Task<byte[]> ReadServerAsync(CancellationToken cancellationToken) =>
-                _toClient.Reader.ReadAsync(cancellationToken).AsTask();
-
-            public ValueTask DisposeAsync()
-            {
-                _toServer.Writer.TryComplete();
-                _toClient.Writer.TryComplete();
-                return ValueTask.CompletedTask;
             }
         }
     }

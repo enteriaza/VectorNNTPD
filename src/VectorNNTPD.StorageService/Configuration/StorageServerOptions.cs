@@ -55,6 +55,15 @@ namespace VectorNNTPD.StorageService.Configuration
         /// <summary>Default certificate renewal lead time in days.</summary>
         public const int DefaultAcmeRenewalThresholdDays = AcmeCloudflareOptions.DefaultAcmeRenewalThresholdDays;
 
+        /// <summary>Default number of <c>cache.requests</c> consumer workers on the per-instance queue.</summary>
+        public const int DefaultCacheRequestsWorkerCount = 1;
+
+        /// <summary>Minimum accepted <see cref="CacheRequestsWorkerCount"/>.</summary>
+        public const int MinimumCacheRequestsWorkerCount = 1;
+
+        /// <summary>Maximum accepted <see cref="CacheRequestsWorkerCount"/>.</summary>
+        public const int MaximumCacheRequestsWorkerCount = 64;
+
         /// <summary>
         /// Gets or sets the StorageServer server identifier.
         /// </summary>
@@ -193,6 +202,20 @@ namespace VectorNNTPD.StorageService.Configuration
         /// unexpected supervised-service termination; setting this property to <see langword="false"/> has no effect.
         /// </remarks>
         public bool StopHostOnUnexpectedServiceTermination { get; set; } = true;
+
+        /// <summary>
+        /// Gets or sets how many concurrent <c>cache.requests</c> consumer workers share the
+        /// per-instance FQDN queue.
+        /// </summary>
+        /// <remarks>
+        /// Default <see cref="DefaultCacheRequestsWorkerCount"/>. Range
+        /// <see cref="MinimumCacheRequestsWorkerCount"/>–<see cref="MaximumCacheRequestsWorkerCount"/>.
+        /// Workers do not create additional queues; each owns an independent consume channel.
+        /// Prefetch still comes from shared <c>RabbitMQ:ConsumerPrefetchCount</c> (BackFiller default).
+        /// Interim workers consume-and-ACK only; they do not publish RPC responses.
+        /// </remarks>
+        [Range(MinimumCacheRequestsWorkerCount, MaximumCacheRequestsWorkerCount)]
+        public int CacheRequestsWorkerCount { get; set; } = DefaultCacheRequestsWorkerCount;
 
         /// <summary>
         /// Gets or sets Listener resource-safety bounds.

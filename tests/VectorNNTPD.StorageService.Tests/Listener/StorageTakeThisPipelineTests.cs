@@ -1,0 +1,406 @@
+using System.Text;
+using Microsoft.Extensions.Logging.Abstractions;
+using VectorNNTPD.StorageService.Configuration;
+using VectorNNTPD.StorageService.Listener;
+using VectorNNTPD.StorageService.Storage.Hot;
+using VectorNNTPD.StorageService.Storage.Hot.Segments;
+
+namespace VectorNNTPD.StorageService.Tests.Listener
+{
+    /// <summary>
+    /// Protocol-level TAKETHIS pipeline tests over the real pipe-based Storage session.
+    /// </summary>
+    public sealed class StorageTakeThisPipelineTests
+    {
+        private static readonly TimeSpan Safety = TimeSpan.FromSeconds(20);
+
+        [Fact]
+        public void PipelineDepth_IsSixteen()
+        {
+            Assert.Equal(16, StorageTakeThisPipeline.Depth);
+        }
+
+        [Fact]
+        public async Task Pipelined_multiple_takethis_without_waiting_for_responses()
+        {
+            await using var harness = await PipelineHarness.StartAsync();
+            var bodies = new[]
+            {
+                Encoding.ASCII.GetBytes("a\r\n.\r\n"),
+                Encoding.ASCII.GetBytes("b\r\n.\r\n"),
+                Encoding.ASCII.GetBytes("c\r\n.\r\n"),
+            };
+
+            await harness.WriteAsync("TAKETHIS <a@p.test>\r\n"u8.ToArray());
+            await harness.WriteAsync(bodies[0]);
+            await harness.WriteAsync("TAKETHIS <b@p.test>\r\n"u8.ToArray());
+            await harness.WriteAsync(bodies[1]);
+            await harness.WriteAsync("TAKETHIS <c@p.test>\r\n"u8.ToArray());
+            await harness.WriteAsync(bodies[2]);
+
+            Assert.Equal("239 <a@p.test>", await harness.ReadLineAsync());
+            Assert.Equal("239 <b@p.test>", await harness.ReadLineAsync());
+            Assert.Equal("239 <c@p.test>", await harness.ReadLineAsync());
+            await harness.AssertStoredAsync("<a@p.test>", "a\r\n"u8.ToArray());
+            await harness.AssertStoredAsync("<b@p.test>", "b\r\n"u8.ToArray());
+            await harness.AssertStoredAsync("<c@p.test>", "c\r\n"u8.ToArray());
+        }
+
+        [Fact]
+        public async Task Coalesced_single_write_of_multiple_takethis()
+        {
+            await using var harness = await PipelineHarness.StartAsync();
+            var coalesced = Encoding.ASCII.GetBytes(
+                "TAKETHIS <one@c.test>\r\none\r\n.\r\nTAKETHIS <two@c.test>\r\ntwo\r\n.\r\n");
+            await harness.WriteAsync(coalesced);
+            Assert.Equal("239 <one@c.test>", await harness.ReadLineAsync());
+            Assert.Equal("239 <two@c.test>", await harness.ReadLineAsync());
+        }
+
+        [Fact]
+        public async Task Fragmented_command_and_body_and_terminator()
+        {
+            await using var harness = await PipelineHarness.StartAsync();
+            await harness.WriteAsync("TAKETH"u8.ToArray());
+            await harness.WriteAsync("IS <frag@t.test>\r"u8.ToArray());
+            await harness.WriteAsync("\nbody-line\r\n"u8.ToArray());
+            await harness.WriteAsync(".\r"u8.ToArray());
+            await harness.WriteAsync("\n"u8.ToArray());
+            Assert.Equal("239 <frag@t.test>", await harness.ReadLineAsync());
+            await harness.AssertStoredAsync("<frag@t.test>", "body-line\r\n"u8.ToArray());
+        }
+
+        [Fact]
+        public async Task Delayed_first_publish_does_not_block_subsequent_receive()
+        {
+            var holdFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var firstDetached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var secondDetached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            await using var harness = await PipelineHarness.StartAsync(configure: pipeline =>
+            {
+                var seen = 0;
+                pipeline.HoldPublish = async payload =>
+                {
+                    if (Interlocked.Increment(ref seen) == 1)
+                    {
+                        await holdFirst.Task.WaitAsync(Safety);
+                    }
+                };
+                pipeline.AfterArticleDetached = _ =>
+                {
+                    if (!firstDetached.Task.IsCompleted)
+                    {
+                        firstDetached.TrySetResult();
+                    }
+                    else
+                    {
+                        secondDetached.TrySetResult();
+                    }
+                };
+            });
+
+            await harness.WriteAsync("TAKETHIS <slow@d.test>\r\nslow\r\n.\r\n"u8.ToArray());
+            await firstDetached.Task.WaitAsync(Safety);
+            await harness.WriteAsync("TAKETHIS <fast@d.test>\r\nfast\r\n.\r\n"u8.ToArray());
+            await secondDetached.Task.WaitAsync(Safety);
+
+            // Second article was framed while first publish is still held.
+            Assert.True(secondDetached.Task.IsCompletedSuccessfully);
+            holdFirst.TrySetResult();
+
+            Assert.Equal("239 <slow@d.test>", await harness.ReadLineAsync());
+            Assert.Equal("239 <fast@d.test>", await harness.ReadLineAsync());
+            Assert.True(harness.Pipeline!.MaxActivePublishes >= 1);
+        }
+
+        [Fact]
+        public async Task Out_of_order_publish_completion_keeps_command_ordered_responses()
+        {
+            var holdHead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var laterFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var publishCount = 0;
+
+            await using var harness = await PipelineHarness.StartAsync(configure: pipeline =>
+            {
+                pipeline.HoldPublish = async payload =>
+                {
+                    var n = Interlocked.Increment(ref publishCount);
+                    if (n == 1)
+                    {
+                        await holdHead.Task.WaitAsync(Safety);
+                    }
+                    else
+                    {
+                        laterFinished.TrySetResult();
+                    }
+                };
+            });
+
+            await harness.WriteAsync("TAKETHIS <head@o.test>\r\nhead\r\n.\r\n"u8.ToArray());
+            await harness.WriteAsync("TAKETHIS <tail@o.test>\r\ntail\r\n.\r\n"u8.ToArray());
+            await laterFinished.Task.WaitAsync(Safety);
+
+            // Tail finished HoldPublish first; response must still wait for head (RFC 3977 §3.5).
+            Assert.True(harness.Pipeline!.MaxActivePublishes >= 2);
+            holdHead.TrySetResult();
+
+            Assert.Equal("239 <head@o.test>", await harness.ReadLineAsync());
+            Assert.Equal("239 <tail@o.test>", await harness.ReadLineAsync());
+        }
+
+        [Fact]
+        public async Task Depth_full_applies_backpressure_then_resumes()
+        {
+            var releasePublishes = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var depthFilled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var detached = 0;
+
+            await using var harness = await PipelineHarness.StartAsync(configure: pipeline =>
+            {
+                pipeline.AfterArticleDetached = _ =>
+                {
+                    if (Interlocked.Increment(ref detached) == StorageTakeThisPipeline.Depth)
+                    {
+                        depthFilled.TrySetResult();
+                    }
+                };
+                pipeline.HoldPublish = async _ => await releasePublishes.Task.WaitAsync(Safety);
+            });
+
+            for (var i = 0; i < StorageTakeThisPipeline.Depth; i++)
+            {
+                var mid = Encoding.ASCII.GetBytes($"TAKETHIS <d{i}@full.test>\r\nbody{i}\r\n.\r\n");
+                await harness.WriteAsync(mid);
+            }
+
+            await depthFilled.Task.WaitAsync(Safety);
+            Assert.Equal(StorageTakeThisPipeline.Depth, harness.Pipeline!.Occupied);
+            Assert.True(harness.Pipeline.IsFull);
+
+            // 17th transfer bytes sit in the pipe until WaitForCapacity unblocks.
+            await harness.WriteAsync("TAKETHIS <d16@full.test>\r\nbody16\r\n.\r\n"u8.ToArray());
+            Assert.True(harness.Pipeline.IsFull);
+
+            releasePublishes.TrySetResult();
+
+            for (var i = 0; i < StorageTakeThisPipeline.Depth + 1; i++)
+            {
+                var line = await harness.ReadLineAsync();
+                Assert.StartsWith("239 ", line, StringComparison.Ordinal);
+            }
+        }
+
+        [Fact]
+        public async Task Terminator_excluded_and_dot_stuffing_preserved()
+        {
+            await using var harness = await PipelineHarness.StartAsync();
+            var stuffed = Encoding.ASCII.GetBytes("Message-ID: <dot@t.test>\r\n\r\n..line\r\n.\r\n");
+            await harness.WriteAsync("TAKETHIS <dot@t.test>\r\n"u8.ToArray());
+            await harness.WriteAsync(stuffed);
+            Assert.Equal("239 <dot@t.test>", await harness.ReadLineAsync());
+            await harness.AssertStoredAsync(
+                "<dot@t.test>",
+                Encoding.ASCII.GetBytes("Message-ID: <dot@t.test>\r\n\r\n..line\r\n"));
+        }
+
+        [Fact]
+        public async Task No_success_before_publish_completes()
+        {
+            var holdPublish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var responseSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            await using var harness = await PipelineHarness.StartAsync(configure: pipeline =>
+            {
+                pipeline.HoldPublish = async _ => await holdPublish.Task.WaitAsync(Safety);
+            });
+
+            await harness.WriteAsync("TAKETHIS <late@p.test>\r\nlate\r\n.\r\n"u8.ToArray());
+            var responseTask = harness.ReadLineAsync().ContinueWith(
+                t =>
+                {
+                    responseSeen.TrySetResult();
+                    return t.Result;
+                },
+                TaskScheduler.Default);
+
+            await Task.Delay(100);
+            Assert.False(responseSeen.Task.IsCompleted);
+            holdPublish.TrySetResult();
+            Assert.Equal("239 <late@p.test>", await responseTask.WaitAsync(Safety));
+        }
+
+        [Fact]
+        public async Task Independent_connections_progress_while_one_is_held()
+        {
+            var holdA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var a = await PipelineHarness.StartAsync(configure: p =>
+            {
+                p.HoldPublish = async _ => await holdA.Task.WaitAsync(Safety);
+            });
+            await using var b = await PipelineHarness.StartAsync();
+
+            await a.WriteAsync("TAKETHIS <a@m.test>\r\na\r\n.\r\n"u8.ToArray());
+            await b.WriteAsync("TAKETHIS <b@m.test>\r\nb\r\n.\r\n"u8.ToArray());
+            Assert.Equal("239 <b@m.test>", await b.ReadLineAsync());
+            holdA.TrySetResult();
+            Assert.Equal("239 <a@m.test>", await a.ReadLineAsync());
+        }
+
+        [Fact]
+        public async Task Disconnect_during_article_ends_without_status()
+        {
+            await using var harness = await PipelineHarness.StartAsync();
+            await harness.WriteAsync("TAKETHIS <cut@x.test>\r\npartial\r\n"u8.ToArray());
+            await harness.CompleteClientAsync();
+            await harness.WaitForSessionEndAsync().WaitAsync(Safety);
+        }
+
+        private sealed class PipelineHarness : IAsyncDisposable
+        {
+            private readonly CancellationTokenSource _cts = new();
+            private readonly Task _run;
+            private readonly DuplexPipeStorageListenerTransport _transport;
+            private readonly MemoryDumpSegmentStore _store;
+            private readonly string _root;
+            private readonly List<byte> _pending = [];
+            private StorageNntpFeedSession? _session;
+
+            private PipelineHarness(
+                DuplexPipeStorageListenerTransport transport,
+                StorageNntpFeedSession session,
+                MemoryDumpSegmentStore store,
+                string root)
+            {
+                _transport = transport;
+                _session = session;
+                _store = store;
+                _root = root;
+                _run = session.RunAsync(_cts.Token);
+            }
+
+            public StorageTakeThisPipeline? Pipeline => _session?.TakeThisPipeline;
+
+            public static async Task<PipelineHarness> StartAsync(
+                Action<StorageTakeThisPipeline>? configure = null)
+            {
+                var root = Path.Combine(Path.GetTempPath(), "pipe-takethis-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(root);
+                var store = new MemoryDumpSegmentStore(new MemoryDumpSegmentOptions
+                {
+                    RootDirectory = root,
+                    SegmentCapacityBytes = 16 * 1024 * 1024,
+                    LogicalMaxBytes = 1L << 30,
+                    PersistenceMode = MemoryDumpPersistenceMode.NoForcedFlush,
+                });
+                await store.OpenAsync();
+
+                var transport = new DuplexPipeStorageListenerTransport();
+                var session = new StorageNntpFeedSession(
+                    transport,
+                    new StorageServerListenerRuntimeOptions(
+                        262144,
+                        TimeSpan.FromSeconds(30),
+                        TimeSpan.FromSeconds(30),
+                        8,
+                        TimeSpan.FromSeconds(300)),
+                    store,
+                    NullLogger.Instance,
+                    "cache01.test");
+
+                var harness = new PipelineHarness(transport, session, store, root);
+                var greeting = await harness.ReadLineAsync().WaitAsync(Safety);
+                Assert.StartsWith("200 ", greeting, StringComparison.Ordinal);
+                if (configure is not null)
+                {
+                    Assert.NotNull(harness.Pipeline);
+                    configure(harness.Pipeline!);
+                }
+
+                return harness;
+            }
+
+            public async Task WriteAsync(byte[] bytes)
+            {
+                var memory = _transport.ClientWriter.GetMemory(bytes.Length);
+                bytes.CopyTo(memory.Span);
+                _transport.ClientWriter.Advance(bytes.Length);
+                await _transport.ClientWriter.FlushAsync().ConfigureAwait(false);
+            }
+
+            public Task CompleteClientAsync() => _transport.ClientWriter.CompleteAsync().AsTask();
+
+            public Task WaitForSessionEndAsync() => _run;
+
+            public async Task<string> ReadLineAsync()
+            {
+                using var timeout = new CancellationTokenSource(Safety);
+                while (true)
+                {
+                    for (var i = 0; i < _pending.Count - 1; i++)
+                    {
+                        if (_pending[i] == (byte)'\r' && _pending[i + 1] == (byte)'\n')
+                        {
+                            var line = Encoding.ASCII.GetString(_pending.GetRange(0, i).ToArray());
+                            _pending.RemoveRange(0, i + 2);
+                            return line;
+                        }
+                    }
+
+                    var result = await _transport.ClientReader.ReadAsync(timeout.Token).ConfigureAwait(false);
+                    if (result.Buffer.IsEmpty && result.IsCompleted)
+                    {
+                        throw new EndOfStreamException("Server closed without a response line.");
+                    }
+
+                    foreach (var segment in result.Buffer)
+                    {
+                        _pending.AddRange(segment.ToArray());
+                    }
+
+                    _transport.ClientReader.AdvanceTo(result.Buffer.End);
+                }
+            }
+
+            public async Task AssertStoredAsync(string messageId, byte[] expectedPayload)
+            {
+                var id = HashedMessageId.FromMessageId(Encoding.ASCII.GetBytes(messageId));
+                var open = await _store.OpenReadAsync(id, CancellationToken.None);
+                Assert.Equal(HotArticleOpenStatus.Found, open.Status);
+                await using (open.Stream)
+                {
+                    using var ms = new MemoryStream();
+                    await open.Stream!.CopyToAsync(ms);
+                    Assert.Equal(expectedPayload, ms.ToArray());
+                }
+            }
+
+            public async ValueTask DisposeAsync()
+            {
+                await _cts.CancelAsync();
+                try
+                {
+                    await _run;
+                }
+                catch (Exception)
+                {
+                    // Session may end via disconnect / cancel.
+                }
+
+                _cts.Dispose();
+                await _transport.DisposeAsync();
+                await _store.DisposeAsync();
+                try
+                {
+                    Directory.Delete(_root, true);
+                }
+                catch (Exception)
+                {
+                    // Best-effort.
+                }
+
+                _session = null;
+            }
+        }
+    }
+}

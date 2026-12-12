@@ -27,7 +27,7 @@ using VectorNNTPD.TransitService.Moderation;
 using VectorNNTPD.TransitService.Newsgroups;
 using VectorNNTPD.TransitService.RabbitMq.ArticleWork;
 using VectorNNTPD.TransitService.Storage;
-using VectorNNTPD.TransitService.Transport.Vatp;
+using VectorNNTPD.TransitService.Transport.BackFillerNntp;
 using VectorNNTPD.Common.Networking.Listeners;
 using VectorNNTPD.Common.Cloudflare;
 using VectorNNTPD.TransitService.SessionState.RateLimiting;
@@ -67,7 +67,7 @@ namespace VectorNNTPD.TransitService.Networking.Listeners
         private readonly IAccountByteAccountant _accountBytes;
         private readonly IAccountRateAllocator _accountRates;
         private readonly IArticleWorkRpcClient? _articleWorkRpc;
-        private readonly IVatpArticleClient? _vatpArticleClient;
+        private readonly IBackFillerNntpArticleClient? _backFillerNntpArticleClient;
         private readonly IStorageArticleLookupClient? _storageArticleLookup;
         private readonly IPostFilter _postFilter;
         private readonly PostFilterMetrics _postFilterMetrics;
@@ -118,7 +118,6 @@ namespace VectorNNTPD.TransitService.Networking.Listeners
             IAccountByteAccountant? accountBytes = null,
             IAccountRateAllocator? accountRates = null,
             IArticleWorkRpcClient? articleWorkRpc = null,
-            IVatpArticleClient? vatpArticleClient = null,
             IStorageArticleLookupClient? storageArticleLookup = null,
             IPostFilter? postFilter = null,
             PostFilterMetrics? postFilterMetrics = null,
@@ -126,7 +125,8 @@ namespace VectorNNTPD.TransitService.Networking.Listeners
             INewsLogWriter? newsLog = null,
             INntpArticlePolicySource? sharedConfiguration = null,
             IListenerDnsPublication? publication = null,
-            NntpServerRole serverRole = NntpServerRole.Transit)
+            NntpServerRole serverRole = NntpServerRole.Transit,
+            IBackFillerNntpArticleClient? backFillerNntpArticleClient = null)
         {
             ArgumentNullException.ThrowIfNull(options);
             ArgumentNullException.ThrowIfNull(trustedProxyHosts);
@@ -159,7 +159,7 @@ namespace VectorNNTPD.TransitService.Networking.Listeners
             _accountBytes = accountBytes ?? NullAccountByteAccountant.Instance;
             _accountRates = accountRates ?? NullAccountRateAllocator.Instance;
             _articleWorkRpc = articleWorkRpc;
-            _vatpArticleClient = vatpArticleClient;
+            _backFillerNntpArticleClient = backFillerNntpArticleClient;
             _storageArticleLookup = storageArticleLookup;
             _postFilter = postFilter ?? DisabledPostFilter.Instance;
             _postFilterMetrics = postFilterMetrics ?? new PostFilterMetrics();
@@ -412,8 +412,8 @@ namespace VectorNNTPD.TransitService.Networking.Listeners
                     accountBytes: _accountBytes,
                     accountRates: _accountRates,
                     articleWorkRpc: _articleWorkRpc,
-                    vatpArticleClient: _vatpArticleClient,
                     storageArticleLookup: _storageArticleLookup,
+                    backFillerNntpArticleClient: _backFillerNntpArticleClient,
                     postFilter: _postFilter,
                     postFilterMetrics: _postFilterMetrics,
                     postFilterEvidence: _postFilterEvidence,

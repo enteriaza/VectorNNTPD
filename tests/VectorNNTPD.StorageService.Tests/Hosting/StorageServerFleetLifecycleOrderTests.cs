@@ -14,6 +14,9 @@ using VectorNNTPD.StorageService.Hosting;
 using VectorNNTPD.StorageService.Listener;
 using VectorNNTPD.StorageService.Logging;
 using VectorNNTPD.StorageService.Storage;
+using VectorNNTPD.StorageService.Storage.Volumes;
+using VectorNNTPD.StorageService.Storage.Smart;
+using VectorNNTPD.StorageService.RabbitMq;
 using VectorNNTPD.StorageService.Tests.Fixtures;
 using VectorNNTPD.StorageService.Tests.TestDoubles;
 using VectorNNTPD.Common.Configuration;
@@ -28,7 +31,7 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
     public sealed class StorageServerFleetLifecycleOrderTests
     {
         [Fact]
-        public async Task AdvertisementPublisher_DoesNotStartBeforeVatpListener()
+        public async Task AdvertisementPublisher_DoesNotStartBeforeNntpListener()
         {
             await using var session = await FleetSession.StartHeldAtListenerAsync();
             Assert.NotEqual(StorageNntpListenerState.Running, session.Listener.State);
@@ -40,7 +43,7 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
         }
 
         [Fact]
-        public async Task AdvertisementPublisher_StartsAfterVatpListener()
+        public async Task AdvertisementPublisher_StartsAfterNntpListener()
         {
             await using var session = await FleetSession.StartAsync();
             Assert.Equal(StorageNntpListenerState.Running, session.Listener.State);
@@ -51,7 +54,7 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
         }
 
         [Fact]
-        public async Task AdvertisementPublisher_StopsBeforeVatpListener()
+        public async Task AdvertisementPublisher_StopsBeforeNntpListener()
         {
             await using var session = await FleetSession.StartAsync(traceStops: true);
             await WaitForAsync(() => session.Publisher.PublishedCount >= 1, TimeSpan.FromSeconds(5));
@@ -266,14 +269,20 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
 
             private static void AssertProductionOrder(IApplicationService[] ordered)
             {
-                Assert.Equal(7, ordered.Length);
+                Assert.Equal(13, ordered.Length);
                 Assert.IsType<NntpDbService>(ordered[0]);
                 Assert.IsType<VectorNNTPD.StorageService.NntpDb.StorageServerSharedConfigurationService>(ordered[1]);
                 Assert.IsType<CloudflareDnsReconciliationApplicationService>(ordered[2]);
                 Assert.IsType<RabbitMqService>(ordered[3]);
-                Assert.IsType<ImmediateAcmeReadyApplicationService>(ordered[4]);
-                Assert.IsType<StorageNntpListenerService>(ordered[5]);
-                Assert.IsType<StorageServerAdvertisementPublisherService>(ordered[6]);
+                Assert.IsType<StorageCacheRequestsConsumerService>(ordered[4]);
+                Assert.IsType<StorageVolumeHealthMonitorService>(ordered[5]);
+                Assert.IsType<SmartMonitoringService>(ordered[6]);
+                Assert.IsType<StorageCapacityMonitorService>(ordered[7]);
+                Assert.IsType<VectorNNTPD.StorageService.Storage.Hot.HotArticleDatastoreService>(ordered[8]);
+                Assert.IsType<VectorNNTPD.StorageService.Storage.Hot.HotSegmentMigrationService>(ordered[9]);
+                Assert.IsType<ImmediateAcmeReadyApplicationService>(ordered[10]);
+                Assert.IsType<StorageNntpListenerService>(ordered[11]);
+                Assert.IsType<StorageServerAdvertisementPublisherService>(ordered[12]);
             }
 
             private static IHost CreateHost(int port, RecordingStorageServerRabbitMqConnectionFactory factory)
@@ -287,6 +296,7 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                 builder.ConfigureStorageServerLogging();
                 builder.ConfigureStorageServerPlatformHosting();
                 builder.AddStorageServerHosting();
+                StorageServerTestOptions.UseTestJbodPhysicalDiskIdentity(builder.Services);
                 builder.Services.AddSingleton<INntpDbConnectionFactory, FakeNntpDbConnectionFactory>();
                 builder.Services.AddSingleton<IRabbitMqConnectionFactory>(factory);
                 ReplaceAcme(builder.Services);

@@ -24,7 +24,7 @@ namespace VectorNNTPD.TransitService.ArticleIngestion
         Post = 2,
 
         /// <summary>
-        /// BackFiller VATP retrieval. The CanonicalV1 <see cref="VectorNNTPD.Common.Articles.ArticleRecord"/>
+        /// BackFiller TLS NNTP ARTICLE retrieval. The CanonicalV1 <see cref="VectorNNTPD.Common.Articles.ArticleRecord"/>
         /// is already validated; <see cref="InboundArticle.Payload"/> aliases ArtData with no destuff/parse.
         /// </summary>
         BackFiller = 3,

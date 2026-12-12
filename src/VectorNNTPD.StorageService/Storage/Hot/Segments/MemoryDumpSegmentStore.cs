@@ -1,0 +1,2914 @@
+using System.Buffers;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Threading.Channels;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using VectorNNTPD.StorageService.Storage.Index;
+
+namespace VectorNNTPD.StorageService.Storage.Hot.Segments
+{
+    /// <summary>
+    /// Double-buffered in-memory segment store with asynchronous sequential disk dump.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Exactly two fixed-capacity buffers exist: one active for appends, one optional sealed buffer
+    /// owned by the single dump worker. When the active segment cannot fit the next record it is
+    /// sealed under the append gate (shared pending rotation). Dump-slot and reader waits happen
+    /// outside the gate; any waiter may complete the swap and publish into the capacity-1 dump
+    /// channel. Disk I/O runs on the dump worker. Concurrent publishers join one pending rotation
+    /// rather than serialising behind the gate — never a third buffer.
+    /// </para>
+    /// <para>
+    /// Articles are logically published when their complete record is in the active buffer and the
+    /// index entry is installed. The active RAM segment is intentionally volatile across process
+    /// death. Sealed segments become disk-backed only after sequential write + atomic rename.
+    /// Persistence after rename is controlled by <see cref="MemoryDumpPersistenceMode"/>:
+    /// forced <c>Flush(true)</c> before publish, no forced flush, or bounded deferred flush of
+    /// already-published paths (does not hold a segment buffer or the dump slot).
+    /// </para>
+    /// <para>
+    /// Retention toward <see cref="MemoryDumpSegmentOptions.LogicalMaxBytes"/> runs oldest-first
+    /// after successful publication. Temporary overage is allowed; dumps never fail for retention.
+    /// </para>
+    /// </remarks>
+    public sealed class MemoryDumpSegmentStore : IHotArticleStore, IAsyncDisposable
+    {
+        private readonly MemoryDumpSegmentOptions _options;
+        private readonly ILogger _logger;
+        private readonly IStorageSqliteIndex _sqlite;
+        private readonly IReadOnlyList<(string VolumeId, string JbodPath)> _coldDestinations;
+        private readonly SegmentArticleIndex _index = new();
+        private SegmentStoreStartupMetrics _startupMetrics;
+        private readonly ConcurrentDictionary<uint, string> _diskPaths = new();
+        private readonly ConcurrentDictionary<uint, string> _coldPaths = new();
+        private readonly ConcurrentDictionary<uint, ColdSegmentRegistration> _coldRegistry = new();
+        private readonly ConcurrentDictionary<uint, MemorySegmentBuffer> _liveBuffers = new();
+        private readonly DiskSegmentLeaseTracker _diskLeases = new();
+        private readonly HotSegmentRetention _retention;
+        private HotSegmentMigrationIndex? _migrationIndex;
+        private long _coldEvictionCount;
+        private readonly MemoryDumpMetrics _metrics = new();
+        private readonly MemoryDumpAppendGateAttribution? _gateAttribution;
+        private readonly SemaphoreSlim _appendGate = new(1, 1);
+        private readonly SemaphoreSlim _dumpSlot = new(1, 1);
+        private int _retentionSweepRunning;
+        private int _retentionSweepNeeded;
+        private readonly Channel<DumpJob> _dumpChannel = Channel.CreateBounded<DumpJob>(
+            new BoundedChannelOptions(1)
+            {
+                FullMode = BoundedChannelFullMode.Wait,
+                SingleReader = true,
+                SingleWriter = true,
+                AllowSynchronousContinuations = false,
+            });
+        private readonly Channel<string>? _deferredFlushChannel;
+        private readonly CancellationTokenSource? _deferredFlushCts;
+        private readonly Task? _deferredFlushTask;
+
+        private MemorySegmentBuffer? _bufferA;
+        private MemorySegmentBuffer? _bufferB;
+        private MemorySegmentBuffer? _active;
+        private MemorySegmentBuffer? _dumping;
+        private SegmentReadHandleCache? _readHandles;
+        private string? _root;
+        private long _nextSegmentId;
+        private int _ready;
+        private SegmentRecoveryReport? _recovery;
+        private Task? _dumpWorkerTask;
+        private int _outstandingDumps;
+        private readonly ManualResetEventSlim _dumpIdle = new(initialState: true);
+        private Exception? _dumpFault;
+        private long _payloadBytes;
+        private long _segmentBytesOnDisk;
+        private PendingRotation? _pendingRotation;
+        private long _rotationGeneration;
+        private int _disposed;
+
+        /// <summary>
+        /// Test-only hook invoked on the dump worker thread before disk WriteAsync.
+        /// Must remain null in production benches unless explicitly set by tests.
+        /// </summary>
+        internal Func<Task>? TestDumpBeforeWriteAsync { get; set; }
+
+        // Active-segment fill accounting (reset on ActivateNewSegment; captured at seal).
+        private long _activeActivatedUtcTicks;
+        private long _activeFirstRecordUtcTicks;
+        private long _activeLastRecordUtcTicks;
+        private long _activeAppendWorkTicks;
+        private long _activeGateWaitTicks;
+
+        /// <summary>Creates a closed store; call <see cref="OpenAsync"/> before use.</summary>
+        public MemoryDumpSegmentStore(
+            MemoryDumpSegmentOptions options,
+            ILogger? logger = null,
+            IStorageSqliteIndex? sqliteIndex = null,
+            IReadOnlyList<(string VolumeId, string JbodPath)>? coldDestinations = null)
+        {
+            ArgumentNullException.ThrowIfNull(options);
+            ArgumentException.ThrowIfNullOrWhiteSpace(options.RootDirectory);
+            ArgumentOutOfRangeException.ThrowIfLessThan(
+                options.SegmentCapacityBytes,
+                SegmentRecordFormat.SegmentHeaderSize + SegmentRecordFormat.RecordOverheadBytes + 1);
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.LogicalMaxBytes, 0);
+
+            _options = options;
+            _logger = logger ?? NullLogger.Instance;
+            _sqlite = sqliteIndex ?? new NullStorageSqliteIndex();
+            _coldDestinations = coldDestinations ?? [];
+            _retention = new HotSegmentRetention(options.LogicalMaxBytes);
+            if (options.EnableAppendGateAttribution)
+            {
+                _gateAttribution = new MemoryDumpAppendGateAttribution();
+            }
+
+            if (options.PersistenceMode == MemoryDumpPersistenceMode.DeferredFlush)
+            {
+                _deferredFlushChannel = Channel.CreateBounded<string>(
+                    new BoundedChannelOptions(2)
+                    {
+                        FullMode = BoundedChannelFullMode.DropWrite,
+                        SingleReader = true,
+                        SingleWriter = false,
+                        AllowSynchronousContinuations = false,
+                    });
+                _deferredFlushCts = new CancellationTokenSource();
+                _deferredFlushTask = Task.Run(() => DeferredFlushLoopAsync(_deferredFlushCts.Token));
+            }
+        }
+
+        /// <inheritdoc />
+        public bool IsReady => Volatile.Read(ref _ready) == 1;
+
+        /// <inheritdoc />
+        public bool ContainsPublished(HashedMessageId id) =>
+            IsReady && _index.Contains(id);
+
+        /// <inheritdoc />
+        public SegmentRecoveryReport? LastRecoveryReport => _recovery;
+
+        /// <summary>Operational metrics for benches and diagnostics.</summary>
+        public MemoryDumpMetrics Metrics => _metrics;
+
+        /// <summary>
+        /// Diagnostic append-gate attribution when <see cref="MemoryDumpSegmentOptions.EnableAppendGateAttribution"/> is set; otherwise null.
+        /// </summary>
+        public MemoryDumpAppendGateAttribution? AppendGateAttribution => _gateAttribution;
+
+        /// <summary>Configured store root (same as <see cref="MemoryDumpSegmentOptions.RootDirectory"/>).</summary>
+        public string RetentionRootDirectory => _options.RootDirectory;
+
+        /// <summary>Retention target (<c>StorageSpool:Hot:MaxBytes</c> / <see cref="MemoryDumpSegmentOptions.LogicalMaxBytes"/>).</summary>
+        public long RetentionMaxBytes => _retention.MaxBytes;
+
+        /// <summary>Aggregate actual length of retained completed <c>.hsg</c> files (includes pending delete).</summary>
+        public long RetainedBytes => _retention.RetainedBytes;
+
+        /// <summary>Number of retained completed segment files.</summary>
+        public int RetainedSegmentCount => _retention.RetainedSegmentCount;
+
+        /// <summary>True when retained usage exceeds the configured target.</summary>
+        public bool IsRetentionOverTarget => _retention.IsOverTarget;
+
+        /// <summary>Retained segment ids in ascending (oldest-first) order.</summary>
+        public uint[] GetRetainedSegmentIdsAscending() => _retention.GetRetainedSegmentIdsAscending();
+
+        /// <summary>Formats the segment locator when <paramref name="id"/> is indexed.</summary>
+        public bool TryGetLocator(HashedMessageId id, out string locator)
+        {
+            if (_index.TryGet(id, out var entry)
+                || TryResolveArticleFromSqlite(id, out entry))
+            {
+                locator = SegmentPathLayout.FormatLocator(entry.SegmentId, entry.RecordOffset, entry.PayloadLength);
+                return true;
+            }
+
+            locator = string.Empty;
+            return false;
+        }
+
+        /// <summary>
+        /// Metrics from the most recent <see cref="OpenAsync"/> (zeros until opened).
+        /// </summary>
+        public SegmentStoreStartupMetrics LastStartupMetrics => _startupMetrics;
+
+        /// <summary>
+        /// Opens the store: loads published state from SQLite when enabled (no <c>.hsg</c> content
+        /// scan), otherwise falls back to a hot-directory scan for disabled-index tests.
+        /// </summary>
+        public async Task<SegmentRecoveryReport> OpenAsync(CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (IsReady)
+            {
+                return _recovery!;
+            }
+
+            var openSw = Stopwatch.StartNew();
+            var root = Path.GetFullPath(_options.RootDirectory);
+            _root = root;
+            SegmentPathLayout.EnsureHotDirectory(root);
+
+            // Incomplete dump temps only — not published .hsg content.
+            DeleteOrphanTemporaryFiles(root);
+
+            await _sqlite.OpenAsync(cancellationToken).ConfigureAwait(false);
+            if (_sqlite.IsOpen)
+            {
+                var sqliteSw = Stopwatch.StartNew();
+                var publishedSegments = _sqlite.ListPublishedSegments();
+                InstallPublishedLocationsFromSqlite(root, publishedSegments);
+
+                var articleCount = _sqlite.CountPublishedArticles();
+                if (articleCount > int.MaxValue)
+                {
+                    throw new InvalidOperationException(
+                        "Published article count exceeds in-memory index capacity ("
+                        + int.MaxValue.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                        + ").");
+                }
+
+                // Build offline then publish atomically — readers never see a partial published index.
+                var builder = new CompactArticleIndex(capacityHint: Math.Max(16, (int)articleCount));
+                long loaded = 0;
+                long duplicates = 0;
+                long payloadSum = 0;
+                builder.EnterWriteLock();
+                try
+                {
+                    _sqlite.ForEachPublishedArticle(
+                        (key, segmentId, recordOffset, payloadLength) =>
+                        {
+                            if (recordOffset < 0 || recordOffset > uint.MaxValue)
+                            {
+                                throw new InvalidOperationException(
+                                    "Article record_offset exceeds compact index uint range for segment "
+                                    + segmentId.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                                    + ".");
+                            }
+
+                            if (!_diskPaths.ContainsKey(segmentId)
+                                && !_coldPaths.ContainsKey(segmentId)
+                                && !_coldRegistry.ContainsKey(segmentId))
+                            {
+                                throw new InvalidOperationException(
+                                    "Published article references segment "
+                                    + segmentId.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                                    + " with no resolved storage location.");
+                            }
+
+                            if (builder.BulkTryAddUnlocked(
+                                    key,
+                                    segmentId,
+                                    (uint)recordOffset,
+                                    payloadLength) == 0)
+                            {
+                                duplicates++;
+                            }
+                            else
+                            {
+                                loaded++;
+                                payloadSum += payloadLength;
+                            }
+                        });
+                }
+                finally
+                {
+                    builder.ExitWriteLock();
+                }
+
+                _index.Clear();
+                _index.PublishFrom(builder);
+                _payloadBytes = payloadSum;
+
+                var maxId = _sqlite.GetMaxSegmentId();
+                _nextSegmentId = maxId;
+                _recovery = new SegmentRecoveryReport(
+                    SegmentFilesScanned: 0,
+                    RecordsAccepted: loaded,
+                    DuplicateRecordsSkipped: duplicates,
+                    IncompleteTrailingBytes: 0,
+                    CorruptSegments: [],
+                    HighestSegmentId: maxId,
+                    Elapsed: sqliteSw.Elapsed,
+                    Notes:
+                    [
+                        "Loaded complete published index from SQLite into compact in-memory table; no .hsg content scan.",
+                    ]);
+                sqliteSw.Stop();
+                _startupMetrics = new SegmentStoreStartupMetrics(
+                    LoadedFromSqlite: true,
+                    SqliteLoadDuration: sqliteSw.Elapsed,
+                    PublishedSegmentRowsLoaded: publishedSegments.Count,
+                    ArticleRowsLoaded: (int)Math.Min(int.MaxValue, loaded),
+                    HsgFilesOpened: 0,
+                    SegmentBytesRead: 0,
+                    HotDirectoryEnumerationsForArticleIndex: 0,
+                    ColdDirectoryEnumerationsForArticleIndex: 0,
+                    OpenDuration: default);
+            }
+            else
+            {
+                // Index disabled (NullStorageSqliteIndex): scan hot .hsg for unit tests only.
+                _recovery = SegmentRecovery.Recover(root, _index);
+                _nextSegmentId = _recovery.HighestSegmentId;
+                RefreshDiskPaths(root);
+                RebuildRetentionInventory(root);
+                _startupMetrics = new SegmentStoreStartupMetrics(
+                    LoadedFromSqlite: false,
+                    SqliteLoadDuration: TimeSpan.Zero,
+                    PublishedSegmentRowsLoaded: 0,
+                    ArticleRowsLoaded: (int)Math.Min(int.MaxValue, _recovery.RecordsAccepted),
+                    HsgFilesOpened: _recovery.SegmentFilesScanned,
+                    SegmentBytesRead: 0,
+                    HotDirectoryEnumerationsForArticleIndex: 1,
+                    ColdDirectoryEnumerationsForArticleIndex: 0,
+                    OpenDuration: default);
+            }
+
+            if (!_sqlite.IsOpen)
+            {
+                _payloadBytes = 0;
+                foreach (var pair in _index.Enumerate())
+                {
+                    _payloadBytes += pair.Value.PayloadLength;
+                }
+            }
+
+            _migrationIndex = new HotSegmentMigrationIndex(root);
+            _migrationIndex.Load();
+            Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
+
+            MemoryDumpRetentionLogMessages.RetentionReady(
+                _logger,
+                _retention.MaxBytes,
+                _retention.RetainedBytes,
+                _retention.RetainedSegmentCount,
+                Math.Max(0L, _retention.MaxBytes - _retention.RetainedBytes));
+
+            _bufferA = new MemorySegmentBuffer(_options.SegmentCapacityBytes);
+            _bufferB = new MemorySegmentBuffer(_options.SegmentCapacityBytes);
+            ActivateNewSegment(_bufferA);
+            _active = _bufferA;
+            _bufferB.MarkIdle();
+
+            _readHandles = new SegmentReadHandleCache(256);
+            _dumpIdle.Set();
+            _dumpWorkerTask = Task.Run(DumpWorkerLoopAsync);
+            Volatile.Write(ref _ready, 1);
+
+            // Non-blocking: allow dumps while startup eviction catches up.
+            RequestRetentionSweep("startup");
+            openSw.Stop();
+            _startupMetrics = _startupMetrics with { OpenDuration = openSw.Elapsed };
+            return _recovery!;
+        }
+
+        /// <inheritdoc />
+        public ValueTask<HotArticlePublishResult> PublishAsync(
+            HashedMessageId id,
+            Stream content,
+            long? knownLength,
+            CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(content);
+
+            // Prefer a single buffered read when the caller already knows the stuffed length.
+            if (knownLength is >= 0 and <= int.MaxValue and var kl)
+            {
+                return PublishKnownLengthStreamAsync(id, content, (int)kl, cancellationToken);
+            }
+
+            return PublishAccumulatedAsync(
+                id,
+                async (output, ct) =>
+                {
+                    var buffer = ArrayPool<byte>.Shared.Rent(1024 * 1024);
+                    try
+                    {
+                        while (true)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            var read = await content.ReadAsync(buffer.AsMemory(0, buffer.Length), ct)
+                                .ConfigureAwait(false);
+                            if (read == 0)
+                            {
+                                break;
+                            }
+
+                            output.Write(buffer.AsSpan(0, read));
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<byte>.Shared.Return(buffer);
+                    }
+                },
+                cancellationToken);
+        }
+
+        /// <inheritdoc />
+        public ValueTask<HotArticlePublishResult> PublishAsync(
+            HashedMessageId id,
+            Func<Stream, CancellationToken, ValueTask> writeContent,
+            CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(writeContent);
+            return PublishAccumulatedAsync(id, writeContent, cancellationToken);
+        }
+
+        /// <inheritdoc />
+        public ValueTask<HotArticlePublishResult> PublishAsync(
+            HashedMessageId id,
+            ReadOnlyMemory<byte> stuffedPayload,
+            CancellationToken cancellationToken) =>
+            PublishFramedPayloadAsync(id, stuffedPayload, cancellationToken);
+
+        /// <inheritdoc />
+        public ValueTask<HotArticleOpenResult> OpenReadAsync(HashedMessageId id, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!IsReady)
+            {
+                return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.Unavailable, null, null));
+            }
+
+            // Published presence is RAM-only after readiness. Do not miss-fill from SQLite on the
+            // NNTP ARTICLE / availability path (durable index is for startup recovery and dump commit).
+            if (!_index.TryGet(id, out var entry))
+            {
+                return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.NotFound, null, null));
+            }
+
+            var locator = SegmentPathLayout.FormatLocator(entry.SegmentId, entry.RecordOffset, entry.PayloadLength);
+
+            // Prefer authoritative cold, then hot disk, then live memory.
+            if (_coldPaths.TryGetValue(entry.SegmentId, out var coldPath))
+            {
+                return OpenDiskRead(entry, coldPath, locator, coldTier: true);
+            }
+
+            if (_diskPaths.TryGetValue(entry.SegmentId, out var path))
+            {
+                return OpenDiskRead(entry, path, locator, coldTier: false);
+            }
+
+            if (_liveBuffers.TryGetValue(entry.SegmentId, out var mem) && mem.TryAddReaderRef())
+            {
+                try
+                {
+                    if (entry.PayloadOffset + entry.PayloadLength > mem.Used)
+                    {
+                        mem.ReleaseReaderRef();
+                        return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.NotFound, null, locator));
+                    }
+
+                    Stream stream = new MemoryBoundedReadStream(mem, (int)entry.PayloadOffset, entry.PayloadLength);
+                    return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.Found, stream, locator));
+                }
+                catch
+                {
+                    mem.ReleaseReaderRef();
+                    throw;
+                }
+            }
+
+            // Race: became disk-backed while resolving.
+            if (_coldPaths.TryGetValue(entry.SegmentId, out coldPath))
+            {
+                return OpenDiskRead(entry, coldPath, locator, coldTier: true);
+            }
+
+            if (_diskPaths.TryGetValue(entry.SegmentId, out path))
+            {
+                return OpenDiskRead(entry, path, locator, coldTier: false);
+            }
+
+            return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.NotFound, null, locator));
+        }
+
+        /// <inheritdoc />
+        public SegmentCapacitySnapshot GetCapacitySnapshot()
+        {
+            long activeUnused = 0;
+            if (_active is { } a)
+            {
+                activeUnused = a.Remaining;
+            }
+
+            var allocated = _retention.RetainedBytes
+                + (_active?.Used ?? 0)
+                + (_dumping?.Used ?? 0);
+            var payload = Interlocked.Read(ref _payloadBytes);
+            var count = _index.Count;
+            return new SegmentCapacitySnapshot(
+                SegmentBytesAllocated: allocated,
+                PayloadBytes: payload,
+                RecordOverheadBytes: count * (long)SegmentRecordFormat.RecordOverheadBytes,
+                IndexedArticleCount: count,
+                ActiveSegmentUnusedBytes: activeUnused,
+                LogicalMaxBytes: _options.LogicalMaxBytes,
+                RemainingLogicalBytes: Math.Max(0, _options.LogicalMaxBytes - allocated));
+        }
+
+        /// <summary>Flushes the active segment to the dump pipeline (for tests/shutdown).</summary>
+        public async Task SealActiveAsync(CancellationToken cancellationToken = default)
+        {
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                PendingRotation? pending = null;
+                var gateWaitStart = Stopwatch.GetTimestamp();
+                await _appendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                var gateWaitTicks = Stopwatch.GetTimestamp() - gateWaitStart;
+                try
+                {
+                    _metrics.AddAppendGate(gateWaitTicks, holdTicks: 0);
+                    if (_active is null || (_active.RecordCount == 0 && !_active.IsSealed))
+                    {
+                        return;
+                    }
+
+                    pending = BeginOrJoinRotation_NoWait(_active);
+                }
+                finally
+                {
+                    _appendGate.Release();
+                }
+
+                if (pending is null)
+                {
+                    return;
+                }
+
+                await ParticipateInRotationAsync(pending, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>Awaits drained dump handoff and the single dump worker (tests and benches).</summary>
+        public Task WaitForIdleDumpAsync(CancellationToken cancellationToken = default)
+        {
+            if (Volatile.Read(ref _outstandingDumps) == 0 && _dumpIdle.IsSet)
+            {
+                return Task.CompletedTask;
+            }
+
+            return WaitForIdleDumpCoreAsync(cancellationToken);
+        }
+
+        private async Task WaitForIdleDumpCoreAsync(CancellationToken cancellationToken)
+        {
+            while (Volatile.Read(ref _outstandingDumps) > 0 || !_dumpIdle.IsSet)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await Task.Delay(1, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        /// <inheritdoc />
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            Volatile.Write(ref _ready, 0);
+            await FailPendingRotationForDisposeAsync().ConfigureAwait(false);
+            try
+            {
+                await SealActiveAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+            }
+
+            // Graceful drain: complete the single-slot channel and await the dump worker.
+            _dumpChannel.Writer.TryComplete();
+            var worker = _dumpWorkerTask;
+            if (worker is not null)
+            {
+                try
+                {
+                    await worker.ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            await StopDeferredFlushAsync().ConfigureAwait(false);
+
+            _readHandles?.Dispose();
+            _readHandles = null;
+            _appendGate.Dispose();
+            _dumpSlot.Dispose();
+            _dumpIdle.Dispose();
+            await _sqlite.DisposeAsync().ConfigureAwait(false);
+        }
+
+        private async ValueTask<HotArticlePublishResult> PublishKnownLengthStreamAsync(
+            HashedMessageId id,
+            Stream content,
+            int knownLength,
+            CancellationToken cancellationToken)
+        {
+            if (knownLength == 0)
+            {
+                return await PublishFramedPayloadAsync(id, ReadOnlyMemory<byte>.Empty, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            // Read into a rented buffer once, then take the framed fast path (single CRC + memcpy).
+            var rented = ArrayPool<byte>.Shared.Rent(knownLength);
+            try
+            {
+                var offset = 0;
+                while (offset < knownLength)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var read = await content.ReadAsync(rented.AsMemory(offset, knownLength - offset), cancellationToken)
+                        .ConfigureAwait(false);
+                    if (read == 0)
+                    {
+                        break;
+                    }
+
+                    offset += read;
+                }
+
+                if (offset != knownLength)
+                {
+                    return new HotArticlePublishResult(
+                        HotArticlePublishStatus.Failed,
+                        null,
+                        offset,
+                        "Payload length mismatch versus knownLength.");
+                }
+
+                return await PublishFramedPayloadAsync(id, rented.AsMemory(0, knownLength), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+
+        /// <summary>
+        /// Accumulates an unknown-length opaque payload outside the append gate, then publishes
+        /// with exact length-driven record layout (no article-size policy reservation).
+        /// </summary>
+        private async ValueTask<HotArticlePublishResult> PublishAccumulatedAsync(
+            HashedMessageId id,
+            Func<Stream, CancellationToken, ValueTask> writeContent,
+            CancellationToken cancellationToken)
+        {
+            if (!IsReady)
+            {
+                return new HotArticlePublishResult(
+                    HotArticlePublishStatus.Unavailable,
+                    null,
+                    0,
+                    "Memory dump store not ready.");
+            }
+
+            using var accumulator = new PooledGrowingWriteStream();
+            try
+            {
+                await writeContent(accumulator, cancellationToken).ConfigureAwait(false);
+            }
+            catch (InvalidOperationException ex) when (
+                ex.Message.Contains("maximum allocatable array length", StringComparison.Ordinal))
+            {
+                return new HotArticlePublishResult(
+                    HotArticlePublishStatus.Failed,
+                    null,
+                    accumulator.Length,
+                    ex.Message);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return new HotArticlePublishResult(HotArticlePublishStatus.Cancelled, null, 0, "Cancelled.");
+            }
+
+            return await PublishFramedPayloadAsync(id, accumulator.WrittenMemory, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        private async ValueTask<HotArticlePublishResult> PublishFramedPayloadAsync(
+            HashedMessageId id,
+            ReadOnlyMemory<byte> stuffedPayload,
+            CancellationToken cancellationToken)
+        {
+            if (!IsReady || _active is null || _root is null)
+            {
+                return new HotArticlePublishResult(HotArticlePublishStatus.Unavailable, null, 0, "Memory dump store not ready.");
+            }
+
+            ThrowIfDumpFaulted();
+            var payloadLength = stuffedPayload.Length;
+            if (!TryGetRecordByteCount(payloadLength, out var spaceNeeded))
+            {
+                return new HotArticlePublishResult(
+                    HotArticlePublishStatus.Failed,
+                    null,
+                    payloadLength,
+                    "Record length exceeds allocatable integer capacity.");
+            }
+
+            if (_index.TryGet(id, out var existing))
+            {
+                return AlreadyExists(existing);
+            }
+
+            var reusableUsable = _options.SegmentCapacityBytes - SegmentRecordFormat.SegmentHeaderSize;
+            if (spaceNeeded > reusableUsable)
+            {
+                // Record does not fit an empty reusable buffer — temporary solo segment (not a third permanent buffer).
+                return await PublishOversizedSoloSegmentAsync(id, stuffedPayload, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!IsReady)
+                {
+                    return new HotArticlePublishResult(
+                        HotArticlePublishStatus.Unavailable,
+                        null,
+                        0,
+                        "Memory dump store not ready.");
+                }
+
+                PendingRotation? pending = null;
+                var gateWaitStart = Stopwatch.GetTimestamp();
+                await _appendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                var gateWaitTicks = Stopwatch.GetTimestamp() - gateWaitStart;
+                _gateAttribution?.AddGateWait(gateWaitTicks);
+                var holdStart = Stopwatch.GetTimestamp();
+                long recheckTicks = 0;
+                long capacityTicks = 0;
+                long allocAtHoldEnter = 0;
+                var attrib = _gateAttribution is not null;
+                try
+                {
+                    if (attrib)
+                    {
+                        allocAtHoldEnter = GC.GetAllocatedBytesForCurrentThread();
+                    }
+
+                    _activeGateWaitTicks += gateWaitTicks;
+                    ThrowIfDumpFaulted();
+                    if (!IsReady)
+                    {
+                        return new HotArticlePublishResult(
+                            HotArticlePublishStatus.Unavailable,
+                            null,
+                            0,
+                            "Memory dump store not ready.");
+                    }
+
+                    if (attrib)
+                    {
+                        var recheckStart = Stopwatch.GetTimestamp();
+                        if (_index.TryGet(id, out existing))
+                        {
+                            recheckTicks = Stopwatch.GetTimestamp() - recheckStart;
+                            return AlreadyExists(existing);
+                        }
+
+                        recheckTicks = Stopwatch.GetTimestamp() - recheckStart;
+                    }
+                    else if (_index.TryGet(id, out existing))
+                    {
+                        return AlreadyExists(existing);
+                    }
+
+                    var active = _active ?? throw new InvalidOperationException("No active segment.");
+                    var capacityStart = attrib ? Stopwatch.GetTimestamp() : 0L;
+                    if (!active.IsSealed && active.Remaining >= spaceNeeded)
+                    {
+                        return CommitFramedRecord(
+                            id,
+                            active,
+                            stuffedPayload.Span,
+                            recheckTicks,
+                            capacityTicks: 0,
+                            holdStart,
+                            allocAtHoldEnter);
+                    }
+
+                    if (!active.IsSealed
+                        && active.RecordCount == 0
+                        && active.Used <= SegmentRecordFormat.SegmentHeaderSize)
+                    {
+                        // Empty reusable buffer must fit when spaceNeeded ≤ reusableUsable (solo path otherwise).
+                        return new HotArticlePublishResult(
+                            HotArticlePublishStatus.Failed,
+                            null,
+                            payloadLength,
+                            "Empty segment remaining capacity inconsistent with record size.");
+                    }
+
+                    pending = BeginOrJoinRotation_NoWait(active);
+                    if (attrib)
+                    {
+                        capacityTicks = Stopwatch.GetTimestamp() - capacityStart;
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    return new HotArticlePublishResult(HotArticlePublishStatus.Cancelled, null, 0, "Cancelled.");
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return new HotArticlePublishResult(
+                        HotArticlePublishStatus.Failed,
+                        null,
+                        0,
+                        ex.GetType().Name + ": " + ex.Message);
+                }
+                finally
+                {
+                    FinishAppendGateHold(gateWaitTicks, holdStart);
+                    _appendGate.Release();
+                }
+
+                if (pending is null)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    await ParticipateInRotationAsync(pending, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    return new HotArticlePublishResult(HotArticlePublishStatus.Cancelled, null, 0, "Cancelled.");
+                }
+            }
+        }
+
+        /// <summary>
+        /// Publishes one record into a temporary segment buffer sized to the record, then dumps it
+        /// through the existing single dump worker. Does not add a permanent third buffer.
+        /// </summary>
+        private async ValueTask<HotArticlePublishResult> PublishOversizedSoloSegmentAsync(
+            HashedMessageId id,
+            ReadOnlyMemory<byte> stuffedPayload,
+            CancellationToken cancellationToken)
+        {
+            if (!TryGetSegmentByteCount(stuffedPayload.Length, out var segmentBytes))
+            {
+                return new HotArticlePublishResult(
+                    HotArticlePublishStatus.Failed,
+                    null,
+                    stuffedPayload.Length,
+                    "Solo segment length exceeds allocatable integer capacity.");
+            }
+
+            ThrowIfDumpFaulted();
+            if (_index.TryGet(id, out var existing))
+            {
+                return AlreadyExists(existing);
+            }
+
+            var solo = new MemorySegmentBuffer(segmentBytes);
+            HotArticlePublishResult result;
+            await _appendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                ThrowIfDumpFaulted();
+                if (!IsReady)
+                {
+                    return new HotArticlePublishResult(
+                        HotArticlePublishStatus.Unavailable,
+                        null,
+                        0,
+                        "Memory dump store not ready.");
+                }
+
+                if (_index.TryGet(id, out existing))
+                {
+                    return AlreadyExists(existing);
+                }
+
+                ActivateNewSegment(solo);
+                result = CommitFramedRecord(id, solo, stuffedPayload.Span);
+                if (result.Status != HotArticlePublishStatus.Published)
+                {
+                    _liveBuffers.TryRemove(solo.SegmentId, out _);
+                    return result;
+                }
+
+                solo.Seal();
+                // Solo dump does not swap the reusable A/B active buffer.
+            }
+            finally
+            {
+                _appendGate.Release();
+            }
+
+            if (result.Status != HotArticlePublishStatus.Published)
+            {
+                return result;
+            }
+
+            try
+            {
+                await _dumpSlot.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return new HotArticlePublishResult(HotArticlePublishStatus.Cancelled, null, 0, "Cancelled.");
+            }
+
+            try
+            {
+                ThrowIfDumpFaulted();
+                _dumping = solo;
+                var handoffUtc = DateTime.UtcNow.Ticks;
+                var handoffSw = Stopwatch.GetTimestamp();
+                var job = new DumpJob(
+                    solo,
+                    new FillSnapshot(
+                        solo.SegmentId,
+                        solo.Used,
+                        solo.RecordCount,
+                        0,
+                        0,
+                        0,
+                        handoffUtc,
+                        0,
+                        0,
+                        0),
+                    handoffUtc,
+                    handoffSw,
+                    SealStopwatchTicks: 0,
+                    SwapStopwatchTicks: 0,
+                    HandoffPublishStopwatchTicks: 0);
+                NoteDumpEnqueued();
+                if (!_dumpChannel.Writer.TryWrite(job))
+                {
+                    NoteDumpCompleted();
+                    _dumping = null;
+                    _dumpSlot.Release();
+                    return new HotArticlePublishResult(
+                        HotArticlePublishStatus.Failed,
+                        null,
+                        stuffedPayload.Length,
+                        "Dump handoff rejected for solo segment.");
+                }
+            }
+            catch
+            {
+                _dumpSlot.Release();
+                throw;
+            }
+
+            return result;
+        }
+
+        /// <summary>Overflow-safe record byte count (header + payload + trailer).</summary>
+        private static bool TryGetRecordByteCount(int payloadLength, out int recordBytes)
+        {
+            recordBytes = 0;
+            if (payloadLength < 0)
+            {
+                return false;
+            }
+
+            var total = SegmentRecordFormat.RecordSize(payloadLength);
+            if (total > int.MaxValue || total > Array.MaxLength)
+            {
+                return false;
+            }
+
+            recordBytes = (int)total;
+            return true;
+        }
+
+        /// <summary>Overflow-safe solo segment size (segment header + one record).</summary>
+        private static bool TryGetSegmentByteCount(int payloadLength, out int segmentBytes)
+        {
+            segmentBytes = 0;
+            if (!TryGetRecordByteCount(payloadLength, out var recordBytes))
+            {
+                return false;
+            }
+
+            var total = (long)SegmentRecordFormat.SegmentHeaderSize + recordBytes;
+            if (total > int.MaxValue || total > Array.MaxLength)
+            {
+                return false;
+            }
+
+            // MemorySegmentBuffer requires capacity >= header + record overhead.
+            segmentBytes = (int)total;
+            return segmentBytes >= SegmentRecordFormat.SegmentHeaderSize + SegmentRecordFormat.RecordOverheadBytes;
+        }
+
+        private void FinishAppendGateHold(long gateWaitTicks, long holdStartTimestamp)
+        {
+            var holdTicks = Stopwatch.GetTimestamp() - holdStartTimestamp;
+            _activeAppendWorkTicks += holdTicks;
+            _metrics.AddAppendGate(gateWaitTicks, holdTicks);
+        }
+
+        private HotArticlePublishResult CommitFramedRecord(
+            HashedMessageId id,
+            MemorySegmentBuffer active,
+            ReadOnlySpan<byte> stuffedPayload,
+            long recheckTicks = 0,
+            long capacityTicks = 0,
+            long holdStartTimestamp = 0,
+            long allocAtHoldEnter = 0)
+        {
+            if (_gateAttribution is null)
+            {
+                return CommitFramedRecordCore(id, active, stuffedPayload);
+            }
+
+            var payloadLength = stuffedPayload.Length;
+            var recordOffset = active.Used;
+            var headerPos = recordOffset;
+            var payloadPos = headerPos + SegmentRecordFormat.RecordHeaderSize;
+
+            var t0 = Stopwatch.GetTimestamp();
+            Span<byte> digest = stackalloc byte[HashedMessageId.Length];
+            id.CopyTo(digest);
+            var digestTicks = Stopwatch.GetTimestamp() - t0;
+
+            t0 = Stopwatch.GetTimestamp();
+            var dest = active.Data.AsSpan(payloadPos, payloadLength);
+            // Copy then CRC over stored bytes (IEEE via System.IO.Hashing PCLMUL path when available).
+            // Hash-then-copy and chunked fuse were measured; neither beat this on 750 KiB.
+            // PayloadCopier: Span.CopyTo; MemoryCopy/Unsafe were equivalent at production offsets.
+            PayloadCopier.Copy(stuffedPayload, dest);
+            var payloadCopyTicks = Stopwatch.GetTimestamp() - t0;
+
+            t0 = Stopwatch.GetTimestamp();
+            var crc = IeeeCrc32.HashToUInt32(dest);
+            var crcTicks = Stopwatch.GetTimestamp() - t0;
+
+            t0 = Stopwatch.GetTimestamp();
+            SegmentRecordFormat.WriteRecordHeader(
+                active.Data.AsSpan(headerPos, SegmentRecordFormat.RecordHeaderSize),
+                digest,
+                payloadLength,
+                crc);
+            SegmentRecordFormat.WriteTrailer(
+                active.Data.AsSpan(payloadPos + payloadLength, SegmentRecordFormat.RecordTrailerSize));
+            var headerTicks = Stopwatch.GetTimestamp() - t0;
+
+            t0 = Stopwatch.GetTimestamp();
+            var recordSize = (int)SegmentRecordFormat.RecordSize(payloadLength);
+            active.CommitBytes(recordSize, isNewRecord: true);
+            NoteRecordCommitted();
+            var metadataTicks = Stopwatch.GetTimestamp() - t0;
+
+            t0 = Stopwatch.GetTimestamp();
+            var entry = new SegmentIndexEntry(active.SegmentId, recordOffset, payloadLength);
+            if (!_index.TryAdd(id, entry))
+            {
+                _index.TryGet(id, out var existing);
+                return AlreadyExists(existing);
+            }
+
+            var indexTicks = Stopwatch.GetTimestamp() - t0;
+
+            t0 = Stopwatch.GetTimestamp();
+            _liveBuffers[active.SegmentId] = active;
+            Interlocked.Add(ref _payloadBytes, payloadLength);
+            _metrics.AddPublished();
+            var result = new HotArticlePublishResult(
+                HotArticlePublishStatus.Published,
+                SegmentPathLayout.FormatLocator(entry.SegmentId, entry.RecordOffset, entry.PayloadLength),
+                payloadLength,
+                null);
+            var bookkeepingTicks = Stopwatch.GetTimestamp() - t0;
+
+            var holdTicks = Stopwatch.GetTimestamp() - holdStartTimestamp;
+            var allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocAtHoldEnter;
+            if (allocDelta < 0)
+            {
+                allocDelta = 0;
+            }
+
+            _gateAttribution.RecordFramedCommit(
+                holdTicks,
+                recheckTicks,
+                capacityTicks,
+                digestTicks,
+                payloadCopyTicks,
+                crcTicks,
+                headerTicks,
+                metadataTicks,
+                indexTicks,
+                bookkeepingTicks,
+                allocDelta);
+
+            return result;
+        }
+
+        private HotArticlePublishResult CommitFramedRecordCore(
+            HashedMessageId id,
+            MemorySegmentBuffer active,
+            ReadOnlySpan<byte> stuffedPayload)
+        {
+            var payloadLength = stuffedPayload.Length;
+            var recordOffset = active.Used;
+            var headerPos = recordOffset;
+            var payloadPos = headerPos + SegmentRecordFormat.RecordHeaderSize;
+
+            Span<byte> digest = stackalloc byte[HashedMessageId.Length];
+            id.CopyTo(digest);
+
+            var dest = active.Data.AsSpan(payloadPos, payloadLength);
+            PayloadCopier.Copy(stuffedPayload, dest);
+            var crc = IeeeCrc32.HashToUInt32(dest);
+
+            SegmentRecordFormat.WriteRecordHeader(
+                active.Data.AsSpan(headerPos, SegmentRecordFormat.RecordHeaderSize),
+                digest,
+                payloadLength,
+                crc);
+            SegmentRecordFormat.WriteTrailer(
+                active.Data.AsSpan(payloadPos + payloadLength, SegmentRecordFormat.RecordTrailerSize));
+
+            var recordSize = (int)SegmentRecordFormat.RecordSize(payloadLength);
+            active.CommitBytes(recordSize, isNewRecord: true);
+            NoteRecordCommitted();
+
+            var entry = new SegmentIndexEntry(active.SegmentId, recordOffset, payloadLength);
+            if (!_index.TryAdd(id, entry))
+            {
+                _index.TryGet(id, out var existing);
+                return AlreadyExists(existing);
+            }
+
+            _liveBuffers[active.SegmentId] = active;
+            Interlocked.Add(ref _payloadBytes, payloadLength);
+            _metrics.AddPublished();
+            return new HotArticlePublishResult(
+                HotArticlePublishStatus.Published,
+                SegmentPathLayout.FormatLocator(entry.SegmentId, entry.RecordOffset, entry.PayloadLength),
+                payloadLength,
+                null);
+        }
+
+        private HotArticlePublishResult FinishRecord(
+            HashedMessageId id,
+            MemorySegmentBuffer active,
+            int recordOffset,
+            int headerPos,
+            int payloadPos,
+            int payloadLength,
+            uint crc)
+        {
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(
+                active.Data.AsSpan(headerPos + 40, 4),
+                (uint)payloadLength);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(
+                active.Data.AsSpan(headerPos + 44, 4),
+                crc);
+            SegmentRecordFormat.WriteTrailer(
+                active.Data.AsSpan(payloadPos + payloadLength, SegmentRecordFormat.RecordTrailerSize));
+
+            var recordSize = (int)SegmentRecordFormat.RecordSize(payloadLength);
+            active.CommitBytes(recordSize, isNewRecord: true);
+            NoteRecordCommitted();
+
+            var entry = new SegmentIndexEntry(active.SegmentId, recordOffset, payloadLength);
+            if (!_index.TryAdd(id, entry))
+            {
+                _index.TryGet(id, out var existing);
+                return AlreadyExists(existing);
+            }
+
+            _liveBuffers[active.SegmentId] = active;
+            Interlocked.Add(ref _payloadBytes, payloadLength);
+            _metrics.AddPublished();
+            return new HotArticlePublishResult(
+                HotArticlePublishStatus.Published,
+                SegmentPathLayout.FormatLocator(entry.SegmentId, entry.RecordOffset, entry.PayloadLength),
+                payloadLength,
+                null);
+        }
+
+        private void NoteRecordCommitted()
+        {
+            var now = DateTime.UtcNow.Ticks;
+            if (_activeFirstRecordUtcTicks == 0)
+            {
+                _activeFirstRecordUtcTicks = now;
+            }
+
+            _activeLastRecordUtcTicks = now;
+        }
+
+        /// <summary>
+        /// Under the append gate: seal the active buffer if needed and create or join the single pending rotation.
+        /// Does not wait for the dump slot or readers.
+        /// </summary>
+        private PendingRotation? BeginOrJoinRotation_NoWait(MemorySegmentBuffer active)
+        {
+            if (_pendingRotation is { } existing)
+            {
+                if (existing.Completion.Task.IsCompleted)
+                {
+                    _pendingRotation = null;
+                }
+                else
+                {
+                    _metrics.AddRotationJoin();
+                    return existing;
+                }
+            }
+
+            if (active.IsSealed)
+            {
+                // Sealed without a live pending rotation — recreate coordination for this sealed buffer.
+                var fill = new FillSnapshot(
+                    active.SegmentId,
+                    active.Used,
+                    active.RecordCount,
+                    _activeActivatedUtcTicks,
+                    _activeFirstRecordUtcTicks,
+                    _activeLastRecordUtcTicks,
+                    DateTime.UtcNow.Ticks,
+                    _activeAppendWorkTicks,
+                    _activeGateWaitTicks,
+                    DumpSlotWaitStopwatchTicks: 0);
+                var pending = new PendingRotation(
+                    active,
+                    fill,
+                    sealStopwatchTicks: 0,
+                    Interlocked.Increment(ref _rotationGeneration));
+                _pendingRotation = pending;
+                _metrics.AddRotationCreated();
+                return pending;
+            }
+
+            if (active.RecordCount == 0 && active.Used <= SegmentRecordFormat.SegmentHeaderSize)
+            {
+                return null;
+            }
+
+            var sealStart = Stopwatch.GetTimestamp();
+            active.Seal();
+            var fillSnapshot = CaptureAndResetFillState(active);
+            var sealTicks = Stopwatch.GetTimestamp() - sealStart;
+            var created = new PendingRotation(
+                active,
+                fillSnapshot,
+                sealTicks,
+                Interlocked.Increment(ref _rotationGeneration));
+            _pendingRotation = created;
+            _metrics.AddRotationCreated();
+            _metrics.AddHandoff(sealTicks, swapTicks: 0, handoffPublishTicks: 0);
+            return created;
+        }
+
+        /// <summary>
+        /// Outside the append gate: wait for dump-slot/readers and complete the shared rotation.
+        /// Any participant may complete; individual cancellation does not cancel the shared operation.
+        /// </summary>
+        private async Task ParticipateInRotationAsync(PendingRotation pending, CancellationToken cancellationToken)
+        {
+            var rotationWaitStart = Stopwatch.GetTimestamp();
+            try
+            {
+                while (!pending.Completion.Task.IsCompleted)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    ThrowIfDumpFaulted();
+
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    var slotWaitStart = Stopwatch.GetTimestamp();
+                    var dumpWaitTask = _dumpSlot.WaitAsync(linked.Token);
+                    var doneTask = pending.Completion.Task;
+                    var finished = await Task.WhenAny(dumpWaitTask, doneTask).ConfigureAwait(false);
+                    if (finished == doneTask)
+                    {
+                        linked.Cancel();
+                        try
+                        {
+                            await dumpWaitTask.ConfigureAwait(false);
+                            _dumpSlot.Release();
+                        }
+                        catch (OperationCanceledException)
+                        {
+                        }
+
+                        await doneTask.ConfigureAwait(false);
+                        return;
+                    }
+
+                    await dumpWaitTask.ConfigureAwait(false);
+                    var slotWaitTicks = Stopwatch.GetTimestamp() - slotWaitStart;
+                    if (slotWaitTicks > 0)
+                    {
+                        _metrics.AddBackpressure(slotWaitTicks);
+                        _metrics.AddDumpSlotWaitOutsideGate(slotWaitTicks);
+                        pending.Fill = pending.Fill with { DumpSlotWaitStopwatchTicks = slotWaitTicks };
+                    }
+
+                    // Slot acquired — wait until the free buffer is reusable (owner release may
+                    // still be in flight on the dump worker after it released the dump slot).
+                    var free = GetFreeBuffer(pending.SealedBuffer);
+                    if (!free.CanReuse)
+                    {
+                        var readerStart = Stopwatch.GetTimestamp();
+                        try
+                        {
+                            using var reuseCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                            reuseCts.CancelAfter(TimeSpan.FromSeconds(30));
+                            ThrowIfDumpFaulted();
+                            await free.WaitUntilReusableAsync(reuseCts.Token, ThrowIfDumpFaulted)
+                                .ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                        {
+                            ThrowIfDumpFaulted();
+                            _dumpSlot.Release();
+                            throw new InvalidOperationException(
+                                "Free segment buffer is not reusable after dump-slot acquisition.");
+                        }
+
+                        var readerWait = Stopwatch.GetTimestamp() - readerStart;
+                        _metrics.AddReaderWaitOutsideGate(readerWait);
+                        _metrics.AddBufferReuseWait(readerWait);
+                    }
+
+                    // True only when this participant published to the dump worker (slot ownership transferred).
+                    var handedOff = await TryCompleteRotationAsync(pending, cancellationToken).ConfigureAwait(false);
+                    if (handedOff)
+                    {
+                        return;
+                    }
+
+                    _dumpSlot.Release();
+                    if (pending.Completion.Task.IsCompleted)
+                    {
+                        await pending.Completion.Task.ConfigureAwait(false);
+                        return;
+                    }
+                }
+
+                await pending.Completion.Task.ConfigureAwait(false);
+            }
+            finally
+            {
+                _metrics.AddRotationWait(Stopwatch.GetTimestamp() - rotationWaitStart);
+            }
+        }
+
+        /// <summary>
+        /// Attempts swap + dump handoff under the append gate. Returns true only when the dump slot
+        /// ownership was transferred to the dump worker (caller must not release the slot).
+        /// </summary>
+        private async Task<bool> TryCompleteRotationAsync(PendingRotation pending, CancellationToken cancellationToken)
+        {
+            var reacquireStart = Stopwatch.GetTimestamp();
+            await _appendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            _metrics.AddGateReacquisition(Stopwatch.GetTimestamp() - reacquireStart);
+            try
+            {
+                ThrowIfDumpFaulted();
+                if (!IsReady)
+                {
+                    FailPendingRotationUnderGate(
+                        pending,
+                        new ObjectDisposedException(nameof(MemoryDumpSegmentStore)));
+                    return false;
+                }
+
+                if (!ReferenceEquals(_pendingRotation, pending))
+                {
+                    _metrics.AddRotationValidationRetry();
+                    return false;
+                }
+
+                if (!ReferenceEquals(_active, pending.SealedBuffer) || !_active.IsSealed)
+                {
+                    _metrics.AddRotationValidationRetry();
+                    _pendingRotation = null;
+                    pending.Completion.TrySetResult();
+                    return false;
+                }
+
+                var free = GetFreeBuffer(pending.SealedBuffer);
+                if (!free.CanReuse)
+                {
+                    _metrics.AddRotationValidationRetry();
+                    return false;
+                }
+
+                var swapStart = Stopwatch.GetTimestamp();
+                ActivateNewSegment(free);
+                _active = free;
+                _dumping = pending.SealedBuffer;
+                var swapTicks = Stopwatch.GetTimestamp() - swapStart;
+
+                var handoffStart = Stopwatch.GetTimestamp();
+                var handoffPublishedUtcTicks = DateTime.UtcNow.Ticks;
+                var handoffTicks = Stopwatch.GetTimestamp() - handoffStart;
+                var job = new DumpJob(
+                    pending.SealedBuffer,
+                    pending.Fill,
+                    handoffPublishedUtcTicks,
+                    handoffStart,
+                    pending.SealStopwatchTicks,
+                    swapTicks,
+                    handoffTicks);
+
+                NoteDumpEnqueued();
+                if (!_dumpChannel.Writer.TryWrite(job))
+                {
+                    NoteDumpCompleted();
+                    _dumping = null;
+                    _pendingRotation = null;
+                    var ex = new InvalidOperationException(
+                        "Dump handoff rejected: single-slot channel unexpectedly full while dump slot held.");
+                    pending.Completion.TrySetException(ex);
+                    throw ex;
+                }
+
+                // Dump worker owns dump-slot release from here.
+                _pendingRotation = null;
+                _metrics.AddHandoff(pending.SealStopwatchTicks, swapTicks, handoffTicks);
+                _metrics.AddRotationCompleted();
+                pending.Completion.TrySetResult();
+                return true;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                if (ReferenceEquals(_pendingRotation, pending))
+                {
+                    _pendingRotation = null;
+                }
+
+                pending.Completion.TrySetException(ex);
+                throw;
+            }
+            finally
+            {
+                _appendGate.Release();
+            }
+        }
+
+        private void FailPendingRotationUnderGate(PendingRotation pending, Exception ex)
+        {
+            if (ReferenceEquals(_pendingRotation, pending))
+            {
+                _pendingRotation = null;
+            }
+
+            pending.Completion.TrySetException(ex);
+        }
+
+        private async Task FailPendingRotationForDisposeAsync()
+        {
+            await _appendGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (_pendingRotation is { } pending)
+                {
+                    _pendingRotation = null;
+                    pending.Completion.TrySetException(
+                        new ObjectDisposedException(nameof(MemoryDumpSegmentStore)));
+                }
+            }
+            finally
+            {
+                _appendGate.Release();
+            }
+        }
+
+        private void SignalPendingRotationFault(Exception ex)
+        {
+            var pending = _pendingRotation;
+            if (pending is null)
+            {
+                return;
+            }
+
+            pending.Completion.TrySetException(
+                new InvalidOperationException("Segment dump failed; sealed buffer retained.", ex));
+        }
+
+        private static bool IsDumpFaultException(InvalidOperationException ex) =>
+            ex.Message.Contains("Segment dump failed", StringComparison.Ordinal);
+
+        private async Task DumpWorkerLoopAsync()
+        {
+            try
+            {
+                await foreach (var job in _dumpChannel.Reader.ReadAllAsync().ConfigureAwait(false))
+                {
+                    var claimedUtcTicks = DateTime.UtcNow.Ticks;
+                    try
+                    {
+                        // Yield so even a same-thread channel wake cannot run disk I/O under the appender.
+                        await Task.Yield();
+                        await DumpSealedAsync(job, claimedUtcTicks).ConfigureAwait(false);
+                    }
+                    catch (Exception)
+                    {
+                        // DumpSealedAsync records _dumpFault and rethrows; keep the worker alive so the
+                        // dump slot is released in finally and subsequent publishes observe the fault.
+                    }
+                    finally
+                    {
+                        NoteDumpCompleted();
+                    }
+                }
+            }
+            catch (ChannelClosedException)
+            {
+            }
+        }
+
+        private void NoteDumpEnqueued()
+        {
+            if (Interlocked.Increment(ref _outstandingDumps) == 1)
+            {
+                _dumpIdle.Reset();
+            }
+        }
+
+        private void NoteDumpCompleted()
+        {
+            if (Interlocked.Decrement(ref _outstandingDumps) == 0)
+            {
+                _dumpIdle.Set();
+            }
+        }
+
+        private FillSnapshot CaptureAndResetFillState(MemorySegmentBuffer sealedBuf)
+        {
+            var snapshot = new FillSnapshot(
+                sealedBuf.SegmentId,
+                sealedBuf.Used,
+                sealedBuf.RecordCount,
+                _activeActivatedUtcTicks,
+                _activeFirstRecordUtcTicks,
+                _activeLastRecordUtcTicks,
+                DateTime.UtcNow.Ticks,
+                _activeAppendWorkTicks,
+                _activeGateWaitTicks,
+                DumpSlotWaitStopwatchTicks: 0);
+            _activeAppendWorkTicks = 0;
+            _activeGateWaitTicks = 0;
+            _activeFirstRecordUtcTicks = 0;
+            _activeLastRecordUtcTicks = 0;
+            return snapshot;
+        }
+
+        private async Task DumpSealedAsync(DumpJob job, long dumpWorkerClaimedUtcTicks)
+        {
+            var sealedBuf = job.Buffer;
+            var fill = job.Fill;
+            var sealedUtcTicks = fill.SealedUtcTicks;
+            var root = _root ?? throw new InvalidOperationException("Root not set.");
+            var tempPath = SegmentPathLayout.GetHotSegmentTempPath(root, sealedBuf.SegmentId);
+            var finalPath = SegmentPathLayout.GetHotSegmentPath(root, sealedBuf.SegmentId);
+            var incomingBytes = (long)sealedBuf.Used;
+            var totalStart = Stopwatch.GetTimestamp();
+            var scheduleDelayTicks = Math.Max(0, totalStart - job.HandoffPublishedStopwatchTimestamp);
+            _metrics.AddDumpScheduleDelay(scheduleDelayTicks);
+
+            long openTicks = 0;
+            long writeTicks = 0;
+            long flushManagedTicks = 0;
+            long flushToDiskTicks = 0;
+            long closeTicks = 0;
+            long renameTicks = 0;
+            long releaseTicks = 0;
+            long writeStartedUtcTicks = 0;
+            long writeCompletedUtcTicks = 0;
+            long flushToDiskStartedUtcTicks = 0;
+            long flushToDiskCompletedUtcTicks = 0;
+            long renameCompletedUtcTicks = 0;
+            long bufferReleasedUtcTicks = 0;
+            try
+            {
+                var beforeWrite = TestDumpBeforeWriteAsync;
+                if (beforeWrite is not null)
+                {
+                    await beforeWrite().ConfigureAwait(false);
+                }
+
+                var openStart = Stopwatch.GetTimestamp();
+                Directory.CreateDirectory(Path.GetDirectoryName(tempPath)!);
+                var fs = new FileStream(
+                    tempPath,
+                    FileMode.Create,
+                    FileAccess.Write,
+                    FileShare.None,
+                    bufferSize: _options.DumpBufferBytes,
+                    FileOptions.Asynchronous | FileOptions.SequentialScan);
+                openTicks = Stopwatch.GetTimestamp() - openStart;
+                try
+                {
+                    writeStartedUtcTicks = DateTime.UtcNow.Ticks;
+                    var phase = Stopwatch.GetTimestamp();
+                    await WriteSealedBytesAsync(fs, sealedBuf).ConfigureAwait(false);
+                    writeTicks = Stopwatch.GetTimestamp() - phase;
+                    writeCompletedUtcTicks = DateTime.UtcNow.Ticks;
+
+                    if (_options.PersistenceMode == MemoryDumpPersistenceMode.FlushBeforePublish)
+                    {
+                        phase = Stopwatch.GetTimestamp();
+                        await fs.FlushAsync().ConfigureAwait(false);
+                        flushManagedTicks = Stopwatch.GetTimestamp() - phase;
+
+                        flushToDiskStartedUtcTicks = DateTime.UtcNow.Ticks;
+                        phase = Stopwatch.GetTimestamp();
+                        fs.Flush(flushToDisk: true);
+                        flushToDiskTicks = Stopwatch.GetTimestamp() - phase;
+                        flushToDiskCompletedUtcTicks = DateTime.UtcNow.Ticks;
+                    }
+                }
+                finally
+                {
+                    var phase = Stopwatch.GetTimestamp();
+                    await fs.DisposeAsync().ConfigureAwait(false);
+                    closeTicks = Stopwatch.GetTimestamp() - phase;
+                }
+
+                if (File.Exists(finalPath))
+                {
+                    throw new IOException("Completed segment already exists: " + finalPath);
+                }
+
+                var renameStart = Stopwatch.GetTimestamp();
+                File.Move(tempPath, finalPath);
+                renameTicks = Stopwatch.GetTimestamp() - renameStart;
+                renameCompletedUtcTicks = DateTime.UtcNow.Ticks;
+
+                sealedBuf.MarkDiskPublished(finalPath);
+                _diskPaths[sealedBuf.SegmentId] = finalPath;
+                _retention.AddPublished(sealedBuf.SegmentId, finalPath, incomingBytes);
+                Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
+                CommitHotSegmentToSqlite(sealedBuf.SegmentId, finalPath, incomingBytes);
+
+                // Prefer disk for new readers; drain memory readers then reuse buffer.
+                var releaseStart = Stopwatch.GetTimestamp();
+                if (!sealedBuf.TryReleaseOwner())
+                {
+                    await sealedBuf.WaitForReadersAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+
+                _liveBuffers.TryRemove(sealedBuf.SegmentId, out _);
+                releaseTicks = Stopwatch.GetTimestamp() - releaseStart;
+                bufferReleasedUtcTicks = DateTime.UtcNow.Ticks;
+
+                ScheduleDeferredFlush(finalPath);
+
+                // Publish succeeded — retention catches up asynchronously (may temporarily overshoot).
+                RequestRetentionSweep("post-publish");
+
+                _metrics.AddDumpSuccess(
+                    new MemoryDumpSegmentSample(
+                        sealedBuf.SegmentId,
+                        sealedBuf.Used,
+                        fill.ArticleCount,
+                        fill.ActivatedUtcTicks,
+                        fill.FirstRecordUtcTicks,
+                        fill.LastRecordUtcTicks,
+                        sealedUtcTicks,
+                        writeStartedUtcTicks,
+                        writeCompletedUtcTicks,
+                        flushToDiskStartedUtcTicks,
+                        flushToDiskCompletedUtcTicks,
+                        renameCompletedUtcTicks,
+                        bufferReleasedUtcTicks,
+                        fill.AppendWorkStopwatchTicks,
+                        fill.AppendGateWaitStopwatchTicks,
+                        fill.DumpSlotWaitStopwatchTicks,
+                        writeTicks,
+                        flushManagedTicks,
+                        flushToDiskTicks,
+                        closeTicks,
+                        renameTicks,
+                        releaseTicks,
+                        Stopwatch.GetTimestamp() - totalStart,
+                        _options.PersistenceMode,
+                        job.HandoffPublishedUtcTicks,
+                        dumpWorkerClaimedUtcTicks,
+                        job.SealStopwatchTicks,
+                        job.SwapStopwatchTicks,
+                        job.HandoffPublishStopwatchTicks,
+                        scheduleDelayTicks,
+                        openTicks));
+            }
+            catch (Exception ex)
+            {
+                _metrics.AddDumpFailure();
+                Volatile.Write(ref _dumpFault, ex);
+                SignalPendingRotationFault(ex);
+                try
+                {
+                    if (File.Exists(tempPath))
+                    {
+                        File.Delete(tempPath);
+                    }
+                }
+                catch (Exception)
+                {
+                }
+
+                // Retain sealedBuf in _liveBuffers / _dumping for diagnostics; do not release.
+                throw;
+            }
+            finally
+            {
+                if (_dumpFault is null)
+                {
+                    _dumping = null;
+                }
+
+                _dumpSlot.Release();
+            }
+        }
+
+        private async Task WriteSealedBytesAsync(FileStream fs, MemorySegmentBuffer sealedBuf)
+        {
+            var used = sealedBuf.Used;
+            var chunk = _options.DumpWriteChunkBytes;
+            if (chunk <= 0 || chunk >= used)
+            {
+                await fs.WriteAsync(sealedBuf.Data.AsMemory(0, used)).ConfigureAwait(false);
+                return;
+            }
+
+            for (var offset = 0; offset < used; offset += chunk)
+            {
+                var length = Math.Min(chunk, used - offset);
+                await fs.WriteAsync(sealedBuf.Data.AsMemory(offset, length)).ConfigureAwait(false);
+            }
+        }
+
+        private void ScheduleDeferredFlush(string finalPath)
+        {
+            if (_deferredFlushChannel is null)
+            {
+                return;
+            }
+
+            if (!_deferredFlushChannel.Writer.TryWrite(finalPath))
+            {
+                _metrics.AddDeferredFlushSkipped();
+            }
+        }
+
+        private async Task DeferredFlushLoopAsync(CancellationToken cancellationToken)
+        {
+            var channel = _deferredFlushChannel;
+            if (channel is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await foreach (var path in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    try
+                    {
+                        await using var fs = new FileStream(
+                            path,
+                            FileMode.Open,
+                            FileAccess.ReadWrite,
+                            FileShare.ReadWrite,
+                            bufferSize: 4096,
+                            FileOptions.None);
+                        var flushStart = Stopwatch.GetTimestamp();
+                        fs.Flush(flushToDisk: true);
+                        _metrics.AddDeferredFlushCompleted(Stopwatch.GetTimestamp() - flushStart);
+                    }
+                    catch (Exception) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        // Best-effort deferred persistence; skip failures without faulting ingest.
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+            }
+        }
+
+        private async Task StopDeferredFlushAsync()
+        {
+            if (_deferredFlushChannel is null || _deferredFlushCts is null || _deferredFlushTask is null)
+            {
+                return;
+            }
+
+            _deferredFlushChannel.Writer.TryComplete();
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                await _deferredFlushTask.WaitAsync(timeout.Token).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                try
+                {
+                    _deferredFlushCts.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+            finally
+            {
+                _deferredFlushCts.Dispose();
+            }
+        }
+
+        private MemorySegmentBuffer GetFreeBuffer(MemorySegmentBuffer sealedBuf)
+        {
+            if (_bufferA is null || _bufferB is null)
+            {
+                throw new InvalidOperationException("Buffers not allocated.");
+            }
+
+            return ReferenceEquals(sealedBuf, _bufferA) ? _bufferB : _bufferA;
+        }
+
+        private void ActivateNewSegment(MemorySegmentBuffer buffer)
+        {
+            var id = AllocateSegmentId();
+            buffer.ResetForSegment(id);
+            _liveBuffers[id] = buffer;
+            _activeActivatedUtcTicks = DateTime.UtcNow.Ticks;
+            _activeFirstRecordUtcTicks = 0;
+            _activeLastRecordUtcTicks = 0;
+            _activeAppendWorkTicks = 0;
+            _activeGateWaitTicks = 0;
+        }
+
+        private readonly record struct FillSnapshot(
+            uint SegmentId,
+            long BytesUsed,
+            int ArticleCount,
+            long ActivatedUtcTicks,
+            long FirstRecordUtcTicks,
+            long LastRecordUtcTicks,
+            long SealedUtcTicks,
+            long AppendWorkStopwatchTicks,
+            long AppendGateWaitStopwatchTicks,
+            long DumpSlotWaitStopwatchTicks);
+
+        /// <summary>Single-slot dump handoff payload (append gate → dump worker).</summary>
+        private readonly record struct DumpJob(
+            MemorySegmentBuffer Buffer,
+            FillSnapshot Fill,
+            long HandoffPublishedUtcTicks,
+            long HandoffPublishedStopwatchTimestamp,
+            long SealStopwatchTicks,
+            long SwapStopwatchTicks,
+            long HandoffPublishStopwatchTicks);
+
+        /// <summary>Shared in-flight segment rotation; waiters join rather than sealing independently.</summary>
+        private sealed class PendingRotation
+        {
+            public PendingRotation(
+                MemorySegmentBuffer sealedBuffer,
+                FillSnapshot fill,
+                long sealStopwatchTicks,
+                long rotationGeneration)
+            {
+                SealedBuffer = sealedBuffer;
+                Fill = fill;
+                SealStopwatchTicks = sealStopwatchTicks;
+                RotationGeneration = rotationGeneration;
+                Completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+
+            public TaskCompletionSource Completion { get; }
+
+            public MemorySegmentBuffer SealedBuffer { get; }
+
+            public FillSnapshot Fill { get; set; }
+
+            public long SealStopwatchTicks { get; }
+
+            public long RotationGeneration { get; }
+        }
+
+        private uint AllocateSegmentId()
+        {
+            var next = Interlocked.Increment(ref _nextSegmentId);
+            if (next <= 0 || next > uint.MaxValue)
+            {
+                throw new InvalidOperationException("Segment id space exhausted.");
+            }
+
+            return (uint)next;
+        }
+
+        private ValueTask<HotArticleOpenResult> OpenDiskRead(
+            SegmentIndexEntry entry,
+            string path,
+            string locator,
+            bool coldTier)
+        {
+            if (!_diskLeases.TryAcquire(entry.SegmentId))
+            {
+                return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.NotFound, null, locator));
+            }
+
+            try
+            {
+                if (_readHandles is not null && _readHandles.TryGetHandle(entry.SegmentId, path, out var handle))
+                {
+                    var len = RandomAccess.GetLength(handle);
+                    if (entry.PayloadOffset + entry.PayloadLength > len)
+                    {
+                        _diskLeases.Release(entry.SegmentId);
+                        return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.NotFound, null, locator));
+                    }
+
+                    Stream stream = new LeaseReleasingStream(
+                        new RandomAccessBoundedReadStream(handle, entry.PayloadOffset, entry.PayloadLength),
+                        () => _diskLeases.Release(entry.SegmentId));
+                    return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.Found, stream, locator));
+                }
+
+                var file = new FileStream(
+                    path,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.ReadWrite,
+                    bufferSize: 64 * 1024,
+                    FileOptions.Asynchronous | FileOptions.RandomAccess);
+                if (entry.PayloadOffset + entry.PayloadLength > file.Length)
+                {
+                    file.Dispose();
+                    _diskLeases.Release(entry.SegmentId);
+                    return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.NotFound, null, locator));
+                }
+
+                Stream owned = new LeaseReleasingStream(
+                    new BoundedReadStream(file, entry.PayloadOffset, entry.PayloadLength),
+                    () => _diskLeases.Release(entry.SegmentId));
+                return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.Found, owned, locator));
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or IOException)
+            {
+                _diskLeases.Release(entry.SegmentId);
+                MarkSegmentUnavailable(entry.SegmentId, path, ex);
+                // Indexed but unreadable: cold faults may recover with the volume; hot faults are storage errors.
+                // Never report NotFound for an indexed article solely because disk I/O failed.
+                var status = coldTier ? HotArticleOpenStatus.Unavailable : HotArticleOpenStatus.StorageError;
+                return ValueTask.FromResult(new HotArticleOpenResult(status, null, locator));
+            }
+            catch
+            {
+                _diskLeases.Release(entry.SegmentId);
+                throw;
+            }
+        }
+
+        private void RefreshDiskPaths(string root)
+        {
+            foreach (var file in SegmentPathLayout.EnumerateHotSegmentFiles(root))
+            {
+                var name = Path.GetFileNameWithoutExtension(file);
+                if (name.StartsWith("seg-", StringComparison.Ordinal)
+                    && uint.TryParse(name.AsSpan(4), out var id))
+                {
+                    _diskPaths[id] = file;
+                }
+            }
+        }
+
+        private void DeleteOrphanTemporaryFiles(string root)
+        {
+            foreach (var file in SegmentPathLayout.EnumerateHotSegmentTempFiles(root))
+            {
+                long length = 0;
+                try
+                {
+                    length = new FileInfo(file).Length;
+                    File.Delete(file);
+                    MemoryDumpRetentionLogMessages.OrphanTempDeleted(_logger, file, length);
+                }
+                catch (Exception ex)
+                {
+                    MemoryDumpRetentionLogMessages.InventorySkipped(
+                        _logger,
+                        file,
+                        "orphan-temp-delete-failed:" + ex.GetType().Name);
+                }
+            }
+        }
+
+        private void RebuildRetentionInventory(string root)
+        {
+            var entries = new List<(uint SegmentId, string Path, long Length)>();
+            foreach (var pair in _diskPaths.OrderBy(static p => p.Key))
+            {
+                try
+                {
+                    var info = new FileInfo(pair.Value);
+                    if (!info.Exists)
+                    {
+                        MemoryDumpRetentionLogMessages.InventorySkipped(
+                            _logger,
+                            pair.Value,
+                            "missing-file");
+                        continue;
+                    }
+
+                    entries.Add((pair.Key, pair.Value, info.Length));
+                }
+                catch (Exception ex)
+                {
+                    MemoryDumpRetentionLogMessages.InventorySkipped(
+                        _logger,
+                        pair.Value,
+                        "stat-failed:" + ex.GetType().Name);
+                }
+            }
+
+            _retention.ReplaceInventory(entries);
+        }
+
+        /// <summary>
+        /// Schedules a bounded, single-flight retention sweep. Never blocks dump publication.
+        /// </summary>
+        private void RequestRetentionSweep(string reason)
+        {
+            Volatile.Write(ref _retentionSweepNeeded, 1);
+            if (Interlocked.CompareExchange(ref _retentionSweepRunning, 1, 0) != 0)
+            {
+                return;
+            }
+
+            _ = Task.Run(() => RetentionSweepLoop(reason));
+        }
+
+        private void RetentionSweepLoop(string reason)
+        {
+            var evicted = 0;
+            try
+            {
+                do
+                {
+                    Volatile.Write(ref _retentionSweepNeeded, 0);
+                    while (_retention.TrySelectOldestVictim(out var victim))
+                    {
+                        if (BeginEviction(victim, reason))
+                        {
+                            evicted++;
+                        }
+                    }
+                }
+                while (Volatile.Read(ref _retentionSweepNeeded) != 0);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _retentionSweepRunning, 0);
+                if (Volatile.Read(ref _retentionSweepNeeded) != 0)
+                {
+                    RequestRetentionSweep(reason);
+                }
+            }
+
+            if (string.Equals(reason, "startup", StringComparison.Ordinal))
+            {
+                MemoryDumpRetentionLogMessages.StartupEvictionComplete(
+                    _logger,
+                    _retention.MaxBytes,
+                    _retention.RetainedBytes,
+                    _retention.RetainedSegmentCount,
+                    evicted);
+            }
+        }
+
+        /// <summary>
+        /// Tombstones and unindexes <paramref name="victim"/>. Deletes immediately when no leases;
+        /// otherwise schedules delete on final lease release. Never waits. Returns true when deleted now.
+        /// </summary>
+        private bool BeginEviction(RetainedSegmentVictim victim, string reason)
+        {
+            _diskPaths.TryRemove(victim.SegmentId, out _);
+            _sqlite.MarkSegmentPendingDelete(victim.SegmentId, DateTimeOffset.UtcNow);
+            UnindexSegmentArticles(victim.SegmentId);
+
+            var refs = _diskLeases.GetRefCount(victim.SegmentId);
+            if (refs > 0)
+            {
+                MemoryDumpRetentionLogMessages.EvictionReaderDrain(_logger, victim.SegmentId, refs);
+            }
+
+            var deletedNow = false;
+            _diskLeases.Tombstone(
+                victim.SegmentId,
+                onDrained: () =>
+                {
+                    if (TryDeleteVictim(victim, reason))
+                    {
+                        RequestRetentionSweep(reason);
+                    }
+                });
+
+            // Tombstone may have invoked onDrained synchronously when refs were already zero.
+            if (!_retention.IsPendingDelete(victim.SegmentId))
+            {
+                deletedNow = true;
+            }
+
+            return deletedNow;
+        }
+
+        /// <summary>
+        /// Physically deletes a tombstoned segment. Returns true on success.
+        /// Transient failures clear pending-delete so a later sweep can retry; never fails a dump.
+        /// </summary>
+        private bool TryDeleteVictim(RetainedSegmentVictim victim, string reason)
+        {
+            var retainedBefore = _retention.RetainedBytes;
+            try
+            {
+                _readHandles?.Remove(victim.SegmentId);
+                if (File.Exists(victim.Path))
+                {
+                    File.Delete(victim.Path);
+                }
+
+                _retention.CompleteDeletion(victim);
+                _diskLeases.Remove(victim.SegmentId);
+                Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
+                _sqlite.DeleteSegmentCascade(victim.SegmentId);
+                MemoryDumpRetentionLogMessages.SegmentEvicted(
+                    _logger,
+                    victim.SegmentId,
+                    victim.Length,
+                    retainedBefore,
+                    _retention.RetainedBytes,
+                    reason);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                MemoryDumpRetentionLogMessages.EvictionDeleteFailed(
+                    _logger,
+                    victim.SegmentId,
+                    victim.Path,
+                    ex.GetType().Name);
+                _retention.ClearPendingDelete(victim.SegmentId);
+                // Keep tombstone + absent index/path so readers stay rejected; retry later.
+                // SQLite remains PendingDelete until a successful physical delete.
+                Volatile.Write(ref _retentionSweepNeeded, 1);
+                return false;
+            }
+        }
+
+        /// <summary>True when a segment has an authoritative cold path.</summary>
+        internal bool IsColdSegment(uint segmentId) => _coldPaths.ContainsKey(segmentId);
+
+        /// <summary>True when a segment still has a hot disk path.</summary>
+        internal bool IsHotDiskSegment(uint segmentId) => _diskPaths.ContainsKey(segmentId);
+
+        /// <summary>Current hot retention byte total (excludes cold-tier files).</summary>
+        internal long HotRetainedBytes => _retention.RetainedBytes;
+
+        /// <summary>Process-lifetime cold capacity eviction successes.</summary>
+        internal long ColdEvictionCount => Interlocked.Read(ref _coldEvictionCount);
+
+        /// <summary>
+        /// Measures cold usage on <paramref name="jbodPath"/> for <paramref name="volumeId"/>:
+        /// published cold lengths (including pending-delete) plus observed migration temps.
+        /// </summary>
+        internal ColdUsageMeasurement MeasureColdUsage(string volumeId, string jbodPath)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(volumeId);
+            ArgumentException.ThrowIfNullOrWhiteSpace(jbodPath);
+            long coldBytes = 0;
+            long pendingDeleteBytes = 0;
+            var count = 0;
+            uint? oldest = null;
+            foreach (var pair in _coldRegistry)
+            {
+                var reg = pair.Value;
+                if (!string.Equals(reg.VolumeId, volumeId, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                coldBytes = checked(coldBytes + reg.Length);
+                count++;
+                if (Volatile.Read(ref reg.PendingDelete) != 0)
+                {
+                    pendingDeleteBytes = checked(pendingDeleteBytes + reg.Length);
+                }
+
+                if (oldest is null || pair.Key < oldest.Value)
+                {
+                    oldest = pair.Key;
+                }
+            }
+
+            long tempBytes = 0;
+            try
+            {
+                foreach (var tmp in SegmentPathLayout.EnumerateColdMigrationTempFiles(jbodPath))
+                {
+                    try
+                    {
+                        tempBytes = checked(tempBytes + new FileInfo(tmp).Length);
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            return new ColdUsageMeasurement(coldBytes, tempBytes, pendingDeleteBytes, count, oldest);
+        }
+
+        /// <summary>
+        /// Selects the oldest published cold segment on <paramref name="volumeId"/> that is not
+        /// pending-delete and not excluded. Oldest = lowest segment id.
+        /// </summary>
+        internal bool TrySelectOldestColdVictim(
+            string volumeId,
+            uint? excludeSegmentId,
+            out ColdSegmentVictim victim)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(volumeId);
+            ColdSegmentVictim best = default;
+            var found = false;
+            foreach (var pair in _coldRegistry)
+            {
+                if (excludeSegmentId is { } ex && pair.Key == ex)
+                {
+                    continue;
+                }
+
+                var reg = pair.Value;
+                if (!string.Equals(reg.VolumeId, volumeId, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (Volatile.Read(ref reg.PendingDelete) != 0)
+                {
+                    continue;
+                }
+
+                if (!found || pair.Key < best.SegmentId)
+                {
+                    best = new ColdSegmentVictim(pair.Key, reg.Path, reg.Length, reg.VolumeId);
+                    found = true;
+                }
+            }
+
+            victim = best;
+            return found;
+        }
+
+        /// <summary>
+        /// Unindexes and tombstones a cold segment, then deletes when leases drain.
+        /// Pending-delete bytes remain accounted until physical delete succeeds.
+        /// </summary>
+        internal bool BeginColdEviction(ColdSegmentVictim victim, string reason)
+        {
+            if (!_coldRegistry.TryGetValue(victim.SegmentId, out var reg))
+            {
+                return false;
+            }
+
+            if (Interlocked.CompareExchange(ref reg.PendingDelete, 1, 0) != 0)
+            {
+                return false;
+            }
+
+            _coldPaths.TryRemove(victim.SegmentId, out _);
+            _sqlite.MarkSegmentPendingDelete(victim.SegmentId, DateTimeOffset.UtcNow);
+            UnindexSegmentArticles(victim.SegmentId);
+            _migrationIndex?.Remove(victim.SegmentId);
+
+            var refs = _diskLeases.GetRefCount(victim.SegmentId);
+            if (refs > 0)
+            {
+                MemoryDumpRetentionLogMessages.EvictionReaderDrain(_logger, victim.SegmentId, refs);
+            }
+
+            var deletedNow = false;
+            _diskLeases.Tombstone(
+                victim.SegmentId,
+                onDrained: () =>
+                {
+                    if (TryDeleteColdVictim(victim, reason))
+                    {
+                        // Capacity coordinator remeasures on next acquire.
+                    }
+                });
+
+            if (!_coldRegistry.TryGetValue(victim.SegmentId, out _))
+            {
+                deletedNow = true;
+            }
+
+            return deletedNow;
+        }
+
+        /// <summary>Rebuilds cold registry entries that may have been altered outside the process.</summary>
+        internal void ReconcileColdInventory(string volumeId, string jbodPath)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(volumeId);
+            ArgumentException.ThrowIfNullOrWhiteSpace(jbodPath);
+            var seen = new HashSet<uint>();
+            foreach (var file in SegmentPathLayout.EnumerateColdSegmentFiles(jbodPath))
+            {
+                var name = Path.GetFileNameWithoutExtension(file);
+                if (!name.StartsWith("seg-", StringComparison.Ordinal)
+                    || !uint.TryParse(name.AsSpan(4), out var id))
+                {
+                    continue;
+                }
+
+                seen.Add(id);
+                long length;
+                try
+                {
+                    length = new FileInfo(file).Length;
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+
+                _coldPaths[id] = file;
+                _coldRegistry.AddOrUpdate(
+                    id,
+                    _ => new ColdSegmentRegistration(file, volumeId, length),
+                    (_, existing) =>
+                    {
+                        existing.Path = file;
+                        existing.VolumeId = volumeId;
+                        existing.Length = length;
+                        return existing;
+                    });
+            }
+
+            foreach (var pair in _coldRegistry)
+            {
+                if (!string.Equals(pair.Value.VolumeId, volumeId, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (seen.Contains(pair.Key))
+                {
+                    continue;
+                }
+
+                // File gone externally while still registered: drop inventory (no longer consumes space).
+                if (Volatile.Read(ref pair.Value.PendingDelete) == 0)
+                {
+                    _coldRegistry.TryRemove(pair.Key, out _);
+                    _coldPaths.TryRemove(pair.Key, out _);
+                }
+            }
+        }
+
+        private bool TryDeleteColdVictim(ColdSegmentVictim victim, string reason)
+        {
+            try
+            {
+                _readHandles?.Remove(victim.SegmentId);
+                if (File.Exists(victim.Path))
+                {
+                    File.Delete(victim.Path);
+                }
+
+                _coldRegistry.TryRemove(victim.SegmentId, out _);
+                _diskLeases.Remove(victim.SegmentId);
+                _sqlite.DeleteSegmentCascade(victim.SegmentId);
+                Interlocked.Increment(ref _coldEvictionCount);
+                long remainingCold = 0;
+                foreach (var pair in _coldRegistry)
+                {
+                    if (string.Equals(pair.Value.VolumeId, victim.VolumeId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        remainingCold = checked(remainingCold + pair.Value.Length);
+                    }
+                }
+
+                ColdJbodCapacityLogMessages.ColdSegmentEvicted(
+                    _logger,
+                    victim.SegmentId,
+                    victim.VolumeId,
+                    victim.Length,
+                    remainingCold);
+                _ = reason;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                ColdJbodCapacityLogMessages.ColdEvictionDeleteDeferred(
+                    _logger,
+                    victim.SegmentId,
+                    victim.VolumeId,
+                    ex.GetType().Name);
+                // Keep pending-delete so capacity still counts the file until a later retry.
+                return false;
+            }
+        }
+
+        private void RegisterColdSegment(uint segmentId, string coldPath, string volumeId, long length)
+        {
+            _coldPaths[segmentId] = coldPath;
+            _coldRegistry[segmentId] = new ColdSegmentRegistration(coldPath, volumeId, length);
+        }
+
+        /// <summary>Cold usage breakdown for one JBOD.</summary>
+        /// <param name="ColdSegmentBytes">Published cold lengths including pending-delete.</param>
+        /// <param name="TemporaryMigrationBytes">Observed <c>.mig.tmp</c> lengths.</param>
+        /// <param name="PendingDeleteBytes">Subset of cold bytes pending physical delete.</param>
+        /// <param name="SegmentCount">Published cold segment count.</param>
+        /// <param name="OldestSegmentId">Lowest segment id when any exist.</param>
+        internal readonly record struct ColdUsageMeasurement(
+            long ColdSegmentBytes,
+            long TemporaryMigrationBytes,
+            long PendingDeleteBytes,
+            int SegmentCount,
+            uint? OldestSegmentId);
+
+        private sealed class ColdSegmentRegistration
+        {
+            public ColdSegmentRegistration(string path, string volumeId, long length)
+            {
+                Path = path;
+                VolumeId = volumeId;
+                Length = length;
+            }
+
+            public string Path;
+            public string VolumeId;
+            public long Length;
+            public int PendingDelete;
+        }
+
+        /// <summary>
+        /// Claims the oldest eligible published hot segment for migration.
+        /// Excludes pending retention deletes, already-migrating, live buffers, and the dumping buffer.
+        /// </summary>
+        internal bool TryClaimOldestHotSegmentForMigration(out RetainedSegmentVictim victim)
+        {
+            while (_retention.TryClaimOldestForMigration(out victim))
+            {
+                if (_liveBuffers.ContainsKey(victim.SegmentId)
+                    || (_dumping is { } dumping && dumping.SegmentId == victim.SegmentId)
+                    || _coldPaths.ContainsKey(victim.SegmentId)
+                    || !_diskPaths.ContainsKey(victim.SegmentId))
+                {
+                    _retention.ReleaseMigrationClaim(victim.SegmentId);
+                    continue;
+                }
+
+                var index = _migrationIndex;
+                if (index is not null)
+                {
+                    index.Upsert(new HotSegmentMigrationRecord
+                    {
+                        SegmentId = victim.SegmentId,
+                        Tier = HotSegmentTier.Migrating,
+                        HotPath = victim.Path,
+                        Length = victim.Length,
+                    });
+                }
+
+                return true;
+            }
+
+            victim = default;
+            return false;
+        }
+
+        /// <summary>Releases a migration claim after failure (hot source preserved).</summary>
+        internal void ReleaseHotMigrationClaim(uint segmentId)
+        {
+            _retention.ReleaseMigrationClaim(segmentId);
+            var index = _migrationIndex;
+            if (index is not null && index.TryGet(segmentId, out var rec) && rec.Tier == HotSegmentTier.Migrating)
+            {
+                rec.Tier = HotSegmentTier.Hot;
+                rec.ColdPath = null;
+                index.Upsert(rec);
+            }
+        }
+
+        /// <summary>
+        /// Installs the published cold path as authoritative for new readers while hot leases drain.
+        /// </summary>
+        internal void PublishColdSegmentLocation(
+            RetainedSegmentVictim victim,
+            string coldPath,
+            string jbodVolumeId)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(coldPath);
+            ArgumentException.ThrowIfNullOrWhiteSpace(jbodVolumeId);
+            RegisterColdSegment(victim.SegmentId, coldPath, jbodVolumeId, victim.Length);
+            _diskPaths.TryRemove(victim.SegmentId, out _);
+            var index = _migrationIndex;
+            index?.Upsert(new HotSegmentMigrationRecord
+            {
+                SegmentId = victim.SegmentId,
+                Tier = HotSegmentTier.Cold,
+                HotPath = victim.Path,
+                ColdPath = coldPath,
+                JbodVolumeId = jbodVolumeId,
+                Length = victim.Length,
+            });
+
+            var coldFull = Path.GetFullPath(coldPath);
+            var shardDir = Path.GetDirectoryName(coldFull)
+                ?? throw new InvalidOperationException("Cold path has no shard directory.");
+            var jbodRoot = Path.GetDirectoryName(shardDir)
+                ?? throw new InvalidOperationException("Cold path has no JBOD root.");
+            var relative = Path.GetRelativePath(jbodRoot, coldFull).Replace('\\', '/');
+            _sqlite.CommitColdSegmentLocation(
+                victim.SegmentId,
+                jbodVolumeId,
+                relative,
+                victim.Length,
+                DateTimeOffset.UtcNow);
+        }
+
+        /// <summary>
+        /// Deletes the NVMe source after cold publish once hot reader leases drain, then drops hot retention bytes.
+        /// </summary>
+        internal async Task CompleteHotSourceDeletionAfterMigrationAsync(
+            RetainedSegmentVictim victim,
+            CancellationToken cancellationToken)
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(5);
+            while (_diskLeases.GetRefCount(victim.SegmentId) > 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (DateTime.UtcNow >= deadline)
+                {
+                    throw new TimeoutException(
+                        "Timed out waiting for hot reader leases before deleting migrated segment "
+                        + victim.SegmentId.ToString());
+                }
+
+                await Task.Delay(5, cancellationToken).ConfigureAwait(false);
+            }
+
+            _readHandles?.Remove(victim.SegmentId);
+            if (File.Exists(victim.Path))
+            {
+                File.Delete(victim.Path);
+            }
+
+            _retention.CompleteMigrationRemoval(victim);
+            Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
+            var index = _migrationIndex;
+            if (index is not null)
+            {
+                index.Upsert(new HotSegmentMigrationRecord
+                {
+                    SegmentId = victim.SegmentId,
+                    Tier = HotSegmentTier.Cold,
+                    HotPath = null,
+                    ColdPath = _coldPaths.TryGetValue(victim.SegmentId, out var cold) ? cold : null,
+                    Length = victim.Length,
+                });
+            }
+        }
+
+        /// <summary>
+        /// Startup recovery for migration: drop incomplete cold temps; reconcile interrupted
+        /// migration-index records; ensure cold paths from SQLite. Does not enumerate or parse
+        /// published cold <c>.hsg</c> files for article-index reconstruction.
+        /// </summary>
+        internal void RecoverMigrationState(IReadOnlyList<(string VolumeId, string JbodPath)> jbodDestinations)
+        {
+            ArgumentNullException.ThrowIfNull(jbodDestinations);
+            var index = _migrationIndex ?? throw new InvalidOperationException("Store is not open.");
+            index.Load();
+
+            foreach (var (_, jbodPath) in jbodDestinations)
+            {
+                foreach (var tmp in SegmentPathLayout.EnumerateColdMigrationTempFiles(jbodPath))
+                {
+                    try
+                    {
+                        File.Delete(tmp);
+                        MemoryDumpRetentionLogMessages.OrphanTempDeleted(_logger, tmp, 0);
+                    }
+                    catch (Exception ex)
+                    {
+                        MemoryDumpRetentionLogMessages.InventorySkipped(
+                            _logger,
+                            tmp,
+                            "mig-temp-delete-failed:" + ex.GetType().Name);
+                    }
+                }
+            }
+
+            foreach (var rec in index.Snapshot())
+            {
+                var hotExists = !string.IsNullOrWhiteSpace(rec.HotPath) && File.Exists(rec.HotPath);
+                var coldExists = !string.IsNullOrWhiteSpace(rec.ColdPath) && File.Exists(rec.ColdPath);
+
+                if (rec.Tier == HotSegmentTier.Migrating)
+                {
+                    if (coldExists)
+                    {
+                        RegisterColdSegment(
+                            rec.SegmentId,
+                            rec.ColdPath!,
+                            rec.JbodVolumeId ?? string.Empty,
+                            rec.Length > 0 ? rec.Length : new FileInfo(rec.ColdPath!).Length);
+                        _diskPaths.TryRemove(rec.SegmentId, out _);
+                        _retention.MarkMigratingForRecovery(rec.SegmentId);
+                        rec.Tier = HotSegmentTier.Cold;
+                        index.Upsert(rec);
+                        if (hotExists)
+                        {
+                            // Leave hot file for lease-safe deletion by a worker.
+                            _retention.MarkMigratingForRecovery(rec.SegmentId);
+                        }
+                        else
+                        {
+                            _retention.CompleteMigrationRemoval(
+                                new RetainedSegmentVictim(rec.SegmentId, rec.HotPath ?? string.Empty, rec.Length));
+                            Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
+                            rec.HotPath = null;
+                            index.Upsert(rec);
+                        }
+                    }
+                    else if (hotExists)
+                    {
+                        rec.Tier = HotSegmentTier.Hot;
+                        rec.ColdPath = null;
+                        index.Upsert(rec);
+                        _retention.ReleaseMigrationClaim(rec.SegmentId);
+                    }
+                    else
+                    {
+                        throw new InvalidOperationException(
+                            "Migration recovery found neither hot nor cold copy for segment "
+                            + rec.SegmentId.ToString()
+                            + ".");
+                    }
+                }
+                else if (rec.Tier == HotSegmentTier.Cold)
+                {
+                    if (coldExists)
+                    {
+                        RegisterColdSegment(
+                            rec.SegmentId,
+                            rec.ColdPath!,
+                            rec.JbodVolumeId ?? string.Empty,
+                            rec.Length > 0 ? rec.Length : new FileInfo(rec.ColdPath!).Length);
+                        _diskPaths.TryRemove(rec.SegmentId, out _);
+                        if (hotExists)
+                        {
+                            _retention.MarkMigratingForRecovery(rec.SegmentId);
+                        }
+                        else if (_retention.IsMigrating(rec.SegmentId)
+                                 || _retention.GetRetainedSegmentIdsAscending().Contains(rec.SegmentId))
+                        {
+                            _retention.CompleteMigrationRemoval(
+                                new RetainedSegmentVictim(rec.SegmentId, rec.HotPath ?? string.Empty, rec.Length));
+                            Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
+                        }
+                    }
+                    else if (hotExists)
+                    {
+                        rec.Tier = HotSegmentTier.Hot;
+                        rec.ColdPath = null;
+                        index.Upsert(rec);
+                        _coldPaths.TryRemove(rec.SegmentId, out _);
+                        _coldRegistry.TryRemove(rec.SegmentId, out _);
+                        if (!_diskPaths.ContainsKey(rec.SegmentId))
+                        {
+                            _diskPaths[rec.SegmentId] = rec.HotPath!;
+                        }
+                    }
+                    else
+                    {
+                        throw new InvalidOperationException(
+                            "Cold-tier record missing both copies for segment "
+                            + rec.SegmentId.ToString()
+                            + ".");
+                    }
+                }
+            }
+
+            // Authoritative cold locations come from SQLite (and OpenAsync). Do not scan JBOD trees
+            // for orphan .hsg files or re-parse article contents here.
+            if (_sqlite.IsOpen)
+            {
+                InstallPublishedLocationsFromSqlite(
+                    _root ?? Path.GetFullPath(_options.RootDirectory),
+                    _sqlite.ListPublishedSegments(),
+                    jbodDestinations);
+            }
+
+            Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
+        }
+
+        /// <summary>Test helper: waits until retention is at/under target or timeout (readers may delay).</summary>
+        internal async Task WaitForRetentionConvergenceAsync(
+            TimeSpan timeout,
+            CancellationToken cancellationToken = default)
+        {
+            var deadline = DateTime.UtcNow + timeout;
+            RequestRetentionSweep("test-converge");
+            while (DateTime.UtcNow < deadline)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!_retention.IsOverTarget && Volatile.Read(ref _retentionSweepRunning) == 0)
+                {
+                    return;
+                }
+
+                await Task.Delay(5, cancellationToken).ConfigureAwait(false);
+                RequestRetentionSweep("test-converge");
+            }
+        }
+
+        private void ThrowIfDumpFaulted()
+        {
+            var fault = Volatile.Read(ref _dumpFault);
+            if (fault is not null)
+            {
+                throw new InvalidOperationException("Segment dump failed; sealed buffer retained.", fault);
+            }
+        }
+
+        private bool TryResolveArticleFromSqlite(HashedMessageId id, out SegmentIndexEntry entry)
+        {
+            entry = default;
+            if (!_sqlite.IsOpen || !_sqlite.TryGetArticle(id, out var row))
+            {
+                return false;
+            }
+
+            entry = new SegmentIndexEntry(row.SegmentId, row.RecordOffset, row.PayloadLength);
+            _ = _index.TryAdd(id, entry);
+            return true;
+        }
+
+        private void InstallPublishedLocationsFromSqlite(
+            string hotRoot,
+            IReadOnlyList<IndexedSegmentRow> publishedSegments,
+            IReadOnlyList<(string VolumeId, string JbodPath)>? jbodOverride = null)
+        {
+            var jbod = jbodOverride ?? _coldDestinations;
+            var jbodById = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (volumeId, jbodPath) in jbod)
+            {
+                if (!string.IsNullOrWhiteSpace(volumeId) && !string.IsNullOrWhiteSpace(jbodPath))
+                {
+                    jbodById[volumeId.Trim()] = Path.GetFullPath(jbodPath.Trim());
+                }
+            }
+
+            var hotEntries = new List<(uint SegmentId, string Path, long Length)>();
+            foreach (var seg in publishedSegments)
+            {
+                if (seg.State != IndexedSegmentState.Published)
+                {
+                    continue;
+                }
+
+                var relative = seg.RelativePath.Replace('/', Path.DirectorySeparatorChar);
+                if (seg.Tier == IndexedStorageTier.Hot)
+                {
+                    var full = Path.GetFullPath(Path.Combine(hotRoot, relative));
+                    _diskPaths[seg.SegmentId] = full;
+                    hotEntries.Add((seg.SegmentId, full, seg.FileLengthBytes));
+                }
+                else if (seg.Tier == IndexedStorageTier.Cold)
+                {
+                    if (!jbodById.TryGetValue(seg.StorageVolumeId, out var jbodRoot))
+                    {
+                        MemoryDumpRetentionLogMessages.InventorySkipped(
+                            _logger,
+                            seg.RelativePath,
+                            "cold-volume-unresolved:" + seg.StorageVolumeId);
+                        continue;
+                    }
+
+                    var full = Path.GetFullPath(Path.Combine(jbodRoot, relative));
+                    RegisterColdSegment(seg.SegmentId, full, seg.StorageVolumeId, seg.FileLengthBytes);
+                    _diskPaths.TryRemove(seg.SegmentId, out _);
+                }
+            }
+
+            // Retention uses SQLite FileLengthBytes — no FileInfo / content reads of .hsg files.
+            _retention.ReplaceInventory(hotEntries);
+        }
+
+        private void MarkSegmentUnavailable(uint segmentId, string path, Exception ex)
+        {
+            _diskPaths.TryRemove(segmentId, out _);
+            _coldPaths.TryRemove(segmentId, out _);
+            UnindexSegmentArticles(segmentId);
+
+            if (_sqlite.IsOpen)
+            {
+                _sqlite.MarkSegmentMissing(segmentId, DateTimeOffset.UtcNow);
+            }
+
+            MemoryDumpRetentionLogMessages.InventorySkipped(
+                _logger,
+                path,
+                "segment-unavailable:" + ex.GetType().Name);
+        }
+
+        /// <summary>
+        /// Removes in-memory article locators for a segment. Uses SQLite key lists when available
+        /// (O(articles-in-segment)) instead of scanning the full compact table.
+        /// </summary>
+        private void UnindexSegmentArticles(uint segmentId)
+        {
+            long payloadRemoved;
+            if (_sqlite.IsOpen)
+            {
+                var rows = _sqlite.ListArticlesForSegment(segmentId);
+                if (rows.Count == 0)
+                {
+                    return;
+                }
+
+                var keys = new HashedMessageId[rows.Count];
+                for (var i = 0; i < rows.Count; i++)
+                {
+                    keys[i] = rows[i].ArticleKey;
+                }
+
+                _ = _index.RemoveKeys(keys, out payloadRemoved);
+            }
+            else
+            {
+                _ = _index.RemoveAllForSegment(segmentId, out payloadRemoved);
+            }
+
+            if (payloadRemoved > 0)
+            {
+                Interlocked.Add(ref _payloadBytes, -payloadRemoved);
+            }
+        }
+
+        private void CommitHotSegmentToSqlite(uint segmentId, string finalPath, long fileLengthBytes)
+        {
+            if (!_sqlite.IsOpen)
+            {
+                return;
+            }
+
+            var root = _root ?? Path.GetFullPath(_options.RootDirectory);
+            var relative = Path.GetRelativePath(root, Path.GetFullPath(finalPath)).Replace('\\', '/');
+            var articles = CollectArticlesForSegment(segmentId);
+            _sqlite.CommitHotSegmentPublished(
+                segmentId,
+                relative,
+                fileLengthBytes,
+                articles,
+                DateTimeOffset.UtcNow);
+        }
+
+        private List<(HashedMessageId Key, SegmentIndexEntry Entry)> CollectArticlesForSegment(uint segmentId)
+        {
+            var list = new List<(HashedMessageId, SegmentIndexEntry)>();
+            foreach (var pair in _index.Enumerate())
+            {
+                if (pair.Value.SegmentId == segmentId)
+                {
+                    list.Add((pair.Key, pair.Value));
+                }
+            }
+
+            return list;
+        }
+
+        private static HotArticlePublishResult AlreadyExists(SegmentIndexEntry entry) =>
+            new(
+                HotArticlePublishStatus.AlreadyExists,
+                SegmentPathLayout.FormatLocator(entry.SegmentId, entry.RecordOffset, entry.PayloadLength),
+                entry.PayloadLength,
+                null);
+    }
+}

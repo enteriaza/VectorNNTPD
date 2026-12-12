@@ -10,11 +10,11 @@ Solution-wide rules in `vectornntp-core.mdc` and the glob-scoped standards still
 
 ## Boundaries
 
-Common owns reusable implementations: ACME and DNS-01, Cloudflare DNS reconciliation, authoritative DNS queries, bind-address eligibility, the listening-socket and `System.IO.Pipelines` duplex transport (`SocketAcceptListener`, `NntpConnection`, `NntpPipeOptions`, outbound rate limiting, `NntpConnectionStream`), configuration helpers (`ApplicationFqdn`, `ServerIdRules`, `VectorEnvironment`, `ApplicationLocalPath`, `ApplicationJsonConfiguration`), NntpDB connectivity, article primitives (`ArticleRecord`, CanonicalV1 materialization, yEnc validation, OverviewDB codec), VATP framing, RabbitMQ connectivity, gzip rolling log sinks, cache-fleet wire contracts, and the `ApplicationLifecycle` / `ApplicationServiceManager` stack used by Storage, Reader, and Transit.
+Common owns reusable implementations: ACME and DNS-01, Cloudflare DNS reconciliation, authoritative DNS queries, bind-address eligibility, the listening-socket and `System.IO.Pipelines` duplex transport (`SocketAcceptListener`, `NntpConnection`, `NntpPipeOptions`, outbound rate limiting, `NntpConnectionStream`), NNTP multiline delimiter search (`Nntp.Framing.NntpDelimiterSearch`, shared by Transit/Reader facades and Storage ingest), configuration helpers (`ApplicationFqdn`, `ServerIdRules`, `VectorEnvironment`, `ApplicationLocalPath`, `ApplicationJsonConfiguration`), NntpDB connectivity, article primitives (`ArticleRecord`, CanonicalV1 materialization, yEnc validation, OverviewDB codec), RabbitMQ connectivity, gzip rolling log sinks, cache-fleet wire contracts, and the `ApplicationLifecycle` / `ApplicationServiceManager` stack used by Storage, Reader, and Transit.
 
 Common does **not** own: application topology or host startup order, NNTP session/command servers, RabbitMQ exchange/queue/binding declarations, Article Work, Management HTTP, or OverviewDB publishing. Do not move host code into Common, and do not add another shared project beside it.
 
-Authoritative documents: `docs/common/README.md`, `docs/common/architecture.md`, `docs/common/configuration.md`, `docs/common/ArticleRecord.md`, `docs/common/vatp.md`. `docs/common/systemd-host-abstraction.md` is a proposal only.
+Authoritative documents: `docs/common/README.md`, `docs/common/architecture.md`, `docs/common/configuration.md`, `docs/common/ArticleRecord.md`. `docs/common/systemd-host-abstraction.md` is a proposal only.
 
 ## Blast radius
 

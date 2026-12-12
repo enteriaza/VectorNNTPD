@@ -11,7 +11,7 @@ namespace VectorNNTPD.Common.Messaging.Cache
     /// <remarks>
     /// Request properties: <c>version</c>, <c>requestId</c>, <c>articleId</c>.
     /// Response properties: <c>version</c>, <c>requestId</c>, <c>serverId</c>, <c>fqdn</c>,
-    /// <c>articleId</c>, <c>vatpPort</c>. A response that includes <c>uri</c> is rejected.
+    /// <c>articleId</c>, <c>listenerPort</c>. A response that includes <c>uri</c> is rejected.
     /// AMQP <c>CorrelationId</c>, <c>ReplyTo</c>, and
     /// <c>Expiration</c> are never JSON fields.
     /// </remarks>
@@ -116,14 +116,14 @@ namespace VectorNNTPD.Common.Messaging.Cache
                 throw new InvalidOperationException("Storage lookup response requires a non-empty fqdn.");
             }
 
-            if (!VatpEndpointFields.IsCanonicalFqdn(response.Fqdn))
+            if (!CacheEndpointFields.IsCanonicalFqdn(response.Fqdn))
             {
                 throw new InvalidOperationException("Storage lookup response requires a canonical fqdn.");
             }
 
-            if (!VatpEndpointFields.IsCanonicalPort(response.VatpPort))
+            if (!CacheEndpointFields.IsCanonicalPort(response.ListenerPort))
             {
-                throw new InvalidOperationException("Storage lookup response requires a vatpPort in the range 1–65535.");
+                throw new InvalidOperationException("Storage lookup response requires a listenerPort in the range 1–65535.");
             }
 
             var writer = new ArrayBufferWriter<byte>();
@@ -134,7 +134,7 @@ namespace VectorNNTPD.Common.Messaging.Cache
             jsonWriter.WriteNumber("serverId", response.ServerId);
             jsonWriter.WriteString("fqdn", response.Fqdn);
             jsonWriter.WriteString("articleId", response.ArticleId.ToLowerHexString());
-            jsonWriter.WriteNumber("vatpPort", response.VatpPort);
+            jsonWriter.WriteNumber("listenerPort", response.ListenerPort);
             jsonWriter.WriteEndObject();
             jsonWriter.Flush();
             return writer.WrittenSpan.ToArray();
@@ -196,14 +196,20 @@ namespace VectorNNTPD.Common.Messaging.Cache
                     return false;
                 }
 
-                if (!TryReadInt32(root, "vatpPort", out var vatpPort, out reason)
-                    || !VatpEndpointFields.IsCanonicalPort(vatpPort))
+                if (root.TryGetProperty("vatpPort", out _))
                 {
-                    reason = "Lookup response vatpPort must be an integer in the range 1–65535.";
+                    reason = "Lookup response must not include 'vatpPort'; use 'listenerPort'.";
                     return false;
                 }
 
-                if (!VatpEndpointFields.IsCanonicalFqdn(fqdn))
+                if (!TryReadInt32(root, "listenerPort", out var listenerPort, out reason)
+                    || !CacheEndpointFields.IsCanonicalPort(listenerPort))
+                {
+                    reason = "Lookup response listenerPort must be an integer in the range 1–65535.";
+                    return false;
+                }
+
+                if (!CacheEndpointFields.IsCanonicalFqdn(fqdn))
                 {
                     reason = "Lookup response fqdn must be a lowercase dotted DNS name.";
                     return false;
@@ -215,7 +221,7 @@ namespace VectorNNTPD.Common.Messaging.Cache
                     serverId,
                     fqdn.Trim(),
                     articleId,
-                    vatpPort);
+                    listenerPort);
                 reason = string.Empty;
                 return true;
             }

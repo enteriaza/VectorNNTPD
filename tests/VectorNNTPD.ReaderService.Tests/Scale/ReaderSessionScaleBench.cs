@@ -19,7 +19,7 @@ using VectorNNTPD.ReaderService.Session;
 using VectorNNTPD.ReaderService.Session.Authentication;
 using VectorNNTPD.ReaderService.Storage;
 using VectorNNTPD.ReaderService.Tests.Transport.BackFillerNntp;
-using VectorNNTPD.ReaderService.Tests.Transport.Vatp;
+using VectorNNTPD.ReaderService.Tests.TestDoubles;
 using VectorNNTPD.ReaderService.Transit;
 using VectorNNTPD.ReaderService.Transport.BackFillerNntp;
 
@@ -363,7 +363,7 @@ public sealed class ReaderSessionScaleBench
         var allocBefore = GC.GetTotalAllocatedBytes(precise: true);
         var cpuBefore = proc.TotalProcessorTime;
 
-        using var certificate = VatpTestCertificates.CreateServerCertificate(CacheHost);
+        using var certificate = TlsTestCertificates.CreateServerCertificate(CacheHost);
         await using var cache = new LoopbackTlsCacheListener(certificate);
         var articles = BuildArticles(scenario.Mix, cache);
         if (scenario.Mode != RetrievalMode.None && articles.Count == 0)

@@ -16,10 +16,9 @@ ReaderService and TransitService consume Common for ACME/Cloudflare/NntpDB/artic
 - Options types those hosts adapt into (`VectorNNTPD.Common.Configuration`), including `ApplicationFqdn`, `ServerIdRules`, `VectorEnvironment`, `ApplicationLocalPath`, and `ApplicationJsonConfiguration`. Relative paths must stay inside the application base after `Path.GetFullPath` normalization. Rooted paths stay rooted. The check does not follow symlinks or junctions. StorageService keeps a separate `StorageRelativePath` helper for joining validated leaf segments under spool/sysfs bases; that is not a substitute for `ApplicationLocalPath`. See [configuration.md](configuration.md#application-local-and-storage-relative-paths). The JSON helper removes Generic Host `appsettings` sources and registers `{entry assembly}.json`. RabbitMQ settings are MySQL-exclusive (`nntpsharedconfig`); there is no shared RabbitMQ JSON file.
 - NntpDB connection options and MySQL session (`VectorNNTPD.Common.NntpDb`)
 - Article content primitives: parser, `ArticleRecord`, `ArticleId`, classification, yEnc validation, and OverviewDB protobuf codec (`VectorNNTPD.Common.Articles`)
-- Vector Article Transfer Protocol framing (`VectorNNTPD.Common.Transport.ArticleTransfer`)
 - RabbitMQ connectivity: options, connection lifecycle, and channel adapters (`VectorNNTPD.Common.Messaging.RabbitMq`)
 - Host logging engine and rolling gzip file logging: `HostFileLogging`, `HostLoggingOptions`, `GzipRollingFileSink`, `GzipLogFileCompressor`, `ActiveLogFileWriter`, and `PeriodicFileFlushSink` (`VectorNNTPD.Common.Logging`). BackFiller and StorageService select targets via `{Host}:Logging`; Reader/Transit still use their own Serilog JSON hosts.
-- StorageServer cache-fleet advertisement and lookup wire contracts (`VectorNNTPD.Common.Messaging.Cache`). BackFiller does not declare or consume those exchanges. Article Work checks listener FQDN and port with `VatpEndpointFields`.
+- StorageServer cache-fleet advertisement and lookup wire contracts (`VectorNNTPD.Common.Messaging.Cache`). BackFiller does not declare or consume those exchanges. Article Work checks listener FQDN and port with `CacheEndpointFields`.
 
 RabbitMQ exchange, queue, and binding declaration stays with the application. Article Work and Management HTTP stay with the application. Common does not declare them.
 
@@ -28,7 +27,6 @@ RabbitMQ exchange, queue, and binding declaration stays with the application. Ar
 | Destination | Source in VectorNNTP |
 |---|---|
 | [ArticleRecord.md](ArticleRecord.md) | `docs/ArticleRecord.md` |
-| [vatp.md](vatp.md) | `docs/vatp.md` |
 | [architecture.md](architecture.md) | Common-owned passages in `docs/architecture.md` |
 | [configuration.md](configuration.md) | Common-owned passages in `docs/configuration.md` |
 | [systemd-host-abstraction.md](systemd-host-abstraction.md) | Design proposal only (not implemented); compares Storage and BackFiller systemd stacks |

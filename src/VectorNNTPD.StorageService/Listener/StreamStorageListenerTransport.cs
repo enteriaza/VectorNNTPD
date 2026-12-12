@@ -4,11 +4,15 @@ namespace VectorNNTPD.StorageService.Listener
 {
     /// <summary>
     /// Stream adapter that applies the configured I/O no-progress timeout to each read or write.
-    /// Successive reads reuse one timeout source, and successive writes reuse another.
-    /// One read may overlap one write. Queue admission may suspend the read timer while waiting
-    /// for capacity. Two overlapping reads, or two overlapping writes, are not supported.
     /// </summary>
-    public sealed class StreamStorageListenerTransport : IStorageListenerTransport
+    /// <remarks>
+    /// Retained for timeout / TLS-thread cost instrumentation tests. Production Storage sessions
+    /// consume <see cref="VectorNNTPD.Common.Networking.Transport.INntpConnection"/> pipes via
+    /// <see cref="NntpConnectionStorageListenerTransport"/>.
+    /// Successive reads reuse one timeout source, and successive writes reuse another.
+    /// One read may overlap one write. Two overlapping reads, or two overlapping writes, are not supported.
+    /// </remarks>
+    public sealed class StreamStorageListenerTransport : IAsyncDisposable
     {
         private readonly Stream _stream;
         private readonly TimeSpan _ioProgressTimeout;

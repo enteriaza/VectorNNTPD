@@ -1,17 +1,22 @@
+using System.IO.Pipelines;
+
 namespace VectorNNTPD.StorageService.Listener
 {
-    /// <summary>One established TLS transport owned by a StorageServer NNTP feed session.</summary>
+    /// <summary>
+    /// One established NNTP feed transport owned by a StorageServer session.
+    /// Exposes the shared duplex pipe pair; the session is the sole <see cref="Input"/> consumer.
+    /// </summary>
     public interface IStorageListenerTransport : IAsyncDisposable
     {
-        /// <summary>Reads bytes. Zero means the peer closed.</summary>
-        ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken);
+        /// <summary>Octets received from the peer (after TLS decryption when applicable).</summary>
+        PipeReader Input { get; }
 
-        /// <summary>Writes bytes and returns how many were accepted.</summary>
-        ValueTask<int> WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken);
+        /// <summary>Octets to send to the peer (before TLS encryption when applicable).</summary>
+        PipeWriter Output { get; }
 
         /// <summary>
-        /// Suspends or resumes the read no-progress timeout.
-        /// A TAKETHIS wait for queue capacity suspends it until that wait ends.
+        /// Suspends or resumes the session read no-progress timeout.
+        /// A TAKETHIS wait for pipeline capacity suspends it until that wait ends.
         /// </summary>
         /// <param name="suspended"><see langword="true"/> to disarm the outstanding read timer.</param>
         void SetReadProgressSuspended(bool suspended) { }

@@ -114,10 +114,11 @@ internal sealed class Phase5RealReaderHost : IAsyncDisposable
 
         var managementHttp = new HttpClient
         {
-            BaseAddress = new Uri("http://198.18.0.3:15672/"),
             Timeout = TimeSpan.FromSeconds(10),
         };
-        var inventory = new RabbitMqManagementHttpClient(managementHttp, Options.Create(rabbitOptions));
+        var inventory = new RabbitMqManagementHttpClient(
+            new Phase5ManagementHttpClientFactory(managementHttp),
+            Options.Create(rabbitOptions));
 
         var rpc = new ArticleWorkRpcService(
             rabbit,
@@ -230,5 +231,11 @@ internal sealed class Phase5RealReaderHost : IAsyncDisposable
 
             return ValueTask.FromResult(NntpAuthenticationResult.Failed);
         }
+    }
+
+    /// <summary>Returns the lab <see cref="HttpClient"/> for Management inventory calls.</summary>
+    private sealed class Phase5ManagementHttpClientFactory(HttpClient client) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => client;
     }
 }

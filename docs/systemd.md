@@ -7,7 +7,7 @@ This document covers Type=notify readiness, STOPPING, optional watchdog, journal
 and unit hardening. It does **not** replace the full install ceremony in
 [../README.md](../README.md) (account creation, `install` modes, environment-file
 secrets handling). It does **not** cover NNTP listeners, RabbitMQ topology, Article Work,
-or VATP details — see [architecture.md](architecture.md) and [common/vatp.md](common/vatp.md).
+or NNTP TLS listener details — see [architecture.md](architecture.md) and [storage.md](storage.md).
 
 Both hosts share the same *operational* systemd contract (Type=notify, READY/STOPPING,
 optional WatchdogSec, journald) but keep **distinct** readiness and notify-failure

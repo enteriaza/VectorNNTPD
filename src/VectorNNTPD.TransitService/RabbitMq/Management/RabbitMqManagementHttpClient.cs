@@ -2,7 +2,6 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using Microsoft.Extensions.Options;
-using VectorNNTPD.TransitService.Configuration;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 
 namespace VectorNNTPD.TransitService.RabbitMq.Management
@@ -15,23 +14,32 @@ namespace VectorNNTPD.TransitService.RabbitMq.Management
     /// Authenticates with HTTP Basic using <see cref="RabbitMqOptions.Username"/> /
     /// <see cref="RabbitMqOptions.Password"/>. Never logs credentials or the
     /// <c>Authorization</c> header. Uses source-generated JSON deserialization.
+    /// Reads <see cref="RabbitMqManagementOptions.BaseUrl"/> on each call so MySQL
+    /// <c>nntpsharedconfig</c> publish (after the Placeholder seed) is observed; absolute
+    /// request URIs are built per call so a sticky <see cref="HttpClient.BaseAddress"/> cannot
+    /// retain the Placeholder <c>127.0.0.1</c> Management root.
     /// </remarks>
     internal sealed class RabbitMqManagementHttpClient : IRabbitMqManagementQueueInventory
     {
         /// <summary>Named <see cref="IHttpClientFactory"/> client for Management API calls.</summary>
         internal const string HttpClientName = "RabbitMqManagement";
 
-        private readonly HttpClient _httpClient;
+        private readonly IHttpClientFactory _httpClientFactory;
         private readonly IOptions<RabbitMqOptions> _options;
 
-        /// <summary>Initializes a new Management API client.</summary>
+        /// <summary>
+        /// Initializes a new Management API client that resolves BaseUrl and credentials
+        /// from live <see cref="IOptions{TOptions}"/> on each inventory call.
+        /// </summary>
+        /// <param name="httpClientFactory">Creates the named Management HTTP client per call.</param>
+        /// <param name="options">MySQL-published RabbitMQ options (Management BaseUrl, vhost, credentials).</param>
         public RabbitMqManagementHttpClient(
-            HttpClient httpClient,
+            IHttpClientFactory httpClientFactory,
             IOptions<RabbitMqOptions> options)
         {
-            ArgumentNullException.ThrowIfNull(httpClient);
+            ArgumentNullException.ThrowIfNull(httpClientFactory);
             ArgumentNullException.ThrowIfNull(options);
-            _httpClient = httpClient;
+            _httpClientFactory = httpClientFactory;
             _options = options;
         }
 
@@ -59,7 +67,7 @@ namespace VectorNNTPD.TransitService.RabbitMq.Management
             var virtualHost = string.IsNullOrWhiteSpace(rabbitMq.VirtualHost)
                 ? "/"
                 : rabbitMq.VirtualHost.Trim();
-            var path = $"api/queues/{Uri.EscapeDataString(virtualHost)}";
+            var requestUri = BuildQueuesUri(baseUrl, virtualHost);
 
             var timeoutSeconds = management.RequestTimeoutSeconds is > 0
                 ? management.RequestTimeoutSeconds.Value
@@ -67,16 +75,17 @@ namespace VectorNNTPD.TransitService.RabbitMq.Management
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
-            using var request = new HttpRequestMessage(HttpMethod.Get, path);
+            using var request = new HttpRequestMessage(HttpMethod.Get, requestUri);
             request.Headers.Authorization = new AuthenticationHeaderValue(
                 "Basic",
                 Convert.ToBase64String(Encoding.UTF8.GetBytes($"{username}:{password}")));
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
+            var httpClient = _httpClientFactory.CreateClient(HttpClientName);
             HttpResponseMessage response;
             try
             {
-                response = await _httpClient
+                response = await httpClient
                     .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token)
                     .ConfigureAwait(false);
             }
@@ -143,6 +152,18 @@ namespace VectorNNTPD.TransitService.RabbitMq.Management
 
                 return results;
             }
+        }
+
+        /// <summary>
+        /// Builds an absolute Management queue-list URL from the live BaseUrl (no sticky BaseAddress).
+        /// </summary>
+        /// <param name="baseUrl">Management HTTP root from <c>nntpsharedconfig.rabbitmqmanagementbaseurl</c>.</param>
+        /// <param name="vhost">AMQP virtual host; URI-encoded into the path.</param>
+        /// <returns>Absolute <c>/api/queues/{vhost}</c> URI under <paramref name="baseUrl"/>.</returns>
+        internal static Uri BuildQueuesUri(string baseUrl, string vhost)
+        {
+            var root = baseUrl.Trim().TrimEnd('/');
+            return new Uri($"{root}/api/queues/{Uri.EscapeDataString(vhost)}");
         }
     }
 }

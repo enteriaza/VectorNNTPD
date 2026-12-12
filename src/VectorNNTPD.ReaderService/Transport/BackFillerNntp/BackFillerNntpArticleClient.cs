@@ -50,12 +50,12 @@ namespace VectorNNTPD.ReaderService.Transport.BackFillerNntp
             CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(parser);
-            if (!VatpEndpointFields.IsCanonicalFqdn(fqdn))
+            if (!CacheEndpointFields.IsCanonicalFqdn(fqdn))
             {
                 return BackFillerNntpFetchResult.Temporary("BackFiller endpoint requires a lowercase dotted DNS fqdn.");
             }
 
-            if (!VatpEndpointFields.IsCanonicalPort(listenerPort))
+            if (!CacheEndpointFields.IsCanonicalPort(listenerPort))
             {
                 return BackFillerNntpFetchResult.Temporary("BackFiller endpoint requires a listenerPort in the range 1–65535.");
             }

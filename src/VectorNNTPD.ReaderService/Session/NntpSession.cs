@@ -25,7 +25,6 @@ using VectorNNTPD.ReaderService.Transit;
 using VectorNNTPD.ReaderService.RabbitMq.ArticleWork;
 using VectorNNTPD.ReaderService.Storage;
 using VectorNNTPD.ReaderService.Transport.BackFillerNntp;
-using VectorNNTPD.ReaderService.Transport.Vatp;
 using VectorNNTPD.ReaderService.SessionState.RateLimiting;
 using VectorNNTPD.Common.Networking.Proxy;
 namespace VectorNNTPD.ReaderService.Session
@@ -113,7 +112,6 @@ namespace VectorNNTPD.ReaderService.Session
             IAccountByteAccountant? accountBytes = null,
             IAccountRateAllocator? accountRates = null,
             IArticleWorkRpcClient? articleWorkRpc = null,
-            IVatpArticleClient? vatpArticleClient = null,
             IStorageArticleLookupClient? storageArticleLookup = null,
             IPostFilter? postFilter = null,
             PostFilterMetrics? postFilterMetrics = null,
@@ -190,7 +188,6 @@ namespace VectorNNTPD.ReaderService.Session
             AccountBytes = accountBytes ?? NullAccountByteAccountant.Instance;
             AccountRates = accountRates ?? NullAccountRateAllocator.Instance;
             ArticleWorkRpc = articleWorkRpc;
-            VatpArticleClient = vatpArticleClient;
             BackFillerNntpArticleClient = backFillerNntpArticleClient;
             StorageArticleLookup = storageArticleLookup;
             PostFilter = postFilter ?? DisabledPostFilter.Instance;
@@ -219,14 +216,8 @@ namespace VectorNNTPD.ReaderService.Session
         internal IArticleWorkRpcClient? ArticleWorkRpc { get; }
 
         /// <summary>
-        /// Gets the VATP article client used for positive StorageServer fetches, or
-        /// <see langword="null"/> when tests construct a session without VATP.
-        /// </summary>
-        internal IVatpArticleClient? VatpArticleClient { get; }
-
-        /// <summary>
-        /// Gets the BackFiller NNTP cache client used after ArticleWork Success, or
-        /// <see langword="null"/> when tests construct a session without it.
+        /// Gets the TLS NNTP <c>ARTICLE</c> client used for positive StorageServer fetches and after
+        /// ArticleWork Success, or <see langword="null"/> when tests construct a session without it.
         /// </summary>
         internal IBackFillerNntpArticleClient? BackFillerNntpArticleClient { get; }
 

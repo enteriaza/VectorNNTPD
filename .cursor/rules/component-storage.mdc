@@ -1,5 +1,5 @@
 ---
-description: "StorageService contracts: TLS NNTP feed shell (ARTICLE/TAKETHIS/QUIT), cache.broadcast advertisements, lifecycle. Article storage subsystem removed pending rewrite."
+description: "StorageService contracts: TLS NNTP feed (TAKETHIS→hot datastore, ARTICLE via RAM/hot/cold OpenRead), cache.broadcast advertisements, lifecycle. Old SQLite/segment spool remains removed."
 globs: src/VectorNNTPD.StorageService/**,tests/VectorNNTPD.StorageService.Tests/**,docs/storage.md,docs/storage-nntp-feed.md
 alwaysApply: false
 ---
@@ -10,9 +10,9 @@ Solution-wide rules in `vectornntp-core.mdc` and the glob-scoped standards still
 
 ## Role
 
-StorageService is a TLS-only NNTP feed and cache **host shell**. It accepts TLS sessions, speaks `ARTICLE` / `TAKETHIS` / `QUIT`, publishes capacity advertisements to RabbitMQ `cache.broadcast`, and loads shared MySQL configuration.
+StorageService is a TLS-only NNTP feed and cache host. It accepts TLS sessions, speaks `ARTICLE` / `TAKETHIS` / `QUIT`, measures StorageSpool capacity, publishes capacity advertisements to RabbitMQ `cache.broadcast`, answers `cache.requests` presence lookups from the in-memory published index, and loads shared MySQL configuration.
 
-The previous spool / SQLite index / segment-pool / accepted-article queue subsystem has been **removed**. `ARTICLE` and `TAKETHIS` respond with `500 Storage unavailable` (TAKETHIS still drains the body). Do not reintroduce the old storage architecture or temporary fake engines in this project without an explicit rewrite task.
+The NVMe **hot** datastore accepts `TAKETHIS` and serves `ARTICLE` via `MemoryDumpSegmentStore` (BLAKE3-256 keys, `CompactArticleIndex`, segment leases, hot/cold locations). SQLite is the durable index for startup recovery; the RabbitMQ availability path and NNTP `ARTICLE` path are RAM-only after readiness.
 
 It does not implement Reader/Transit command sets, PostFilter, Redis quota, or Article Work settlement.
 
@@ -21,25 +21,28 @@ Authoritative documents: `docs/storage.md` and `docs/storage-nntp-feed.md`. `doc
 ## Lifecycle
 
 - Uses the Common `ApplicationLifecycle` / `ApplicationServiceManager` stack via `StorageServerHostedService`. Service order is the registration order in `StorageServerServiceCollectionExtensions.AddStorageServerHosting` and is listed in `docs/storage.md` § Startup order.
-- Startup order: NntpDB → nntpsharedconfig → Cloudflare → RabbitMQ → ACME → NNTP listener → AdvertisementPublisher.
+- Startup order: NntpDB → nntpsharedconfig → Cloudflare → RabbitMQ → shared cache consumer (`cache.{fqdn}` bound to requests+broadcast) → VolumeHealthMonitor → SmartMonitoring → CapacityMonitor → HotArticleDatastore → HotSegmentMigration (mandatory; validates distinct physical disks and destination usability per JBOD entry, recovers interrupted migrations, then starts one worker per entry; migration writes gated by `IJbodMigrationDestinationHealth` over volume registry + SMART observation store) → ACME → NNTP listener → AdvertisementPublisher. Invalid or duplicate JBOD physical identity, or an unusable migration destination, fails startup.
 - systemd READY is sent once when `ApplicationLifecycle` reaches `Running`. Notify failures rethrow. `GracefulShutdownTimeout` also drives the host `ShutdownTimeout`.
 
 ## Feed protocol
 
 - TLS 1.2/1.3 before the session. Greeting `200 VectorNNTP StorageServer ready`. Commands: `ARTICLE`, `TAKETHIS`, `QUIT`. No `CAPABILITIES`, `AUTHINFO`, `MODE STREAM`, `CHECK`, or STARTTLS.
 - Command lines are capped at 512 octets including CRLF.
-- `ARTICLE` / `TAKETHIS` never report successful storage or retrieval while the storage rewrite is pending.
-- Reject paths for TAKETHIS drain the body before writing the status so the next command is not contaminated.
+- Session consumes `INntpConnection` `PipeReader`/`PipeWriter` directly (no stream adapter receive loop). `TAKETHIS` is pipelined (depth 16 + aggregate in-flight byte budget); RX frames with Common stuffed-article pipe helpers; publication and ordered `239`/`439` (command Message-ID) run off the RX stack. No article-content validation or size policy. Sealed segments dump to disk with atomic `.hsg` publish; default durability is `FlushToDiskOnPublish=false`. `ARTICLE <message-id>` serves exact stored stuffed octets from the published index under a segment lease.
+- Reject / not-ready TAKETHIS paths still drain/frame the body before writing the status so the next command is not contaminated.
 
 ## Messaging
 
-- Shared Common `RabbitMqService` connection; username and password come from `nntpsharedconfig`. Storage registers connectivity and the advertisement publisher only.
-- `cache.broadcast` is a durable fanout declared by the publisher. Reader and Transit consume advertisements (`StorageServerFleetConsumerService`), so wire changes in Common `Messaging.Cache` types must be coordinated with both.
-- Capacity fields are placeholder zeros (`NoSpoolCapacityReader`). Do not describe them as real capacity.
+- Shared Common `RabbitMqService` connection; username and password come from `nntpsharedconfig`. Storage registers connectivity, one shared cache consumer, volume health monitor, capacity monitor, and the advertisement publisher.
+- One durable queue per instance: `cache.{fqdn}`, bound to both `cache.requests` and `cache.broadcast`. Workers dispatch by AMQP exchange. Request path: RAM presence lookup via `IHotArticleStore.ContainsPublished`, positive `StorageArticleLookupResponse` (silence-on-miss), ACK after confirmed reply publish. Broadcast path updates `IStorageFleetRegistry`. Reader and Transit consume advertisements on their own ephemeral queues (`StorageServerFleetConsumerService`), so wire changes in Common `Messaging.Cache` types must be coordinated with both.
+- Advertised capacity is the Healthy-JBOD aggregate from `StorageVolumeRegistry` (`StorageCapacitySnapshotState`). Hot spool is local-only. Reader contract fields: `totalBytes` / `usedBytes` / `availableBytes`.
 
 ## Configuration and paths
 
 - Section `StorageServer`; RabbitMQ uses the top-level `RabbitMQ` section (MySQL-exclusive). `ServerId` 1-255 (missing is not `0`) and `BindPortTls` are required. `BindPort` is never listened on. FQDN is generated as `cache{ServerId:00}.{DnsSuffix}`.
+- Section `StorageSpool`: owned by `VectorNNTPD.StorageService.{Environment}.json` (not the base JSON) because configuration merges array indices across providers. Hot directory + logical `MaxBytes`, independent JBOD path array with optional `VolumeId`, `InventoryDirectory` for authoritative volume inventory (not on JBOD disks), monitor interval. Paths need not exist at bind time; validation does not create directories. `Development.json` is output-only (`CopyToPublishDirectory=Never`).
+- JBOD volume identity/state lives under `Storage/Volumes/` (`VolumeId` + `Generation`, crash-safe inventory, discovery, mount validation, per-volume I/O gates, recovery, explicit provisioning). A path existing is not Health. No automatic format/fsck/unknown-disk adoption.
+- Native SMART under `Storage/Smart/` (no smartctl/shell). Section `StorageSmart`. Correlates by durable physical identity to `VolumeId`+`Generation`. Collection failure ≠ healthy. Warning/Critical may degrade/fail volumes per explicit policy without bypassing I/O gates. Migration health (`IJbodMigrationDestinationHealth`) requires startup-bound JBOD physical key, volume `PhysicalDeviceIdentity.DurableKey`, and SMART observation durable key to identify the same disk; enumeration-only / ambiguous associations fail closed. Cold JBOD fill is capped at 80% of probed filesystem total per destination (`IColdJbodCapacityCoordinator`); oldest-first cold eviction before migration temp creation; per-volume reservation (not a global lock).
 - `DnsSuffix`, `CloudFlareZoneId`, ACME settings, and RabbitMQ credentials are published from `nntpsharedconfig`, not trusted from JSON after projection.
 - There is no `DbDir`, `SegmentPools`, or `SpoolPersistence` configuration.
 

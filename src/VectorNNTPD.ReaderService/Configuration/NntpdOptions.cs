@@ -434,11 +434,11 @@ namespace VectorNNTPD.ReaderService.Configuration
         public ArticleIngestionOptions ArticleIngestion { get; set; } = new();
 
         /// <summary>
-        /// Gets or sets the BackFiller TLS NNTP cache client pool options (<c>Nntpd:BackFillerNntp</c>).
+        /// Gets or sets the TLS NNTP <c>ARTICLE</c> client pool options (<c>Nntpd:BackFillerNntp</c>).
         /// </summary>
         /// <remarks>
-        /// Used only after an Article Work Success to fetch the article from the BackFiller listener
-        /// named by that response. StorageServer retrieval does not use these settings.
+        /// Used after an Article Work Success and for positive Storage fleet fetches against the
+        /// named <c>fqdn</c>/<c>listenerPort</c> listener.
         /// </remarks>
         [Required]
         public BackFillerNntpOptions BackFillerNntp { get; set; } = new();

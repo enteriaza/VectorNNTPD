@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "VectorNNTPD.TransitService": {
+      "commandName": "Project",
+      "environmentVariables": {
+        "NNTPD__XTRACEKEY": "e10ec624f6b18ecd2deadbe4b3be7de1a58f367b00f6189a481fa6d8451adca6"
+      }
+    }
+  }
+}
