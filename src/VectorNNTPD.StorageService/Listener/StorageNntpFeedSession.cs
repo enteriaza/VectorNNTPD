@@ -43,11 +43,17 @@ namespace VectorNNTPD.StorageService.Listener
         private readonly StorageServerListenerRuntimeOptions _listener;
         private readonly IHotArticleStore _hotStore;
         private readonly ILogger _logger;
+        private readonly string _pathIdentity;
         private StorageNntpResponseWriter? _response;
         private StorageTakeThisPipeline? _takeThis;
         private int _disposed;
 
-        /// <summary>Initializes a Storage NNTP session over an established transport.</summary>
+        /// <summary>
+        /// Initializes a Storage NNTP session over an established transport.
+        /// <paramref name="pathIdentity"/> is the StorageService FQDN from application identity
+        /// (<c>cache{ServerId}.{DnsSuffix}</c>), prepended onto each ingested article's <c>Path:</c>
+        /// header before publication.
+        /// </summary>
         public StorageNntpFeedSession(
             IStorageListenerTransport transport,
             StorageServerListenerRuntimeOptions listener,
@@ -64,6 +70,7 @@ namespace VectorNNTPD.StorageService.Listener
             _listener = listener;
             _hotStore = hotStore;
             _logger = logger;
+            _pathIdentity = pathIdentity.Trim();
         }
 
         /// <summary>Gets the TAKETHIS pipeline when the session is running (tests).</summary>
@@ -80,7 +87,8 @@ namespace VectorNNTPD.StorageService.Listener
                 response,
                 _hotStore,
                 _listener,
-                _logger);
+                _logger,
+                _pathIdentity);
             _response = response;
             _takeThis = takeThis;
 

@@ -17,6 +17,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             await using var harness = await StoreHarness.CreateAsync();
             var messageId = "<take@example>"u8.ToArray();
             var article = "Message-ID: <take@example>\r\nSubject: t\r\n\r\nhello\r\n"u8.ToArray();
+            var expectedStored =
+                "Message-ID: <take@example>\r\nSubject: t\r\nPath: news.usenet.ninja!cache01.test\r\n\r\nhello\r\n"u8.ToArray();
             await using var transport = new DuplexPipeStorageListenerTransport();
             var inbox = CreateInbox();
             var session = CreateSession(transport, harness.Store);
@@ -36,7 +38,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             {
                 using var ms = new MemoryStream();
                 await open.Stream!.CopyToAsync(ms);
-                Assert.Equal(article, ms.ToArray());
+                Assert.Equal(expectedStored, ms.ToArray());
             }
 
             Assert.True(harness.Store.TryGetLocator(id, out var locator));
@@ -49,6 +51,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             await using var harness = await StoreHarness.CreateAsync();
             var messageId = "<cmd@example>"u8.ToArray();
             var article = "Message-ID: <other@example>\r\n\r\nbody\r\n"u8.ToArray();
+            var expectedStored =
+                "Message-ID: <other@example>\r\nPath: news.usenet.ninja!cache01.test\r\n\r\nbody\r\n"u8.ToArray();
             await using var transport = new DuplexPipeStorageListenerTransport();
             var inbox = CreateInbox();
             var session = CreateSession(transport, harness.Store);
@@ -67,7 +71,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             {
                 using var ms = new MemoryStream();
                 await open.Stream!.CopyToAsync(ms);
-                Assert.Equal(article, ms.ToArray());
+                Assert.Equal(expectedStored, ms.ToArray());
             }
         }
 
@@ -77,6 +81,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             await using var harness = await StoreHarness.CreateAsync();
             var messageId = "<stuff@example>"u8.ToArray();
             var article = "Message-ID: <stuff@example>\r\n\r\n..dotted-line\r\n"u8.ToArray();
+            var expectedStored =
+                "Message-ID: <stuff@example>\r\nPath: news.usenet.ninja!cache01.test\r\n\r\n..dotted-line\r\n"u8.ToArray();
             await using var transport = new DuplexPipeStorageListenerTransport();
             var inbox = CreateInbox();
             var session = CreateSession(transport, harness.Store);
@@ -95,7 +101,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             {
                 using var ms = new MemoryStream();
                 await open.Stream!.CopyToAsync(ms);
-                Assert.Equal(article, ms.ToArray());
+                Assert.Equal(expectedStored, ms.ToArray());
             }
         }
 
@@ -122,6 +128,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             await using var harness = await StoreHarness.CreateAsync();
             var messageId = "<roundtrip@example>"u8.ToArray();
             var article = "Message-ID: <roundtrip@example>\r\nSubject: rt\r\n\r\n..stuffed\r\nbody\r\n"u8.ToArray();
+            var expectedStored =
+                "Message-ID: <roundtrip@example>\r\nSubject: rt\r\nPath: news.usenet.ninja!cache01.test\r\n\r\n..stuffed\r\nbody\r\n"u8.ToArray();
             await using var transport = new DuplexPipeStorageListenerTransport();
             var inbox = CreateInbox();
             var session = CreateSession(transport, harness.Store);
@@ -134,7 +142,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             await WriteAsync(transport, "ARTICLE <roundtrip@example>\r\n"u8.ToArray());
             Assert.Equal("220 0 <roundtrip@example> article follows", await ReadLineAsync(transport, inbox));
             var returned = await ReadMultilinePayloadAsync(transport, inbox);
-            Assert.Equal(article, returned);
+            Assert.Equal(expectedStored, returned);
 
             await WriteAsync(transport, "QUIT\r\n"u8.ToArray());
             Assert.Equal("205 Connection closing", await ReadLineAsync(transport, inbox));

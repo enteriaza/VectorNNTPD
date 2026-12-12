@@ -51,6 +51,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             await using var h = await StoreHarness.CreateAsync();
             var messageId = "<nntp-ram@example>"u8.ToArray();
             var article = "Message-ID: <nntp-ram@example>\r\nSubject: r\r\n\r\n..stuffed\r\n"u8.ToArray();
+            var expectedStored =
+                "Message-ID: <nntp-ram@example>\r\nSubject: r\r\nPath: news.usenet.ninja!cache01.test\r\n\r\n..stuffed\r\n"u8.ToArray();
             await using var transport = new DuplexPipeStorageListenerTransport();
             var inbox = new ClientInbox();
             var session = CreateSession(transport, h.Store);
@@ -63,7 +65,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
 
             await WriteAsync(transport, "ARTICLE <nntp-ram@example>\r\n"u8.ToArray());
             Assert.Equal("220 0 <nntp-ram@example> article follows", await ReadLineAsync(transport, inbox));
-            Assert.Equal(article, await ReadMultilinePayloadAsync(transport, inbox));
+            Assert.Equal(expectedStored, await ReadMultilinePayloadAsync(transport, inbox));
             Assert.Empty(SegmentPathLayout.EnumerateHotSegmentFiles(h.Root));
 
             await WriteAsync(transport, "QUIT\r\n"u8.ToArray());

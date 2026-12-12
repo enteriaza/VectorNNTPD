@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using VectorNNTPD.Common.Articles.Validation;
 using VectorNNTPD.Common.Nntp.Framing;
 using VectorNNTPD.StorageService.Configuration;
@@ -31,6 +32,11 @@ namespace VectorNNTPD.StorageService.Listener
     /// exceptions (including dump-fault throws) settle as <c>439</c>. A status is written at most once
     /// per slot; emission failure fail-closes the output pipe rather than abandoning the peer.
     /// </para>
+    /// <para>
+    /// Before publication, <see cref="StorageIngressPathTransformer"/> applies a
+    /// <c>ArticlePathMode.Traverse</c> Path hop using the session StorageService FQDN. Message-ID
+    /// identity remains the command-line Message-ID / BLAKE3 key; Path edits do not re-hash identity.
+    /// </para>
     /// </remarks>
     internal sealed class StorageTakeThisPipeline : IAsyncDisposable
     {
@@ -56,6 +62,7 @@ namespace VectorNNTPD.StorageService.Listener
         private readonly IHotArticleStore _hotStore;
         private readonly StorageServerListenerRuntimeOptions _listener;
         private readonly ILogger _logger;
+        private readonly byte[] _pathIdentity;
         private readonly Slot?[] _slots = new Slot?[Depth];
         private readonly Lock _gate = new();
         private readonly SemaphoreSlim _emitGate = new(1, 1);
@@ -75,24 +82,30 @@ namespace VectorNNTPD.StorageService.Listener
         private long _backpressureWaitTicks;
         private TaskCompletionSource _progress = NewProgress();
 
-        /// <summary>Initializes the per-session TAKETHIS pipeline.</summary>
+        /// <summary>
+        /// Initializes the per-session TAKETHIS pipeline.
+        /// <paramref name="pathIdentity"/> is the StorageService FQDN used for the ingress Path hop.
+        /// </summary>
         public StorageTakeThisPipeline(
             IStorageListenerTransport transport,
             StorageNntpResponseWriter response,
             IHotArticleStore hotStore,
             StorageServerListenerRuntimeOptions listener,
-            ILogger logger)
+            ILogger logger,
+            string pathIdentity)
         {
             ArgumentNullException.ThrowIfNull(transport);
             ArgumentNullException.ThrowIfNull(response);
             ArgumentNullException.ThrowIfNull(hotStore);
             ArgumentNullException.ThrowIfNull(listener);
             ArgumentNullException.ThrowIfNull(logger);
+            ArgumentException.ThrowIfNullOrWhiteSpace(pathIdentity);
             _transport = transport;
             _response = response;
             _hotStore = hotStore;
             _listener = listener;
             _logger = logger;
+            _pathIdentity = Encoding.ASCII.GetBytes(pathIdentity.Trim());
         }
 
         /// <summary>Gets the number of occupied slots.</summary>
@@ -493,6 +506,14 @@ namespace VectorNNTPD.StorageService.Listener
                         0,
                         slot.RejectWithoutPublish ? "article-too-large" : "hot-store-unavailable");
                 }
+                else if (!TryApplyIngressPathHop(slot))
+                {
+                    publishResult = new HotArticlePublishResult(
+                        HotArticlePublishStatus.Failed,
+                        null,
+                        0,
+                        "path-transform-failed");
+                }
                 else
                 {
                     var publishes = Interlocked.Increment(ref _activePublishes);
@@ -606,6 +627,42 @@ namespace VectorNNTPD.StorageService.Listener
             {
                 Interlocked.Decrement(ref _inFlightCompletions);
             }
+        }
+
+        /// <summary>
+        /// Applies the Storage FQDN Path hop to <paramref name="slot"/>'s stuffed payload before publish.
+        /// Updates in-flight byte accounting when the payload grows or shrinks.
+        /// </summary>
+        /// <returns><see langword="false"/> when Path transformation failed closed.</returns>
+        private bool TryApplyIngressPathHop(Slot slot)
+        {
+            var transform = StorageIngressPathTransformer.TryApply(slot.Payload, _pathIdentity);
+            if (transform.Status == StorageIngressPathTransformStatus.Failed)
+            {
+                return false;
+            }
+
+            if (transform.Status == StorageIngressPathTransformStatus.Transformed
+                && transform.TransformedPayload is { } rewritten)
+            {
+                lock (_gate)
+                {
+                    if (!IsPresentNoLock(slot) || slot.Cancelled)
+                    {
+                        return false;
+                    }
+
+                    _inFlightBytes += rewritten.LongLength - slot.Payload.Length;
+                    if (_inFlightBytes > _peakInFlightBytes)
+                    {
+                        _peakInFlightBytes = _inFlightBytes;
+                    }
+
+                    slot.Payload = rewritten;
+                }
+            }
+
+            return true;
         }
 
         private async Task SettleUnexpectedFaultAsync(

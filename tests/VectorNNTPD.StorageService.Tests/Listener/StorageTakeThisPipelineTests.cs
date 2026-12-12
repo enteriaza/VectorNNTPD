@@ -16,6 +16,17 @@ namespace VectorNNTPD.StorageService.Tests.Listener
     {
         private static readonly TimeSpan Safety = TimeSpan.FromSeconds(20);
 
+        private static int CountOccurrences(string haystack, string needle)
+        {
+            var count = 0;
+            for (var index = 0; (index = haystack.IndexOf(needle, index, StringComparison.Ordinal)) >= 0; index += needle.Length)
+            {
+                count++;
+            }
+
+            return count;
+        }
+
         [Fact]
         public void PipelineDepth_IsSixteen()
         {
@@ -372,7 +383,74 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             Assert.Equal("239 <dot@t.test>", await harness.ReadLineAsync());
             await harness.AssertStoredAsync(
                 "<dot@t.test>",
-                Encoding.ASCII.GetBytes("Message-ID: <dot@t.test>\r\n\r\n..line\r\n"));
+                Encoding.ASCII.GetBytes(
+                    "Message-ID: <dot@t.test>\r\nPath: news.usenet.ninja!cache01.test\r\n\r\n..line\r\n"));
+        }
+
+        [Fact]
+        public async Task Ingest_prepends_configured_fqdn_to_existing_Path_before_publish()
+        {
+            await using var harness = await PipelineHarness.StartAsync();
+            var article = Encoding.ASCII.GetBytes(
+                "Message-ID: <path@p.test>\r\n" +
+                "Subject: s\r\n" +
+                "Path: news.usenet.ninja!transit01.usenet.ninja!peer.example\r\n" +
+                "\r\n" +
+                "body-bytes\r\n" +
+                "..dot\r\n" +
+                ".\r\n");
+            await harness.WriteAsync("TAKETHIS <path@p.test>\r\n"u8.ToArray());
+            await harness.WriteAsync(article);
+            Assert.Equal("239 <path@p.test>", await harness.ReadLineAsync());
+
+            var expected = Encoding.ASCII.GetBytes(
+                "Message-ID: <path@p.test>\r\n" +
+                "Subject: s\r\n" +
+                "Path: cache01.test!news.usenet.ninja!transit01.usenet.ninja!peer.example\r\n" +
+                "\r\n" +
+                "body-bytes\r\n" +
+                "..dot\r\n");
+            await harness.AssertStoredAsync("<path@p.test>", expected);
+        }
+
+        [Fact]
+        public async Task Ingest_Path_transform_applies_once_and_preserves_pipelined_settlement()
+        {
+            await using var harness = await PipelineHarness.StartAsync();
+            var first = Encoding.ASCII.GetBytes(
+                "Message-ID: <one@p.test>\r\nPath: peer\r\n\r\none\r\n.\r\n");
+            var second = Encoding.ASCII.GetBytes(
+                "Message-ID: <two@p.test>\r\nPath: peer\r\n\r\ntwo\r\n.\r\n");
+
+            await harness.WriteAsync("TAKETHIS <one@p.test>\r\n"u8.ToArray());
+            await harness.WriteAsync(first);
+            await harness.WriteAsync("TAKETHIS <two@p.test>\r\n"u8.ToArray());
+            await harness.WriteAsync(second);
+
+            Assert.Equal("239 <one@p.test>", await harness.ReadLineAsync());
+            Assert.Equal("239 <two@p.test>", await harness.ReadLineAsync());
+
+            var expectedOne = Encoding.ASCII.GetBytes(
+                "Message-ID: <one@p.test>\r\nPath: news.usenet.ninja!cache01.test!peer\r\n\r\none\r\n");
+            var expectedTwo = Encoding.ASCII.GetBytes(
+                "Message-ID: <two@p.test>\r\nPath: news.usenet.ninja!cache01.test!peer\r\n\r\ntwo\r\n");
+            await harness.AssertStoredAsync("<one@p.test>", expectedOne);
+            await harness.AssertStoredAsync("<two@p.test>", expectedTwo);
+
+            // Stored Path contains the FQDN hop exactly once (no double insert on a single ingest).
+            var stored = Encoding.ASCII.GetString(expectedOne);
+            Assert.Equal(1, CountOccurrences(stored, "cache01.test"));
+        }
+
+        [Fact]
+        public async Task Invalid_Path_settles_439_without_publish()
+        {
+            await using var harness = await PipelineHarness.StartAsync();
+            var article = Encoding.ASCII.GetBytes(
+                "Message-ID: <bad@p.test>\r\nPath: !bad\r\n\r\nbody\r\n.\r\n");
+            await harness.WriteAsync("TAKETHIS <bad@p.test>\r\n"u8.ToArray());
+            await harness.WriteAsync(article);
+            Assert.Equal("439 <bad@p.test>", await harness.ReadLineAsync());
         }
 
         [Fact]
