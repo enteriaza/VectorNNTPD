@@ -172,6 +172,15 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>Latched dump failure; non-null blocks further admits until process restart.</summary>
         private Exception? _dumpFault;
 
+        /// <summary>UTC ticks when <see cref="_dumpFault"/> was latched; 0 when clear.</summary>
+        private long _dumpFaultUtcTicks;
+
+        /// <summary>Segment id of the dump that latched <see cref="_dumpFault"/>; 0 when clear.</summary>
+        private uint _dumpFaultSegmentId;
+
+        /// <summary>Exception type name for the latched dump fault; null when clear.</summary>
+        private string? _dumpFaultErrorType;
+
         /// <summary>Sum of indexed stuffed payload lengths (excludes record overhead).</summary>
         private long _payloadBytes;
 
@@ -216,6 +225,51 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
         /// <summary>Gets whether a dump fault is latched (admits blocked until process restart).</summary>
         internal bool HasDumpFault => Volatile.Read(ref _dumpFault) is not null;
+
+        /// <summary>
+        /// Point-in-time RAM-first durability exposure (sealed backlog, dump-in-progress, dump fault,
+        /// opt-in OS force-flush completions). Does not claim hardware power-loss durability.
+        /// </summary>
+        public HotSegmentDurabilityExposure GetDurabilityExposure()
+        {
+            var fault = Volatile.Read(ref _dumpFault);
+            DateTimeOffset? faultUtc = null;
+            var faultTicks = Volatile.Read(ref _dumpFaultUtcTicks);
+            if (fault is not null && faultTicks > 0)
+            {
+                faultUtc = new DateTimeOffset(faultTicks, TimeSpan.Zero);
+            }
+
+            uint? faultSegment = null;
+            var faultSeg = Volatile.Read(ref _dumpFaultSegmentId);
+            if (fault is not null && faultSeg != 0)
+            {
+                faultSegment = faultSeg;
+            }
+
+            var oldestTicks = _metrics.OldestSealedUndumpedUtcTicks;
+            DateTimeOffset? oldestUtc = oldestTicks > 0
+                ? new DateTimeOffset(oldestTicks, TimeSpan.Zero)
+                : null;
+
+            return new HotSegmentDurabilityExposure(
+                PersistenceMode: _options.PersistenceMode,
+                ForceFlushConfigured: _options.PersistenceMode == MemoryDumpPersistenceMode.FlushBeforePublish,
+                DumpFaultActive: fault is not null,
+                DumpFaultUtc: faultUtc,
+                DumpFaultSegmentId: faultSegment,
+                DumpFaultErrorType: Volatile.Read(ref _dumpFaultErrorType),
+                SealedAwaitingDumpCount: _metrics.SealedAwaitingDumpCount,
+                SealedAwaitingDumpBytes: _metrics.SealedAwaitingDumpBytes,
+                DumpInProgressCount: _metrics.DumpInProgressCount,
+                DumpInProgressBytes: _metrics.DumpInProgressBytes,
+                SealedUndumpedCount: _metrics.SealedUndumpedCount,
+                SealedUndumpedBytes: _metrics.SealedUndumpedBytes,
+                OldestSealedUndumpedUtc: oldestUtc,
+                OsForceFlushCompletions: _metrics.OsForceFlushCompletions,
+                DumpFailures: _metrics.DumpFailures,
+                SegmentsDumped: _metrics.SegmentsDumped);
+        }
 
         /// <summary>UTC ticks when the current active segment was activated (fill sample).</summary>
         private long _activeActivatedUtcTicks;
@@ -1124,10 +1178,12 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     SealStopwatchTicks: 0,
                     SwapStopwatchTicks: 0,
                     HandoffPublishStopwatchTicks: 0);
+                _metrics.NoteSealedAwaitingDump(solo.SegmentId, solo.Used, handoffUtc);
                 NoteDumpEnqueued();
                 if (!_dumpChannel.Writer.TryWrite(job))
                 {
                     NoteDumpCompleted();
+                    _metrics.NoteDumpPublished(solo.SegmentId);
                     _dumping = null;
                     _dumpSlot.Release();
                     return new HotArticlePublishResult(
@@ -1446,6 +1502,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             if (active.IsSealed)
             {
                 // Sealed without a live pending rotation — recreate coordination for this sealed buffer.
+                var sealedUtcTicks = DateTime.UtcNow.Ticks;
                 var fill = new FillSnapshot(
                     active.SegmentId,
                     active.Used,
@@ -1453,10 +1510,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     _activeActivatedUtcTicks,
                     _activeFirstRecordUtcTicks,
                     _activeLastRecordUtcTicks,
-                    DateTime.UtcNow.Ticks,
+                    sealedUtcTicks,
                     _activeAppendWorkTicks,
                     _activeGateWaitTicks,
                     DumpSlotWaitStopwatchTicks: 0);
+                _metrics.NoteSealedAwaitingDump(active.SegmentId, active.Used, sealedUtcTicks);
                 var pending = new PendingRotation(
                     active,
                     fill,
@@ -1640,10 +1698,15 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     swapTicks,
                     handoffTicks);
 
+                _metrics.NoteSealedAwaitingDump(
+                    pending.SealedBuffer.SegmentId,
+                    pending.Fill.BytesUsed,
+                    pending.Fill.SealedUtcTicks);
                 NoteDumpEnqueued();
                 if (!_dumpChannel.Writer.TryWrite(job))
                 {
                     NoteDumpCompleted();
+                    _metrics.NoteDumpPublished(pending.SealedBuffer.SegmentId);
                     _dumping = null;
                     _pendingRotation = null;
                     var ex = new InvalidOperationException(
@@ -1792,6 +1855,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <returns>Fill sample attached to the dump job / metrics.</returns>
         private FillSnapshot CaptureAndResetFillState(MemorySegmentBuffer sealedBuf)
         {
+            var sealedUtcTicks = DateTime.UtcNow.Ticks;
             var snapshot = new FillSnapshot(
                 sealedBuf.SegmentId,
                 sealedBuf.Used,
@@ -1799,10 +1863,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 _activeActivatedUtcTicks,
                 _activeFirstRecordUtcTicks,
                 _activeLastRecordUtcTicks,
-                DateTime.UtcNow.Ticks,
+                sealedUtcTicks,
                 _activeAppendWorkTicks,
                 _activeGateWaitTicks,
                 DumpSlotWaitStopwatchTicks: 0);
+            _metrics.NoteSealedAwaitingDump(sealedBuf.SegmentId, sealedBuf.Used, sealedUtcTicks);
             _activeAppendWorkTicks = 0;
             _activeGateWaitTicks = 0;
             _activeFirstRecordUtcTicks = 0;
@@ -1827,6 +1892,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             var tempPath = SegmentPathLayout.GetHotSegmentTempPath(root, sealedBuf.SegmentId);
             var finalPath = SegmentPathLayout.GetHotSegmentPath(root, sealedBuf.SegmentId);
             var incomingBytes = (long)sealedBuf.Used;
+            _metrics.NoteSealedAwaitingDump(sealedBuf.SegmentId, incomingBytes, sealedUtcTicks > 0 ? sealedUtcTicks : DateTime.UtcNow.Ticks);
+            _metrics.NoteDumpInProgress(sealedBuf.SegmentId);
             var totalStart = Stopwatch.GetTimestamp();
             var scheduleDelayTicks = Math.Max(0, totalStart - job.HandoffPublishedStopwatchTimestamp);
             _metrics.AddDumpScheduleDelay(scheduleDelayTicks);
@@ -1881,6 +1948,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                         ForceFlushSegmentToDisk(fs);
                         flushToDiskTicks = Stopwatch.GetTimestamp() - phase;
                         flushToDiskCompletedUtcTicks = DateTime.UtcNow.Ticks;
+                        _metrics.AddOsForceFlushCompletion();
                     }
                 }
                 finally
@@ -1935,6 +2003,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 // Publish succeeded — retention catches up asynchronously (may temporarily overshoot).
                 RequestRetentionSweep("post-publish");
 
+                _metrics.NoteDumpPublished(sealedBuf.SegmentId);
                 _metrics.AddDumpSuccess(
                     new MemoryDumpSegmentSample(
                         sealedBuf.SegmentId,
@@ -1972,7 +2041,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             catch (Exception ex)
             {
                 _metrics.AddDumpFailure();
+                Volatile.Write(ref _dumpFaultUtcTicks, DateTime.UtcNow.Ticks);
+                Volatile.Write(ref _dumpFaultSegmentId, sealedBuf.SegmentId);
+                Volatile.Write(ref _dumpFaultErrorType, ex.GetType().Name);
                 Volatile.Write(ref _dumpFault, ex);
+                // Keep sealedBuf in the undumped backlog (InProgress) — process-local durability exposure.
                 SignalPendingRotationFault(ex);
                 MemoryDumpRetentionLogMessages.SegmentDumpFailed(
                     _logger,

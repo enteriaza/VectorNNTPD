@@ -228,6 +228,31 @@ segments remain volatile across process death regardless of this setting. SQLite
 `DeferredFlush` exists as an in-process persistence mode for benches/tests; production configuration
 only exposes the boolean above (true/false → FlushBeforePublish / NoForcedFlush).
 
+#### Publication / durability state ladder (observability)
+
+| State | Meaning | Observable via |
+|-------|---------|----------------|
+| TAKETHIS `239` | Article accepted into RAM and indexed | NNTP response; **not** durable storage |
+| Positive `cache.requests` | Article currently indexed in RAM | RabbitMQ presence RPC; **not** durable storage |
+| Sealed | Segment closed to further appends; may still be RAM-only | `HotSegmentDurabilityExposure.SealedAwaitingDump*` / `SealedUndumped*` |
+| Dump in progress | Dump worker writing temp / renaming | `DumpInProgressCount` / `DumpInProgressBytes` |
+| Final `.hsg` published | Temp renamed + SQLite location committed | `SegmentsDumped` / samples; still may be page-cache only when flush is off |
+| OS force-flush completed | Opt-in `Flush(true)` returned successfully | `OsForceFlushCompletions` (0 under default `FlushToDiskOnPublish=false`) |
+| Hardware power-loss durability | Device/firmware dependent | **Not** guaranteed by this host |
+
+`MemoryDumpSegmentStore.GetDurabilityExposure()` aggregates the dump-fault latch, sealed backlog,
+dump-in-progress gauges, and force-flush completion counter. Interpret growth in
+`SealedUndumpedCount` / `OldestSealedUndumpedUtc` as rising process-death exposure for undumped
+RAM. An active `DumpFaultActive` latch means further TAKETHIS admits are blocked until **process
+restart** (the latch is process-local; sealed buffers retained for diagnostics are lost on stop).
+Peers that stop retrying after `239` will not recover undumped RAM data after process death.
+
+Detected orphan `.hsg` files (final rename without SQLite rows) appear as
+`StorageReconciliationWorkerSnapshot.OrphanPhysicalSegments` /
+`StorageReconciliationCoordinatorService.DetectedOrphanPhysicalSegmentsTotal` from Phase-1
+detect-only reconciliation — not as an automatic repair signal. Offline
+`StorageIndexRebuilder` remains the explicit recovery path.
+
 #### Hot `.hsg` rename-before-SQLite failure window and orphan recovery
 
 Hot dump publication order (intentional):

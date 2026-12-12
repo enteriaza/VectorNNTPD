@@ -101,6 +101,18 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         public IReadOnlyList<StorageReconciliationWorkerSnapshot> WorkerSnapshots =>
             _workers.Select(static w => w.Snapshot).ToArray();
 
+        /// <summary>
+        /// Sum of detect-only orphan physical segment counts across worker snapshots.
+        /// </summary>
+        /// <remarks>
+        /// Known discrepancies observed by Phase-1 reconciliation only — not an estimate of
+        /// undiscovered orphans, and not a trigger for import/delete/repair. Offline
+        /// <see cref="StorageIndexRebuilder"/> remains the explicit recovery path.
+        /// </remarks>
+        /// <value>Aggregate <see cref="StorageReconciliationWorkerSnapshot.OrphanPhysicalSegments"/>.</value>
+        public long DetectedOrphanPhysicalSegmentsTotal =>
+            _workers.Sum(static w => w.Snapshot.OrphanPhysicalSegments);
+
         /// <summary>Progress database path when open (tests).</summary>
         /// <value>Sidecar DB path, or <see langword="null"/> when not open.</value>
         public string? ProgressDatabasePath => _progress.DatabasePath;

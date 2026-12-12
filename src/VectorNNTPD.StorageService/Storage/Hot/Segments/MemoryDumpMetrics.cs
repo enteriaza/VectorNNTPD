@@ -87,6 +87,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         private long _rotationValidationRetries;
         /// <summary>Backing store for <see cref="SegmentOpenFaultUnindexed"/>.</summary>
         private long _segmentOpenFaultUnindexed;
+        /// <summary>Backing store for <see cref="OsForceFlushCompletions"/>.</summary>
+        private long _osForceFlushCompletions;
+
+        /// <summary>Serialises sealed undumped backlog map mutations.</summary>
+        private readonly object _sealedBacklogGate = new();
+
+        /// <summary>Sealed segments not yet successfully dump-published (awaiting or in progress).</summary>
+        private readonly Dictionary<uint, SealedBacklogEntry> _sealedBacklog = new();
 
         /// <summary>Creates metrics with the default sample retention cap.</summary>
         public MemoryDumpMetrics()
@@ -221,6 +229,153 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// when the only physical copy becomes unreadable.
         /// </remarks>
         public long SegmentOpenFaultUnindexed => Interlocked.Read(ref _segmentOpenFaultUnindexed);
+
+        /// <summary>
+        /// Successful opt-in <c>Flush(flushToDisk: true)</c> completions before rename.
+        /// Zero when <see cref="MemoryDumpPersistenceMode.NoForcedFlush"/> (the production default).
+        /// </summary>
+        /// <remarks>
+        /// Counts OS flush requests that returned successfully. Does not prove device power-loss
+        /// durability or parent-directory fsync after rename.
+        /// </remarks>
+        public long OsForceFlushCompletions => Interlocked.Read(ref _osForceFlushCompletions);
+
+        /// <summary>Sealed segments awaiting dump-worker claim (not yet in progress).</summary>
+        public int SealedAwaitingDumpCount
+        {
+            get
+            {
+                lock (_sealedBacklogGate)
+                {
+                    var n = 0;
+                    foreach (var entry in _sealedBacklog.Values)
+                    {
+                        if (entry.Phase == SealedBacklogPhase.Awaiting)
+                        {
+                            n++;
+                        }
+                    }
+
+                    return n;
+                }
+            }
+        }
+
+        /// <summary>Aggregate sealed buffer octets awaiting dump-worker claim.</summary>
+        public long SealedAwaitingDumpBytes
+        {
+            get
+            {
+                lock (_sealedBacklogGate)
+                {
+                    long bytes = 0;
+                    foreach (var entry in _sealedBacklog.Values)
+                    {
+                        if (entry.Phase == SealedBacklogPhase.Awaiting)
+                        {
+                            bytes += entry.Bytes;
+                        }
+                    }
+
+                    return bytes;
+                }
+            }
+        }
+
+        /// <summary>Segments currently owned by the dump worker write/rename path (0 or 1).</summary>
+        public int DumpInProgressCount
+        {
+            get
+            {
+                lock (_sealedBacklogGate)
+                {
+                    var n = 0;
+                    foreach (var entry in _sealedBacklog.Values)
+                    {
+                        if (entry.Phase == SealedBacklogPhase.InProgress)
+                        {
+                            n++;
+                        }
+                    }
+
+                    return n;
+                }
+            }
+        }
+
+        /// <summary>Octets of dump-in-progress sealed buffer(s).</summary>
+        public long DumpInProgressBytes
+        {
+            get
+            {
+                lock (_sealedBacklogGate)
+                {
+                    long bytes = 0;
+                    foreach (var entry in _sealedBacklog.Values)
+                    {
+                        if (entry.Phase == SealedBacklogPhase.InProgress)
+                        {
+                            bytes += entry.Bytes;
+                        }
+                    }
+
+                    return bytes;
+                }
+            }
+        }
+
+        /// <summary>Total sealed segments not yet successfully dump-published.</summary>
+        public int SealedUndumpedCount
+        {
+            get
+            {
+                lock (_sealedBacklogGate)
+                {
+                    return _sealedBacklog.Count;
+                }
+            }
+        }
+
+        /// <summary>Aggregate octets of sealed undumped segments.</summary>
+        public long SealedUndumpedBytes
+        {
+            get
+            {
+                lock (_sealedBacklogGate)
+                {
+                    long bytes = 0;
+                    foreach (var entry in _sealedBacklog.Values)
+                    {
+                        bytes += entry.Bytes;
+                    }
+
+                    return bytes;
+                }
+            }
+        }
+
+        /// <summary>
+        /// UTC ticks of the oldest sealed undumped segment; 0 when the backlog is empty.
+        /// </summary>
+        public long OldestSealedUndumpedUtcTicks
+        {
+            get
+            {
+                lock (_sealedBacklogGate)
+                {
+                    long oldest = 0;
+                    foreach (var entry in _sealedBacklog.Values)
+                    {
+                        if (oldest == 0 || entry.SealedUtcTicks < oldest)
+                        {
+                            oldest = entry.SealedUtcTicks;
+                        }
+                    }
+
+                    return oldest;
+                }
+            }
+        }
 
         /// <summary>Mean dump duration in milliseconds across completed dumps (0 if none).</summary>
         public double MeanDumpMilliseconds
@@ -416,6 +571,69 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>Records one open-fault-to-unindex event for an indexed segment.</summary>
         internal void AddSegmentOpenFaultUnindexed() => Interlocked.Increment(ref _segmentOpenFaultUnindexed);
 
+        /// <summary>Records a successful opt-in OS force-flush completion (not hardware durability).</summary>
+        internal void AddOsForceFlushCompletion() => Interlocked.Increment(ref _osForceFlushCompletions);
+
+        /// <summary>
+        /// Records that <paramref name="segmentId"/> is sealed and awaiting dump publication.
+        /// Idempotent for the same segment (keeps the earliest seal timestamp).
+        /// </summary>
+        internal void NoteSealedAwaitingDump(uint segmentId, long bytes, long sealedUtcTicks)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(bytes);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sealedUtcTicks);
+            lock (_sealedBacklogGate)
+            {
+                if (_sealedBacklog.TryGetValue(segmentId, out var existing))
+                {
+                    var sealedUtc = existing.SealedUtcTicks <= 0
+                        ? sealedUtcTicks
+                        : Math.Min(existing.SealedUtcTicks, sealedUtcTicks);
+                    _sealedBacklog[segmentId] = existing with
+                    {
+                        Bytes = bytes > 0 ? bytes : existing.Bytes,
+                        SealedUtcTicks = sealedUtc,
+                    };
+                    return;
+                }
+
+                _sealedBacklog[segmentId] = new SealedBacklogEntry(
+                    bytes,
+                    sealedUtcTicks,
+                    SealedBacklogPhase.Awaiting);
+            }
+        }
+
+        /// <summary>Marks a previously sealed segment as actively dumping (write/rename in progress).</summary>
+        internal void NoteDumpInProgress(uint segmentId)
+        {
+            lock (_sealedBacklogGate)
+            {
+                if (_sealedBacklog.TryGetValue(segmentId, out var existing))
+                {
+                    _sealedBacklog[segmentId] = existing with { Phase = SealedBacklogPhase.InProgress };
+                    return;
+                }
+
+                // Solo / recovery path without a prior awaiting note — still observe in-progress work.
+                _sealedBacklog[segmentId] = new SealedBacklogEntry(
+                    Bytes: 0,
+                    SealedUtcTicks: DateTime.UtcNow.Ticks,
+                    Phase: SealedBacklogPhase.InProgress);
+            }
+        }
+
+        /// <summary>
+        /// Removes a sealed segment from the undumped backlog after successful rename/SQLite bookkeeping.
+        /// </summary>
+        internal void NoteDumpPublished(uint segmentId)
+        {
+            lock (_sealedBacklogGate)
+            {
+                _sealedBacklog.Remove(segmentId);
+            }
+        }
+
         /// <summary>Atomically raises <paramref name="location"/> when <paramref name="candidate"/> is larger.</summary>
         private static void UpdateMax(ref long location, long candidate)
         {
@@ -445,5 +663,24 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             var seconds = ticks / (double)System.Diagnostics.Stopwatch.Frequency;
             return bytes / (1024.0 * 1024.0) / seconds;
         }
+
+        /// <summary>Lifecycle phase for a sealed segment in the undumped backlog.</summary>
+        private enum SealedBacklogPhase
+        {
+            /// <summary>Sealed; dump worker has not claimed the job yet.</summary>
+            Awaiting = 0,
+
+            /// <summary>Dump worker is writing/renaming (or fault-retained after failure).</summary>
+            InProgress = 1,
+        }
+
+        /// <summary>One sealed undumped segment tracked for durability-exposure gauges.</summary>
+        /// <param name="Bytes">Sealed buffer octets.</param>
+        /// <param name="SealedUtcTicks">UTC ticks when the segment was sealed.</param>
+        /// <param name="Phase">Awaiting dump claim or dump in progress.</param>
+        private readonly record struct SealedBacklogEntry(
+            long Bytes,
+            long SealedUtcTicks,
+            SealedBacklogPhase Phase);
     }
 }
