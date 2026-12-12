@@ -19,7 +19,7 @@ namespace VectorNNTPD.StorageService.Listener
     /// contract and <see cref="IHotArticleStore"/>. The session RX task is the only consumer of
     /// <see cref="IStorageListenerTransport.Input"/>. Depth matches Transit's CHECK/TAKETHIS window
     /// (<see cref="Depth"/>). Aggregate in-flight stuffed payload is bounded by
-    /// <see cref="MaxInFlightPayloadBytes"/> (one 256 MiB segment).
+    /// <see cref="MaxInFlightPayloadBytes"/> (one 512 MiB segment).
     /// </para>
     /// <para>
     /// Framed body octets are <see cref="HotArticlePayloadFormat.NntpWireStuffedV1"/>: NNTP
