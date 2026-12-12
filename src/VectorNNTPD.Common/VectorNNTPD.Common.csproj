@@ -35,6 +35,8 @@
     <!-- Storage smoke builds a pre-ingestion record with internal TryCreate(..., ArticlePathMode.Normalize).
          Public TryCreate always traverses and would prepend an application hop. Normalize stays internal. -->
     <InternalsVisibleTo Include="VectorNNTP.StorageSmoke" />
+    <!-- Local ARTICLE retrieval / TX-RX profiling harness under .artifacts (not shipped). -->
+    <InternalsVisibleTo Include="StorageArticleRetrievalBench" />
   </ItemGroup>
 
   <ItemGroup>

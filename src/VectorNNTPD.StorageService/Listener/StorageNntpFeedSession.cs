@@ -16,8 +16,9 @@ namespace VectorNNTPD.StorageService.Listener
     /// is pipelined (RFC 4644 §2.1 / §2.5; RFC 3977 §3.5): the RX loop continues framing while
     /// prior articles publish under <see cref="StorageTakeThisPipeline"/>. Success is <c>239</c>
     /// after the record is indexed; failures use <c>439</c>. Responses remain command-ordered and
-    /// carry the command Message-ID. <c>ARTICLE &lt;message-id&gt;</c> reads from the published
-    /// in-memory index and segment store (exact stuffed wire octets).
+    /// carry the command Message-ID. <c>ARTICLE &lt;message-id&gt;</c> is sequential (awaited
+    /// before the next command): it reads from the unified RAM / hot / cold path via
+    /// <see cref="IHotArticleStore.OpenReadAsync"/> (exact stuffed wire octets).
     /// </remarks>
     public sealed partial class StorageNntpFeedSession : IAsyncDisposable
     {
@@ -194,11 +195,23 @@ namespace VectorNNTPD.StorageService.Listener
             byte[] messageId,
             CancellationToken cancellationToken)
         {
+            var handleStart = StorageArticleWriteDiagnostics.Enabled
+                ? System.Diagnostics.Stopwatch.GetTimestamp()
+                : 0L;
             var key = HashedMessageId.FromMessageId(messageId);
             HotArticleOpenResult open;
             try
             {
+                var openStart = StorageArticleWriteDiagnostics.Enabled
+                    ? System.Diagnostics.Stopwatch.GetTimestamp()
+                    : 0L;
                 open = await _hotStore.OpenReadAsync(key, cancellationToken).ConfigureAwait(false);
+                if (StorageArticleWriteDiagnostics.Enabled)
+                {
+                    StorageArticleWriteDiagnostics.Record(
+                        StorageArticleWriteDiagnostics.Phase.OpenRead,
+                        System.Diagnostics.Stopwatch.GetTimestamp() - openStart);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -221,6 +234,13 @@ namespace VectorNNTPD.StorageService.Listener
                     StorageNntpFeedSessionLogMessages.StorageUnavailable(_logger, "ARTICLE");
                     await response.WriteLineAsync(StorageUnavailable, cancellationToken).ConfigureAwait(false);
                     return;
+                case HotArticleOpenStatus.StorageError:
+                    StorageNntpFeedSessionLogMessages.ArticleOpenFailed(
+                        _logger,
+                        new IOException("Hot article open returned StorageError."),
+                        key.ToLowerHexString());
+                    await response.WriteLineAsync(ArticleNotAvailable, cancellationToken).ConfigureAwait(false);
+                    return;
                 case HotArticleOpenStatus.Found:
                     break;
                 default:
@@ -229,7 +249,17 @@ namespace VectorNNTPD.StorageService.Listener
             }
 
             await using var stream = open.Stream!;
+            var statusStart = StorageArticleWriteDiagnostics.Enabled
+                ? System.Diagnostics.Stopwatch.GetTimestamp()
+                : 0L;
             var status = BuildArticleFollowsLine(messageId);
+            if (StorageArticleWriteDiagnostics.Enabled)
+            {
+                StorageArticleWriteDiagnostics.Record(
+                    StorageArticleWriteDiagnostics.Phase.BuildStatus,
+                    System.Diagnostics.Stopwatch.GetTimestamp() - statusStart);
+            }
+
             try
             {
                 await response.WriteArticleAsync(status, stream, ArticleTerminator, cancellationToken)
@@ -244,6 +274,15 @@ namespace VectorNNTPD.StorageService.Listener
             {
                 StorageNntpFeedSessionLogMessages.ArticleWriteFailed(_logger, ex, key.ToLowerHexString());
                 throw;
+            }
+            finally
+            {
+                if (StorageArticleWriteDiagnostics.Enabled)
+                {
+                    StorageArticleWriteDiagnostics.Record(
+                        StorageArticleWriteDiagnostics.Phase.TotalHandle,
+                        System.Diagnostics.Stopwatch.GetTimestamp() - handleStart);
+                }
             }
         }
 

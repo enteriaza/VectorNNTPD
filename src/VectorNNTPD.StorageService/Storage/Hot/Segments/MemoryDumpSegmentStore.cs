@@ -1966,8 +1966,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             {
                 _diskLeases.Release(entry.SegmentId);
                 MarkSegmentUnavailable(entry.SegmentId, path, ex);
-                // Cold-tier I/O failures (missing mount, medium errors) are not the same as "never published".
-                var status = coldTier ? HotArticleOpenStatus.Unavailable : HotArticleOpenStatus.NotFound;
+                // Indexed but unreadable: cold faults may recover with the volume; hot faults are storage errors.
+                // Never report NotFound for an indexed article solely because disk I/O failed.
+                var status = coldTier ? HotArticleOpenStatus.Unavailable : HotArticleOpenStatus.StorageError;
                 return ValueTask.FromResult(new HotArticleOpenResult(status, null, locator));
             }
             catch

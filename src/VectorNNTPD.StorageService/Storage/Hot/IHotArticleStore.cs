@@ -14,9 +14,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot
         /// published article index. Lock-free; never queries SQLite or the filesystem.
         /// </summary>
         /// <remarks>
-        /// Pending-delete and missing segments have already been removed from the index, so a hit
-        /// means the article maps to a currently published, readable segment location (hot or cold).
-        /// Returns <see langword="false"/> when the store is not ready.
+        /// A hit covers live unpublished RAM segments as well as published hot and cold locations.
+        /// Index install happens at TAKETHIS record commit, before <c>.hsg</c> dump and SQLite commit.
+        /// Pending-delete segments are already unindexed. Returns <see langword="false"/> when not ready.
         /// </remarks>
         bool ContainsPublished(HashedMessageId id);
 
@@ -57,9 +57,15 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             CancellationToken cancellationToken);
 
         /// <summary>
-        /// Opens a published article for sequential asynchronous reading
-        /// (active memory, sealed memory, or published disk segment).
+        /// Opens an article for sequential asynchronous reading from whichever tier currently holds it:
+        /// live RAM (active/sealed/dumping), published hot NVMe, or published cold JBOD.
         /// </summary>
+        /// <remarks>
+        /// Resolves identity via the in-memory index only (no SQLite on this path). Prefer cold map,
+        /// then hot disk, then live buffer with reader-ref protection. Returns
+        /// <see cref="HotArticleOpenStatus.NotFound"/>, <see cref="HotArticleOpenStatus.Unavailable"/>,
+        /// or <see cref="HotArticleOpenStatus.StorageError"/> without conflating those outcomes.
+        /// </remarks>
         ValueTask<HotArticleOpenResult> OpenReadAsync(HashedMessageId id, CancellationToken cancellationToken);
     }
 }

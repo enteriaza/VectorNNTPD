@@ -1,5 +1,5 @@
 ---
-description: "StorageService contracts: TLS NNTP feed (TAKETHIS→hot datastore, ARTICLE pending), cache.broadcast advertisements, lifecycle. Old SQLite/segment spool remains removed."
+description: "StorageService contracts: TLS NNTP feed (TAKETHIS→hot datastore, ARTICLE via RAM/hot/cold OpenRead), cache.broadcast advertisements, lifecycle. Old SQLite/segment spool remains removed."
 globs: src/VectorNNTPD.StorageService/**,tests/VectorNNTPD.StorageService.Tests/**,docs/storage.md,docs/storage-nntp-feed.md
 alwaysApply: false
 ---

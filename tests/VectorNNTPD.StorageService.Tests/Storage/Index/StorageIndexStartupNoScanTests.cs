@@ -74,9 +74,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
                     Assert.Equal(0, report.SegmentFilesScanned);
                     Assert.True(store.TryGetLocator(id, out _));
 
-                    // Lookup succeeds from SQLite/RAM; open fails because the file was moved (no full rebuild).
+                    // Index hit from SQLite/RAM; open fails because the file was moved (I/O, not a miss).
                     var open = await store.OpenReadAsync(id, CancellationToken.None);
-                    Assert.Equal(HotArticleOpenStatus.NotFound, open.Status);
+                    Assert.Equal(HotArticleOpenStatus.StorageError, open.Status);
                     Assert.Contains(
                         index.ListAllSegments(),
                         static s => s.State is IndexedSegmentState.Missing or IndexedSegmentState.Published);

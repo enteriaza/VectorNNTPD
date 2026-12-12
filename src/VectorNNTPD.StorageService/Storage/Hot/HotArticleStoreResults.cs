@@ -34,16 +34,29 @@ namespace VectorNNTPD.StorageService.Storage.Hot
         string? Detail);
 
     /// <summary>Outcome of opening an article for sequential read.</summary>
+    /// <remarks>
+    /// Unified across RAM-resident, published hot, and published cold locations.
+    /// Callers must not treat <see cref="Unavailable"/> (temporary) or
+    /// <see cref="StorageError"/> (I/O) as a durable miss.
+    /// </remarks>
     public enum HotArticleOpenStatus
     {
-        /// <summary>Article stream is open.</summary>
+        /// <summary>Article stream is open (RAM, hot disk, or cold disk).</summary>
         Found = 0,
 
-        /// <summary>No published article for the hashed id.</summary>
+        /// <summary>No article for the hashed id in the in-memory published index.</summary>
         NotFound = 1,
 
-        /// <summary>Datastore unavailable.</summary>
+        /// <summary>
+        /// Temporarily unavailable: store not ready, or a cold-tier path/volume fault that may recover.
+        /// </summary>
         Unavailable = 2,
+
+        /// <summary>
+        /// Storage I/O failed while resolving an indexed article (for example a missing hot segment file).
+        /// Distinct from <see cref="NotFound"/>.
+        /// </summary>
+        StorageError = 3,
     }
 
     /// <summary>Read-open result. Caller owns <see cref="Stream"/> when found.</summary>

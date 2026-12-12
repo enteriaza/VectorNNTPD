@@ -15,16 +15,18 @@ StorageService is a **TLS-only NNTP feed / cache host**:
 
 - Accepts inbound TLS NNTP sessions and speaks a small command set (`ARTICLE`, `TAKETHIS`, `QUIT`).
 - Accepts pipelined `TAKETHIS` over the connection pipes into the NVMe **hot** datastore
-  (`Storage/Hot/`, BLAKE3-256 keys). Success is `239` after atomic publish (background durability by
-  default); failures use `439`. `ARTICLE` still returns `500 Storage unavailable` until the feed
-  read path is wired (not a cache-miss signal).
+  (`Storage/Hot/`, BLAKE3-256 keys). Success is `239` after the record is appended and indexed in
+  RAM (background `.hsg` dump by default); failures use `439`.
+- Serves `ARTICLE <message-id>` from the unified RAM / hot / cold read path (`OpenReadAsync`):
+  live unpublished segments, published hot `.hsg`, and published cold JBOD shards. Exact stuffed
+  wire octets; `220` / `430` / `500` / `403` as in [storage-nntp-feed.md](storage-nntp-feed.md).
 - Measures configured hot and JBOD filesystem capacity and publishes Reader-compatible capacity
   advertisements on RabbitMQ exchange `cache.broadcast`.
 - Consumes peer StorageService capacity advertisements from `cache.broadcast` into a local fleet
   registry (for future placement/retrieval; no article routing yet).
 - Consumes Reader/Transit article-presence lookup requests from the `cache.requests` fanout,
-  looks up presence in the in-memory published article index, and publishes positive
-  `StorageArticleLookupResponse` replies (silence-on-miss).
+  looks up presence in the same in-memory index (including RAM-only articles), and publishes
+  positive `StorageArticleLookupResponse` replies (silence-on-miss).
 - Loads ACME / Cloudflare / RabbitMQ credentials from MySQL `nntpsharedconfig` (selected columns).
 
 It does **not** implement NNTPD Reader/Transit command sets, PostFilter, Redis quota, or
@@ -118,7 +120,7 @@ Mandatory `Hot:Migration` copies sealed hot `.hsg` files under each JBOD’s con
 disks), oldest-first claims coordinated with retention, and transparent cold-tier reads. There is no
 enable/disable switch: StorageService does not start without a valid migration subsystem and usable
 JBOD destinations. Duplicate article identity is first-wins without content comparison. Feed
-`ARTICLE` serving is not wired yet (`500 Storage unavailable`).
+`ARTICLE` uses `IHotArticleStore.OpenReadAsync` (RAM → hot → cold) under segment leases.
 
 ### Durable SQLite article/segment index (`StorageIndex`)
 
@@ -459,7 +461,7 @@ queue.
 | Lookup | RAM-only via `IHotArticleStore.ContainsPublished` after store readiness. No SQLite or filesystem on this path. Pending-delete segments are already unindexed |
 | Endpoint | Advertises runtime FQDN + `BindPortTls` only while the NNTP listener is accepting (`IsAcceptingConnections`) |
 | Settlement | Confirm-publish reply (when present) then ACK. Publish failure → NACK-requeue. Cancellation before settlement leaves the delivery unsettled. At-least-once; not exactly-once |
-| Retrieval | RPC does not carry article bytes. Reader/Transit dial the advertised NNTP TLS endpoint. Storage NNTP `ARTICLE` serving is not yet wired |
+| Retrieval | RPC does not carry article bytes. Reader/Transit dial the advertised NNTP TLS `listenerPort` and issue `ARTICLE` |
 
 ## Temporary boundaries
 
