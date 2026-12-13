@@ -3327,19 +3327,10 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(coldPath);
             ArgumentException.ThrowIfNullOrWhiteSpace(jbodVolumeId);
-            RegisterColdSegment(victim.SegmentId, coldPath, jbodVolumeId, victim.Length);
-            _diskPaths.TryRemove(victim.SegmentId, out _);
-            var index = _migrationIndex;
-            index?.Upsert(new HotSegmentMigrationRecord
-            {
-                SegmentId = victim.SegmentId,
-                Tier = HotSegmentTier.Cold,
-                HotPath = victim.Path,
-                ColdPath = coldPath,
-                JbodVolumeId = jbodVolumeId,
-                Length = victim.Length,
-            });
 
+            // Durable location first: SQLite is the restart authority. Mutating in-memory cold/hot
+            // maps before a successful commit left a window where RAM advertised cold while SQLite
+            // still recorded hot after a failed CommitColdSegmentLocation.
             var coldFull = Path.GetFullPath(coldPath);
             var shardDir = Path.GetDirectoryName(coldFull)
                 ?? throw new InvalidOperationException("Cold path has no shard directory.");
@@ -3352,6 +3343,19 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 relative,
                 victim.Length,
                 DateTimeOffset.UtcNow);
+
+            RegisterColdSegment(victim.SegmentId, coldPath, jbodVolumeId, victim.Length);
+            _diskPaths.TryRemove(victim.SegmentId, out _);
+            var index = _migrationIndex;
+            index?.Upsert(new HotSegmentMigrationRecord
+            {
+                SegmentId = victim.SegmentId,
+                Tier = HotSegmentTier.Cold,
+                HotPath = victim.Path,
+                ColdPath = coldPath,
+                JbodVolumeId = jbodVolumeId,
+                Length = victim.Length,
+            });
 
             // Cold is now authoritative — keep hot-delete-pending protection even if a caller
             // later invokes ReleaseHotMigrationClaim.

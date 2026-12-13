@@ -205,6 +205,7 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                 DataSource = _databasePath,
                 Mode = SqliteOpenMode.ReadWriteCreate,
                 Cache = SqliteCacheMode.Shared,
+                Pooling = false,
             };
             var connection = new SqliteConnection(csb.ConnectionString);
             connection.Open();

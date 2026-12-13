@@ -91,12 +91,16 @@ namespace VectorNNTPD.StorageService.Storage.Smart
                     DataSource = _databasePath,
                     Mode = SqliteOpenMode.ReadWriteCreate,
                     Cache = SqliteCacheMode.Shared,
+                    Pooling = false,
                 };
                 var connection = new SqliteConnection(csb.ConnectionString);
                 connection.Open();
                 using (var pragma = connection.CreateCommand())
                 {
-                    pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;";
+                    // foreign_keys=ON matches the inventory connection on the same MetadataDB file
+                    // (SMART tables do not declare FKs; inventory volume_history does).
+                    pragma.CommandText =
+                        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;";
                     pragma.ExecuteNonQuery();
                 }
 

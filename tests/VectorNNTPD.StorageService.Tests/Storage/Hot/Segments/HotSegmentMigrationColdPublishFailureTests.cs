@@ -233,6 +233,85 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         }
 
         /// <summary>
+        /// SQLite cold-location failure must not flip in-memory cold/hot maps (durable commit first).
+        /// </summary>
+        [Fact]
+        public async Task SqliteCommitFailure_DoesNotMutateInMemoryColdMaps()
+        {
+            var temp = Path.Combine(Path.GetTempPath(), "c1-sqlite-fail-" + Guid.NewGuid().ToString("N"));
+            var hotRoot = Path.Combine(temp, "hot");
+            var indexDir = Path.Combine(temp, "index");
+            var jbod = Path.Combine(temp, "jbod");
+            Directory.CreateDirectory(hotRoot);
+            Directory.CreateDirectory(indexDir);
+            const int capacity = 4 * 1024 * 1024;
+            try
+            {
+                var index = CreateIndex(indexDir);
+                await index.OpenAsync();
+                var payload = new byte[96 * 1024];
+                Random.Shared.NextBytes(payload);
+                await using (var bootstrap = new MemoryDumpSegmentStore(
+                                 new MemoryDumpSegmentOptions
+                                 {
+                                     RootDirectory = hotRoot,
+                                     SegmentCapacityBytes = capacity,
+                                     LogicalMaxBytes = 1L << 40,
+                                     PersistenceMode = MemoryDumpPersistenceMode.NoForcedFlush,
+                                 },
+                                 sqliteIndex: index))
+                {
+                    await bootstrap.OpenAsync();
+                    var mid = HashedMessageId.FromMessageId("<sqlite-fail@test>"u8);
+                    Assert.Equal(
+                        HotArticlePublishStatus.Published,
+                        (await bootstrap.PublishAsync(mid, payload, CancellationToken.None)).Status);
+                    await bootstrap.SealActiveAsync();
+                    await bootstrap.WaitForIdleDumpAsync();
+                }
+
+                // Bootstrap DisposeAsync closes the shared index; reopen for the failure scenario.
+                await index.OpenAsync();
+                await using var wrapped = new ThrowingColdCommitIndex(index);
+                await using var store = new MemoryDumpSegmentStore(
+                    new MemoryDumpSegmentOptions
+                    {
+                        RootDirectory = hotRoot,
+                        SegmentCapacityBytes = capacity,
+                        LogicalMaxBytes = 1L << 40,
+                        PersistenceMode = MemoryDumpPersistenceMode.NoForcedFlush,
+                    },
+                    sqliteIndex: wrapped,
+                    coldDestinations: [("jbod-0000", jbod)]);
+                await store.OpenAsync();
+
+                Assert.True(store.TryClaimOldestHotSegmentForMigration(out var victim));
+                var coldFinal = SegmentPathLayout.GetColdSegmentPath(jbod, victim.SegmentId);
+                Directory.CreateDirectory(Path.GetDirectoryName(coldFinal)!);
+                await File.WriteAllBytesAsync(coldFinal, await File.ReadAllBytesAsync(victim.Path));
+
+                var ex = Assert.Throws<InvalidOperationException>(() =>
+                    store.PublishColdSegmentLocation(victim, coldFinal, "jbod-0000"));
+                Assert.Contains("injected-cold-sqlite-failure", ex.Message, StringComparison.Ordinal);
+
+                Assert.False(store.IsColdSegment(victim.SegmentId));
+                Assert.True(store.IsHotDiskSegment(victim.SegmentId));
+                Assert.True(index.TryGetSegment(victim.SegmentId, out var row));
+                Assert.Equal(IndexedStorageTier.Hot, row.Tier);
+            }
+            finally
+            {
+                try
+                {
+                    Directory.Delete(temp, recursive: true);
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        /// <summary>
         /// Failure before cold publication still releases the ordinary migration claim.
         /// </summary>
         [Fact]
@@ -296,6 +375,101 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         /// <summary>Creates a StorageSqliteIndex bound to <paramref name="directory"/>.</summary>
         private static StorageSqliteIndex CreateIndex(string directory, string fileName = "ArticlesDB.sqlite") =>
             new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(directory, fileName));
+
+        /// <summary>
+        /// Delegates to an inner index but fails <see cref="IStorageSqliteIndex.CommitColdSegmentLocation"/>.
+        /// </summary>
+        private sealed class ThrowingColdCommitIndex : IStorageSqliteIndex
+        {
+            /// <summary>Creates a wrapper around <paramref name="inner"/>.</summary>
+            public ThrowingColdCommitIndex(IStorageSqliteIndex inner)
+            {
+                Inner = inner;
+            }
+
+            /// <summary>Underlying index used for all non-throwing members.</summary>
+            public IStorageSqliteIndex Inner { get; }
+
+            /// <inheritdoc />
+            public bool IsOpen => Inner.IsOpen;
+
+            /// <inheritdoc />
+            public string? DatabasePath => Inner.DatabasePath;
+
+            /// <inheritdoc />
+            public Task OpenAsync(CancellationToken cancellationToken = default) =>
+                Inner.OpenAsync(cancellationToken);
+
+            /// <inheritdoc />
+            public void CommitHotSegmentPublished(
+                uint segmentId,
+                string relativePath,
+                long fileLengthBytes,
+                IReadOnlyList<(HashedMessageId Key, SegmentIndexEntry Entry)> articles,
+                DateTimeOffset utcNow) =>
+                Inner.CommitHotSegmentPublished(segmentId, relativePath, fileLengthBytes, articles, utcNow);
+
+            /// <inheritdoc />
+            public void CommitColdSegmentLocation(
+                uint segmentId,
+                string jbodVolumeId,
+                string relativePath,
+                long fileLengthBytes,
+                DateTimeOffset utcNow) =>
+                throw new InvalidOperationException("injected-cold-sqlite-failure");
+
+            /// <inheritdoc />
+            public void MarkSegmentPendingDelete(uint segmentId, DateTimeOffset utcNow) =>
+                Inner.MarkSegmentPendingDelete(segmentId, utcNow);
+
+            /// <inheritdoc />
+            public void DeleteSegmentCascade(uint segmentId) => Inner.DeleteSegmentCascade(segmentId);
+
+            /// <inheritdoc />
+            public void MarkSegmentMissing(uint segmentId, DateTimeOffset utcNow) =>
+                Inner.MarkSegmentMissing(segmentId, utcNow);
+
+            /// <inheritdoc />
+            public IReadOnlyList<IndexedSegmentRow> ListPublishedSegments() => Inner.ListPublishedSegments();
+
+            /// <inheritdoc />
+            public IReadOnlyList<IndexedSegmentRow> ListAllSegments() => Inner.ListAllSegments();
+
+            /// <inheritdoc />
+            public uint GetMaxSegmentId() => Inner.GetMaxSegmentId();
+
+            /// <inheritdoc />
+            public bool TryGetSegment(uint segmentId, out IndexedSegmentRow row) =>
+                Inner.TryGetSegment(segmentId, out row);
+
+            /// <inheritdoc />
+            public bool TryGetArticle(HashedMessageId key, out IndexedArticleRow row) =>
+                Inner.TryGetArticle(key, out row);
+
+            /// <inheritdoc />
+            public IReadOnlyList<IndexedArticleRow> ListArticlesForSegment(uint segmentId) =>
+                Inner.ListArticlesForSegment(segmentId);
+
+            /// <inheritdoc />
+            public IReadOnlyList<(HashedMessageId Key, SegmentIndexEntry Entry)> ListPublishedArticleEntries() =>
+                Inner.ListPublishedArticleEntries();
+
+            /// <inheritdoc />
+            public long CountPublishedArticles() => Inner.CountPublishedArticles();
+
+            /// <inheritdoc />
+            public long ForEachPublishedArticle(Action<HashedMessageId, uint, long, int> visitor) =>
+                Inner.ForEachPublishedArticle(visitor);
+
+            /// <inheritdoc />
+            public void CommitRecoveredPublishedSegment(
+                IndexedSegmentRow segment,
+                IReadOnlyList<(HashedMessageId Key, SegmentIndexEntry Entry)> articles) =>
+                Inner.CommitRecoveredPublishedSegment(segment, articles);
+
+            /// <inheritdoc />
+            public ValueTask DisposeAsync() => Inner.DisposeAsync();
+        }
 
         /// <summary>Temp hot root + SQLite index + store with optional tight retention target.</summary>
         private sealed class SqliteHarness : IAsyncDisposable

@@ -22,8 +22,10 @@ namespace VectorNNTPD.StorageService.Configuration
         public bool Enabled { get; set; } = true;
 
         /// <summary>
-        /// SQLite <c>synchronous</c> pragma for WAL mode. Default <c>NORMAL</c>: durable across
-        /// process crash with WAL; not a substitute for segment-file durability ordering.
+        /// SQLite <c>synchronous</c> pragma for WAL mode. Default <c>NORMAL</c>: committed
+        /// transactions survive process crash; sudden OS/power loss can lose the last committed
+        /// transaction(s) still only in the WAL (SQLite WAL+NORMAL contract). Not a substitute for
+        /// segment-file durability ordering.
         /// </summary>
         public string Synchronous { get; set; } = "NORMAL";
 

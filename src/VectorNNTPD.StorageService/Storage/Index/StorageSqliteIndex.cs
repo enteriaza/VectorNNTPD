@@ -19,8 +19,11 @@ namespace VectorNNTPD.StorageService.Storage.Index
     /// </para>
     /// <para>
     /// Durability contract: segment files are published first; this index is updated only after a
-    /// published <c>.hsg</c> exists. WAL + <c>synchronous=NORMAL</c> protects against process crash
-    /// for committed index transactions; it does not replace segment-file integrity.
+    /// published <c>.hsg</c> exists. WAL + configurable <c>synchronous</c> (default <c>NORMAL</c>)
+    /// protects committed index transactions against process crash; sudden OS/power loss can still
+    /// lose the last WAL commit(s) under NORMAL. It does not replace segment-file integrity.
+    /// Connection pooling is disabled so dispose closes the handle and allows a last-connection
+    /// checkpoint; <c>journal_size_limit</c> bounds residual WAL file size after checkpoints.
     /// </para>
     /// <para>
     /// A single connection is serialized by <see cref="_gate"/>. Hot-path TAKETHIS does not call
@@ -130,11 +133,15 @@ namespace VectorNNTPD.StorageService.Storage.Index
 
                 SQLitePCL.Batteries_V2.Init();
 
+                // Pooling=False: this type owns one long-lived connection serialized by _gate.
+                // Default pooling would return the handle to the process pool on Dispose and defer
+                // the last-connection WAL checkpoint until ClearAllPools / process exit.
                 var csb = new SqliteConnectionStringBuilder
                 {
                     DataSource = dbPath,
                     Mode = SqliteOpenMode.ReadWriteCreate,
                     Cache = SqliteCacheMode.Shared,
+                    Pooling = false,
                 };
 
                 try
@@ -215,7 +222,9 @@ namespace VectorNNTPD.StorageService.Storage.Index
             var fileName = Path.GetFileName(relativePath.Replace('/', Path.DirectorySeparatorChar));
             lock (_gate)
             {
-                using var cmd = _connection!.CreateCommand();
+                using var tx = _connection!.BeginTransaction();
+                using var cmd = _connection.CreateCommand();
+                cmd.Transaction = tx;
                 cmd.CommandText =
                     """
                     UPDATE segments
@@ -243,7 +252,7 @@ namespace VectorNNTPD.StorageService.Storage.Index
                 {
                     // Migration of a segment that never made it into SQLite (legacy/crash) — insert row.
                     UpsertSegment(
-                        null,
+                        tx,
                         new IndexedSegmentRow(
                             segmentId,
                             jbodVolumeId.Trim(),
@@ -256,6 +265,8 @@ namespace VectorNNTPD.StorageService.Storage.Index
                             utcNow,
                             utcNow));
                 }
+
+                tx.Commit();
             }
         }
 
@@ -587,8 +598,36 @@ namespace VectorNNTPD.StorageService.Storage.Index
             await Task.CompletedTask.ConfigureAwait(false);
         }
 
-        /// <summary>Applies WAL, synchronous mode, temp_store, foreign keys, and busy timeout.</summary>
+        /// <summary>
+        /// Reads a connection-local pragma from the owned ArticlesDB connection (tests only).
+        /// </summary>
+        /// <param name="pragmaName">Pragma identifier without the <c>PRAGMA</c> keyword.</param>
+        /// <returns>Scalar string form of the pragma value.</returns>
+        internal string ReadPragmaForTests(string pragmaName)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(pragmaName);
+            if (!IsOpen)
+            {
+                throw new InvalidOperationException("ArticlesDB is not open.");
+            }
+
+            lock (_gate)
+            {
+                using var cmd = _connection!.CreateCommand();
+                cmd.CommandText = "PRAGMA " + pragmaName.Trim() + ";";
+                var value = cmd.ExecuteScalar();
+                return Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
+            }
+        }
+
+        /// <summary>
+        /// Applies WAL, synchronous mode, temp_store, foreign keys, busy timeout, and WAL size bound.
+        /// </summary>
         /// <param name="connection">Open connection.</param>
+        /// <remarks>
+        /// <c>journal_size_limit</c> caps residual WAL file size after checkpoints (default SQLite is
+        /// unlimited). Autocheckpoint remains enabled; this does not force a checkpoint per segment.
+        /// </remarks>
         private void ApplyPragmas(SqliteConnection connection)
         {
             Execute(connection, "PRAGMA journal_mode=WAL;");
@@ -602,6 +641,8 @@ namespace VectorNNTPD.StorageService.Storage.Index
             Execute(connection, "PRAGMA temp_store=MEMORY;");
             Execute(connection, "PRAGMA foreign_keys=ON;");
             Execute(connection, "PRAGMA busy_timeout=" + _options.BusyTimeoutMs.ToString(CultureInfo.InvariantCulture) + ";");
+            // 64 MiB: truncates the WAL after successful checkpoints once it exceeds this size.
+            Execute(connection, "PRAGMA journal_size_limit=67108864;");
         }
 
         /// <summary>Creates <c>meta</c>, <c>segments</c>, <c>articles</c>, and indexes if absent.</summary>
