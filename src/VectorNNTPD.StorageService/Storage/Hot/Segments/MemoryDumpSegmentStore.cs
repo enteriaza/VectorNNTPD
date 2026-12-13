@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using VectorNNTPD.Common.Core;
+using VectorNNTPD.StorageService.Diagnostics.Prometheus;
 using VectorNNTPD.StorageService.Storage.Index;
 
 namespace VectorNNTPD.StorageService.Storage.Hot.Segments
@@ -691,7 +693,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     }
 
                     Stream stream = new MemoryBoundedReadStream(mem, (int)entry.PayloadOffset, entry.PayloadLength);
-                    return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.Found, stream, locator));
+                    return ValueTask.FromResult(new HotArticleOpenResult(
+                        HotArticleOpenStatus.Found,
+                        stream,
+                        locator,
+                        StoragePrometheusTiers.Ram));
                 }
                 catch
                 {
@@ -712,6 +718,20 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
 
             return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.NotFound, null, locator));
+        }
+
+        /// <summary>
+        /// Cheap snapshot of the active writable RAM buffer for Prometheus sampling (approximate under append races).
+        /// </summary>
+        internal (long Bytes, long CapacityBytes, long Articles, int ActiveSegments) GetActiveBufferSnapshot()
+        {
+            var active = _active;
+            if (active is null)
+            {
+                return (0, _options.SegmentCapacityBytes, 0, 0);
+            }
+
+            return (active.Used, active.Capacity, active.RecordCount, 1);
         }
 
         /// <inheritdoc />
@@ -1197,7 +1217,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     SealStopwatchTicks: 0,
                     SwapStopwatchTicks: 0,
                     HandoffPublishStopwatchTicks: 0);
-                _metrics.NoteSealedAwaitingDump(solo.SegmentId, solo.Used, handoffUtc);
+                _metrics.NoteSealedAwaitingDump(solo.SegmentId, solo.Used, handoffUtc, solo.RecordCount);
                 NoteDumpEnqueued();
                 if (!_dumpChannel.Writer.TryWrite(job))
                 {
@@ -1533,7 +1553,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     _activeAppendWorkTicks,
                     _activeGateWaitTicks,
                     DumpSlotWaitStopwatchTicks: 0);
-                _metrics.NoteSealedAwaitingDump(active.SegmentId, active.Used, sealedUtcTicks);
+                _metrics.NoteSealedAwaitingDump(active.SegmentId, active.Used, sealedUtcTicks, active.RecordCount);
                 var pending = new PendingRotation(
                     active,
                     fill,
@@ -1617,6 +1637,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     if (slotWaitTicks > 0)
                     {
                         _metrics.AddBackpressure(slotWaitTicks);
+                        StoragePrometheusMetrics.Current.RecordBackpressureEvent();
                         _metrics.AddDumpSlotWaitOutsideGate(slotWaitTicks);
                         pending.Fill = pending.Fill with { DumpSlotWaitStopwatchTicks = slotWaitTicks };
                     }
@@ -1754,7 +1775,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 _metrics.NoteSealedAwaitingDump(
                     pending.SealedBuffer.SegmentId,
                     pending.Fill.BytesUsed,
-                    pending.Fill.SealedUtcTicks);
+                    pending.Fill.SealedUtcTicks,
+                    pending.Fill.ArticleCount);
                 NoteDumpEnqueued();
                 if (!_dumpChannel.Writer.TryWrite(job))
                 {
@@ -1772,6 +1794,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 _pendingRotation = null;
                 _metrics.AddHandoff(pending.SealStopwatchTicks, swapTicks, handoffTicks);
                 _metrics.AddRotationCompleted();
+                StoragePrometheusMetrics.Current.RecordSegmentRotation();
                 pending.Completion.TrySetResult();
                 return true;
             }
@@ -1958,7 +1981,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 _activeAppendWorkTicks,
                 _activeGateWaitTicks,
                 DumpSlotWaitStopwatchTicks: 0);
-            _metrics.NoteSealedAwaitingDump(sealedBuf.SegmentId, sealedBuf.Used, sealedUtcTicks);
+            _metrics.NoteSealedAwaitingDump(sealedBuf.SegmentId, sealedBuf.Used, sealedUtcTicks, sealedBuf.RecordCount);
             _activeAppendWorkTicks = 0;
             _activeGateWaitTicks = 0;
             _activeFirstRecordUtcTicks = 0;
@@ -1983,7 +2006,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             var tempPath = SegmentPathLayout.GetHotSegmentTempPath(root, sealedBuf.SegmentId);
             var finalPath = SegmentPathLayout.GetHotSegmentPath(root, sealedBuf.SegmentId);
             var incomingBytes = (long)sealedBuf.Used;
-            _metrics.NoteSealedAwaitingDump(sealedBuf.SegmentId, incomingBytes, sealedUtcTicks > 0 ? sealedUtcTicks : DateTime.UtcNow.Ticks);
+            _metrics.NoteSealedAwaitingDump(
+                sealedBuf.SegmentId,
+                incomingBytes,
+                sealedUtcTicks > 0 ? sealedUtcTicks : DateTime.UtcNow.Ticks,
+                fill.ArticleCount);
             _metrics.NoteDumpInProgress(sealedBuf.SegmentId);
             var totalStart = Stopwatch.GetTimestamp();
             var scheduleDelayTicks = Math.Max(0, totalStart - job.HandoffPublishedStopwatchTimestamp);
@@ -2128,10 +2155,21 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                         job.HandoffPublishStopwatchTicks,
                         scheduleDelayTicks,
                         openTicks));
+
+                // Terminal success: the segment is on disk and committed to SQLite. Recorded after the last
+                // step that can throw so a segment never counts as both dumped and failed.
+                TryRecordDumpSuccessMetrics(
+                    incomingBytes,
+                    fill.ArticleCount,
+                    totalStart,
+                    writeTicks,
+                    flushManagedTicks + flushToDiskTicks,
+                    renameTicks);
             }
             catch (Exception ex)
             {
                 _metrics.AddDumpFailure();
+                TryRecordDumpFailureMetrics();
                 Volatile.Write(ref _dumpFaultUtcTicks, DateTime.UtcNow.Ticks);
                 Volatile.Write(ref _dumpFaultSegmentId, sealedBuf.SegmentId);
                 Volatile.Write(ref _dumpFaultErrorType, ex.GetType().Name);
@@ -2167,6 +2205,65 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 }
 
                 _dumpSlot.Release();
+            }
+        }
+
+        /// <summary>Records dump success and RWCache I/O without allowing metrics faults into the dump path.</summary>
+        private static void TryRecordDumpSuccessMetrics(
+            long incomingBytes,
+            long articleCount,
+            long totalStart,
+            long writeTicks,
+            long flushTicks,
+            long renameTicks)
+        {
+            try
+            {
+                var prometheus = StoragePrometheusMetrics.Current;
+                prometheus.RecordSegmentDumped(incomingBytes);
+                prometheus.ObserveSegmentDumpSeconds(Stopwatch.GetElapsedTime(totalStart).TotalSeconds);
+                prometheus.ObserveSegmentSizeBytes(incomingBytes);
+                prometheus.ObserveArticlesPerSegment(articleCount);
+                var writeSeconds = writeTicks / (double)Stopwatch.Frequency;
+                prometheus.RecordStorageIo(
+                    StoragePrometheusTiers.RwCache,
+                    StoragePrometheusIoOps.Write,
+                    incomingBytes,
+                    writeSeconds);
+                if (flushTicks > 0)
+                {
+                    prometheus.RecordStorageIo(
+                        StoragePrometheusTiers.RwCache,
+                        StoragePrometheusIoOps.Flush,
+                        bytes: 0,
+                        flushTicks / (double)Stopwatch.Frequency);
+                }
+
+                prometheus.RecordStorageIo(
+                    StoragePrometheusTiers.RwCache,
+                    StoragePrometheusIoOps.Rename,
+                    bytes: 0,
+                    renameTicks / (double)Stopwatch.Frequency);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        /// <summary>Records dump failure without allowing metrics faults into the dump path.</summary>
+        private static void TryRecordDumpFailureMetrics()
+        {
+            try
+            {
+                var prometheus = StoragePrometheusMetrics.Current;
+                prometheus.RecordSegmentDumpFailure();
+                prometheus.RecordStorageIoFailure(StoragePrometheusTiers.RwCache, StoragePrometheusIoOps.Write);
+                prometheus.RecordWorkerFailure(StoragePrometheusWorkers.SegmentDump);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
             }
         }
 
@@ -2262,10 +2359,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                         var flushStart = Stopwatch.GetTimestamp();
                         fs.Flush(flushToDisk: true);
                         _metrics.AddDeferredFlushCompleted(Stopwatch.GetTimestamp() - flushStart);
+                        StoragePrometheusMetrics.Current.RecordDeferredFlush(
+                            StoragePrometheusOutcomes.DeferredFlush.Success);
                     }
                     catch (Exception) when (!cancellationToken.IsCancellationRequested)
                     {
                         // Best-effort deferred persistence; skip failures without faulting ingest.
+                        StoragePrometheusMetrics.Current.RecordDeferredFlush(
+                            StoragePrometheusOutcomes.DeferredFlush.Failure);
                     }
                 }
             }
@@ -2446,11 +2547,16 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             string locator,
             bool coldTier)
         {
+            var tier = coldTier ? StoragePrometheusTiers.RoCache : StoragePrometheusTiers.RwCache;
             if (!_diskLeases.TryAcquire(entry.SegmentId))
             {
+                TryRecordLeaseAcquire(StoragePrometheusOutcomes.Lease.Tombstoned);
                 return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.NotFound, null, locator));
             }
 
+            TryRecordLeaseAcquire(StoragePrometheusOutcomes.Lease.Success);
+            TryAdjustLeasesActive(1);
+            var openStart = Stopwatch.GetTimestamp();
             try
             {
                 if (_readHandles is not null && _readHandles.TryGetHandle(entry.SegmentId, path, out var handle))
@@ -2459,13 +2565,23 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     if (entry.PayloadOffset + entry.PayloadLength > len)
                     {
                         _diskLeases.Release(entry.SegmentId);
+                        TryAdjustLeasesActive(-1);
                         return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.NotFound, null, locator));
                     }
 
                     Stream stream = new LeaseReleasingStream(
                         new RandomAccessBoundedReadStream(handle, entry.PayloadOffset, entry.PayloadLength),
-                        () => _diskLeases.Release(entry.SegmentId));
-                    return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.Found, stream, locator));
+                        () =>
+                        {
+                            _diskLeases.Release(entry.SegmentId);
+                            TryAdjustLeasesActive(-1);
+                        });
+                    TryRecordStorageIo(tier, StoragePrometheusIoOps.Read, entry.PayloadLength, openStart);
+                    return ValueTask.FromResult(new HotArticleOpenResult(
+                        HotArticleOpenStatus.Found,
+                        stream,
+                        locator,
+                        tier));
                 }
 
                 var file = new FileStream(
@@ -2479,17 +2595,29 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 {
                     file.Dispose();
                     _diskLeases.Release(entry.SegmentId);
+                    TryAdjustLeasesActive(-1);
                     return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.NotFound, null, locator));
                 }
 
                 Stream owned = new LeaseReleasingStream(
                     new BoundedReadStream(file, entry.PayloadOffset, entry.PayloadLength),
-                    () => _diskLeases.Release(entry.SegmentId));
-                return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.Found, owned, locator));
+                    () =>
+                    {
+                        _diskLeases.Release(entry.SegmentId);
+                        TryAdjustLeasesActive(-1);
+                    });
+                TryRecordStorageIo(tier, StoragePrometheusIoOps.Read, entry.PayloadLength, openStart);
+                return ValueTask.FromResult(new HotArticleOpenResult(
+                    HotArticleOpenStatus.Found,
+                    owned,
+                    locator,
+                    tier));
             }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or IOException)
             {
                 _diskLeases.Release(entry.SegmentId);
+                TryAdjustLeasesActive(-1);
+                TryRecordStorageIoFailure(tier, StoragePrometheusIoOps.Read);
                 MarkSegmentUnavailable(entry.SegmentId, path, ex, coldTier);
                 // Indexed but unreadable: cold faults may recover with the volume; hot faults are storage errors.
                 // Never report NotFound for an indexed article solely because disk I/O failed.
@@ -2499,7 +2627,98 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             catch
             {
                 _diskLeases.Release(entry.SegmentId);
+                TryAdjustLeasesActive(-1);
                 throw;
+            }
+        }
+
+        private static void TryRecordLeaseAcquire(string result)
+        {
+            try
+            {
+                StoragePrometheusMetrics.Current.RecordLeaseAcquire(result);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        private static void TryAdjustLeasesActive(int delta)
+        {
+            try
+            {
+                StoragePrometheusMetrics.Current.AdjustLeasesActive(delta);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        private static void TryRecordStorageIo(string tier, string op, long bytes, long startTimestamp)
+        {
+            try
+            {
+                StoragePrometheusMetrics.Current.RecordStorageIo(
+                    tier,
+                    op,
+                    bytes,
+                    Stopwatch.GetElapsedTime(startTimestamp).TotalSeconds);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        private static void TryRecordStorageIoFailure(string tier, string op)
+        {
+            try
+            {
+                StoragePrometheusMetrics.Current.RecordStorageIoFailure(tier, op);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        private static void TryAdjustLeaseDrainWaiting(int delta)
+        {
+            try
+            {
+                StoragePrometheusMetrics.Current.AdjustLeaseDrainWaiting(delta);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        private static void TryRecordLeaseDrain(string result, long startTimestamp)
+        {
+            try
+            {
+                var prometheus = StoragePrometheusMetrics.Current;
+                prometheus.ObserveLeaseDrainSeconds(Stopwatch.GetElapsedTime(startTimestamp).TotalSeconds);
+                prometheus.RecordLeaseDrain(result);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        private static void TryRecordHotDeletedBytes(long bytes)
+        {
+            try
+            {
+                StoragePrometheusMetrics.Current.RecordHotDeletedBytes(bytes);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
             }
         }
 
@@ -3379,27 +3598,62 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         {
             var timeout = leaseDrainTimeout ?? TimeSpan.FromMinutes(5);
             var deadline = DateTime.UtcNow + timeout;
-            while (_diskLeases.GetRefCount(victim.SegmentId) > 0)
+            var drainStart = Stopwatch.GetTimestamp();
+            TryAdjustLeaseDrainWaiting(1);
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (DateTime.UtcNow >= deadline)
+                while (_diskLeases.GetRefCount(victim.SegmentId) > 0)
                 {
-                    throw new TimeoutException(
-                        "Timed out waiting for hot reader leases before deleting migrated segment "
-                        + victim.SegmentId.ToString());
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (DateTime.UtcNow >= deadline)
+                    {
+                        TryRecordLeaseDrain(
+                            StoragePrometheusOutcomes.LeaseDrain.Timeout,
+                            drainStart);
+                        throw new TimeoutException(
+                            "Timed out waiting for hot reader leases before deleting migrated segment "
+                            + victim.SegmentId.ToString());
+                    }
+
+                    await Task.Delay(5, cancellationToken).ConfigureAwait(false);
                 }
 
-                await Task.Delay(5, cancellationToken).ConfigureAwait(false);
+                TryRecordLeaseDrain(StoragePrometheusOutcomes.LeaseDrain.Success, drainStart);
+            }
+            catch (OperationCanceledException)
+            {
+                TryRecordLeaseDrain(StoragePrometheusOutcomes.LeaseDrain.Cancelled, drainStart);
+                throw;
+            }
+            finally
+            {
+                TryAdjustLeaseDrainWaiting(-1);
             }
 
             _readHandles?.Remove(victim.SegmentId);
-            if (HotSourceDeleteOverrideForTests is { } deleteOverride)
+            var deleteStart = Stopwatch.GetTimestamp();
+            try
             {
-                deleteOverride(victim.Path);
+                if (HotSourceDeleteOverrideForTests is { } deleteOverride)
+                {
+                    deleteOverride(victim.Path);
+                }
+                else if (File.Exists(victim.Path))
+                {
+                    File.Delete(victim.Path);
+                }
+
+                TryRecordStorageIo(
+                    StoragePrometheusTiers.RwCache,
+                    StoragePrometheusIoOps.Delete,
+                    victim.Length,
+                    deleteStart);
+                TryRecordHotDeletedBytes(victim.Length);
             }
-            else if (File.Exists(victim.Path))
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                File.Delete(victim.Path);
+                TryRecordStorageIoFailure(StoragePrometheusTiers.RwCache, StoragePrometheusIoOps.Delete);
+                throw;
             }
 
             _retention.CompleteMigrationRemoval(victim);

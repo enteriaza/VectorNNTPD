@@ -10,6 +10,7 @@ using VectorNNTPD.Common.Cloudflare;
 using VectorNNTPD.Common.Core;
 using VectorNNTPD.StorageService.Acme;
 using VectorNNTPD.StorageService.Configuration;
+using VectorNNTPD.StorageService.Diagnostics.Prometheus;
 using VectorNNTPD.StorageService.Hosting;
 using VectorNNTPD.StorageService.Hosting.Systemd;
 using VectorNNTPD.StorageService.Listener;
@@ -43,10 +44,15 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             var hosted = host.Services.GetServices<IHostedService>()
                 .Where(static service => service.GetType().Assembly == typeof(StorageServerServiceCollectionExtensions).Assembly)
                 .ToArray();
-            Assert.Equal(3, hosted.Length);
+            Assert.Equal(4, hosted.Length);
             Assert.IsType<SystemdLifecycleNotifier>(hosted[0]);
             Assert.IsType<SystemdWatchdogService>(hosted[1]);
             Assert.IsType<StorageServerHostedService>(hosted[2]);
+            Assert.IsType<PrometheusPushExporterHostedService>(hosted[3]);
+            Assert.Same(
+                host.Services.GetRequiredService<PrometheusPushExporterHostedService>(),
+                hosted[3]);
+            Assert.IsType<StoragePrometheusMetrics>(host.Services.GetRequiredService<IStoragePrometheusMetrics>());
 
             Assert.NotNull(host.Services.GetRequiredService<IApplicationHealth>());
             Assert.Same(

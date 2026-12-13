@@ -73,8 +73,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot
     /// <see cref="HotArticleOpenStatus.Found"/>; caller owns disposal. Otherwise <see langword="null"/>.
     /// </param>
     /// <param name="AbsolutePath">Segment locator when found; not a per-article filesystem path.</param>
+    /// <param name="Tier">
+    /// Tier that served a <see cref="HotArticleOpenStatus.Found"/> read, as one of the
+    /// <c>StoragePrometheusTiers</c> constants (<c>ram</c>, <c>rwcache</c>, <c>rocache</c>); otherwise
+    /// <see langword="null"/>. Diagnostic label only; callers must not branch protocol behavior on it.
+    /// </param>
     public readonly record struct HotArticleOpenResult(
         HotArticleOpenStatus Status,
         Stream? Stream,
-        string? AbsolutePath);
+        string? AbsolutePath,
+        string? Tier = null);
 }

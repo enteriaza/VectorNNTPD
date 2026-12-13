@@ -11,6 +11,7 @@ using VectorNNTPD.Common.Core;
 using VectorNNTPD.Common.NntpDb;
 using VectorNNTPD.StorageService.Acme;
 using VectorNNTPD.StorageService.Configuration;
+using VectorNNTPD.StorageService.Diagnostics.Prometheus;
 using VectorNNTPD.StorageService.Hosting.Systemd;
 using VectorNNTPD.StorageService.Listener;
 using VectorNNTPD.StorageService.NntpDb;
@@ -318,7 +319,55 @@ namespace VectorNNTPD.StorageService.Hosting
             builder.Services.AddHostedService<SystemdWatchdogService>();
             builder.Services.AddHostedService<StorageServerHostedService>();
 
+            // Prometheus export is last so ambient metrics install after the application lifecycle is Running
+            // and are uninstalled first on host stop.
+            builder.Services.AddSingleton<IStoragePrometheusMetrics>(static provider =>
+                new StoragePrometheusMetrics(ResolvePrometheusInstance(provider)));
+            builder.Services.AddSingleton(static provider =>
+                new PrometheusPushExporterHostedService(
+                    provider.GetRequiredService<INntpSharedConfigurationCatalogue>(),
+                    provider.GetRequiredService<IStoragePrometheusMetrics>(),
+                    provider.GetRequiredService<MemoryDumpSegmentStore>(),
+                    provider.GetRequiredService<HotSegmentMigrationMetrics>(),
+                    provider.GetRequiredService<IStorageVolumeRegistry>(),
+                    provider.GetRequiredService<StorageCapacitySnapshotState>(),
+                    provider.GetRequiredService<ILogger<PrometheusPushExporterHostedService>>(),
+                    TimeProvider.System));
+            builder.Services.AddHostedService(static provider =>
+                provider.GetRequiredService<PrometheusPushExporterHostedService>());
+
             return builder;
+        }
+
+        /// <summary>
+        /// Resolves the Prometheus <c>instance</c> label: the published runtime FQDN, else the bound options FQDN,
+        /// else <c>cache{ServerId:00}</c>.
+        /// </summary>
+        /// <param name="provider">Service provider.</param>
+        /// <returns>Non-empty instance label value.</returns>
+        /// <remarks>
+        /// Hosted services are constructed before the application lifecycle publishes the runtime snapshot, so the
+        /// generated FQDN (which needs the <c>nntpsharedconfig</c> DNS suffix) is typically unavailable here and the
+        /// <c>cache{ServerId:00}</c> fallback is used.
+        /// </remarks>
+        private static string ResolvePrometheusInstance(IServiceProvider provider)
+        {
+            var source = provider.GetRequiredService<StorageServerRuntimeOptionsSource>();
+            if (source.IsPublished && !string.IsNullOrWhiteSpace(source.Current.Fqdn))
+            {
+                return source.Current.Fqdn;
+            }
+
+            var options = provider.GetRequiredService<IOptions<StorageServerOptions>>().Value;
+            var fqdn = options.Fqdn;
+            if (!string.IsNullOrWhiteSpace(fqdn))
+            {
+                return fqdn;
+            }
+
+            return options.ServerId is { } serverId
+                ? StorageServerOptions.ApplicationPrefix + serverId.ToString("00", System.Globalization.CultureInfo.InvariantCulture)
+                : StorageServerOptions.ApplicationPrefix;
         }
 
         /// <summary>

@@ -1,6 +1,15 @@
+using VectorNNTPD.Common.Core;
+using VectorNNTPD.StorageService.Diagnostics.Prometheus;
+
 namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 {
     /// <summary>Process-wide migration counters for diagnostics.</summary>
+    /// <remarks>
+    /// Each transition also records the matching Prometheus counter through the ambient
+    /// <see cref="StoragePrometheusMetrics.Current"/> (a no-op until the exporter installs metrics). Prometheus
+    /// migration gauges are not adjusted here; the exporter samples this type's absolute values.
+    /// Metrics faults are swallowed so they cannot turn a completed migration into a failure path.
+    /// </remarks>
     public sealed class HotSegmentMigrationMetrics
     {
         /// <summary>Backing store for <see cref="Succeeded"/>.</summary>
@@ -60,6 +69,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         {
             Interlocked.Increment(ref _activeMigrations);
             Interlocked.Add(ref _bytesInFlight, bytes);
+            TryPrometheus(static m => m.RecordMigrationStarted());
         }
 
         /// <summary>Records successful migration completion and releases in-flight bytes.</summary>
@@ -70,6 +80,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             Interlocked.Add(ref _bytesMigrated, bytes);
             Interlocked.Add(ref _bytesInFlight, -bytes);
             Interlocked.Decrement(ref _activeMigrations);
+            TryPrometheus(static (m, b) =>
+            {
+                m.RecordMigrationCompleted();
+                m.RecordMigrationBytes(b);
+            }, bytes);
         }
 
         /// <summary>Records a failed migration attempt and releases in-flight bytes.</summary>
@@ -79,19 +94,32 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             Interlocked.Increment(ref _failed);
             Interlocked.Add(ref _bytesInFlight, -bytes);
             Interlocked.Decrement(ref _activeMigrations);
+            TryPrometheus(static m => m.RecordMigrationFailed());
         }
 
         /// <summary>Increments the retry counter.</summary>
-        internal void OnRetry() => Interlocked.Increment(ref _retries);
+        internal void OnRetry()
+        {
+            Interlocked.Increment(ref _retries);
+            TryPrometheus(static m => m.RecordMigrationRetry());
+        }
 
         /// <summary>Increments health-pause counter when destination is ineligible.</summary>
-        internal void OnHealthPause() => Interlocked.Increment(ref _healthPauses);
+        internal void OnHealthPause()
+        {
+            Interlocked.Increment(ref _healthPauses);
+            TryPrometheus(static m => m.RecordMigrationDeferred(StoragePrometheusOutcomes.MigrationDeferral.Health));
+        }
 
         /// <summary>Increments health-abort counter when an in-flight copy is aborted.</summary>
         internal void OnHealthAbort() => Interlocked.Increment(ref _healthAborts);
 
         /// <summary>Increments capacity-pause counter when cold reservation fails.</summary>
-        internal void OnCapacityPause() => Interlocked.Increment(ref _capacityPauses);
+        internal void OnCapacityPause()
+        {
+            Interlocked.Increment(ref _capacityPauses);
+            TryPrometheus(static m => m.RecordMigrationDeferred(StoragePrometheusOutcomes.MigrationDeferral.Capacity));
+        }
 
         /// <summary>Adds coordinator-reported cold eviction successes.</summary>
         /// <param name="count">Number of cold segments evicted.</param>
@@ -100,6 +128,31 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             if (count > 0)
             {
                 Interlocked.Add(ref _coldEvictions, count);
+                TryPrometheus(static (m, c) => m.RecordMigrationColdEvictions(c), count);
+            }
+        }
+
+        private static void TryPrometheus(Action<IStoragePrometheusMetrics> action)
+        {
+            try
+            {
+                action(StoragePrometheusMetrics.Current);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        private static void TryPrometheus<T>(Action<IStoragePrometheusMetrics, T> action, T arg)
+        {
+            try
+            {
+                action(StoragePrometheusMetrics.Current, arg);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
             }
         }
     }

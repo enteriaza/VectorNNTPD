@@ -2,8 +2,10 @@ using System.Diagnostics;
 using System.Text;
 using VectorNNTPD.Common.Articles;
 using VectorNNTPD.Common.Articles.Validation;
+using VectorNNTPD.Common.Core;
 using VectorNNTPD.Common.Nntp.Framing;
 using VectorNNTPD.StorageService.Configuration;
+using VectorNNTPD.StorageService.Diagnostics.Prometheus;
 using VectorNNTPD.StorageService.Storage.Hot;
 using VectorNNTPD.StorageService.Storage.Hot.Segments;
 
@@ -342,6 +344,9 @@ namespace VectorNNTPD.StorageService.Listener
                     HashedId = hashed,
                     StartedTimestamp = started,
                     Index = (_head + _count) % Depth,
+                    // Captured so the in-flight gauge is decremented on the same instance that was incremented
+                    // even if ambient metrics are installed or removed while the slot is occupied.
+                    Metrics = StoragePrometheusMetrics.Current,
                 };
                 _slots[slot.Index] = slot;
                 _count++;
@@ -350,6 +355,13 @@ namespace VectorNNTPD.StorageService.Listener
                     _peakOccupied = _count;
                 }
             }
+
+            // Pairs with the decrement and terminal outcome recorded once in ReleaseHeadNoLock.
+            TryMetrics(slot.Metrics, static m =>
+            {
+                m.RecordTakeThisReceived();
+                m.AdjustTakeThisInFlight(1);
+            });
 
             AfterReceiveStarted?.Invoke();
             var reads = Interlocked.Increment(ref _activeArticleReads);
@@ -441,6 +453,8 @@ namespace VectorNNTPD.StorageService.Listener
                     SignalProgressNoLock();
                 }
 
+                var payloadLength = read.Payload.Length;
+                TryMetrics(slot.Metrics, m => m.ObserveTakeThisPayloadBytes(payloadLength));
                 AfterArticleDetached?.Invoke(read.Payload);
                 _ = CompleteWhenAsync(slot, cancellationToken);
             }
@@ -674,6 +688,11 @@ namespace VectorNNTPD.StorageService.Listener
                     }
                 }
 
+                if (publishResult.Status == HotArticlePublishStatus.Published)
+                {
+                    TryMetrics(slot.Metrics, static m => m.RecordArticleRamAccepted());
+                }
+
                 if (Volatile.Read(ref _shutDown) == 1
                     || Volatile.Read(ref _connectionFailed) == 1
                     || cancellationToken.IsCancellationRequested
@@ -713,6 +732,7 @@ namespace VectorNNTPD.StorageService.Listener
 
                     slot.Processed = true;
                     slot.Accepted = accepted;
+                    slot.Outcome = MapOutcome(publishResult.Status);
                     emit = HeadIsReadyNoLock();
                     SignalProgressNoLock();
                 }
@@ -827,6 +847,7 @@ namespace VectorNNTPD.StorageService.Listener
                     // Map unexpected settlement faults to a rejected TAKETHIS when a status can still be written.
                     slot.Processed = true;
                     slot.Accepted = false;
+                    slot.Outcome = StoragePrometheusOutcomes.TakeThis.Failed;
                     emit = HeadIsReadyNoLock();
                     SignalProgressNoLock();
                 }
@@ -1132,7 +1153,53 @@ namespace VectorNNTPD.StorageService.Listener
             _slots[_head] = null;
             _head = (_head + 1) % Depth;
             _count--;
+
+            // Single exit for every admitted slot: exactly one terminal outcome and one in-flight decrement.
+            // A slot released without a written status (cancelled, shutdown, fail-closed) settles as failed.
+            var metrics = slot.Metrics;
+            var emitted = slot.ResponseEmitted;
+            var outcome = slot.Outcome;
+            var started = slot.StartedTimestamp;
+            TryMetrics(metrics, m =>
+            {
+                if (emitted)
+                {
+                    m.ObserveTakeThisDurationSeconds(Stopwatch.GetElapsedTime(started).TotalSeconds);
+                    m.RecordTakeThisOutcome(outcome);
+                }
+                else
+                {
+                    m.RecordTakeThisOutcome(StoragePrometheusOutcomes.TakeThis.Failed);
+                }
+            });
+            // Always pair the admit +1, even when outcome recording faults.
+            TryMetrics(metrics, static m => m.AdjustTakeThisInFlight(-1));
         }
+
+        /// <summary>Runs a metrics side effect without allowing faults into the TAKETHIS pipeline.</summary>
+        private static void TryMetrics(IStoragePrometheusMetrics metrics, Action<IStoragePrometheusMetrics> record)
+        {
+            try
+            {
+                record(metrics);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        /// <summary>Maps a hot-store publish status to the bounded TAKETHIS outcome label.</summary>
+        /// <param name="status">Terminal publish status.</param>
+        /// <returns>One of <see cref="StoragePrometheusOutcomes.TakeThis"/>.</returns>
+        private static string MapOutcome(HotArticlePublishStatus status) => status switch
+        {
+            HotArticlePublishStatus.Published => StoragePrometheusOutcomes.TakeThis.Accepted,
+            HotArticlePublishStatus.AlreadyExists => StoragePrometheusOutcomes.TakeThis.Duplicate,
+            HotArticlePublishStatus.TooLarge or HotArticlePublishStatus.Unavailable
+                => StoragePrometheusOutcomes.TakeThis.Rejected,
+            _ => StoragePrometheusOutcomes.TakeThis.Failed,
+        };
 
         /// <summary>
         /// Releases contiguous cancelled slots from the head so later work can advance.
@@ -1250,6 +1317,12 @@ namespace VectorNNTPD.StorageService.Listener
 
             /// <summary>Whether settlement should emit <c>239</c> (<see langword="true"/>) or <c>439</c>.</summary>
             public bool Accepted { get; set; }
+
+            /// <summary>Ambient Prometheus metrics captured at admission; used for every update on this slot.</summary>
+            public required IStoragePrometheusMetrics Metrics { get; init; }
+
+            /// <summary>Bounded TAKETHIS outcome label recorded when the slot is released; defaults to failed.</summary>
+            public string Outcome { get; set; } = StoragePrometheusOutcomes.TakeThis.Failed;
 
             /// <summary>When set, skip publish and settle <c>439</c> (for example article-too-large).</summary>
             public bool RejectWithoutPublish { get; set; }

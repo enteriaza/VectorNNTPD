@@ -9,7 +9,8 @@ namespace VectorNNTPD.StorageService.NntpDb
     /// Reads the <c>nntpsharedconfig</c> columns StorageServer applies.
     /// </summary>
     /// <remarks>
-    /// The query does not select <c>maxartsize</c>, <c>sitename</c>, or <c>prometheusurl</c>.
+    /// The query selects <c>prometheusurl</c> as its first column; the Storage Prometheus push exporter interprets it.
+    /// The query does not select <c>maxartsize</c> or <c>sitename</c>, which remain discarded.
     /// NNTPD and BackFiller keep the shared Common reader, which still selects those columns.
     /// This type does not create schema or run migrations. RabbitMQ settings are MySQL-exclusive.
     /// </remarks>
@@ -19,7 +20,7 @@ namespace VectorNNTPD.StorageService.NntpDb
         /// Selects at most two rows so a second row is visible. A singleton table is still invalid when empty or duplicated.
         /// </summary>
         internal const string SelectSql =
-            "SELECT acmedirectoryurl, acmerenewalthresholddays, cloudflarezoneid, dnssuffix, acmeaccount, acmecertpass, cloudflareapikey, rabbitmqpassword, rabbitmqusername, "
+            "SELECT prometheusurl, acmedirectoryurl, acmerenewalthresholddays, cloudflarezoneid, dnssuffix, acmeaccount, acmecertpass, cloudflareapikey, rabbitmqpassword, rabbitmqusername, "
             + "rabbitmqhosts, rabbitmqport, rabbitmqenablessl, rabbitmqvirtualhost, rabbitmqmanagementbaseurl, rabbitmqmanagementrequesttimeoutseconds, "
             + "rabbitmqrequestedheartbeatseconds, rabbitmqsockettimeoutseconds, rabbitmqrpctimeoutseconds, rabbitmqconnectionblockedtimeoutseconds, "
             + "rabbitmqnetworkrecoveryintervalseconds, rabbitmqpoolreconnectbasedelayms, rabbitmqpoolreconnectmaxdelayms, rabbitmqrequestedchannelmax, "
@@ -60,7 +61,7 @@ namespace VectorNNTPD.StorageService.NntpDb
             return Accept(rows);
         }
 
-        /// <summary>Validates one candidate after discarding <c>maxartsize</c> and <c>sitename</c>.</summary>
+        /// <summary>Validates one candidate after discarding <c>maxartsize</c> and <c>sitename</c> (<c>prometheusurl</c> is kept).</summary>
         /// <param name="rows">Candidate rows (empty, one, or more than one).</param>
         /// <returns>Validated shared configuration, or the Common validator's multi-row failure path.</returns>
         internal static NntpSharedConfiguration Accept(IReadOnlyList<NntpSharedConfigurationCandidate> rows)
@@ -77,77 +78,77 @@ namespace VectorNNTPD.StorageService.NntpDb
         /// <summary>Maps the Storage-selected ordinal layout into a shared-configuration candidate.</summary>
         /// <param name="reader">Open data reader positioned on a <c>nntpsharedconfig</c> row.</param>
         /// <returns>
-        /// Candidate with placeholder <c>maxartsize</c>/<c>sitename</c>/<c>prometheusurl</c> values that
+        /// Candidate with the raw <c>prometheusurl</c> and placeholder <c>maxartsize</c>/<c>sitename</c> values that
         /// <see cref="DiscardUnusedColumns"/> / validation replace.
         /// </returns>
         private static NntpSharedConfigurationCandidate ReadRow(MySqlDataReader reader)
         {
             var connectivity = new NntpSharedRabbitMqConnectivity(
-                HostsCsv: reader.IsDBNull(9) ? string.Empty : reader.GetString(9),
-                Port: ReadInt32(reader, 10),
-                EnableSsl: !reader.IsDBNull(11) && Convert.ToInt64(reader.GetValue(11), CultureInfo.InvariantCulture) != 0,
-                VirtualHost: reader.IsDBNull(12) ? string.Empty : reader.GetString(12),
-                ManagementBaseUrl: reader.IsDBNull(13) ? null : reader.GetString(13),
-                ManagementRequestTimeoutSeconds: ReadInt32(reader, 14),
-                RequestedHeartbeatSeconds: ReadInt32(reader, 15, missing: -1),
-                SocketTimeoutSeconds: ReadInt32(reader, 16),
-                RpcTimeoutSeconds: ReadInt32(reader, 17),
-                ConnectionBlockedTimeoutSeconds: ReadInt32(reader, 18),
-                NetworkRecoveryIntervalSeconds: ReadInt32(reader, 19),
-                PoolReconnectBaseDelayMs: ReadInt32(reader, 20),
-                PoolReconnectMaxDelayMs: ReadInt32(reader, 21),
-                RequestedChannelMax: ReadInt32(reader, 22));
+                HostsCsv: reader.IsDBNull(10) ? string.Empty : reader.GetString(10),
+                Port: ReadInt32(reader, 11),
+                EnableSsl: !reader.IsDBNull(12) && Convert.ToInt64(reader.GetValue(12), CultureInfo.InvariantCulture) != 0,
+                VirtualHost: reader.IsDBNull(13) ? string.Empty : reader.GetString(13),
+                ManagementBaseUrl: reader.IsDBNull(14) ? null : reader.GetString(14),
+                ManagementRequestTimeoutSeconds: ReadInt32(reader, 15),
+                RequestedHeartbeatSeconds: ReadInt32(reader, 16, missing: -1),
+                SocketTimeoutSeconds: ReadInt32(reader, 17),
+                RpcTimeoutSeconds: ReadInt32(reader, 18),
+                ConnectionBlockedTimeoutSeconds: ReadInt32(reader, 19),
+                NetworkRecoveryIntervalSeconds: ReadInt32(reader, 20),
+                PoolReconnectBaseDelayMs: ReadInt32(reader, 21),
+                PoolReconnectMaxDelayMs: ReadInt32(reader, 22),
+                RequestedChannelMax: ReadInt32(reader, 23));
 
             var workload = new NntpSharedRabbitMqWorkload(
-                ChannelLeaseTimeoutSeconds: ReadInt32(reader, 23),
-                ChannelPoolSize: ReadInt32(reader, 24),
-                MinConnections: ReadInt32(reader, 25),
-                MaxConnections: ReadInt32(reader, 26),
-                MaxPendingLeaseWaiters: ReadInt32(reader, 27),
-                ConnectionScaleDownIdleSeconds: ReadInt32(reader, 28),
-                ScaleDownCooldownSeconds: ReadInt32(reader, 29),
-                MinimumConnectionLifetimeSeconds: ReadInt32(reader, 30),
-                PublishConfirmTimeoutSeconds: ReadInt32(reader, 31),
-                MaximumShutdownDrainTimeoutSeconds: ReadInt32(reader, 32),
-                DegradedThreshold: reader.IsDBNull(33)
+                ChannelLeaseTimeoutSeconds: ReadInt32(reader, 24),
+                ChannelPoolSize: ReadInt32(reader, 25),
+                MinConnections: ReadInt32(reader, 26),
+                MaxConnections: ReadInt32(reader, 27),
+                MaxPendingLeaseWaiters: ReadInt32(reader, 28),
+                ConnectionScaleDownIdleSeconds: ReadInt32(reader, 29),
+                ScaleDownCooldownSeconds: ReadInt32(reader, 30),
+                MinimumConnectionLifetimeSeconds: ReadInt32(reader, 31),
+                PublishConfirmTimeoutSeconds: ReadInt32(reader, 32),
+                MaximumShutdownDrainTimeoutSeconds: ReadInt32(reader, 33),
+                DegradedThreshold: reader.IsDBNull(34)
                     ? 0d
-                    : Convert.ToDouble(reader.GetValue(33), CultureInfo.InvariantCulture),
-                UnhealthyThreshold: ReadInt32(reader, 34),
-                WorkRequestMaxPayloadBytes: ReadInt32(reader, 35),
-                ArticleWorkDeliveryLimit: ReadInt32(reader, 36),
-                ArticleWorkQueueMaxLength: ReadInt32(reader, 37),
-                ArticleWorkQueueMessageTtlMilliseconds: ReadInt32(reader, 38),
-                ConsumerPrefetchCount: ReadPrefetch(reader, 39),
-                DiagnosticPayloadCorrelationId: reader.IsDBNull(40) ? null : reader.GetString(40));
+                    : Convert.ToDouble(reader.GetValue(34), CultureInfo.InvariantCulture),
+                UnhealthyThreshold: ReadInt32(reader, 35),
+                WorkRequestMaxPayloadBytes: ReadInt32(reader, 36),
+                ArticleWorkDeliveryLimit: ReadInt32(reader, 37),
+                ArticleWorkQueueMaxLength: ReadInt32(reader, 38),
+                ArticleWorkQueueMessageTtlMilliseconds: ReadInt32(reader, 39),
+                ConsumerPrefetchCount: ReadPrefetch(reader, 40),
+                DiagnosticPayloadCorrelationId: reader.IsDBNull(41) ? null : reader.GetString(41));
 
             return new(
                 MaxArticleBytes: 1,
                 SiteName: "unused",
-                PrometheusUrl: null,
-                AcmeDirectoryUrl: reader.IsDBNull(0) ? null : reader.GetString(0),
-                AcmeRenewalThresholdDays: reader.IsDBNull(1) ? 0L : Convert.ToInt64(reader.GetValue(1)),
-                CloudFlareZoneId: reader.IsDBNull(2) ? null : reader.GetString(2),
-                DnsSuffix: reader.IsDBNull(3) ? null : reader.GetString(3),
-                AcmeAccount: reader.IsDBNull(4) ? null : reader.GetString(4),
-                AcmeCertificatePassword: reader.IsDBNull(5) ? null : reader.GetString(5),
-                CloudFlareApiKey: reader.IsDBNull(6) ? null : reader.GetString(6),
-                RabbitMqPassword: reader.IsDBNull(7) ? null : reader.GetString(7),
-                RabbitMqUsername: reader.IsDBNull(8) ? null : reader.GetString(8),
+                PrometheusUrl: reader.IsDBNull(0) ? null : reader.GetString(0),
+                AcmeDirectoryUrl: reader.IsDBNull(1) ? null : reader.GetString(1),
+                AcmeRenewalThresholdDays: reader.IsDBNull(2) ? 0L : Convert.ToInt64(reader.GetValue(2)),
+                CloudFlareZoneId: reader.IsDBNull(3) ? null : reader.GetString(3),
+                DnsSuffix: reader.IsDBNull(4) ? null : reader.GetString(4),
+                AcmeAccount: reader.IsDBNull(5) ? null : reader.GetString(5),
+                AcmeCertificatePassword: reader.IsDBNull(6) ? null : reader.GetString(6),
+                CloudFlareApiKey: reader.IsDBNull(7) ? null : reader.GetString(7),
+                RabbitMqPassword: reader.IsDBNull(8) ? null : reader.GetString(8),
+                RabbitMqUsername: reader.IsDBNull(9) ? null : reader.GetString(9),
                 RabbitMqConnectivity: connectivity,
                 RabbitMqWorkload: workload);
         }
 
         /// <summary>
         /// Replaces unused NNTPD/BackFiller columns with inert placeholders so shared validation still runs.
+        /// <c>prometheusurl</c> is kept for the Storage Prometheus push exporter.
         /// </summary>
         /// <param name="row">Candidate row from MySQL or a test source.</param>
-        /// <returns>Candidate with <c>maxartsize</c>/<c>sitename</c>/<c>prometheusurl</c> discarded.</returns>
+        /// <returns>Candidate with <c>maxartsize</c>/<c>sitename</c> discarded and <c>prometheusurl</c> preserved.</returns>
         private static NntpSharedConfigurationCandidate DiscardUnusedColumns(NntpSharedConfigurationCandidate row) =>
             row with
             {
                 MaxArticleBytes = 1,
                 SiteName = "unused",
-                PrometheusUrl = null,
             };
 
         /// <summary>Reads a 32-bit integer column, returning <paramref name="missing"/> for null or out-of-range values.</summary>

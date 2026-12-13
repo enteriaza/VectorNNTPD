@@ -336,6 +336,24 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
+        /// <summary>Aggregate article counts of sealed undumped segments.</summary>
+        public long SealedUndumpedArticles
+        {
+            get
+            {
+                lock (_sealedBacklogGate)
+                {
+                    long articles = 0;
+                    foreach (var entry in _sealedBacklog.Values)
+                    {
+                        articles += entry.Articles;
+                    }
+
+                    return articles;
+                }
+            }
+        }
+
         /// <summary>Aggregate octets of sealed undumped segments.</summary>
         public long SealedUndumpedBytes
         {
@@ -578,9 +596,10 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// Records that <paramref name="segmentId"/> is sealed and awaiting dump publication.
         /// Idempotent for the same segment (keeps the earliest seal timestamp).
         /// </summary>
-        internal void NoteSealedAwaitingDump(uint segmentId, long bytes, long sealedUtcTicks)
+        internal void NoteSealedAwaitingDump(uint segmentId, long bytes, long sealedUtcTicks, long articles = 0)
         {
             ArgumentOutOfRangeException.ThrowIfNegative(bytes);
+            ArgumentOutOfRangeException.ThrowIfNegative(articles);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sealedUtcTicks);
             lock (_sealedBacklogGate)
             {
@@ -592,6 +611,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     _sealedBacklog[segmentId] = existing with
                     {
                         Bytes = bytes > 0 ? bytes : existing.Bytes,
+                        Articles = articles > 0 ? articles : existing.Articles,
                         SealedUtcTicks = sealedUtc,
                     };
                     return;
@@ -599,6 +619,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
                 _sealedBacklog[segmentId] = new SealedBacklogEntry(
                     bytes,
+                    articles,
                     sealedUtcTicks,
                     SealedBacklogPhase.Awaiting);
             }
@@ -618,6 +639,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 // Solo / recovery path without a prior awaiting note — still observe in-progress work.
                 _sealedBacklog[segmentId] = new SealedBacklogEntry(
                     Bytes: 0,
+                    Articles: 0,
                     SealedUtcTicks: DateTime.UtcNow.Ticks,
                     Phase: SealedBacklogPhase.InProgress);
             }
@@ -676,10 +698,12 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
         /// <summary>One sealed undumped segment tracked for durability-exposure gauges.</summary>
         /// <param name="Bytes">Sealed buffer octets.</param>
+        /// <param name="Articles">Article count in the sealed buffer.</param>
         /// <param name="SealedUtcTicks">UTC ticks when the segment was sealed.</param>
         /// <param name="Phase">Awaiting dump claim or dump in progress.</param>
         private readonly record struct SealedBacklogEntry(
             long Bytes,
+            long Articles,
             long SealedUtcTicks,
             SealedBacklogPhase Phase);
     }

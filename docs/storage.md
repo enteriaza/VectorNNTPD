@@ -778,6 +778,19 @@ durability](#hot-publication-durability)).
 | Reader/Transit retrieval | RabbitMQ `cache.requests` presence → NNTP TLS `ARTICLE` to advertised `listenerPort` |
 | SQLite article/segment index | Durable published index loaded at process startup from SQLite only (not automatic orphan `.hsg` import); not on the RabbitMQ or ARTICLE hot path |
 
+## Prometheus observability
+
+StorageService pushes operational metrics to a Prometheus **Pushgateway**. It never listens for scrapes.
+
+- **Enablement.** The destination is `nntpsharedconfig.prometheusurl`. `StorageServerSharedConfigurationReader` selects the column and `PrometheusPushExporterHostedService` interprets it through `PrometheusUrlInterpreter`. A non-empty absolute `http`/`https` URI enables export. A null, empty, whitespace, or non-absolute value disables export completely: no HTTP client is created and nothing is pushed. There is no appsettings switch and no default endpoint.
+- **Live reconfiguration.** The exporter re-reads the published shared configuration on every push interval (default 15 s). Changing the column switches the destination, and clearing it stops export, without restarting the service.
+- **Identity.** Pushes go to `<prometheusurl>/job/vectornntpd_storage/instance/<instance>`. `instance` is the Storage FQDN once the runtime options are published; if the exporter is constructed before that, it falls back to `cache{ServerId:00}`. Every series also carries an `instance` label with the same value.
+- **Failures never stop Storage.** A refused connection, timeout, or non-2xx response from the gateway increments `storage_prometheus_push_failures_total`, is logged as a rate-limited warning, and is retried on the next interval. Exporter faults are caught on the push loop. Ingest, `ARTICLE` serving, and shutdown do not depend on the exporter. Destinations are redacted (user-info and query removed) before they reach a log.
+- **Hot-path cost.** Hot-path hooks write to an ambient no-op until the exporter installs its metrics, and then only update in-memory counters and histograms. Process, backlog, RWCache, migration, volume, capacity, and index-size gauges are sampled from in-process state on the push loop, off the `TAKETHIS` and `ARTICLE` paths. Labels come from closed sets. Message-IDs, segment IDs, paths, IP addresses, and volume IDs are never labels.
+- **`239` is not durability.** `storage_articles_ram_accepted_total` counts queue admission. `storage_articles_sqlite_committed_total` counts ArticlesDB commits after hot segment publish (WAL/`synchronous=NORMAL` is not power-loss durability). Sampled gauges `storage_ram_not_sqlite_committed_*`, `storage_active_buffer_*`, and sealed/dump backlog series show the path between RAM acceptance and SQLite commit. See `.artifacts/reports/storage-service-prometheus-observability-phase2.md`.
+
+The metric catalogue, bucket choices, instrumentation points, and known gaps are in the local evidence report `.artifacts/reports/storage-service-prometheus-observability.md` (gitignored; it is not a committed contract). The authoritative metric list is `IStoragePrometheusMetrics` / `StoragePrometheusMetrics` under `src/VectorNNTPD.StorageService/Diagnostics/Prometheus/`.
+
 ## Logging and systemd
 
 See [logging.md](logging.md) and [systemd.md](systemd.md). READY is sent when

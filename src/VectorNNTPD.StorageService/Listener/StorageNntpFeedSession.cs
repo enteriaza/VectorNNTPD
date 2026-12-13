@@ -1,8 +1,10 @@
 using System.Buffers;
 using System.IO.Pipelines;
 using VectorNNTPD.Common.Articles.Validation;
+using VectorNNTPD.Common.Core;
 using VectorNNTPD.Common.Nntp.Framing;
 using VectorNNTPD.StorageService.Configuration;
+using VectorNNTPD.StorageService.Diagnostics.Prometheus;
 using VectorNNTPD.StorageService.Storage.Hot;
 
 namespace VectorNNTPD.StorageService.Listener
@@ -400,6 +402,7 @@ namespace VectorNNTPD.StorageService.Listener
 
                     if (command.Kind == CommandReadKind.Overlong)
                     {
+                        TryRecordProtocolError();
                         await takeThis.DrainAsync(cancellationToken).ConfigureAwait(false);
                         await response.WriteLineAsync(SyntaxError, cancellationToken).ConfigureAwait(false);
                         continue;
@@ -408,8 +411,10 @@ namespace VectorNNTPD.StorageService.Listener
                     var line = command.Line.Span;
                     if (TryMatchKeyword(line, QuitKeyword, out var quitRest))
                     {
+                        TryRecordProtocolCommand(StoragePrometheusCommands.Quit);
                         if (!quitRest.IsEmpty)
                         {
+                            TryRecordProtocolError();
                             await takeThis.DrainAsync(cancellationToken).ConfigureAwait(false);
                             await response.WriteLineAsync(SyntaxError, cancellationToken).ConfigureAwait(false);
                             continue;
@@ -428,8 +433,10 @@ namespace VectorNNTPD.StorageService.Listener
                                 .ConfigureAwait(false);
                         }
 
+                        TryRecordProtocolCommand(StoragePrometheusCommands.TakeThis);
                         if (!TryParseMessageIdArgument(takeRest, out var messageId))
                         {
+                            TryRecordProtocolError();
                             await takeThis.DrainAsync(cancellationToken).ConfigureAwait(false);
                             await response.WriteLineAsync(SyntaxError, cancellationToken).ConfigureAwait(false);
                             continue;
@@ -456,8 +463,10 @@ namespace VectorNNTPD.StorageService.Listener
                                 .ConfigureAwait(false);
                         }
 
+                        TryRecordProtocolCommand(StoragePrometheusCommands.Article);
                         if (!TryParseMessageIdArgument(articleRest, out var messageIdSpan))
                         {
+                            TryRecordProtocolError();
                             await takeThis.DrainAsync(cancellationToken).ConfigureAwait(false);
                             await response.WriteLineAsync(SyntaxError, cancellationToken).ConfigureAwait(false);
                             continue;
@@ -477,6 +486,8 @@ namespace VectorNNTPD.StorageService.Listener
                         continue;
                     }
 
+                    TryRecordProtocolCommand(StoragePrometheusCommands.Other);
+                    TryRecordProtocolError();
                     await takeThis.DrainAsync(cancellationToken).ConfigureAwait(false);
                     await response.WriteLineAsync(UnknownCommand, cancellationToken).ConfigureAwait(false);
                 }
@@ -563,6 +574,96 @@ namespace VectorNNTPD.StorageService.Listener
             byte[] messageId,
             CancellationToken cancellationToken)
         {
+            // Captured once so the in-flight gauge is decremented on the instance that was incremented.
+            var metrics = StoragePrometheusMetrics.Current;
+            var startTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+            var countedInFlight = false;
+            TryArticleMetrics(() =>
+            {
+                metrics.RecordArticleRequest();
+                metrics.AdjustArticleReadsInFlight(1);
+                countedInFlight = true;
+            });
+            try
+            {
+                var served = await HandleArticleCoreAsync(response, messageId, cancellationToken)
+                    .ConfigureAwait(false);
+
+                // A null outcome means shutdown owned the response (400) and no ARTICLE outcome was decided.
+                if (served.Outcome is { } outcome)
+                {
+                    TryArticleMetrics(() =>
+                    {
+                        metrics.RecordArticleOutcome(outcome);
+                        if (outcome == StoragePrometheusOutcomes.Article.Found)
+                        {
+                            if (served.Tier is { } tier)
+                            {
+                                metrics.RecordArticleTier(tier);
+                            }
+
+                            metrics.RecordArticleBytes(served.Bytes);
+                        }
+
+                        metrics.ObserveArticleReadSeconds(
+                            System.Diagnostics.Stopwatch.GetElapsedTime(startTimestamp).TotalSeconds);
+                    });
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Mid-write or unexpected fault: the connection is compromised; the exception still propagates.
+                TryArticleMetrics(() => metrics.RecordArticleOutcome(StoragePrometheusOutcomes.Article.Error));
+                throw;
+            }
+            finally
+            {
+                if (countedInFlight)
+                {
+                    TryArticleMetrics(() => metrics.AdjustArticleReadsInFlight(-1));
+                }
+            }
+        }
+
+        /// <summary>Records a protocol command without allowing metrics faults into the session loop.</summary>
+        private static void TryRecordProtocolCommand(string command) =>
+            TryArticleMetrics(() => StoragePrometheusMetrics.Current.RecordProtocolCommand(command));
+
+        /// <summary>Records a protocol error without allowing metrics faults into the session loop.</summary>
+        private static void TryRecordProtocolError() =>
+            TryArticleMetrics(static () => StoragePrometheusMetrics.Current.RecordProtocolError());
+
+        /// <summary>Runs a metrics side effect; never throws for non-fatal faults.</summary>
+        private static void TryArticleMetrics(Action record)
+        {
+            try
+            {
+                record();
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        /// <summary>Terminal result of one ARTICLE command used to record Prometheus metrics.</summary>
+        /// <param name="Outcome">One of <see cref="StoragePrometheusOutcomes.Article"/>, or <see langword="null"/> when shutdown owned the response.</param>
+        /// <param name="Tier">One of <see cref="StoragePrometheusTiers"/> for a found article; otherwise <see langword="null"/>.</param>
+        /// <param name="Bytes">Stored stuffed payload octets served for a found article; otherwise zero.</param>
+        private readonly record struct ArticleServeResult(string? Outcome, string? Tier, long Bytes);
+
+        /// <summary>
+        /// Opens and writes one <c>ARTICLE</c> response and reports how it ended.
+        /// </summary>
+        /// <param name="response">Shared connection response writer.</param>
+        /// <param name="messageId">Command-line Message-ID octets (BLAKE3 identity source).</param>
+        /// <param name="cancellationToken">Cancels open or write.</param>
+        /// <returns>The terminal ARTICLE outcome; write faults propagate as exceptions.</returns>
+        private async Task<ArticleServeResult> HandleArticleCoreAsync(
+            StorageNntpResponseWriter response,
+            byte[] messageId,
+            CancellationToken cancellationToken)
+        {
             var handleStart = StorageArticleWriteDiagnostics.Enabled
                 ? System.Diagnostics.Stopwatch.GetTimestamp()
                 : 0L;
@@ -591,45 +692,47 @@ namespace VectorNNTPD.StorageService.Listener
                 if (Volatile.Read(ref _shutdownNotifyWritten) == 1
                     || Volatile.Read(ref _shutdownNotifyState) == 1)
                 {
-                    return;
+                    return default;
                 }
 
                 StorageNntpFeedSessionLogMessages.ArticleOpenFailed(_logger, ex, key.ToLowerHexString());
                 await response.WriteLineAsync(ArticleNotAvailable, cancellationToken).ConfigureAwait(false);
-                return;
+                return new ArticleServeResult(StoragePrometheusOutcomes.Article.Error, null, 0);
             }
 
             if (Volatile.Read(ref _serviceShutdown) == 1
                 || Volatile.Read(ref _shutdownNotifyState) == 1)
             {
                 // Shutdown owns the next status line (400) via TryNotifyServiceUnavailableAsync.
-                return;
+                return default;
             }
 
             switch (open.Status)
             {
                 case HotArticleOpenStatus.NotFound:
                     await response.WriteLineAsync(NoSuchArticle, cancellationToken).ConfigureAwait(false);
-                    return;
+                    return new ArticleServeResult(StoragePrometheusOutcomes.Article.NotFound, null, 0);
                 case HotArticleOpenStatus.Unavailable:
                     StorageNntpFeedSessionLogMessages.StorageUnavailable(_logger, "ARTICLE");
                     await response.WriteLineAsync(StorageUnavailable, cancellationToken).ConfigureAwait(false);
-                    return;
+                    return new ArticleServeResult(StoragePrometheusOutcomes.Article.Unavailable, null, 0);
                 case HotArticleOpenStatus.StorageError:
                     StorageNntpFeedSessionLogMessages.ArticleOpenFailed(
                         _logger,
                         new IOException("Hot article open returned StorageError."),
                         key.ToLowerHexString());
                     await response.WriteLineAsync(ArticleNotAvailable, cancellationToken).ConfigureAwait(false);
-                    return;
+                    return new ArticleServeResult(StoragePrometheusOutcomes.Article.Error, null, 0);
                 case HotArticleOpenStatus.Found:
                     break;
                 default:
                     await response.WriteLineAsync(ArticleNotAvailable, cancellationToken).ConfigureAwait(false);
-                    return;
+                    return new ArticleServeResult(StoragePrometheusOutcomes.Article.Error, null, 0);
             }
 
             await using var stream = open.Stream!;
+            // Read before the writer takes ownership of (and disposes) the payload stream.
+            var servedBytes = stream.CanSeek ? stream.Length : 0L;
             var statusStart = StorageArticleWriteDiagnostics.Enabled
                 ? System.Diagnostics.Stopwatch.GetTimestamp()
                 : 0L;
@@ -665,6 +768,8 @@ namespace VectorNNTPD.StorageService.Listener
                         System.Diagnostics.Stopwatch.GetTimestamp() - handleStart);
                 }
             }
+
+            return new ArticleServeResult(StoragePrometheusOutcomes.Article.Found, open.Tier, servedBytes);
         }
 
         /// <summary>Builds <c>220 0 &lt;message-id&gt; article follows\r\n</c>.</summary>

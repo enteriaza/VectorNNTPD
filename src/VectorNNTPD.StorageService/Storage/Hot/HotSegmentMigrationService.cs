@@ -598,6 +598,49 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                     var mibps = copyMs > 0
                         ? victim.Length / (1024.0 * 1024.0) / (copyMs / 1000.0)
                         : 0;
+                    try
+                    {
+                        var prometheus = Diagnostics.Prometheus.StoragePrometheusMetrics.Current;
+                        prometheus.ObserveMigrationSeconds(
+                            (copyTicks + flushTicks + deleteTicks) / (double)Stopwatch.Frequency);
+                        if (copyTicks > 0)
+                        {
+                            var copySeconds = copyTicks / (double)Stopwatch.Frequency;
+                            prometheus.ObserveMigrationPhaseSeconds(
+                                Diagnostics.Prometheus.StoragePrometheusOutcomes.MigrationPhase.Copy,
+                                copySeconds);
+                            prometheus.RecordStorageIo(
+                                Diagnostics.Prometheus.StoragePrometheusTiers.RoCache,
+                                Diagnostics.Prometheus.StoragePrometheusIoOps.Write,
+                                victim.Length,
+                                copySeconds);
+                        }
+
+                        if (flushTicks > 0)
+                        {
+                            var flushSeconds = flushTicks / (double)Stopwatch.Frequency;
+                            prometheus.ObserveMigrationPhaseSeconds(
+                                Diagnostics.Prometheus.StoragePrometheusOutcomes.MigrationPhase.Flush,
+                                flushSeconds);
+                            prometheus.RecordStorageIo(
+                                Diagnostics.Prometheus.StoragePrometheusTiers.RoCache,
+                                Diagnostics.Prometheus.StoragePrometheusIoOps.Flush,
+                                bytes: 0,
+                                flushSeconds);
+                        }
+
+                        if (deleteTicks > 0)
+                        {
+                            prometheus.ObserveMigrationPhaseSeconds(
+                                Diagnostics.Prometheus.StoragePrometheusOutcomes.MigrationPhase.Delete,
+                                deleteTicks / (double)Stopwatch.Frequency);
+                        }
+                    }
+                    catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                    {
+                        ExpectedException.Ignore(ex);
+                    }
+
                     HotSegmentMigrationLogMessages.SegmentMigrated(
                         _logger,
                         victim.SegmentId,

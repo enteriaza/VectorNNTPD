@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Authentication;
@@ -8,6 +9,7 @@ using VectorNNTPD.Common.Networking.Certificates;
 using VectorNNTPD.Common.Networking.Proxy;
 using VectorNNTPD.Common.Networking.Transport;
 using VectorNNTPD.StorageService.Configuration;
+using VectorNNTPD.StorageService.Diagnostics.Prometheus;
 using VectorNNTPD.StorageService.Storage.Hot;
 using VectorNNTPD.Common.Networking.Listeners;
 
@@ -484,6 +486,16 @@ namespace VectorNNTPD.StorageService.Listener
             if (!TryAdmit())
             {
                 StorageNntpListenerLogMessages.CapacityRejected(_logger, remote, Runtime.Listener.MaxActiveConnections);
+                try
+                {
+                    StoragePrometheusMetrics.Current.RecordConnectionFailure(
+                        StoragePrometheusOutcomes.ConnectionFailure.Capacity);
+                }
+                catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                {
+                    ExpectedException.Ignore(ex);
+                }
+
                 accepted.Dispose();
                 return ValueTask.CompletedTask;
             }
@@ -513,6 +525,11 @@ namespace VectorNNTPD.StorageService.Listener
             TrackedConnection tracked,
             CancellationToken cancellationToken)
         {
+            // Captured once so the active-connection gauge is decremented on the instance that was incremented.
+            // Metrics must never change accept/handshake/session control flow. Connection-accepted metrics are
+            // recorded only after AttachSession so they cannot widen the race between TryAdmit and session tracking.
+            var metrics = StoragePrometheusMetrics.Current;
+            var countedActive = false;
             var handshakeCompleted = false;
             var socketOwnedByConnection = false;
             try
@@ -528,8 +545,12 @@ namespace VectorNNTPD.StorageService.Listener
                 using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 handshakeCts.CancelAfter(Runtime.Listener.TlsHandshakeTimeout);
                 NntpConnection connection;
+                var handshakeStart = Stopwatch.GetTimestamp();
+                var sessionStart = handshakeStart;
+                var countedHandshakeInFlight = false;
                 try
                 {
+                    TryAdjustTlsHandshakesInFlight(metrics, 1, ref countedHandshakeInFlight);
                     connection = await NntpConnection.StartTlsAsync(
                             accepted,
                             _certificates,
@@ -542,9 +563,21 @@ namespace VectorNNTPD.StorageService.Listener
                 }
                 catch (OperationCanceledException) when (handshakeCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                 {
+                    TryAdjustTlsHandshakesInFlight(metrics, -1, ref countedHandshakeInFlight);
+                    TryRecordTlsHandshake(metrics, StoragePrometheusOutcomes.TlsHandshake.Timeout, handshakeStart);
+                    TryRecordConnectionFailure(metrics, StoragePrometheusOutcomes.ConnectionFailure.Handshake);
                     throw new TimeoutException("tls-handshake");
                 }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // Protocol, certificate, or I/O failure; the outer handlers log and classify it.
+                    TryAdjustTlsHandshakesInFlight(metrics, -1, ref countedHandshakeInFlight);
+                    TryRecordTlsHandshake(metrics, StoragePrometheusOutcomes.TlsHandshake.Failure, handshakeStart);
+                    TryRecordConnectionFailure(metrics, StoragePrometheusOutcomes.ConnectionFailure.Handshake);
+                    throw;
+                }
 
+                TryAdjustTlsHandshakesInFlight(metrics, -1, ref countedHandshakeInFlight);
                 handshakeCompleted = true;
                 await using (connection)
                 {
@@ -557,8 +590,11 @@ namespace VectorNNTPD.StorageService.Listener
                         _hotStore ?? UnavailableHotArticleStore.Instance,
                         _logger,
                         Runtime.Fqdn);
+                    // Track and arm notify before any metrics work so drain can always observe the session.
                     tracked.AttachSession(session);
                     session.ShutdownNotifyWrittenCallback = NoteShutdownNotifyWritten;
+                    TryRecordTlsHandshake(metrics, StoragePrometheusOutcomes.TlsHandshake.Success, handshakeStart);
+                    TryRecordConnectionAccepted(metrics, ref countedActive);
                     TestConfigureSession?.Invoke(session);
                     if (Volatile.Read(ref _stopping) == 1)
                     {
@@ -566,6 +602,7 @@ namespace VectorNNTPD.StorageService.Listener
                     }
 
                     var endReason = await session.RunAsync(cancellationToken).ConfigureAwait(false);
+                    TryObserveSessionSeconds(metrics, sessionStart);
                     if (endReason == StorageNntpFeedSessionEndReason.PeerDisconnected)
                     {
                         // Shared transport surfaces peer close as EOF on the next command read;
@@ -615,6 +652,128 @@ namespace VectorNNTPD.StorageService.Listener
                 }
 
                 ReleaseAdmit();
+                if (countedActive)
+                {
+                    try
+                    {
+                        metrics.RecordConnectionClosed();
+                        metrics.AdjustConnectionsActive(-1);
+                    }
+                    catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                    {
+                        ExpectedException.Ignore(ex);
+                    }
+                }
+            }
+        }
+
+        /// <summary>High-water mark of concurrent admitted connections (process lifetime).</summary>
+        private int _connectionsPeak;
+
+        /// <summary>Records accept after the session is tracked; never throws into the accept path.</summary>
+        private void TryRecordConnectionAccepted(IStoragePrometheusMetrics metrics, ref bool countedActive)
+        {
+            try
+            {
+                metrics.RecordConnectionAccepted();
+                metrics.AdjustConnectionsActive(1);
+                countedActive = true;
+                var active = ActiveConnections;
+                while (true)
+                {
+                    var peak = Volatile.Read(ref _connectionsPeak);
+                    if (active <= peak)
+                    {
+                        break;
+                    }
+
+                    if (Interlocked.CompareExchange(ref _connectionsPeak, active, peak) == peak)
+                    {
+                        metrics.SetConnectionsPeak(active);
+                        break;
+                    }
+                }
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        /// <summary>Records a TLS handshake outcome without allowing metrics faults to escape.</summary>
+        private static void TryRecordTlsHandshake(
+            IStoragePrometheusMetrics metrics,
+            string result,
+            long handshakeStartTimestamp)
+        {
+            try
+            {
+                metrics.RecordTlsHandshake(result);
+                metrics.ObserveTlsHandshakeSeconds(Stopwatch.GetElapsedTime(handshakeStartTimestamp).TotalSeconds);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        private static void TryAdjustTlsHandshakesInFlight(
+            IStoragePrometheusMetrics metrics,
+            int delta,
+            ref bool counted)
+        {
+            if (delta > 0)
+            {
+                try
+                {
+                    metrics.AdjustTlsHandshakesInFlight(1);
+                    counted = true;
+                }
+                catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                {
+                    ExpectedException.Ignore(ex);
+                }
+
+                return;
+            }
+
+            if (!counted)
+            {
+                return;
+            }
+
+            try
+            {
+                metrics.AdjustTlsHandshakesInFlight(-1);
+                counted = false;
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        private static void TryRecordConnectionFailure(IStoragePrometheusMetrics metrics, string reason)
+        {
+            try
+            {
+                metrics.RecordConnectionFailure(reason);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        private static void TryObserveSessionSeconds(IStoragePrometheusMetrics metrics, long sessionStartTimestamp)
+        {
+            try
+            {
+                metrics.ObserveSessionSeconds(Stopwatch.GetElapsedTime(sessionStartTimestamp).TotalSeconds);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
             }
         }
 
