@@ -223,31 +223,24 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
         {
             var handler = new StubPushHandler(HttpStatusCode.OK);
             var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-10T18:00:00Z"));
+            // Drive reconcile/push explicitly: StartAsync now posts immediately and would race these asserts.
             await using var context = await CreateExporterContextAsync(
                 prometheusUrl: "http://127.0.0.1:9091/metrics",
                 clock,
                 handler);
-            await context.Exporter.StartAsync(CancellationToken.None);
-            try
-            {
-                context.Exporter.ReconcileExporter();
-                Assert.NotNull(context.Exporter.ActiveEndpoint);
-                Assert.Equal(0, ProcessGaugeValue(await CollectAsync(context.Metrics.Registry), "backfiller_prometheus_last_success_timestamp_seconds"));
+            context.Exporter.ReconcileExporter();
+            Assert.NotNull(context.Exporter.ActiveEndpoint);
+            Assert.Equal(0, ProcessGaugeValue(await CollectAsync(context.Metrics.Registry), "backfiller_last_push_timestamp_seconds"));
 
-                await context.Exporter.PushOnceForTestsAsync();
+            await context.Exporter.PushOnceForTestsAsync();
 
-                var text = await CollectAsync(context.Metrics.Registry);
-                Assert.Equal(1, ProcessCounterValue(text, "backfiller_prometheus_push_successes_total"));
-                Assert.Equal(0, ProcessCounterValue(text, "backfiller_prometheus_push_failures_total"));
-                Assert.Equal(
-                    clock.GetUtcNow().ToUnixTimeSeconds(),
-                    ProcessGaugeValue(text, "backfiller_prometheus_last_success_timestamp_seconds"));
-                Assert.True(handler.RequestCount >= 1);
-            }
-            finally
-            {
-                await context.Exporter.StopAsync(CancellationToken.None);
-            }
+            var text = await CollectAsync(context.Metrics.Registry);
+            Assert.Equal(1, ProcessCounterValue(text, "backfiller_prometheus_push_successes_total"));
+            Assert.Equal(0, ProcessCounterValue(text, "backfiller_prometheus_push_failures_total"));
+            Assert.Equal(
+                clock.GetUtcNow().ToUnixTimeSeconds(),
+                ProcessGaugeValue(text, "backfiller_last_push_timestamp_seconds"));
+            Assert.True(handler.RequestCount >= 1);
         }
 
         [Fact]
@@ -259,21 +252,13 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
                 prometheusUrl: "http://127.0.0.1:9091/metrics",
                 clock,
                 handler);
-            await context.Exporter.StartAsync(CancellationToken.None);
-            try
-            {
-                context.Exporter.ReconcileExporter();
-                await context.Exporter.PushOnceForTestsAsync();
+            context.Exporter.ReconcileExporter();
+            await context.Exporter.PushOnceForTestsAsync();
 
-                var text = await CollectAsync(context.Metrics.Registry);
-                Assert.Equal(0, ProcessCounterValue(text, "backfiller_prometheus_push_successes_total"));
-                Assert.Equal(1, ProcessCounterValue(text, "backfiller_prometheus_push_failures_total"));
-                Assert.Equal(0, ProcessGaugeValue(text, "backfiller_prometheus_last_success_timestamp_seconds"));
-            }
-            finally
-            {
-                await context.Exporter.StopAsync(CancellationToken.None);
-            }
+            var text = await CollectAsync(context.Metrics.Registry);
+            Assert.Equal(0, ProcessCounterValue(text, "backfiller_prometheus_push_successes_total"));
+            Assert.Equal(1, ProcessCounterValue(text, "backfiller_prometheus_push_failures_total"));
+            Assert.Equal(0, ProcessGaugeValue(text, "backfiller_last_push_timestamp_seconds"));
         }
 
         [Fact]
@@ -288,7 +273,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
                 var text = await CollectAsync(context.Metrics.Registry);
                 Assert.Equal(0, ProcessCounterValue(text, "backfiller_prometheus_push_successes_total"));
                 Assert.Equal(0, ProcessCounterValue(text, "backfiller_prometheus_push_failures_total"));
-                Assert.Equal(0, ProcessGaugeValue(text, "backfiller_prometheus_last_success_timestamp_seconds"));
+                Assert.Equal(0, ProcessGaugeValue(text, "backfiller_last_push_timestamp_seconds"));
             }
             finally
             {
@@ -643,28 +628,20 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
                 prometheusUrl: "http://127.0.0.1:9091/metrics",
                 clock,
                 handler);
-            await context.Exporter.StartAsync(CancellationToken.None);
-            try
-            {
-                context.Exporter.ReconcileExporter();
-                await context.Exporter.PushOnceForTestsAsync();
-                var afterFail = await CollectAsync(context.Metrics.Registry);
-                Assert.Equal(1, ProcessCounterValue(afterFail, "backfiller_prometheus_push_failures_total"));
-                Assert.Equal(0, ProcessGaugeValue(afterFail, "backfiller_prometheus_last_success_timestamp_seconds"));
+            context.Exporter.ReconcileExporter();
+            await context.Exporter.PushOnceForTestsAsync();
+            var afterFail = await CollectAsync(context.Metrics.Registry);
+            Assert.Equal(1, ProcessCounterValue(afterFail, "backfiller_prometheus_push_failures_total"));
+            Assert.Equal(0, ProcessGaugeValue(afterFail, "backfiller_last_push_timestamp_seconds"));
 
-                clock.Advance(TimeSpan.FromSeconds(30));
-                await context.Exporter.PushOnceForTestsAsync();
-                var afterOk = await CollectAsync(context.Metrics.Registry);
-                Assert.Equal(1, ProcessCounterValue(afterOk, "backfiller_prometheus_push_successes_total"));
-                Assert.Equal(1, ProcessCounterValue(afterOk, "backfiller_prometheus_push_failures_total"));
-                Assert.Equal(
-                    clock.GetUtcNow().ToUnixTimeSeconds(),
-                    ProcessGaugeValue(afterOk, "backfiller_prometheus_last_success_timestamp_seconds"));
-            }
-            finally
-            {
-                await context.Exporter.StopAsync(CancellationToken.None);
-            }
+            clock.Advance(TimeSpan.FromSeconds(30));
+            await context.Exporter.PushOnceForTestsAsync();
+            var afterOk = await CollectAsync(context.Metrics.Registry);
+            Assert.Equal(1, ProcessCounterValue(afterOk, "backfiller_prometheus_push_successes_total"));
+            Assert.Equal(1, ProcessCounterValue(afterOk, "backfiller_prometheus_push_failures_total"));
+            Assert.Equal(
+                clock.GetUtcNow().ToUnixTimeSeconds(),
+                ProcessGaugeValue(afterOk, "backfiller_last_push_timestamp_seconds"));
         }
 
         [Fact]

@@ -101,6 +101,7 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
         private readonly Counter _prometheusPushSuccesses;
         private readonly Counter _prometheusPushFailures;
         private readonly Gauge _prometheusLastSuccessTimestamp;
+        private readonly Gauge _prometheusExporterUp;
 
         private int _disposed;
 
@@ -354,10 +355,15 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
                 "Failed Pushgateway push operations.",
                 new CounterConfiguration { LabelNames = ["instance"] });
             _prometheusLastSuccessTimestamp = factory.CreateGauge(
-                "backfiller_prometheus_last_success_timestamp_seconds",
-                "Unix timestamp of the last successful Pushgateway push (0 = never).",
+                "backfiller_last_push_timestamp_seconds",
+                "Unix timestamp of the last successful Pushgateway publishing cycle (0 = never). Authoritative application heartbeat for stale detection.",
                 new GaugeConfiguration { LabelNames = ["instance"] });
             _prometheusLastSuccessTimestamp.WithLabels(_instance).Set(0);
+            _prometheusExporterUp = factory.CreateGauge(
+                "backfiller_prometheus_exporter_up",
+                "1 when Pushgateway export is armed and the latest push succeeded (or has not failed since arming); 0 when disabled or after push failure. Not proof of current liveness — use backfiller_last_push_timestamp_seconds.",
+                new GaugeConfiguration { LabelNames = ["instance"] });
+            _prometheusExporterUp.WithLabels(_instance).Set(0);
         }
 
         /// <inheritdoc />
@@ -623,8 +629,12 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
             _prometheusPushFailures.WithLabels(_instance).Inc();
 
         /// <inheritdoc />
-        public void SetPrometheusLastSuccessTimestampSeconds(double unixSeconds) =>
+        public void SetLastPushTimestampSeconds(double unixSeconds) =>
             _prometheusLastSuccessTimestamp.WithLabels(_instance).Set(unixSeconds);
+
+        /// <inheritdoc />
+        public void SetPrometheusExporterUp(bool up) =>
+            _prometheusExporterUp.WithLabels(_instance).Set(up ? 1 : 0);
 
         /// <inheritdoc />
         public void Dispose()
@@ -852,7 +862,11 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
             {
             }
 
-            public void SetPrometheusLastSuccessTimestampSeconds(double unixSeconds)
+            public void SetLastPushTimestampSeconds(double unixSeconds)
+            {
+            }
+
+            public void SetPrometheusExporterUp(bool up)
             {
             }
         }

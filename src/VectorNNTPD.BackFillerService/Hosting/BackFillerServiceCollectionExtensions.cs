@@ -396,7 +396,8 @@ namespace VectorNNTPD.BackFillerService.Hosting
                     provider.GetRequiredService<IBackFillerProviderCatalog>(),
                     provider.GetRequiredService<IBackboneUsableCapacityProvider>(),
                     provider.GetRequiredService<ILogger<PrometheusPushExporterHostedService>>(),
-                    provider.GetRequiredService<TimeProvider>()));
+                    provider.GetRequiredService<TimeProvider>(),
+                    runtime: provider.GetRequiredService<BackFillerRuntimeOptions>()));
             builder.Services.AddHostedService(static provider =>
                 provider.GetRequiredService<PrometheusPushExporterHostedService>());
 
