@@ -44,10 +44,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             Assert.Equal(1, context.Publisher.AdmittedPublicationCount);
 
             var disposing = context.Publisher.DisposeAsync().AsTask();
-            await WaitUntilAsync(
-                () => context.Publisher.State == ArticleWorkResponsePublisherState.Retiring,
-                TestTimeout);
-            Assert.False(disposing.IsCompleted);
+            await WaitUntilDisposeClearedChannelAsync(context.Publisher, disposing, TestTimeout);
             Assert.Equal(1, context.Publisher.AdmittedPublicationCount);
 
             confirmGate.SetResult();
@@ -82,9 +79,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             Assert.Single(context.PublishChannel.Publications);
 
             var disposing = context.Publisher.DisposeAsync().AsTask();
-            await WaitUntilAsync(
-                () => context.Publisher.State == ArticleWorkResponsePublisherState.Retiring,
-                TestTimeout);
+            await WaitUntilDisposeClearedChannelAsync(context.Publisher, disposing, TestTimeout);
 
             var waitingEx = await Assert.ThrowsAnyAsync<OperationCanceledException>(
                 () => waiting.WaitAsync(TestTimeout));
@@ -126,6 +121,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             Assert.Single(context.PublishChannel.Publications);
 
             var disposing = context.Publisher.DisposeAsync().AsTask();
+            await WaitUntilDisposeClearedChannelAsync(context.Publisher, disposing, TestTimeout);
             holderGate.SetResult();
             await Assert.ThrowsAsync<InvalidOperationException>(() => holding.WaitAsync(TestTimeout));
             await disposing.WaitAsync(TestTimeout);
@@ -186,13 +182,10 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             var first = context.Publisher.DisposeAsync().AsTask();
             var second = context.Publisher.DisposeAsync().AsTask();
             var third = context.Publisher.DisposeAsync().AsTask();
-            await WaitUntilAsync(
-                () => context.Publisher.State == ArticleWorkResponsePublisherState.Retiring
-                    && context.Publisher.AdmittedPublicationCount == 1
-                    && !first.IsCompleted
-                    && !second.IsCompleted
-                    && !third.IsCompleted,
-                TestTimeout);
+            await WaitUntilDisposeClearedChannelAsync(context.Publisher, first, TestTimeout);
+            Assert.Equal(1, context.Publisher.AdmittedPublicationCount);
+            Assert.False(second.IsCompleted);
+            Assert.False(third.IsCompleted);
 
             confirmGate.SetResult();
             var publishError = await Record.ExceptionAsync(() => publish.WaitAsync(TestTimeout));
@@ -226,9 +219,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             var publicationsAtHold = context.PublishChannel.Publications.Count;
 
             var disposing = context.Publisher.DisposeAsync().AsTask();
-            await WaitUntilAsync(
-                () => context.Publisher.State == ArticleWorkResponsePublisherState.Retiring,
-                TestTimeout);
+            await WaitUntilDisposeClearedChannelAsync(context.Publisher, disposing, TestTimeout);
 
             var rejected = await Assert.ThrowsAsync<InvalidOperationException>(
                 () => context.Publisher.PublishAsync(ValidIntent(requestSuffix: "2"), CancellationToken.None));
@@ -298,6 +289,30 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
                     throw new TimeoutException("Condition was not observed before the test safety bound.");
                 }
             }
+        }
+
+        /// <summary>
+        /// Waits until disposal has cleared the publish channel while an admitted publish still holds the drain.
+        /// </summary>
+        /// <remarks>
+        /// <see cref="ArticleWorkResponsePublisher.DisposeAsync"/> sets <see cref="ArticleWorkResponsePublisherState.Retiring"/>
+        /// before <c>DisposeChannelAsync</c>. Releasing a confirm-hold gate in that window lets the post-confirm
+        /// generation/open check succeed and defeats assertions that expect <see cref="InvalidOperationException"/>.
+        /// Channel clear is observable and happens before the admitted-publication drain wait.
+        /// </remarks>
+        /// <param name="publisher">Publisher under disposal.</param>
+        /// <param name="disposing">Shared disposal task that must still be incomplete (drain held).</param>
+        /// <param name="timeout">Safety bound.</param>
+        private static async Task WaitUntilDisposeClearedChannelAsync(
+            ArticleWorkResponsePublisher publisher,
+            Task disposing,
+            TimeSpan timeout)
+        {
+            await WaitUntilAsync(
+                () => publisher.State == ArticleWorkResponsePublisherState.Retiring
+                    && publisher.Channel is null
+                    && !disposing.IsCompleted,
+                timeout).ConfigureAwait(false);
         }
 
         /// <summary>Running publisher with a reduced concurrency bound for deterministic gate waiters.</summary>
