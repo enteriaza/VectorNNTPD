@@ -538,7 +538,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
 
             await RetireAndDisposeSessionsConcurrentlyAsync(
                     retire,
-                    static (session, token) => session.RetireAsync(token),
+                    static (session, token) => session.BeginRetire(token),
                     cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -1053,8 +1053,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             await RetireAndDisposeSessionsConcurrentlyAsync(
                     stale,
                     (session, token) => stalled.Contains(session)
-                        ? session.RetireForRecoveryAsync(token)
-                        : session.RetireAsync(token),
+                        ? session.BeginRetireForRecovery(token)
+                        : session.BeginRetire(token),
                     cancellationToken)
                 .ConfigureAwait(false);
 
@@ -1472,24 +1472,31 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             CancellationToken cancellationToken) =>
             RetireAndDisposeSessionsConcurrentlyAsync(
                 sessions,
-                static (session, token) => session.RetireAsync(token),
+                static (session, token) => session.BeginRetire(token),
                 cancellationToken);
 
         /// <summary>
-        /// Starts retirement for every session, then awaits completion and disposal concurrently.
+        /// Publishes retirement for every session, releases every retire-core start gate, then awaits completion and disposal.
         /// </summary>
         /// <param name="sessions">Sessions already removed from <see cref="_sessions"/>.</param>
-        /// <param name="startRetire">Starts the shared retirement task for one session (ordinary or recovery).</param>
+        /// <param name="beginRetire">
+        /// Publishes <see cref="ArticleWorkConsumerState.Retiring"/> (ordinary or recovery) without releasing
+        /// <see cref="ArticleWorkConsumerSession"/>'s retire-core start gate; returns that gate's release action.
+        /// </param>
         /// <param name="cancellationToken">Propagated into each retirement budget for escalation/shutdown.</param>
         /// <returns>A task that completes when every retire/dispose attempt has finished.</returns>
         /// <remarks>
-        /// All retirements are started before any await of the batch. Non-fatal per-session failures are logged
-        /// (<see cref="ArticleWorkLogMessages.ConsumerSessionRetireFailed"/>) and do not cancel siblings.
-        /// Host cancellation still escalates each session's retirement budget.
+        /// Phase 1 publishes <see cref="ArticleWorkConsumerState.Retiring"/> for the whole batch while holding every
+        /// retire-core start gate closed. Phase 2 releases those gates, then completion is awaited. That ordering
+        /// prevents an idle sibling from reaching <see cref="ArticleWorkConsumerState.Stopped"/> (synchronously or via
+        /// a scheduled continuation) before a blocked peer has left <see cref="ArticleWorkConsumerState.Running"/>.
+        /// Awaiting begin-and-release inside each per-session task first would allow that race.
+        /// Non-fatal per-session failures are logged (<see cref="ArticleWorkLogMessages.ConsumerSessionRetireFailed"/>)
+        /// and do not cancel siblings. Host cancellation still escalates each session's retirement budget.
         /// </remarks>
         private async Task RetireAndDisposeSessionsConcurrentlyAsync(
             List<ArticleWorkConsumerSession> sessions,
-            Func<ArticleWorkConsumerSession, CancellationToken, Task> startRetire,
+            Func<ArticleWorkConsumerSession, CancellationToken, (Task RetireTask, Action ReleaseCoreStart)> beginRetire,
             CancellationToken cancellationToken)
         {
             if (sessions.Count == 0)
@@ -1497,27 +1504,45 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 return;
             }
 
-            var tasks = new Task[sessions.Count];
+            var retireTasks = new Task[sessions.Count];
+            var releaseCoreStarts = new Action[sessions.Count];
             for (var i = 0; i < sessions.Count; i++)
             {
                 var session = sessions[i];
-                tasks[i] = RetireAndDisposeObservedAsync(session, startRetire, cancellationToken);
+                // Phase 1: publish Retiring (or join an in-flight retirement) without releasing RetireCore.
+                (retireTasks[i], releaseCoreStarts[i]) = beginRetire(session, cancellationToken);
+                var state = session.State;
+                if (state is not (ArticleWorkConsumerState.Retiring or ArticleWorkConsumerState.Stopped))
+                {
+                    // beginRetire must publish terminal membership state synchronously before returning.
+                    throw new InvalidOperationException(
+                        $"Article Work session '{session.Backbone}' remained {state} after retirement was started.");
+                }
+            }
+
+            // Phase 2: open every RetireCore start gate only after the whole batch has left Running.
+            for (var i = 0; i < releaseCoreStarts.Length; i++)
+            {
+                releaseCoreStarts[i]();
+            }
+
+            var tasks = new Task[sessions.Count];
+            for (var i = 0; i < sessions.Count; i++)
+            {
+                tasks[i] = ObserveRetireAndDisposeAsync(sessions[i], retireTasks[i]);
             }
 
             await Task.WhenAll(tasks).ConfigureAwait(false);
         }
 
         /// <summary>
-        /// Retires and disposes one session, logging non-fatal failures so concurrent siblings keep running.
+        /// Awaits an already-started retirement, then disposes the session, logging non-fatal failures so siblings keep running.
         /// </summary>
-        private async Task RetireAndDisposeObservedAsync(
-            ArticleWorkConsumerSession session,
-            Func<ArticleWorkConsumerSession, CancellationToken, Task> startRetire,
-            CancellationToken cancellationToken)
+        private async Task ObserveRetireAndDisposeAsync(ArticleWorkConsumerSession session, Task retireTask)
         {
             try
             {
-                await startRetire(session, cancellationToken).ConfigureAwait(false);
+                await retireTask.ConfigureAwait(false);
             }
             // codeql[cs/catch-of-all-exceptions] One session must not block concurrent teardown of the others.
             catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex) && ex is not OperationCanceledException)

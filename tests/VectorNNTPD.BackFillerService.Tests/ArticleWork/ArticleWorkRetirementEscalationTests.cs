@@ -210,9 +210,14 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             var blockedDelivery = giganewsChannel.DeliverAsync(ArticleWorkTestDeliveries.Canonical());
             await blocked.Started!.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
+            Assert.Equal(ArticleWorkConsumerState.Running, giganews.State);
+            Assert.Equal(ArticleWorkConsumerState.Running, eweka.State);
+
             capacity.PublishSnapshot(new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase));
             var reconcile = consumer.ReconcileAsync(CancellationToken.None);
 
+            // Idle Eweka can reach Stopped as soon as its RetireCore start gate opens; by then every
+            // concurrent-batch peer must already have left Running (two-phase BeginRetire / ReleaseCoreStart).
             await WaitUntilAsync(() => eweka.State == ArticleWorkConsumerState.Stopped);
             Assert.Equal(ArticleWorkConsumerState.Retiring, giganews.State);
             Assert.False(reconcile.IsCompleted);
