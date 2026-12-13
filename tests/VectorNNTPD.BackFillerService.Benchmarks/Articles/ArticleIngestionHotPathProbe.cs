@@ -4,10 +4,11 @@ using VectorNNTPD.Common.Articles.Parsing;
 using VectorNNTPD.Common.Articles;
 using System.Text;
 
-namespace VectorNNTPD.BackFillerService.Tests.Articles
+namespace VectorNNTPD.BackFillerService.Benchmarks.Articles
 {
     /// <summary>
     /// Steady-state allocation probe for destuff plus canonical retention. Not a correctness gate.
+    /// Not part of the ordinary unit-test or Coverlet suite; run this project explicitly.
     /// </summary>
     public sealed class ArticleIngestionHotPathProbe
     {

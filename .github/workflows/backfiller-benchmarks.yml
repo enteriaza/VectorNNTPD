@@ -1,0 +1,57 @@
+name: BackFiller Benchmarks
+
+# Explicit performance measurements for VectorNNTPD.BackFillerService.
+# Not part of ordinary CI or Coverlet collection. Manual dispatch only.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backfiller-benchmarks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmarks:
+    name: Run BackFiller benchmarks (no Coverlet)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET SDK (repo pin)
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Restore solution
+        run: dotnet restore VectorNNTPD.slnx -p:Platform=x64
+
+      - name: Build solution
+        run: dotnet build VectorNNTPD.slnx --configuration Release -p:Platform=x64 --no-restore
+
+      - name: Run BackFiller benchmarks without Coverlet
+        timeout-minutes: 30
+        run: |
+          dotnet test tests/VectorNNTPD.BackFillerService.Benchmarks/VectorNNTPD.BackFillerService.Benchmarks.csproj \
+            --configuration Release \
+            -p:Platform=x64 \
+            --no-build \
+            --no-restore \
+            --results-directory ./BenchmarkResults \
+            --logger "trx;LogFileName=VectorNNTPD.BackFillerService.Benchmarks.trx" \
+            --logger "console;verbosity=detailed"
+
+      - name: Upload benchmark TRX
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backfiller-benchmark-results
+          path: BenchmarkResults/
+          if-no-files-found: warn

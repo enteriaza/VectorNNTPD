@@ -71,4 +71,4 @@ Copy the upstream bytes without transcoding. `.gitattributes` marks `tests/fixtu
 dotnet test tests/VectorNNTPD.BackFillerService.Tests/VectorNNTPD.BackFillerService.Tests.csproj --configuration Release -p:Platform=x64 --filter "FullyQualifiedName~InnArticleFixtureTests|FullyQualifiedName~SabctoolsYEncArticleValidationTests"
 ```
 
-`ArticleCorpusBench.Measure_local_article_corpus` measures `.artifacts/articles` when that directory is present and writes `.artifacts/article-corpus-bench-2026-10-15.txt`. It does not modify the corpus. When the directory is absent, the fact reports that and returns; the corpus is local evidence and is not part of the git checkout.
+`ArticleCorpusBench.Measure_local_article_corpus` lives in `tests/VectorNNTPD.BackFillerService.Benchmarks` (not the ordinary unit-test suite). It measures `.artifacts/articles` when that directory is present and writes a report under `.artifacts/`. It does not modify the corpus. When the directory is absent, the fact reports that and returns; the corpus is local evidence and is not part of the git checkout.

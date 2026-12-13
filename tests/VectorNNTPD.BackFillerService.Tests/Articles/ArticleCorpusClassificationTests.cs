@@ -5,8 +5,7 @@ using System.Text;
 namespace VectorNNTPD.BackFillerService.Tests.Articles
 {
     /// <summary>
-    /// Unit regressions for <see cref="ArticleCorpusBench.ClassifyArticle"/> and read-failure classification
-    /// without running the full corpus bench.
+    /// Unit regressions for <see cref="ArticleCorpusClassification"/> without running the corpus measurement pass.
     /// </summary>
     public sealed class ArticleCorpusClassificationTests
     {
@@ -15,9 +14,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Articles
         public void Malformed_article_is_invalid_with_a_parse_reason()
         {
             var parser = new NntpArticleParser("backfiller.test");
-            var outcome = ArticleCorpusBench.ClassifyArticle(parser, [], out var reason);
+            var outcome = ArticleCorpusClassification.ClassifyArticle(parser, [], out var reason);
 
-            Assert.Equal(ArticleCorpusBench.CorpusOutcome.Invalid, outcome);
+            Assert.Equal(ArticleCorpusClassification.CorpusOutcome.Invalid, outcome);
             Assert.Equal("parse EmptyArticle", reason);
         }
 
@@ -36,9 +35,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Articles
                 "\r\n" +
                 "Hello\r\n");
 
-            var outcome = ArticleCorpusBench.ClassifyArticle(parser, article, out var reason);
+            var outcome = ArticleCorpusClassification.ClassifyArticle(parser, article, out var reason);
 
-            Assert.Equal(ArticleCorpusBench.CorpusOutcome.Valid, outcome);
+            Assert.Equal(ArticleCorpusClassification.CorpusOutcome.Valid, outcome);
             Assert.Equal("", reason);
         }
 
@@ -48,18 +47,18 @@ namespace VectorNNTPD.BackFillerService.Tests.Articles
         [Fact]
         public void Read_failures_are_invalid_and_other_exceptions_are_not_classified()
         {
-            Assert.True(ArticleCorpusBench.TryClassifyReadFailure(new IOException("disk"), out var readReason));
+            Assert.True(ArticleCorpusClassification.TryClassifyReadFailure(new IOException("disk"), out var readReason));
             Assert.Equal("read IOException", readReason);
-            Assert.True(ArticleCorpusBench.TryClassifyReadFailure(
+            Assert.True(ArticleCorpusClassification.TryClassifyReadFailure(
                 new UnauthorizedAccessException("denied"),
                 out var deniedReason));
             Assert.Equal("read UnauthorizedAccessException", deniedReason);
 
             var unexpected = new InvalidOperationException("programming failure");
-            Assert.False(ArticleCorpusBench.TryClassifyReadFailure(unexpected, out _));
+            Assert.False(ArticleCorpusClassification.TryClassifyReadFailure(unexpected, out _));
             var surfaced = Assert.Throws<InvalidOperationException>(() =>
             {
-                if (!ArticleCorpusBench.TryClassifyReadFailure(unexpected, out _))
+                if (!ArticleCorpusClassification.TryClassifyReadFailure(unexpected, out _))
                 {
                     throw unexpected;
                 }

@@ -20,6 +20,9 @@
     </Project>
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/VectorNNTPD.BackFillerService.Benchmarks/VectorNNTPD.BackFillerService.Benchmarks.csproj">
+      <Platform Project="x64" />
+    </Project>
     <Project Path="tests/VectorNNTPD.BackFillerService.Tests/VectorNNTPD.BackFillerService.Tests.csproj">
       <Platform Project="x64" />
     </Project>

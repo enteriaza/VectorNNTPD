@@ -165,6 +165,14 @@ namespace VectorNNTPD.Common.Tests.Networking.Transport
         /// Proves locally observed partial progress before <see cref="IOException"/>: the exception does
         /// not establish zero delivery. This is a pipe-level simulation, not live TLS peer receipt or
         /// remote NNTP application consumption.
+        /// <para>
+        /// Pipe writer backpressure tracks the reader's <c>examined</c> cursor, not only
+        /// <c>consumed</c>. Advancing examined to <c>Buffer.End</c> releases a paused
+        /// <c>FlushAsync</c> successfully and races <see cref="PipeReader.CompleteAsync"/> —
+        /// on some schedulers the write finishes without <see cref="IOException"/>. This test
+        /// therefore copies committed bytes, advances examined without releasing pause, asserts
+        /// the write is still pending, then completes the reader.
+        /// </para>
         /// </remarks>
         [Fact]
         public async Task WriteAsync_failure_after_advance_leaves_committed_bytes_readable()
@@ -180,14 +188,18 @@ namespace VectorNNTPD.Common.Tests.Networking.Transport
             payload.AsSpan().Fill(0xAB);
             var writeTask = stream.WriteAsync(payload).AsTask();
 
-            // First Advance is visible; examine without consuming so FlushAsync stays paused.
+            // First committed slice is visible while FlushAsync remains paused above the threshold.
             var first = await duplex.OutboundReader.ReadAsync().AsTask()
                 .WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(first.Buffer.IsEmpty);
             var committed = (int)first.Buffer.Length;
             var committedBytes = new byte[committed];
             first.Buffer.Slice(0, committed).CopyTo(committedBytes);
-            duplex.OutboundReader.AdvanceTo(first.Buffer.Start, first.Buffer.End);
+
+            // Do not examine Buffer.End: that releases writer pause and can let WriteAsync succeed
+            // before CompleteAsync. Keep examined == Start so FlushAsync stays blocked.
+            duplex.OutboundReader.AdvanceTo(first.Buffer.Start, first.Buffer.Start);
+            Assert.False(writeTask.IsCompleted);
 
             await duplex.OutboundReader.CompleteAsync();
 

@@ -50,6 +50,10 @@ jobs:
             if ! grep -q '<IsTestProject>true</IsTestProject>' "$proj"; then
               continue
             fi
+            if grep -q '<IsPerformanceBenchmark>true</IsPerformanceBenchmark>' "$proj"; then
+              echo "Skipping performance benchmark project $(basename "$proj" .csproj)"
+              continue
+            fi
             name="$(basename "$proj" .csproj)"
             echo "Testing $name"
             if grep -q 'coverlet.collector' "$proj"; then
@@ -88,6 +92,9 @@ jobs:
           coverlet_count=0
           while IFS= read -r proj; do
             if grep -q '<IsTestProject>true</IsTestProject>' "$proj"; then
+              if grep -q '<IsPerformanceBenchmark>true</IsPerformanceBenchmark>' "$proj"; then
+                continue
+              fi
               test_count=$((test_count + 1))
               if grep -q 'coverlet.collector' "$proj"; then
                 coverlet_count=$((coverlet_count + 1))
@@ -102,7 +109,7 @@ jobs:
           fi
           echo "test projects=$test_count coverlet projects=$coverlet_count trx=$trx_count coverage=$cov_count"
           if [ "$trx_count" -lt "$test_count" ]; then
-            echo "Expected at least one TRX file per test project."
+            echo "Expected at least one TRX file per ordinary test project."
             exit 1
           fi
           if [ "$coverlet_count" -eq 0 ]; then

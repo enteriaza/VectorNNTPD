@@ -1,0 +1,19 @@
+Test run for C:\Users\chrisk\source\repos\VectorNNTPD\tests\VectorNNTPD.BackFillerService.Benchmarks\bin\x64\Release\net10.0\VectorNNTPD.BackFillerService.Benchmarks.dll (.NETCoreApp,Version=v10.0)
+A total of 1 test files matched the specified pattern.
+C:\Users\chrisk\source\repos\VectorNNTPD\tests\VectorNNTPD.BackFillerService.Benchmarks\bin\x64\Release\net10.0\VectorNNTPD.BackFillerService.Benchmarks.dll
+[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v4.0.2+d799250f0b (64-bit .NET 10.0.16)
+[xUnit.net 00:00:00.27]   Discovering: VectorNNTPD.BackFillerService.Benchmarks
+[xUnit.net 00:00:00.44]   Discovered:  VectorNNTPD.BackFillerService.Benchmarks
+[xUnit.net 00:00:00.60]   Starting:    VectorNNTPD.BackFillerService.Benchmarks
+  Passed VectorNNTPD.BackFillerService.Benchmarks.ArticleWork.ArticleWorkRequestParserAllocationProbe.Valid_payload_allocation_is_reported [40 ms]
+  Passed VectorNNTPD.BackFillerService.Benchmarks.Nntp.NntpCommandAllocationBaseline.Measure_current_status_line_article_and_lease [243 ms]
+  Passed VectorNNTPD.BackFillerService.Benchmarks.Articles.ArticleIngestionHotPathProbe.Measure_steady_state_allocations [893 ms]
+  Passed VectorNNTPD.BackFillerService.Benchmarks.Articles.ArticleIngestionWorkloadBench.Measure_synthetic_article_sizes [4 s]
+[xUnit.net 00:00:21.61]   Finished:    VectorNNTPD.BackFillerService.Benchmarks (ID = 'd219db3d265238fe6ed74112f846fe00f2ce432f65fbc64f82bf45b85b437c7b')
+  Passed VectorNNTPD.BackFillerService.Benchmarks.Articles.ArticleCorpusBench.Measure_local_article_corpus [20 s]
+Results File: C:\Users\chrisk\source\repos\VectorNNTPD\BenchmarkResults-Final\Benchmarks.trx
+
+Test Run Successful.
+Total tests: 5
+     Passed: 5
+ Total time: 22.0954 Seconds
