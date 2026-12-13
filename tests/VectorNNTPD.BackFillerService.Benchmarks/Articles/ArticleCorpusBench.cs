@@ -2,18 +2,19 @@ using System.Diagnostics;
 using System.IO.Hashing;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using VectorNNTPD.BackFillerService.Tests.Fixtures;
+using VectorNNTPD.BackFillerService.Benchmarks.Support;
 using VectorNNTPD.Common.Articles.Parsing;
 using System.Text;
 using VectorNNTPD.Common.Articles;
 using VectorNNTPD.Common.Articles.Processing;
 
-namespace VectorNNTPD.BackFillerService.Tests.Articles
+namespace VectorNNTPD.BackFillerService.Benchmarks.Articles
 {
     /// <summary>
     /// One-pass measurement of the local <c>.artifacts/articles</c> corpus.
     /// The corpus is raw stored articles. This bench does not frame them as NNTP and does not
     /// claim provider or RabbitMQ throughput. Timings are not assertions.
+    /// Not part of the ordinary unit-test or Coverlet suite; run this project explicitly.
     /// </summary>
     public sealed class ArticleCorpusBench
     {

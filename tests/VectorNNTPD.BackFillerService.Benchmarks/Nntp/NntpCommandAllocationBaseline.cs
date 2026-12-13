@@ -1,15 +1,17 @@
 using System.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
+using VectorNNTPD.BackFillerService.Benchmarks.Support;
 using VectorNNTPD.BackFillerService.Nntp;
 using VectorNNTPD.BackFillerService.Tests.TestDoubles;
 
-namespace VectorNNTPD.BackFillerService.Tests.Nntp
+namespace VectorNNTPD.BackFillerService.Benchmarks.Nntp
 {
     /// <summary>
     /// Prints allocation counts for a status-line read, one scripted ARTICLE, and an idle lease.
     /// The manual builder line reconstructs the retired per-line writer and linked source. It is not the production path.
     /// Timing assertions are absent. Printed rates use this run's iteration counts and are not a matched throughput comparison.
     /// Allocation counts are the measurement. This is an in-memory reader, one immediate session, and one idle lease, not the full service.
+    /// Not part of the ordinary unit-test or Coverlet suite; run this project explicitly.
     /// </summary>
     public sealed class NntpCommandAllocationBaseline
     {
@@ -181,8 +183,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
         private static async Task MeasureLeaseAsync()
         {
             var factory = new ScriptedNntpTransportFactory();
-            NntpSessionPoolTests.EnqueueReadyServers(factory, 1);
-            await using var pool = NntpSessionPoolTests.CreatePool(factory, max: 1);
+            SessionPoolBenchFactory.EnqueueReadyServers(factory, 1);
+            await using var pool = SessionPoolBenchFactory.CreatePool(factory, max: 1);
             await using (var warmup = await pool.AcquireAsync(CancellationToken.None))
             {
                 Assert.Equal(NntpSessionState.Ready, warmup.Session.State);

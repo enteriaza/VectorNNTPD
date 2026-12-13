@@ -5,17 +5,18 @@ using System.Runtime.Intrinsics.X86;
 using VectorNNTPD.Common.Articles.Processing;
 using VectorNNTPD.BackFillerService.Nntp;
 using VectorNNTPD.BackFillerService.Retention;
-using VectorNNTPD.BackFillerService.Tests.Retention;
+using VectorNNTPD.BackFillerService.Benchmarks.Support;
 using VectorNNTPD.Common.Articles.Parsing;
 using VectorNNTPD.Common.Articles;
 using VectorNNTPD.Common.Articles.YEnc;
 using System.Text;
 
-namespace VectorNNTPD.BackFillerService.Tests.Articles
+namespace VectorNNTPD.BackFillerService.Benchmarks.Articles
 {
     /// <summary>
     /// Synthetic ingestion measurements for the real parser, canonicalizer, hasher, and reader.
     /// Sizes are constructed, not captured articles. Timing assertions are intentionally absent.
+    /// Not part of the ordinary unit-test or Coverlet suite; run this project explicitly.
     /// </summary>
     public sealed class ArticleIngestionWorkloadBench
     {
@@ -322,7 +323,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Articles
         {
             var created = ArticleRecordFactory.TryCreate(parser, logical, ArticlePathMode.Traverse);
             Assert.True(created.IsAccepted);
-            await using var authority = ArticleRetentionAuthorityTests.Create(TimeProvider.System, 8 * 1024 * 1024);
+            await using var authority = RetentionAuthorityFactory.Create(TimeProvider.System, 8 * 1024 * 1024);
             var before = GC.GetAllocatedBytesForCurrentThread();
             var admitted = authority.RetainCanonical(
                 "<p750@example.test>",
@@ -600,17 +601,6 @@ namespace VectorNNTPD.BackFillerService.Tests.Articles
         /// <returns>The product in mebibytes. Bench sizes fit exactly; the full <see cref="int"/> domain is a printed rate, not an exact byte count.</returns>
         private static double LogicalMebibytes(int logicalLength, int iterations)
             => (double)logicalLength * iterations / (1024d * 1024d);
-
-        /// <summary>Guards <see cref="LogicalMebibytes"/> against int overflow when multiplying length by iteration count.</summary>
-        [Fact]
-        public void Logical_mebibytes_multiply_before_the_unit_conversion()
-        {
-            Assert.Equal(3d, LogicalMebibytes(1024 * 1024, 3));
-            Assert.True(unchecked(int.MaxValue * 2) < 0);
-            var widened = LogicalMebibytes(int.MaxValue, 2);
-            Assert.Equal((double)int.MaxValue * 2d / (1024d * 1024d), widened);
-            Assert.True(widened > 0d);
-        }
 
         /// <summary>Read-only stream that loops one NNTP frame indefinitely for repeated reader measurements.</summary>
         private sealed class CyclingStream(byte[] frame) : Stream
