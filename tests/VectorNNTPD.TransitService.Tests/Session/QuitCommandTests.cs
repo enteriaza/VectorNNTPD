@@ -166,7 +166,15 @@ public sealed class QuitCommandTests
         await using var host = await TransportTestHost.StartPlainAsync();
         using var client = await host.ConnectPlainClientAsync();
         await using var server = await host.AcceptAsync();
-        var recording = new RecordingLoggerFactory();
+        // Signal when the session has received/dispatched QUIT so RST cannot win before the verb.
+        var quitReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var recording = new RecordingLoggerFactory(message =>
+        {
+            if (message.Contains("RX: QUIT", StringComparison.Ordinal))
+            {
+                quitReceived.TrySetResult();
+            }
+        });
         var session = new NntpSession(
             server,
             recording.CreateLogger<NntpSession>(),
@@ -175,7 +183,9 @@ public sealed class QuitCommandTests
 
         _ = await ReadSocketLineAsync(client);
         await client.SendAsync("QUIT\r\n"u8.ToArray());
-        // Do not wait for 205 — close immediately (common client race).
+        // Wait until QUIT is observed by the session (RX log precedes handler dispatch).
+        // Do not wait for 205 — close immediately after dispatch (common client race).
+        await quitReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
         client.LingerState = new LingerOption(true, 0);
         client.Close();
 
@@ -537,6 +547,13 @@ public sealed class QuitCommandTests
     private sealed class RecordingLoggerFactory : ILoggerFactory
     {
         private readonly object _gate = new();
+        private readonly Action<string>? _onMessage;
+
+        public RecordingLoggerFactory(Action<string>? onMessage = null)
+        {
+            _onMessage = onMessage;
+        }
+
         public List<string> Messages { get; } = [];
         public List<string?> Categories { get; } = [];
 
@@ -564,6 +581,8 @@ public sealed class QuitCommandTests
             {
                 Messages.Add(message);
             }
+
+            _onMessage?.Invoke(message);
         }
 
         private sealed class RecordingLogger(string category, RecordingLoggerFactory owner) : ILogger
