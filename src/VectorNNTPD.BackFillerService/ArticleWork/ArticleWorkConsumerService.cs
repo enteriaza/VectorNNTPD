@@ -168,8 +168,21 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <summary>
         /// Cancellation source shared by replacement-triggered retirement calls.
         /// It remains not-cancelled during normal operation and is cancelled when shutdown budget is cancelled.
+        /// Disposed only after every stop-token registration has been disposed.
         /// </summary>
         private readonly CancellationTokenSource _replacementRetirementCts = new();
+
+        /// <summary>Stop-token registrations that cancel <see cref="_replacementRetirementCts"/>. Guarded by <see cref="_shutdownRegistrationGate"/>.</summary>
+        private readonly List<CancellationTokenRegistration> _shutdownRegistrations = [];
+
+        /// <summary>Serializes linking and releasing shutdown cancellation registrations.</summary>
+        private readonly Lock _shutdownRegistrationGate = new();
+
+        /// <summary>One after shutdown registrations are closed. Later callers do not register.</summary>
+        private int _shutdownRegistrationsClosed;
+
+        /// <summary>Shared shutdown completion. The first caller publishes it; later callers await it.</summary>
+        private Task? _shutdownTask;
 
         /// <summary>
         /// Initializes a new consumer service.
@@ -274,6 +287,16 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// Optional test seam: when set, the coalescing worker awaits this before calling <see cref="ReconcileCoreAsync"/>.
         /// </summary>
         internal TaskCompletionSource? CoalescingPassHold { get; set; }
+
+        /// <summary>
+        /// Optional test seam: signalled after stop-token registrations are disposed and before owned cancellation sources are disposed.
+        /// </summary>
+        internal TaskCompletionSource? ShutdownRegistrationDisposedEntered { get; set; }
+
+        /// <summary>
+        /// Optional test seam: when set, shutdown awaits this after registrations are disposed and before owned cancellation sources are disposed.
+        /// </summary>
+        internal TaskCompletionSource? ShutdownRegistrationDisposedHold { get; set; }
 
         /// <summary>Unexpected faults handled inside <see cref="RunReconcileLoopAsync"/>. Shutdown cancellation is excluded.</summary>
         internal int UnexpectedReconcileFaults => Volatile.Read(ref _unexpectedReconcileFaults);
@@ -414,31 +437,23 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
 
         /// <summary>Shuts the consumer host down and retires tracked sessions with <paramref name="cancellationToken"/>.</summary>
         /// <param name="cancellationToken">
-        /// Passed to session retirement. This token does not cancel the replacement-gate wait and the reconcile-loop wait.
+        /// Linked into session retirement and into <see cref="_replacementRetirementCts"/>.
+        /// This token does not cancel the replacement-gate wait or the reconcile-loop wait.
         /// </param>
-        /// <returns>A task that completes when shutdown finishes. A second call returns a completed task.</returns>
-        public async Task StopAsync(CancellationToken cancellationToken)
-        {
-            await ShutdownAsync(cancellationToken).ConfigureAwait(false);
-        }
+        /// <returns>A task that completes when shutdown finishes. Concurrent callers await the same shutdown.</returns>
+        public Task StopAsync(CancellationToken cancellationToken) =>
+            ShutdownAsync(cancellationToken);
 
         /// <summary>
         /// Shuts the consumer host down, bounding session retirement by <see cref="BackFillerShutdownRuntimeOptions.GracePeriod"/>.
         /// </summary>
-        /// <returns>
-        /// A task that completes when this call's shutdown finishes.
-        /// When <see cref="ShutdownAsync"/> has already been entered, this call returns a completed task and does not wait for that earlier shutdown.
-        /// </returns>
+        /// <returns>A task that completes when shutdown finishes. Concurrent callers await the same shutdown.</returns>
         /// <remarks>
         /// The grace token is created here and passed to <see cref="ShutdownAsync"/>. It is not the host stop token.
+        /// A caller that arrives after shutdown has started awaits that shutdown and does not register a token after registrations are closed.
         /// </remarks>
         public async ValueTask DisposeAsync()
         {
-            if (Volatile.Read(ref _disposed) == 1)
-            {
-                return;
-            }
-
             using var grace = new CancellationTokenSource(_runtime.Shutdown.GracePeriod);
             await ShutdownAsync(grace.Token).ConfigureAwait(false);
         }
@@ -547,14 +562,89 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// Unsubscribes, stops the reconciling loop, waits for the tracked replacement, and retires every tracked session.
         /// </summary>
         /// <param name="cancellationToken">
-        /// Passed only to session retirement. The loop wait and the replacement-gate wait do not use this token.
+        /// Linked into session retirement. The loop wait and the replacement-gate wait do not use this token.
         /// </param>
-        /// <returns>A task that completes when sessions are stopped and the gate and reconcile source are disposed of. A second call returns immediately.</returns>
+        /// <returns>A task that completes when sessions are stopped and shutdown handles are disposed. Concurrent callers share that task.</returns>
         /// <remarks>
         /// Sets <see cref="_stopping"/> before waiting. <see cref="OperationCanceledException"/> from the reconciling loop is swallowed.
         /// Unexpected loop faults are contained by the loop and do not fault this wait. A faulted replacement task is logged with its message, and shutdown continues.
+        /// Stop-token registrations are disposed before <see cref="_replacementRetirementCts"/> so a callback cannot cancel a disposed source.
         /// </remarks>
-        private async Task ShutdownAsync(CancellationToken cancellationToken)
+        private Task ShutdownAsync(CancellationToken cancellationToken)
+        {
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (Interlocked.CompareExchange(ref _shutdownTask, gate.Task, null) is { } existing)
+            {
+                LinkShutdownCancellation(cancellationToken);
+                return existing;
+            }
+
+            return RunOwnerShutdownAsync(gate, cancellationToken);
+        }
+
+        /// <summary>Runs the single shutdown and completes <paramref name="gate"/> for concurrent callers.</summary>
+        private async Task RunOwnerShutdownAsync(TaskCompletionSource gate, CancellationToken cancellationToken)
+        {
+            try
+            {
+                LinkShutdownCancellation(cancellationToken);
+                await ShutdownCoreAsync(cancellationToken).ConfigureAwait(false);
+                gate.TrySetResult();
+            }
+            // codeql[cs/catch-of-all-exceptions] Concurrent callers wait on gate; a fault must complete that wait and still propagate.
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                gate.TrySetException(ex);
+                throw;
+            }
+        }
+
+        /// <summary>Links <paramref name="cancellationToken"/> so its cancellation cancels replacement and session retirement.</summary>
+        /// <remarks>A token that cannot be cancelled is ignored. After registrations are closed, the call does not register.</remarks>
+        private void LinkShutdownCancellation(CancellationToken cancellationToken)
+        {
+            if (!cancellationToken.CanBeCanceled)
+            {
+                return;
+            }
+
+            lock (_shutdownRegistrationGate)
+            {
+                if (_shutdownRegistrationsClosed != 0)
+                {
+                    return;
+                }
+
+                _shutdownRegistrations.Add(cancellationToken.Register(
+                    static state => ((ArticleWorkConsumerService)state!).CancelReplacementRetirement(),
+                    this));
+            }
+        }
+
+        /// <summary>Cancels replacement retirement. Invoked only while the caller's registration is still alive.</summary>
+        private void CancelReplacementRetirement() => _replacementRetirementCts.Cancel();
+
+        /// <summary>
+        /// Disposes stop-token registrations and waits for an in-flight callback before owned sources are disposed.
+        /// </summary>
+        private void ReleaseShutdownRegistrations()
+        {
+            CancellationTokenRegistration[] registrations;
+            lock (_shutdownRegistrationGate)
+            {
+                _shutdownRegistrationsClosed = 1;
+                registrations = [.. _shutdownRegistrations];
+                _shutdownRegistrations.Clear();
+            }
+
+            foreach (var registration in registrations)
+            {
+                registration.Dispose();
+            }
+        }
+
+        /// <summary>Shutdown body owned by the first caller.</summary>
+        private async Task ShutdownCoreAsync(CancellationToken cancellationToken)
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 1)
             {
@@ -568,11 +658,6 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
 
             _connections.ConnectionReplaced -= OnConnectionReplaced;
             _capacity.SnapshotPublished -= OnCapacitySnapshotPublished;
-            using var shutdownRegistration = cancellationToken.Register(static state =>
-            {
-                var cts = (CancellationTokenSource)state!;
-                cts.Cancel();
-            }, _replacementRetirementCts);
             await _reconcileCts.CancelAsync().ConfigureAwait(false);
             // Unblock a worker parked on the coalesce signal so cancellation can complete.
             try
@@ -634,19 +719,35 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 ArticleWorkLogMessages.ConsumerReplaceFailed(_logger, ex.Message);
             }
 
-            await _replaceGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            var gateAcquired = false;
             try
             {
-                await StopSessionsAsync(cancellationToken).ConfigureAwait(false);
+                await _replaceGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+                gateAcquired = true;
+                using var sessionShutdown = CancellationTokenSource.CreateLinkedTokenSource(
+                    cancellationToken,
+                    _replacementRetirementCts.Token);
+                await StopSessionsAsync(sessionShutdown.Token).ConfigureAwait(false);
             }
             finally
             {
-                _replaceGate.Release();
+                if (gateAcquired)
+                {
+                    _replaceGate.Release();
+                }
+
+                ReleaseShutdownRegistrations();
+                ShutdownRegistrationDisposedEntered?.TrySetResult();
+                if (ShutdownRegistrationDisposedHold is { } hold)
+                {
+                    await hold.Task.ConfigureAwait(false);
+                }
+
                 DisposeShutdownHandles();
             }
         }
 
-        /// <summary>Releases the replacement gate and the reconcile cancellation sources after sessions have stopped.</summary>
+        /// <summary>Releases the replacement gate and the reconcile cancellation sources after registrations are gone.</summary>
         private void DisposeShutdownHandles()
         {
             _replaceGate.Dispose();

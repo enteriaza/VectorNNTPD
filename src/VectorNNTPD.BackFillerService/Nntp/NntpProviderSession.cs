@@ -529,6 +529,8 @@ namespace VectorNNTPD.BackFillerService.Nntp
             var previous = State;
             ExceptionDispatchInfo? consumerError = null;
             var articleTxnOpen = false;
+            // Non-zero only after the ARTICLE command buffer is prepared; finally observes download once.
+            long commandStarted = 0;
             try
             {
                 if (!IsReusable)
@@ -549,13 +551,13 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 using var articleDeadline = new NntpIoDeadline(cancellationToken);
                 var commandLength = NntpProtocolIo.ArticlePrefix.Length + messageIdOctets.Length + NntpProtocolIo.Crlf.Length;
                 var command = ArrayPool<byte>.Shared.Rent(commandLength);
-                var commandStarted = Stopwatch.GetTimestamp();
+                commandStarted = Stopwatch.GetTimestamp();
                 try
                 {
                     NntpProtocolIo.ArticlePrefix.CopyTo(command.AsSpan());
                     messageIdOctets.Span.CopyTo(command.AsSpan(NntpProtocolIo.ArticlePrefix.Length));
                     NntpProtocolIo.Crlf.CopyTo(command.AsSpan(NntpProtocolIo.ArticlePrefix.Length + messageIdOctets.Length));
-                    ArticleCommandStartedTimestamp = Stopwatch.GetTimestamp();
+                    ArticleCommandStartedTimestamp = commandStarted;
                     var wireCommand = FormatArticleDebugCommand(_logger, messageIdOctets.Span);
                     articleDeadline.BeginPhase(_options.CommandTimeout);
                     await WriteCommandAsync(
@@ -772,11 +774,10 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 if (code is NntpStatusCode.NoArticleWithMessageId)
                 {
                     // RFC 3977 ARTICLE by Message-ID miss. Metrics not-found is 430-only.
+                    // Download histogram is observed once in finally (commandStarted != 0).
                     AssignState(NntpSessionState.Ready);
                     BackFillerPrometheusMetrics.Current.RecordNntpArticleNotFound(_provider.Backbone);
-                    BackFillerPrometheusMetrics.Current.ObserveArticleDownloadSeconds(
-                        _provider.Backbone,
-                        Stopwatch.GetElapsedTime(commandStarted).TotalSeconds);
+                    BackFillerPrometheusMetrics.Current.RecordNntpArticleCompleted(_provider.Backbone);
                     return WithCommandTimestamp(ArticleRetrievalResult.Failed(
                         ArticleRetrievalKind.ArticleNotFound,
                         code,
@@ -789,13 +790,12 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     // Provider 451: local processing abort / unavailable, not an RFC miss.
                     // Article Work still settles as ArticleNotFound for lookup-terminal ACK semantics;
                     // Prometheus treats 451 as protocol error + status_class=other (not not_found).
+                    // Download histogram is observed once in finally (commandStarted != 0).
                     AssignState(NntpSessionState.Ready);
                     BackFillerPrometheusMetrics.Current.RecordNntpError(
                         _provider.Backbone,
                         BackFillerPrometheusErrorCategories.Protocol);
-                    BackFillerPrometheusMetrics.Current.ObserveArticleDownloadSeconds(
-                        _provider.Backbone,
-                        Stopwatch.GetElapsedTime(commandStarted).TotalSeconds);
+                    BackFillerPrometheusMetrics.Current.RecordNntpArticleCompleted(_provider.Backbone);
                     return WithCommandTimestamp(ArticleRetrievalResult.Failed(
                         ArticleRetrievalKind.ArticleNotFound,
                         code,
@@ -852,6 +852,14 @@ namespace VectorNNTPD.BackFillerService.Nntp
             }
             finally
             {
+                // Exactly one download observation for every ARTICLE that prepared a command buffer.
+                if (commandStarted != 0)
+                {
+                    BackFillerPrometheusMetrics.Current.ObserveArticleDownloadSeconds(
+                        _provider.Backbone,
+                        Stopwatch.GetElapsedTime(commandStarted).TotalSeconds);
+                }
+
                 if (articleTxnOpen)
                 {
                     ArticleWorkStageProfiler.Installed?.EndArticle();
@@ -1349,7 +1357,12 @@ namespace VectorNNTPD.BackFillerService.Nntp
 
                 if (_stream is not null)
                 {
-                    stream = _stream;
+                    // Detach byte-counting wrapper so SslStream wraps cleartext once; re-wrap after TLS.
+                    stream = _stream is NntpByteCountingStream counted
+                        ? counted.DetachInner()
+                        : _stream;
+                    _stream = null;
+                    DetachReader();
                     _upgradeOwnsTransport = 1;
                 }
             }
@@ -1506,8 +1519,9 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     return false;
                 }
 
-                _stream = connected;
-                PublishReader(new NntpStreamReader(connected, _options.ReceiveBufferBytes));
+                var counted = NntpByteCountingStream.Wrap(connected, _provider.Backbone);
+                _stream = counted;
+                PublishReader(new NntpStreamReader(counted, _options.ReceiveBufferBytes));
                 State = NntpSessionState.Connected;
                 return true;
             }
@@ -1553,8 +1567,9 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     return false;
                 }
 
-                _stream = ssl;
-                PublishReader(new NntpStreamReader(ssl, _options.ReceiveBufferBytes));
+                var counted = NntpByteCountingStream.Wrap(ssl, _provider.Backbone);
+                _stream = counted;
+                PublishReader(new NntpStreamReader(counted, _options.ReceiveBufferBytes));
                 return true;
             }
         }
@@ -1933,16 +1948,16 @@ namespace VectorNNTPD.BackFillerService.Nntp
         }
 
         /// <summary>
-        /// Records Prometheus download duration and optional payload size for a completed ARTICLE.
+        /// Records the completion counter and payload size for a successful ARTICLE.
+        /// Download duration is observed once in <c>DownloadArticleAsync</c> finally and is not repeated here.
         /// </summary>
-        /// <param name="commandStarted"><see cref="Stopwatch.GetTimestamp"/> at ARTICLE command start.</param>
+        /// <param name="commandStarted">Unused; retained for call-site compatibility.</param>
         /// <param name="payloadBytes">Payload size when known; zero when the consumer path retained bytes elsewhere.</param>
         private void ObserveArticleSuccessMetrics(long commandStarted, long payloadBytes)
         {
+            _ = commandStarted;
             var metrics = BackFillerPrometheusMetrics.Current;
-            metrics.ObserveArticleDownloadSeconds(
-                _provider.Backbone,
-                Stopwatch.GetElapsedTime(commandStarted).TotalSeconds);
+            metrics.RecordNntpArticleCompleted(_provider.Backbone);
             if (payloadBytes > 0)
             {
                 metrics.ObserveArticlePayloadBytes(_provider.Backbone, payloadBytes);

@@ -76,6 +76,7 @@ Nested groups:
 - `BackFiller:TcpKeepAlive` — TCP `SO_KEEPALIVE` for every upstream NNTP socket and every accepted cache-listener socket. `TimeSeconds` default 10 (range 1–7200) is idle time before the first probe. `IntervalSeconds` default 5 (range 1–300) is the gap between probes. `RetryCount` default 3 (range 1–20) is unanswered probes before the stack drops the connection. At the defaults, dead-path detection completes in about 25 s, before the default NNTP command timeout (30 s) and well before the listener I/O-progress timeout (60 s). Independent of per-provider MySQL `keepalive` (NNTP `DATE`). Nagle and buffer settings are unchanged. Platforms that cannot set a probe option still enable `SO_KEEPALIVE` and keep OS defaults for that option; enabling keepalive itself must succeed or the socket is rejected.
 - `BackFiller:Systemd` — notify and watchdog enablement
 - `BackFiller:SilentConsumerMonitor` — optional. Only `Enabled` (default true) is public. Do not place VirtualHost, Hosts, Management URL, or queue lists here. Shared AMQP hosts/vhost/port/TLS, Management BaseUrl, and username/password are projected from `nntpsharedconfig` onto live `RabbitMqOptions` on account refresh (Management uses them on the next HTTP call; AMQP-affecting changes request connection recovery). Article Work queues come from the MySQL provider catalog as `backfiller.{backbone}`. Detection thresholds are internal code defaults (`ProcessingStall` / `DispatchStall` / `ConsumerLoss`). Management poll failures yield `Unknown` and do not resolve open shared alerts; instance-local monitoring continues. See `docs/architecture.md` § Silent-consumer monitoring (including Management outages and `Unknown`) for the traced data flow and multi-instance semantics. Monitor failures never disable consumption.
+- `BackFiller:IcmpProbe` — ICMP echo probes against each catalog provider `Host`. The hosted probe starts with BackFillerService; there is no enable switch. Each cycle resolves the host, prefers IPv4 when available, sends five echoes to that address, and publishes the mean `PingReply.RoundtripTime` of the echoes that succeed. `IntervalSeconds` default 300 (five minutes, range 5–3600). `TimeoutMilliseconds` default 500 per echo (range 100–30000). Echoes for one host are sequential, so an unresponsive host is bounded by about five times that timeout. The probe does not acquire NNTP sessions and does not run on the ARTICLE path. A failed, timed-out, or permission-denied burst sets `backfiller_icmp_probe_success` to 0 and leaves `backfiller_icmp_rtt_milliseconds` unchanged (a failure is not reported as 0 ms). At least one successful echo sets success to 1 and RTT to the mean of the successful samples. Canonical backbones without a catalog provider stay at `probe_success=0` and have no RTT series until a successful probe publishes one (RTT is never primed to 0). Each burst logs the resolved address (not as a Prometheus label). Env: `BackFiller__IcmpProbe__IntervalSeconds`, `BackFiller__IcmpProbe__TimeoutMilliseconds`.
 - `BackFiller:LabStageProfiling` — lab-only Article Work stage latency histograms. Default `Enabled` false (no ambient profiler installed; production path unchanged). When `Enabled` is true, installs bounded per-stage histograms (pipeline, handler, session acquire, busy wait, ARTICLE command/status, payload receive, parse, retain, reply publish, plus reply serialize / publish-gate wait / gate-held confirm) and optionally writes `article-work-stage-profile.json` under `ExportDirectory` every `ExportIntervalSeconds` (default 2). Nested stages overlap — do not sum totals as exclusive wall time. Env: `BackFiller__LabStageProfiling__Enabled`, `BackFiller__LabStageProfiling__ExportDirectory`, `BackFiller__LabStageProfiling__ExportIntervalSeconds`.
 - `BackFiller:LabUpstreamIsolation` — lab-only. Default `Enabled` false (ordinary deployments unchanged). When `Enabled` is true, every upstream NNTP dial through `INntpTransportFactory` must target `AllowedHost`:`AllowedPort` before a socket opens; otherwise connect fails closed with no unguarded fallback. `AllowedHost` must be exactly `127.0.0.1` (no `localhost`, DNS names, IPv6, or non-loopback). `AllowedPort` is required (1–65535) when enabled. `RejectTls` default true rejects provider `UseTls=true`. `RewritePublishedDestinations` default false; when true (requires `Enabled` and `RejectTls`), each account refresh rewrites **published** provider dial fields to `AllowedHost`:`AllowedPort` with `UseTls=false` and clears username/password so AUTHINFO is not sent — MySQL rows are **not** updated, and production dial behaviour is unchanged when rewrite is off. Incomplete or inconsistent enabled/rewrite configuration fails `ValidateOnStart`. Env examples: `BackFiller__LabUpstreamIsolation__Enabled`, `BackFiller__LabUpstreamIsolation__AllowedPort`, `BackFiller__LabUpstreamIsolation__RewritePublishedDestinations`.
 
@@ -143,6 +144,119 @@ backfiller_nntp_session_established{job="vectornntpd_backfiller"}
   and on(instance)
   (time() - backfiller_last_push_timestamp_seconds{job="vectornntpd_backfiller"}) < 15
 ```
+
+**Multi-instance identity.** Pushgateway grouping is `job=vectornntpd_backfiller` / `instance=<FQDN>`. Each BackFiller process must have a unique `ServerId` (and therefore FQDN). Duplicate FQDNs collide on the gateway; this document does not change grouping identity. Aggregate across instances with `sum by (backbone) (...)`.
+
+**Pushgateway scrape.** Prometheus must scrape the Pushgateway with `honor_labels: true`. Without that, scrape `job`/`instance` overwrite the pushed grouping labels (becoming `exported_job` / `exported_instance`). The `backbone` label is still present on each series; losing `job=vectornntpd_backfiller` commonly forces operators onto unfiltered `sum(...)` queries that collapse every backbone into one line.
+
+**Canonical backbones.** Every export includes all twelve `BackFillerRabbitMqTopology.ProviderBackbones` labels (connection gauges zero when the MySQL catalog omits a backbone). Counters and histograms are primed so zero-valued series appear in the Pushgateway text; cumulative series are never reset when sessions disappear. Known backbone names are canonicalized to that spelling (for example `giganews` exports as `Giganews`).
+
+#### PromQL (per-backbone throughput and latency)
+
+Every panel below must keep the `backbone` dimension. In Grafana set the legend to `{{backbone}}` (add `{{outcome}}` / `{{error_category}}` when those labels are in the `by` clause). Do **not** use plain `sum(...)`, `avg(...)`, or `sum(rate(...))` without `by (backbone)` — those expressions intentionally remove the backbone label and show one aggregate series.
+
+NNTP application-stream TX/RX Mbps. These counters measure bytes on the published NNTP stream: commands, status lines, framing, payload, AUTHINFO, and DATE. Implicit-TLS and STARTTLS handshakes are excluded (the counting wrapper is attached after implicit TLS, and detached for the STARTTLS handshake, then reattached to the `SslStream`). They are not Ethernet/IP or TLS-record wire bytes, and they are distinct from `backfiller_nntp_article_bytes_total` payload sizes:
+
+```promql
+sum by (backbone) (rate(backfiller_nntp_tx_bytes_total{job="vectornntpd_backfiller"}[1m])) * 8 / 1000000
+```
+
+```promql
+sum by (backbone) (rate(backfiller_nntp_rx_bytes_total{job="vectornntpd_backfiller"}[1m])) * 8 / 1000000
+```
+
+Articles requested / found / failed per second (reuse existing Article Work counters — do not invent duplicates). **Received** = one pipeline admission. **Found** = terminal `outcome="found"`. **Failed** = all non-found terminal outcomes. Internal NNTP retries are not separate terminal Article Work outcomes. NNTP `451` may settle Article Work as not-found while `backfiller_nntp_article_status_total{status_class="other"}` classifies the wire status separately:
+
+```promql
+sum by (backbone) (rate(backfiller_article_work_received_total{job="vectornntpd_backfiller"}[1m]))
+```
+
+```promql
+sum by (backbone) (rate(backfiller_article_work_outcomes_total{job="vectornntpd_backfiller",outcome="found"}[1m]))
+```
+
+```promql
+sum by (backbone) (rate(backfiller_article_work_outcomes_total{job="vectornntpd_backfiller",outcome!="found"}[1m]))
+```
+
+Failure breakdown by bounded outcome:
+
+```promql
+sum by (backbone, outcome) (
+  rate(backfiller_article_work_outcomes_total{job="vectornntpd_backfiller",outcome!="found"}[1m])
+)
+```
+
+NNTP error category breakdown (wire/session errors; complementary to Article Work outcomes):
+
+```promql
+sum by (backbone, error_category) (
+  rate(backfiller_nntp_errors_total{job="vectornntpd_backfiller"}[1m])
+)
+```
+
+Connections (established = Ready+Busy; busy = active leases; idle = max(0, established − busy)):
+
+```promql
+sum by (backbone) (backfiller_nntp_session_established{job="vectornntpd_backfiller"})
+sum by (backbone) (backfiller_nntp_session_idle{job="vectornntpd_backfiller"})
+sum by (backbone) (backfiller_nntp_session_busy{job="vectornntpd_backfiller"})
+```
+
+Average ARTICLE transfer duration and quantiles. `backfiller_nntp_article_download_seconds` observes once per ARTICLE command that was started, including 430, 451, other statuses, timeouts, and connection loss, and does not observe when the command never started. `backfiller_nntp_article_completed_total` keeps its previous meaning: one increment for a successful 220, an RFC 430, or a provider 451. Timeouts, connection loss, and other failures increment the histogram only:
+
+```promql
+sum by (backbone) (rate(backfiller_nntp_article_download_seconds_sum{job="vectornntpd_backfiller"}[5m]))
+/
+sum by (backbone) (rate(backfiller_nntp_article_download_seconds_count{job="vectornntpd_backfiller"}[5m]))
+```
+
+```promql
+histogram_quantile(
+  0.50,
+  sum by (backbone, le) (rate(backfiller_nntp_article_download_seconds_bucket{job="vectornntpd_backfiller"}[5m]))
+)
+histogram_quantile(
+  0.95,
+  sum by (backbone, le) (rate(backfiller_nntp_article_download_seconds_bucket{job="vectornntpd_backfiller"}[5m]))
+)
+histogram_quantile(
+  0.99,
+  sum by (backbone, le) (rate(backfiller_nntp_article_download_seconds_bucket{job="vectornntpd_backfiller"}[5m]))
+)
+```
+
+ICMP RTT is published only after a successful burst. Never-probed backbones have no RTT series (not a primed 0). A failed burst sets `probe_success` to 0 and leaves the last successful RTT unchanged; join on `probe_success == 1` so failed or never-probed backbones do not contribute to averages.
+
+Per-backbone RTT (current successful probe only):
+
+```promql
+max by (backbone) (
+  backfiller_icmp_rtt_milliseconds{job="vectornntpd_backfiller"}
+  and on(instance, backbone)
+  (backfiller_icmp_probe_success{job="vectornntpd_backfiller"} == 1)
+)
+```
+
+Overall average RTT across successfully probed backbones (do not divide by 12; do not average unfiltered RTT series):
+
+```promql
+avg(
+  max by (backbone) (
+    backfiller_icmp_rtt_milliseconds{job="vectornntpd_backfiller"}
+    and on(instance, backbone)
+    (backfiller_icmp_probe_success{job="vectornntpd_backfiller"} == 1)
+  )
+)
+```
+
+ICMP probe success / failure per backbone:
+
+```promql
+max by (backbone) (backfiller_icmp_probe_success{job="vectornntpd_backfiller"})
+```
+
+ICMP probes resolve each provider `Host`, prefer an IPv4 address when dual-stack DNS returns both families, ping that address, and publish `PingReply.RoundtripTime` in milliseconds (mean of successful echoes). Hostname geography is not proof of physical path length: `news-europe.giganews.com` is a CNAME onto `news-europe.geo.giganews.com` (GeoDNS). Each burst logs `backbone`, `host`, resolved `address`, address family, success count, and mean RTT (event 9613). A change of resolved address logs event 9614. Loopback, link-local, and `198.18.0.0/15` fake-IP ranges log warning 9615 — those RTTs are not provider-edge latency. Do not put resolved addresses into Prometheus label sets.
 
 For the shipped listener TLS configuration, `ConnectionStrings__NntpDB` is the only environment setting startup validation requires beyond JSON. `TlsOnlyAcmeCloudflareOptionsValidator` requires `BindPortTls` in the range 1–65535, and the shipped JSON already sets that port. ACME and Cloudflare credential validation is not enabled at startup (`validateSharedCredentials: false`).
 

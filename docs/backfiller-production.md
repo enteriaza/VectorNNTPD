@@ -71,6 +71,9 @@ Exact broker “messages expired” counters are **not** exported by BackFiller.
 | Deliver / ack rates | `backfiller_rabbitmq_deliver_get_rate`, `backfiller_rabbitmq_ack_rate` | Progress |
 | In-flight work | `backfiller_article_work_in_flight` | Local processing pressure |
 | Outcomes | `backfiller_article_work_outcomes_total` | Shift toward failed/cancelled |
+| NNTP stream TX/RX | `backfiller_nntp_tx_bytes_total`, `backfiller_nntp_rx_bytes_total` | Application-stream bytes after TLS (not wire/TLS-record) |
+| ARTICLE duration | `backfiller_nntp_article_download_seconds` | Once per started ARTICLE (incl. miss/timeout/loss) |
+| ICMP | `backfiller_icmp_probe_success`, `backfiller_icmp_rtt_milliseconds` | Five echoes every `BackFiller:IcmpProbe:IntervalSeconds` (default 300); RTT is published only after a successful burst (never primed to 0); failed bursts leave last RTT unchanged. Average with `avg(max by (backbone) (rtt and probe_success==1))` — never plain `avg(rtt)` over all twelve backbones |
 | Silent consumer | Structured events `911x`–`912x` | Observational stall; does not auto-heal |
 | Pushgateway | `backfiller_prometheus_push_failures_total`, `backfiller_prometheus_last_success_timestamp_seconds` | Telemetry health |
 | Process memory | `backfiller_process_working_set_bytes`, `backfiller_process_private_memory_bytes` | Growth after warm-up |

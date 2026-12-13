@@ -401,6 +401,14 @@ namespace VectorNNTPD.BackFillerService.Hosting
             builder.Services.AddHostedService(static provider =>
                 provider.GetRequiredService<PrometheusPushExporterHostedService>());
 
+            builder.Services
+                .AddOptions<BackFillerIcmpProbeOptions>()
+                .BindConfiguration(
+                    BackFillerOptions.SectionName + ":" + BackFillerIcmpProbeOptions.SectionRelativeName)
+                .ValidateOnStart();
+            builder.Services.AddSingleton<IValidateOptions<BackFillerIcmpProbeOptions>, BackFillerIcmpProbeOptionsValidator>();
+            builder.Services.AddHostedService<BackFillerIcmpProbeHostedService>();
+
             return builder;
         }
 

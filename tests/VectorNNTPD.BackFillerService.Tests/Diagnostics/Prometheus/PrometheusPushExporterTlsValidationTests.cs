@@ -27,6 +27,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
             Assert.False(handler.AllowAutoRedirect);
             Assert.Null(handler.SslOptions.RemoteCertificateValidationCallback);
             Assert.Null(handler.SslOptions.CertificateChainPolicy);
+            Assert.Equal(TimeSpan.FromSeconds(10), handler.PooledConnectionIdleTimeout);
+            Assert.Equal(Timeout.InfiniteTimeSpan, handler.PooledConnectionLifetime);
+            Assert.Equal(Timeout.InfiniteTimeSpan, handler.ConnectTimeout);
         }
 
         [Fact]
