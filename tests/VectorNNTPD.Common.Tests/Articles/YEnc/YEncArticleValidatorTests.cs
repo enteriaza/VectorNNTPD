@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using VectorNNTPD.Common.Articles.YEnc;
 
@@ -374,30 +375,79 @@ namespace VectorNNTPD.Common.Tests.Articles.YEnc
         /// <summary>
         /// Verifies that repeated validation of a large valid payload does not allocate on the current thread after warmup.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Steady-state <see cref="YEncArticleValidator.Validate"/> is allocation-free aside from the one-time
+        /// per-thread <see cref="System.IO.Hashing.Crc32"/> retained in a <c>[ThreadStatic]</c> field (~64 bytes on
+        /// first use). Measurement uses a <see cref="MethodImplOptions.NoInlining"/> helper so warmup and the
+        /// measured loop share one JIT/PGO specialization. A single Validate before measuring is not enough on a
+        /// cold CI process: tiered compilation / helper promotion can still place one-shot runtime managed
+        /// allocations inside the measured window (Linux CI observed 7560 bytes with the prior single-warmup
+        /// pattern). This test therefore warms the exact call site thoroughly, then asserts zero allocations for
+        /// the steady-state path only.
+        /// </para>
+        /// </remarks>
         [Fact]
         public void Validate_WhenLargeSinglePartPayloadIsValid_DoesNotAllocateOnHotPath()
         {
             byte[] payload = BuildPayload(4 * 1024 * 1024, 41);
             byte[] article = BuildSinglePartArticle(payload, includeDotStuffedLeadingDotLine: false);
 
-            YEncArticleValidationResult warmup = YEncArticleValidator.Validate(article);
-            Assert.Equal(YEncArticleValidationStatus.ValidSinglePart, warmup.Status);
+            // Tiny article first: create ThreadStatic Crc32 and touch metadata parsers cheaply.
+            byte[] tinyPayload = BuildPayload(64, 3);
+            byte[] tinyArticle = BuildSinglePartArticle(tinyPayload, includeDotStuffedLeadingDotLine: false);
+            Assert.Equal(
+                YEncArticleValidationStatus.ValidSinglePart,
+                ValidateStatusNoInline(tinyArticle));
+
+            const int WarmupIterations = 64;
+            YEncArticleValidationStatus warmupStatus = YEncArticleValidationStatus.ValidNonYEnc;
+            for (int i = 0; i < WarmupIterations; i++)
+            {
+                warmupStatus = ValidateStatusNoInline(article);
+            }
+
+            Assert.Equal(YEncArticleValidationStatus.ValidSinglePart, warmupStatus);
 
             const int Iterations = 16;
+            // Prevent the JIT from reordering unrelated allocations across the measurement boundary
+            // (see https://github.com/dotnet/runtime/issues/96836).
+            Thread.MemoryBarrier();
             long before = GC.GetAllocatedBytesForCurrentThread();
             YEncArticleValidationStatus lastStatus = YEncArticleValidationStatus.ValidNonYEnc;
+            long maxIterationBytes = 0;
 
             for (int i = 0; i < Iterations; i++)
             {
-                lastStatus = YEncArticleValidator.Validate(article).Status;
+                long iterationBefore = GC.GetAllocatedBytesForCurrentThread();
+                lastStatus = ValidateStatusNoInline(article);
+                long iterationBytes = GC.GetAllocatedBytesForCurrentThread() - iterationBefore;
+                if (iterationBytes > maxIterationBytes)
+                {
+                    maxIterationBytes = iterationBytes;
+                }
             }
 
+            Thread.MemoryBarrier();
             long after = GC.GetAllocatedBytesForCurrentThread();
             long allocatedBytes = after - before;
 
             Assert.Equal(YEncArticleValidationStatus.ValidSinglePart, lastStatus);
-            Assert.Equal(0, allocatedBytes);
+            Assert.True(
+                allocatedBytes == 0,
+                $"Hot-path allocated {allocatedBytes} bytes after {WarmupIterations} warmups "
+                + $"(max single iteration {maxIterationBytes}; expected 0).");
         }
+
+        /// <summary>
+        /// Steady-state call site for allocation measurement. Must not be inlined into the test method so
+        /// warmup and the measured loop share one JIT/PGO specialization of the validator entry path.
+        /// </summary>
+        /// <param name="article">Transport-normalized article bytes.</param>
+        /// <returns>Terminal validation status.</returns>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static YEncArticleValidationStatus ValidateStatusNoInline(byte[] article) =>
+            YEncArticleValidator.Validate(article).Status;
 
         /// <summary>
         /// Verifies that single-byte corruption in a large payload is detected as CRC mismatch.
