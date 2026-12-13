@@ -449,13 +449,10 @@ namespace VectorNNTPD.Common.Tests.Messaging.RabbitMq
                 await disposeTask.WaitAsync(TimeSpan.FromSeconds(10));
                 Assert.Equal(0, channel.DisposeCount);
 
+                // Await the worker's channel DisposeAsync directly. Polling with a cancelled Delay previously
+                // surfaced TaskCanceledException when the worker had not yet exited, obscuring ownership failures.
                 confirm.TrySetResult();
-                using var safety = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                while (channel.DisposeCount == 0)
-                {
-                    await Task.Delay(10, safety.Token);
-                }
-
+                await channel.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Equal(1, channel.DisposeCount);
             }
             finally
@@ -1006,6 +1003,13 @@ namespace VectorNNTPD.Common.Tests.Messaging.RabbitMq
             public int DisposeCount { get; private set; }
 
             /// <summary>
+            /// Completes when <see cref="DisposeAsync"/> runs. Used to wait for worker-owned channel teardown
+            /// without polling.
+            /// </summary>
+            public TaskCompletionSource Disposed { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            /// <summary>
             /// Publications recorded by <see cref="PublishConfirmedAsync(RabbitMqConfirmedPublication, CancellationToken)"/>.
             /// </summary>
             /// <value>The recorded publications. The list starts empty.</value>
@@ -1067,13 +1071,15 @@ namespace VectorNNTPD.Common.Tests.Messaging.RabbitMq
             }
 
             /// <summary>
-            /// Increments <see cref="DisposeCount"/> and sets <see cref="IsOpen"/> to <see langword="false"/>.
+            /// Increments <see cref="DisposeCount"/>, sets <see cref="IsOpen"/> to <see langword="false"/>, and
+            /// completes <see cref="Disposed"/>.
             /// </summary>
             /// <returns>A completed value task.</returns>
             public ValueTask DisposeAsync()
             {
                 DisposeCount++;
                 IsOpen = false;
+                Disposed.TrySetResult();
                 return ValueTask.CompletedTask;
             }
         }

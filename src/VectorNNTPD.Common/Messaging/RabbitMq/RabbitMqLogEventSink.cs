@@ -292,6 +292,9 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
         /// Idempotent. Channel disposal is performed only by the worker after it stops using the channel.
         /// If the worker does not exit within two <see cref="ShutdownTimeout"/> windows, disposal returns
         /// without disposing a channel that may still be in use; the worker disposes it on a later exit.
+        /// <see cref="_workerCts"/> is disposed only after the worker completes so an uncooperative confirm
+        /// can still observe cancellation state and exit into <see cref="DisposeChannelAsync"/> without racing
+        /// a disposed <see cref="CancellationTokenSource"/>.
         /// </remarks>
         public void Dispose()
         {
@@ -302,24 +305,44 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
 
             _writer.TryComplete();
 
-            using (_workerCts)
+            try
             {
-                try
+                if (!_worker.Wait(ShutdownTimeout))
                 {
+                    _workerCts.Cancel();
                     if (!_worker.Wait(ShutdownTimeout))
                     {
-                        _workerCts.Cancel();
-                        if (!_worker.Wait(ShutdownTimeout))
-                        {
-                            SelfLog.WriteLine(
-                                "RabbitMqLogEventSink disposal timed out waiting for the publication worker; " +
-                                "the publish channel remains owned by the worker until it exits.");
-                        }
+                        SelfLog.WriteLine(
+                            "RabbitMqLogEventSink disposal timed out waiting for the publication worker; " +
+                            "the publish channel remains owned by the worker until it exits.");
                     }
                 }
-                catch (Exception ex) when (ex is AggregateException or ObjectDisposedException or OperationCanceledException)
+            }
+            catch (Exception ex) when (ex is AggregateException or ObjectDisposedException or OperationCanceledException)
+            {
+                SelfLog.WriteLine("RabbitMqLogEventSink disposal observed a worker failure: {0}", ex.Message);
+            }
+            finally
+            {
+                // Never dispose the worker token source while RunWorkerAsync may still call WaitToReadAsync /
+                // PublishConfirmedAsync with that token. An uncooperative confirm outliving ShutdownTimeout is
+                // the documented ownership path; the CTS must outlive that path too.
+                if (_worker.IsCompleted)
                 {
-                    SelfLog.WriteLine("RabbitMqLogEventSink disposal observed a worker failure: {0}", ex.Message);
+                    _workerCts.Dispose();
+                }
+                else
+                {
+                    _ = _worker.ContinueWith(
+                        static (task, state) =>
+                        {
+                            ((CancellationTokenSource)state!).Dispose();
+                            _ = task.Exception;
+                        },
+                        _workerCts,
+                        CancellationToken.None,
+                        TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default);
                 }
             }
         }
