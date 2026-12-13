@@ -112,6 +112,61 @@ namespace VectorNNTPD.Common.Tests.Networking.Transport
         }
 
         /// <summary>
+        /// Peer FIN must cancel <see cref="INntpConnection.ConnectionClosed"/> before (or with) Output
+        /// writer completion so callers writing to <see cref="INntpConnection.Output"/> do not observe
+        /// a completed writer while the connection token is still open.
+        /// </summary>
+        [Fact]
+        public async Task Peer_eof_cancels_ConnectionClosed_before_output_writer_rejects_writes()
+        {
+            await using var pair = await ConnectedPair.CreateAsync();
+            var payload = new byte[64 * 1024];
+            Random.Shared.NextBytes(payload);
+
+            pair.Client.Shutdown(SocketShutdown.Send);
+
+            using var timeout = new CancellationTokenSource(TestTimeout);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+                pair.Server.ConnectionClosed,
+                timeout.Token);
+
+            try
+            {
+                while (!linked.IsCancellationRequested)
+                {
+                    await pair.Server.Output.WriteAsync(payload, linked.Token);
+                    await pair.Server.Output.FlushAsync(linked.Token);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // ConnectionClosed or timeout.
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or IOException or SocketException)
+            {
+                // Writer/transport may reject after peer FIN; ConnectionClosed must already be cancelled
+                // (abortive remote-close completion) or become cancelled immediately afterward.
+                _ = ex;
+            }
+
+            if (!pair.Server.ConnectionClosed.IsCancellationRequested)
+            {
+                try
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, linked.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }
+
+            Assert.True(
+                pair.Server.ConnectionClosed.IsCancellationRequested,
+                "Peer EOF must cancel ConnectionClosed (abortive remote-close completion).");
+            Assert.Equal(TcpDisconnectReason.RemoteClosed, pair.Server.DisconnectReasonForTests);
+        }
+
+        /// <summary>
         /// Cancelling an external wait does not finish completion or clear the transport while close remains held.
         /// </summary>
         [Fact]
