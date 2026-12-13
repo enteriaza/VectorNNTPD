@@ -352,9 +352,24 @@ namespace VectorNNTPD.StorageService.Diagnostics.Prometheus
         /// <summary>Increments a failed Pushgateway push.</summary>
         void RecordPrometheusPushFailure();
 
-        /// <summary>Sets Unix seconds of the last successful push. Initial value is 0 (never succeeded).</summary>
-        /// <param name="unixSeconds">Unix time in seconds.</param>
-        void SetPrometheusLastSuccessTimestampSeconds(double unixSeconds);
+        /// <summary>
+        /// Sets Unix seconds of the last successful Pushgateway publishing cycle
+        /// (<c>storage_last_push_timestamp_seconds</c>). Initial value is 0 (never succeeded).
+        /// </summary>
+        /// <param name="unixSeconds">Unix time in seconds associated with the successful push payload.</param>
+        void SetLastPushTimestampSeconds(double unixSeconds);
+
+        /// <summary>
+        /// Sets <c>storage_prometheus_exporter_up</c>: 1 when export is armed and the latest push
+        /// attempt succeeded (or no attempt has failed since arming); 0 when disabled or after a push failure.
+        /// </summary>
+        /// <remarks>
+        /// A retained value of 1 is not proof of current liveness. Use
+        /// <c>storage_last_push_timestamp_seconds</c> age for stale detection.
+        /// Distinct from <c>storage_up</c> (exporter loop running) and <c>storage_exporter_enabled</c>.
+        /// </remarks>
+        /// <param name="up"><see langword="true"/> when the exporter reports healthy operation.</param>
+        void SetPrometheusExporterUp(bool up);
 
         // ---- Phase 2 (default no-ops so NullStoragePrometheusMetrics need not grow) -------------------------
 

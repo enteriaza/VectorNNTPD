@@ -183,8 +183,21 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
         void RecordPrometheusPushFailure();
 
         /// <summary>
-        /// Sets Unix seconds of the last successful push. Initial value is 0 (never succeeded).
+        /// Sets Unix seconds of the last successful Pushgateway publishing cycle
+        /// (<c>backfiller_last_push_timestamp_seconds</c>). Initial value is 0 (never succeeded).
         /// </summary>
-        void SetPrometheusLastSuccessTimestampSeconds(double unixSeconds);
+        /// <param name="unixSeconds">Unix time in seconds associated with the successful push payload.</param>
+        void SetLastPushTimestampSeconds(double unixSeconds);
+
+        /// <summary>
+        /// Sets <c>backfiller_prometheus_exporter_up</c>: 1 when export is armed and the latest push
+        /// attempt succeeded (or no attempt has failed since arming); 0 when disabled or after a push failure.
+        /// </summary>
+        /// <remarks>
+        /// A retained value of 1 is not proof of current liveness. Use
+        /// <c>backfiller_last_push_timestamp_seconds</c> age for stale detection.
+        /// </remarks>
+        /// <param name="up"><see langword="true"/> when the exporter reports healthy operation.</param>
+        void SetPrometheusExporterUp(bool up);
     }
 }

@@ -29,9 +29,20 @@ namespace VectorNNTPD.StorageService.Diagnostics.Prometheus
             Message = "Prometheus metrics push failed destination={Destination} errorType={ErrorType}")]
         public static partial void PushFailed(ILogger logger, string destination, string errorType);
 
-        /// <summary>Push recovered after prior failures.</summary>
+        /// <summary>First successful push after export was enabled (or after prior failures).</summary>
         [LoggerMessage(
             EventId = 9603,
+            Level = LogLevel.Information,
+            Message = "Prometheus metrics push succeeded destination={Destination} job={Job} instance={Instance}")]
+        public static partial void PushSucceeded(
+            ILogger logger,
+            string destination,
+            string job,
+            string instance);
+
+        /// <summary>Push recovered after prior failures.</summary>
+        [LoggerMessage(
+            EventId = 9607,
             Level = LogLevel.Information,
             Message = "Prometheus metrics push recovered destination={Destination}")]
         public static partial void PushRecovered(ILogger logger, string destination);
@@ -56,5 +67,28 @@ namespace VectorNNTPD.StorageService.Diagnostics.Prometheus
             Level = LogLevel.Warning,
             Message = "Prometheus metrics exporter initialisation failed errorType={ErrorType}; StorageService continues without export")]
         public static partial void InitFailed(ILogger logger, string errorType);
+
+        /// <summary>Graceful shutdown deleted this job/instance grouping from Pushgateway.</summary>
+        [LoggerMessage(
+            EventId = 9608,
+            Level = LogLevel.Information,
+            Message = "Prometheus Pushgateway grouping deleted destination={Destination} job={Job} instance={Instance}")]
+        public static partial void GroupingDeleted(
+            ILogger logger,
+            string destination,
+            string job,
+            string instance);
+
+        /// <summary>Graceful grouping DELETE failed; shutdown continues (stale heartbeat covers crashes).</summary>
+        [LoggerMessage(
+            EventId = 9609,
+            Level = LogLevel.Warning,
+            Message = "Prometheus Pushgateway grouping delete failed destination={Destination} job={Job} instance={Instance} errorType={ErrorType}")]
+        public static partial void GroupingDeleteFailed(
+            ILogger logger,
+            string destination,
+            string job,
+            string instance,
+            string errorType);
     }
 }

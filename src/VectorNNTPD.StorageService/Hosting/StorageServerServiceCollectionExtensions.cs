@@ -332,7 +332,8 @@ namespace VectorNNTPD.StorageService.Hosting
                     provider.GetRequiredService<IStorageVolumeRegistry>(),
                     provider.GetRequiredService<StorageCapacitySnapshotState>(),
                     provider.GetRequiredService<ILogger<PrometheusPushExporterHostedService>>(),
-                    TimeProvider.System));
+                    TimeProvider.System,
+                    runtimeSource: provider.GetRequiredService<StorageServerRuntimeOptionsSource>()));
             builder.Services.AddHostedService(static provider =>
                 provider.GetRequiredService<PrometheusPushExporterHostedService>());
 

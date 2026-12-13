@@ -85,20 +85,25 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
             metrics.RecordPrometheusPushAttempt();
             metrics.RecordPrometheusPushAttempt();
             metrics.RecordPrometheusPushSuccess();
-            metrics.SetPrometheusLastSuccessTimestampSeconds(1_700_000_100);
+            metrics.SetLastPushTimestampSeconds(1_700_000_100);
+            metrics.SetPrometheusExporterUp(true);
 
             var text = await CollectAsync(metrics.Registry);
             Assert.Equal(1, Value(text, "storage_up", ("instance", Instance)));
             Assert.Equal(1_700_000_000, Value(text, "storage_start_time_seconds", ("instance", Instance)));
             Assert.Equal(1, Value(text, "storage_exporter_enabled", ("instance", Instance)));
+            Assert.Equal(1, Value(text, "storage_prometheus_exporter_up", ("instance", Instance)));
+            Assert.Equal(1_700_000_100, Value(text, "storage_last_push_timestamp_seconds", ("instance", Instance)));
             Assert.Equal(2, Value(text, "storage_prometheus_push_attempts_total", ("instance", Instance)));
             Assert.Equal(1, Value(text, "storage_prometheus_push_successes_total", ("instance", Instance)));
 
             metrics.SetUp(false);
             metrics.SetExporterEnabled(false);
+            metrics.SetPrometheusExporterUp(false);
             var stopped = await CollectAsync(metrics.Registry);
             Assert.Equal(0, Value(stopped, "storage_up", ("instance", Instance)));
             Assert.Equal(0, Value(stopped, "storage_exporter_enabled", ("instance", Instance)));
+            Assert.Equal(0, Value(stopped, "storage_prometheus_exporter_up", ("instance", Instance)));
         }
 
         [Fact]
