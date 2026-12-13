@@ -648,11 +648,17 @@ namespace VectorNNTPD.Common.Networking.Transport
         /// is the completion of this task after <see cref="CloseTransportSocketAsync"/>.
         /// </para>
         /// <para>
-        /// Graceful completion (<paramref name="exception"/> null) completes <see cref="Output"/> first and
-        /// gives the send pump a short bounded window to drain while the connection token is still live
-        /// so octets already flushed into the pipe (for example a Storage shutdown <c>400</c>) reach TLS.
-        /// The connection token is then cancelled so an uncooperative peer cannot hang dispose.
-        /// Abortive completion cancels before the writer complete so stuck writes fail fast.
+        /// Cooperative local completion (<paramref name="exception"/> null and no peer/pump fault reason)
+        /// completes <see cref="Output"/> first and gives the send pump a short bounded window to drain
+        /// while the connection token is still live so octets already flushed into the pipe (for example a
+        /// Storage shutdown <c>400</c>) reach TLS. The connection token is then cancelled so an
+        /// uncooperative peer cannot hang dispose.
+        /// </para>
+        /// <para>
+        /// Abortive completion cancels <see cref="ConnectionClosed"/> before completing the output writer
+        /// so stuck writes fail fast. Peer EOF (<see cref="TcpDisconnectReason.RemoteClosed"/>) and pump
+        /// faults use the abortive path even when <paramref name="exception"/> is null: otherwise the
+        /// writer can reject writes while <see cref="ConnectionClosed"/> is still open.
         /// </para>
         /// </remarks>
         private async Task CompleteCoreAsync(Exception? exception)
@@ -660,7 +666,11 @@ namespace VectorNNTPD.Common.Networking.Transport
             NoteDisconnectReason(ClassifyCompleteReason(exception));
             LogTcpDisconnectedOnce();
 
-            var abortive = exception is not null;
+            var reason = (TcpDisconnectReason)Volatile.Read(ref _disconnectReason);
+            var abortive = exception is not null
+                || reason is TcpDisconnectReason.RemoteClosed
+                    or TcpDisconnectReason.SendError
+                    or TcpDisconnectReason.ReceiveError;
             if (abortive)
             {
                 await CancelConnectionTokenBestEffortAsync().ConfigureAwait(false);

@@ -138,16 +138,18 @@ public sealed class SendPipeAdvancementTests
                 await server.Output.FlushAsync(linked.Token);
             }
         }
-        catch (OperationCanceledException ex) when (server.ConnectionClosed.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (
+            server.ConnectionClosed.IsCancellationRequested || timeout.IsCancellationRequested)
         {
-            _ = ex.GetType(); // observed: expected during test teardown/cleanup
+            _ = ex.GetType(); // observed: expected during peer abort or overall timeout
             // Send pump faulted → ObservePump → CompleteAsync cancelled ConnectionClosed.
         }
-        catch (Exception ex) when (
-            server.ConnectionClosed.IsCancellationRequested
-            && ex is InvalidOperationException or IOException or SocketException)
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or SocketException)
         {
-            // Peer abort completes the connection; Write/Flush may surface several transport exceptions.
+            // Peer abort completes Output (and may cancel ConnectionClosed concurrently). Direct
+            // PipeWriter writes can observe "writer was completed" as InvalidOperationException.
+            // Do not require ConnectionClosed in the filter: wait for it below.
+            _ = ex.GetType();
         }
 
         if (!server.ConnectionClosed.IsCancellationRequested)
@@ -156,9 +158,10 @@ public sealed class SendPipeAdvancementTests
             {
                 await Task.Delay(Timeout.InfiniteTimeSpan, linked.Token);
             }
-            catch (OperationCanceledException ex) when (server.ConnectionClosed.IsCancellationRequested)
+            catch (OperationCanceledException ex) when (
+                server.ConnectionClosed.IsCancellationRequested || timeout.IsCancellationRequested)
             {
-                _ = ex.GetType(); // observed: expected during test teardown/cleanup
+                _ = ex.GetType(); // observed: expected during peer abort or overall timeout
             }
         }
 
