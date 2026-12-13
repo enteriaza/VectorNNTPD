@@ -87,6 +87,39 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
         }
 
         [Fact]
+        public void Child_certificate_validity_is_contained_within_issuer_validity()
+        {
+            // Repeated construction must remain deterministic: child NotAfter must never exceed the issuer.
+            for (var i = 0; i < 50; i++)
+            {
+                using var root = PrometheusPushTlsCertificates.CreateCertificateAuthority(
+                    "VectorNNTPD Pushgateway Root " + i);
+                using var intermediate = PrometheusPushTlsCertificates.CreateIntermediateAuthority(
+                    root,
+                    "VectorNNTPD Pushgateway Intermediate " + i);
+
+                Assert.True(
+                    intermediate.NotBefore.ToUniversalTime() >= root.NotBefore.ToUniversalTime(),
+                    $"Iteration {i}: intermediate.NotBefore must be >= root.NotBefore.");
+                Assert.True(
+                    intermediate.NotAfter.ToUniversalTime() <= root.NotAfter.ToUniversalTime(),
+                    $"Iteration {i}: intermediate.NotAfter must be <= root.NotAfter.");
+
+                using var leaf = PrometheusPushTlsCertificates.CreateIssuedServer(
+                    root,
+                    "localhost",
+                    intermediateSigner: intermediate);
+
+                Assert.True(
+                    leaf.NotBefore.ToUniversalTime() >= intermediate.NotBefore.ToUniversalTime(),
+                    $"Iteration {i}: leaf.NotBefore must be >= intermediate.NotBefore.");
+                Assert.True(
+                    leaf.NotAfter.ToUniversalTime() <= intermediate.NotAfter.ToUniversalTime(),
+                    $"Iteration {i}: leaf.NotAfter must be <= intermediate.NotAfter.");
+            }
+        }
+
+        [Fact]
         public async Task Incomplete_certificate_chain_is_rejected()
         {
             using var root = PrometheusPushTlsCertificates.CreateCertificateAuthority("VectorNNTPD Pushgateway Root");

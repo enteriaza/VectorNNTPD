@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using System.Text;
 
 namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
 {
@@ -21,8 +20,9 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
         {
             using var rsa = RSA.Create(2048);
             var request = CreateServerRequest(dnsName, rsa, includeServerAuthEku);
-            var from = notBefore ?? DateTimeOffset.UtcNow.AddDays(-1);
-            var to = notAfter ?? DateTimeOffset.UtcNow.AddDays(30);
+            var now = DateTimeOffset.UtcNow;
+            var from = notBefore ?? now.AddDays(-1);
+            var to = notAfter ?? now.AddDays(30);
             using var created = request.CreateSelfSigned(from, to);
             return ExportPfx(created);
         }
@@ -42,8 +42,11 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
             request.CertificateExtensions.Add(
                 new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, critical: true));
             request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, false));
-            var from = notBefore ?? DateTimeOffset.UtcNow.AddDays(-1);
-            using var created = request.CreateSelfSigned(from, DateTimeOffset.UtcNow.AddDays(30));
+            // Capture a single clock reading so notBefore/notAfter cannot drift relative to each other.
+            var now = DateTimeOffset.UtcNow;
+            var from = notBefore ?? now.AddDays(-1);
+            var to = now.AddDays(30);
+            using var created = request.CreateSelfSigned(from, to);
             return ExportPfx(created);
         }
 
@@ -58,26 +61,11 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
         {
             using var rsa = RSA.Create(2048);
             var request = CreateServerRequest(dnsName, rsa, includeServerAuthEku);
-            var from = notBefore ?? DateTimeOffset.UtcNow.AddDays(-1);
-            if (from < issuer.NotBefore)
-            {
-                from = issuer.NotBefore;
-            }
 
-            var to = notAfter ?? DateTimeOffset.UtcNow.AddDays(30);
-            if (to > issuer.NotAfter)
-            {
-                to = issuer.NotAfter;
-            }
-
-            if (to <= from)
-            {
-                throw new ArgumentException(
-                    "notAfter must be greater than the effective notBefore (and issuer.NotBefore).",
-                    nameof(notAfter));
-            }
-
+            // CertificateRequest.Create validates against the signing certificate; nest inside that signer.
             var signer = intermediateSigner ?? issuer;
+            var (from, to) = ContainedValidity(signer, notBefore, notAfter);
+
             var serial = BitConverter.GetBytes(DateTime.UtcNow.Ticks);
             if (BitConverter.IsLittleEndian)
             {
@@ -110,11 +98,11 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
                 Array.Reverse(serial);
             }
 
-            using var created = request.Create(
-                root,
-                DateTimeOffset.UtcNow.AddDays(-1),
-                DateTimeOffset.UtcNow.AddDays(30),
-                serial);
+            // Derive bounds from the issuer's stored validity. Independently recomputing UtcNow.AddDays(…)
+            // can land one ASN.1 second past root.NotAfter after clock advancement between creations.
+            var (from, to) = ContainedValidity(root, requestedNotBefore: null, requestedNotAfter: null);
+
+            using var created = request.Create(root, from, to, serial);
             using var withKey = created.CopyWithPrivateKey(rsa);
             return ExportPfx(withKey);
         }
@@ -191,6 +179,44 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
                     },
                 },
             };
+        }
+
+        /// <summary>
+        /// Computes child <c>notBefore</c>/<c>notAfter</c> fully contained in <paramref name="issuer"/>'s
+        /// stored validity. Uses the issuer certificate's ASN.1-rounded timestamps so a later
+        /// <see cref="DateTimeOffset.UtcNow"/> reading cannot push the child past the parent.
+        /// </summary>
+        private static (DateTimeOffset NotBefore, DateTimeOffset NotAfter) ContainedValidity(
+            X509Certificate2 issuer,
+            DateTimeOffset? requestedNotBefore,
+            DateTimeOffset? requestedNotAfter)
+        {
+            ArgumentNullException.ThrowIfNull(issuer);
+
+            // NotBefore/NotAfter Kind differs by platform; normalize through UTC for DateTimeOffset.
+            var issuerFrom = new DateTimeOffset(issuer.NotBefore.ToUniversalTime());
+            var issuerTo = new DateTimeOffset(issuer.NotAfter.ToUniversalTime());
+
+            var from = requestedNotBefore ?? issuerFrom;
+            if (from < issuerFrom)
+            {
+                from = issuerFrom;
+            }
+
+            var to = requestedNotAfter ?? issuerTo;
+            if (to > issuerTo)
+            {
+                to = issuerTo;
+            }
+
+            if (to <= from)
+            {
+                throw new ArgumentException(
+                    "Effective notAfter must be greater than effective notBefore and within the issuer validity period.",
+                    nameof(requestedNotAfter));
+            }
+
+            return (from, to);
         }
 
         private static CertificateRequest CreateServerRequest(string dnsName, RSA rsa, bool includeServerAuthEku)
