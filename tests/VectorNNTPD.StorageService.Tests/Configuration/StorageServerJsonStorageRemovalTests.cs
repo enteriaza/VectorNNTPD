@@ -23,10 +23,15 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.DoesNotContain("Journal", json, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("SegmentPools", json, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("SpoolPersistence", json, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain("\"DbDir\"", json, StringComparison.Ordinal);
+            Assert.Contains("\"DbDir\"", json, StringComparison.Ordinal);
+            Assert.Contains("\"ArticleDB\"", json, StringComparison.Ordinal);
+            Assert.Contains("\"MetadataDb\"", json, StringComparison.Ordinal);
             Assert.DoesNotContain("SegmentDir", json, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("SegmentPath", json, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("\"Storage\"", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"StorageIndex\"", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"StorageSmart\"", json, StringComparison.Ordinal);
+            Assert.Contains("\"StorageServer\"", json, StringComparison.Ordinal);
             Assert.Contains("\"Listener\"", json, StringComparison.Ordinal);
             Assert.Contains("\"BindPortTls\"", json, StringComparison.Ordinal);
             Assert.Contains("\"AcmeStateDir\"", json, StringComparison.Ordinal);

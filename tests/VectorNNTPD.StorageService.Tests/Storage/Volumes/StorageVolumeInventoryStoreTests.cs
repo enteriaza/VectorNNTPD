@@ -17,7 +17,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
             Directory.CreateDirectory(dir);
             try
             {
-                var store = new FileStorageVolumeInventoryStore(dir);
+                var store = new SqliteStorageVolumeInventoryStore(Path.Combine(dir, "StorageMetadataDB.sqlite"));
                 var document = new StorageVolumeInventoryDocument
                 {
                     Version = 1,

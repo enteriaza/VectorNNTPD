@@ -45,20 +45,24 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 await using var progress = new StorageReconciliationProgressStore();
                 await progress.OpenAsync(progressDir, "reconcile-progress.db");
 
+                // Pause after the second ordered file so Snapshot/persisted checkpoint cannot race ahead
+                // (worker continues immediately after AfterFileAttemptAsync unless held).
                 var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var releaseAfterSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var seen = new List<string>();
                 using var cts = new CancellationTokenSource();
                 var hooks = new StorageReconciliationWorkerHooks
                 {
-                    AfterFileAttemptAsync = (snap, rel, _) =>
+                    AfterFileAttemptAsync = async (snap, rel, _) =>
                     {
                         seen.Add(rel);
                         if (seen.Count == 2)
                         {
                             gate.TrySetResult();
+                            // Hold without the worker token so CancelAsync cannot abandon the pause
+                            // before the test observes and persists the second-file checkpoint.
+                            await releaseAfterSecond.Task.ConfigureAwait(false);
                         }
-
-                        return ValueTask.CompletedTask;
                     },
                 };
 
@@ -75,11 +79,13 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                     hooks);
                 worker.Start();
                 await gate.Task.WaitAsync(Safety);
+                Assert.Equal(new[] { ordered[0], ordered[1] }, seen.Take(2).ToArray());
                 Assert.Equal(ordered[1], worker.Snapshot.LastCompletedRelativePath);
                 var gen = worker.Snapshot.ScanGeneration;
                 Assert.False(worker.Snapshot.FullTraversalCompleted);
 
                 await cts.CancelAsync();
+                releaseAfterSecond.TrySetResult();
                 await worker.Completion.WaitAsync(Safety);
 
                 var persisted = progress.LoadOrCreate("durable-restart", "jbod-0000");
@@ -300,13 +306,15 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                         DateTimeOffset.UtcNow));
 
                 var processed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var releaseAfterAhead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 using var cts = new CancellationTokenSource();
                 var hooks = new StorageReconciliationWorkerHooks
                 {
-                    AfterFileAttemptAsync = (_, rel, _) =>
+                    AfterFileAttemptAsync = async (_, rel, _) =>
                     {
+                        // Hold so ScanGeneration cannot advance before the assertion below.
                         processed.TrySetResult(rel);
-                        return ValueTask.CompletedTask;
+                        await releaseAfterAhead.Task.ConfigureAwait(false);
                     },
                 };
 
@@ -326,6 +334,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 Assert.Equal(1, worker.Snapshot.ScanGeneration);
 
                 await cts.CancelAsync();
+                releaseAfterAhead.TrySetResult();
                 await worker.Completion.WaitAsync(Safety);
             }
             finally
@@ -934,13 +943,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
         /// </summary>
         /// <param name="directory">Directory that holds the temporary index or inventory.</param>
         /// <returns>Result used by the surrounding StorageService test.</returns>
-        private static StorageSqliteIndex CreateIndex(string directory) =>
-            new(Options.Create(new StorageIndexOptions
-            {
-                Directory = directory,
-                FileName = "articles.db",
-                Enabled = true,
-            }));
+        private static StorageSqliteIndex CreateIndex(string directory, string fileName = "ArticlesDB.sqlite") =>
+            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(directory, fileName));
 
         /// <summary>
         /// Polls the predicate until true or the timeout elapses.

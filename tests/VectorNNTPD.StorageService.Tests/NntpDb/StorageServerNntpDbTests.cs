@@ -115,9 +115,8 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
                 Assert.True(source.IsPublished);
                 Assert.Equal(storage.Fqdn, source.Current.Fqdn);
                 Assert.DoesNotContain("news.usenet.ninja", source.Current.CertificateDomainNames);
-                Assert.Null(shared.Current.PrometheusUrl);
+                Assert.Equal("http://unused.example/metrics", shared.Current.PrometheusUrl);
                 Assert.NotEqual(0, shared.Current.MaxArticleBytes);
-                Assert.NotEqual("http://unused.example/metrics", shared.Current.PrometheusUrl);
                 var published = string.Join('\n', messages);
                 Assert.Contains("fqdn=cache01.db-config.example", published, StringComparison.Ordinal);
                 Assert.DoesNotContain("maxartsize", published, StringComparison.OrdinalIgnoreCase);
@@ -186,14 +185,15 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
 
         [Fact]
         /// <summary>
-        /// Shared SELECT omits unused article/site/prometheus columns while retaining ACME/DNS/RabbitMQ columns.
+        /// Shared SELECT omits unused article/site columns, selects <c>prometheusurl</c> for the push exporter,
+        /// and retains ACME/DNS/RabbitMQ columns.
         /// </summary>
-        public void Shared_configuration_query_omits_unused_article_columns()
+        public void Shared_configuration_query_omits_unused_article_columns_but_selects_prometheusurl()
         {
             var sql = StorageServerSharedConfigurationReader.SelectSql;
             Assert.DoesNotContain("maxartsize", sql, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("sitename", sql, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain("prometheusurl", sql, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("prometheusurl", sql, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("acmedirectoryurl", sql, StringComparison.Ordinal);
             Assert.Contains("acmerenewalthresholddays", sql, StringComparison.Ordinal);
             Assert.Contains("cloudflarezoneid", sql, StringComparison.Ordinal);
@@ -260,8 +260,11 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
             var columns = selectList["SELECT ".Length..fromIndex]
                 .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 
-            Assert.Equal(7 + expected.Length, columns.Length);
-            Assert.Equal(expected, columns[7..]);
+            // Shared prefix: prometheusurl, acmedirectoryurl, acmerenewalthresholddays, cloudflarezoneid,
+            // dnssuffix, acmeaccount, acmecertpass, cloudflareapikey.
+            const int sharedPrefixColumns = 8;
+            Assert.Equal(sharedPrefixColumns + expected.Length, columns.Length);
+            Assert.Equal(expected, columns[sharedPrefixColumns..]);
         }
 
         [Fact]
@@ -317,7 +320,7 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
                 Assert.Equal("https://refreshed.example/directory", acme.AcmeDirectoryUrl);
                 Assert.Equal("cache01.second.example", acme.Fqdn);
                 Assert.Equal("cache01.first.example", source.Current.Fqdn);
-                Assert.Null(shared.Current.PrometheusUrl);
+                Assert.Equal("http://unused.example/metrics", shared.Current.PrometheusUrl);
             }
             finally
             {

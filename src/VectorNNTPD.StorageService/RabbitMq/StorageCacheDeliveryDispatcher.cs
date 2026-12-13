@@ -51,6 +51,9 @@ namespace VectorNNTPD.StorageService.RabbitMq
         /// <param name="localFqdn">This instance's FQDN; used to ignore self advertisements.</param>
         /// <param name="timeProvider">UTC clock for advertisement receive timestamps.</param>
         /// <param name="logger">Structured logger for reject/unknown-exchange diagnostics.</param>
+        /// <param name="publishConfirmTimeout">
+        /// Bound for request-path reply confirms (<c>RabbitMQ:PublishConfirmTimeoutSeconds</c>).
+        /// </param>
         /// <param name="cancellationToken">Cancels before settlement; leaves the delivery unsettled.</param>
         /// <returns>
         /// Mapped <see cref="Settlement"/> from the request or broadcast processor, or
@@ -67,6 +70,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
             string localFqdn,
             TimeProvider timeProvider,
             ILogger logger,
+            TimeSpan publishConfirmTimeout,
             CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(consumeChannel);
@@ -95,6 +99,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
                         runtime,
                         isRetrievalEndpointReady,
                         logger,
+                        publishConfirmTimeout,
                         cancellationToken)
                     .ConfigureAwait(false);
                 return request switch

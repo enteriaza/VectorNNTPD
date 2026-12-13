@@ -4,23 +4,37 @@ using VectorNNTPD.StorageService.Storage.Index;
 
 namespace VectorNNTPD.StorageService.Storage.Reconciliation
 {
+    /// <summary>Filesystem layout a reconciliation worker enumerates.</summary>
+    internal enum StorageReconciliationLayout : byte
+    {
+        /// <summary>Cold JBOD shards (<c>{jbod}/{00..ff}/seg-*.hsg</c>).</summary>
+        ColdJbod = 0,
+
+        /// <summary>Hot pool root (<c>{hot}/seg-*.hsg</c>).</summary>
+        HotPool = 1,
+    }
+
     /// <summary>
-    /// One independent read-only discrepancy-detection worker for a single JBOD entry.
+    /// One independent read-only discrepancy-detection worker for a single volume root.
     /// </summary>
     /// <remarks>
     /// Compares the authoritative SQLite index to physical <c>.hsg</c> files. Never imports,
     /// repairs, or deletes. Progress checkpoints use a sidecar store, not the article index.
+    /// Hot-pool and cold/JBOD workers share the same detect-only contract.
     /// </remarks>
     internal sealed class StorageReconciliationWorker
     {
-        /// <summary>Logical JBOD volume id.</summary>
+        /// <summary>Logical volume id.</summary>
         private readonly string _volumeId;
 
         /// <summary>Durable key for progress checkpoints.</summary>
         private readonly string _durableKey;
 
-        /// <summary>Absolute JBOD root path.</summary>
-        private readonly string _jbodPath;
+        /// <summary>Absolute volume root path (hot root or JBOD root).</summary>
+        private readonly string _volumeRoot;
+
+        /// <summary>Hot vs cold enumeration layout.</summary>
+        private readonly StorageReconciliationLayout _layout;
 
         /// <summary>Reconciliation options (pacing, backoff).</summary>
         private readonly StorageReconciliationOptions _options;
@@ -46,37 +60,40 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         /// <summary>Background loop task.</summary>
         private Task? _task;
 
-        /// <summary>Creates a worker for one JBOD volume.</summary>
+        /// <summary>Creates a worker for one volume root.</summary>
         /// <param name="volumeId">Logical volume id.</param>
         /// <param name="durableKey">Durable progress key.</param>
-        /// <param name="jbodPath">JBOD root path.</param>
+        /// <param name="volumeRoot">Volume root path.</param>
         /// <param name="options">Reconciliation options.</param>
         /// <param name="index">Authoritative SQLite index.</param>
         /// <param name="progress">Sidecar progress store.</param>
         /// <param name="logger">Structured logger.</param>
         /// <param name="token">Cancellation token.</param>
         /// <param name="hooks">Optional test hooks.</param>
+        /// <param name="layout">Hot pool or cold JBOD enumeration.</param>
         public StorageReconciliationWorker(
             string volumeId,
             string durableKey,
-            string jbodPath,
+            string volumeRoot,
             StorageReconciliationOptions options,
             IStorageSqliteIndex index,
             StorageReconciliationProgressStore progress,
             ILogger logger,
             CancellationToken token,
-            StorageReconciliationWorkerHooks? hooks = null)
+            StorageReconciliationWorkerHooks? hooks = null,
+            StorageReconciliationLayout layout = StorageReconciliationLayout.ColdJbod)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(volumeId);
             ArgumentException.ThrowIfNullOrWhiteSpace(durableKey);
-            ArgumentException.ThrowIfNullOrWhiteSpace(jbodPath);
+            ArgumentException.ThrowIfNullOrWhiteSpace(volumeRoot);
             ArgumentNullException.ThrowIfNull(options);
             ArgumentNullException.ThrowIfNull(index);
             ArgumentNullException.ThrowIfNull(progress);
             ArgumentNullException.ThrowIfNull(logger);
             _volumeId = volumeId;
             _durableKey = durableKey;
-            _jbodPath = Path.GetFullPath(jbodPath.Trim());
+            _volumeRoot = Path.GetFullPath(volumeRoot.Trim());
+            _layout = layout;
             _options = options;
             _index = index;
             _progress = progress;
@@ -85,7 +102,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             _hooks = hooks;
             _snapshot.VolumeId = volumeId;
             _snapshot.DurableVolumeKey = durableKey;
-            _snapshot.JbodPath = _jbodPath;
+            _snapshot.JbodPath = _volumeRoot;
             _snapshot.State = StorageReconciliationWorkerState.NotStarted;
         }
 
@@ -112,7 +129,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         {
             using var throttle = new StorageReconciliationThrottle(_options);
             throttle.EnterBackgroundPriority();
-            StorageReconciliationLogMessages.WorkerStarted(_logger, _volumeId, _durableKey, _jbodPath);
+            StorageReconciliationLogMessages.WorkerStarted(_logger, _volumeId, _durableKey, _volumeRoot);
 
             while (!_token.IsCancellationRequested)
             {
@@ -159,11 +176,12 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         {
             var row = _progress.LoadOrCreate(_durableKey, _volumeId);
             ApplyRowToSnapshot(row);
+            BeginGenerationDiscrepancyCountersIfNeeded(row);
             _snapshot.State = StorageReconciliationWorkerState.Running;
             _snapshot.FullTraversalCompleted = false;
             TryPersistProgress();
 
-            if (!Directory.Exists(_jbodPath))
+            if (!Directory.Exists(_volumeRoot))
             {
                 await PauseUnavailableAsync("directory-missing").ConfigureAwait(false);
                 return;
@@ -174,7 +192,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                 _index,
                 _volumeId,
                 _durableKey,
-                _jbodPath,
+                _volumeRoot,
                 volumeReadable: true,
                 _snapshot,
                 OnDiscrepancy);
@@ -183,15 +201,15 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             // Snapshot the ordered listing once per generation. Files created after this snapshot
             // (whether sorting before or after the checkpoint) are discovered on a later generation.
             var checkpoint = _snapshot.LastCompletedRelativePath;
-            var root = _jbodPath;
-            var files = SegmentPathLayout.EnumerateColdSegmentFiles(root)
+            var root = _volumeRoot;
+            var files = EnumeratePublishedSegmentFiles(root)
                 .OrderBy(p => Path.GetRelativePath(root, p).Replace('\\', '/'), StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 
             foreach (var path in files)
             {
                 _token.ThrowIfCancellationRequested();
-                var rel = Path.GetRelativePath(_jbodPath, path).Replace('\\', '/');
+                var rel = Path.GetRelativePath(_volumeRoot, path).Replace('\\', '/');
                 if (checkpoint is not null
                     && string.Compare(rel, checkpoint, StringComparison.OrdinalIgnoreCase) <= 0)
                 {
@@ -213,7 +231,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                         _index,
                         _volumeId,
                         _durableKey,
-                        _jbodPath,
+                        _volumeRoot,
                         path,
                         _snapshot,
                         OnDiscrepancy);
@@ -249,6 +267,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
 
             // Generation complete (traversal finished; skipped/failed remain distinguishable).
             _snapshot.FullTraversalCompleted = true;
+            _snapshot.LastFullTraversalUtc = DateTimeOffset.UtcNow;
             _snapshot.CurrentPath = null;
             StorageReconciliationLogMessages.FullTraversalCompleted(
                 _logger,
@@ -267,6 +286,38 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
 
             // Brief idle before the next generation so continuous scanning does not peg SATA.
             await Task.Delay(_options.UnavailableBackoff, _token).ConfigureAwait(false);
+        }
+
+        /// <summary>Enumerates published finals for the configured layout.</summary>
+        /// <param name="root">Volume root.</param>
+        /// <returns>Absolute published <c>.hsg</c> paths.</returns>
+        private IEnumerable<string> EnumeratePublishedSegmentFiles(string root) =>
+            _layout == StorageReconciliationLayout.HotPool
+                ? SegmentPathLayout.EnumerateHotSegmentFiles(root)
+                : SegmentPathLayout.EnumerateColdSegmentFiles(root);
+
+        /// <summary>
+        /// Resets discrepancy tallies when starting a generation so aggregates reflect the latest pass.
+        /// </summary>
+        /// <param name="row">Loaded progress row.</param>
+        private void BeginGenerationDiscrepancyCountersIfNeeded(
+            StorageReconciliationProgressStore.ProgressRow row)
+        {
+            // Mid-generation resume keeps counters; a null checkpoint means a fresh generation.
+            if (row.LastCompletedRelativePath is not null)
+            {
+                return;
+            }
+
+            _snapshot.MissingPhysicalSegments = 0;
+            _snapshot.OrphanPhysicalSegments = 0;
+            _snapshot.OrphanPhysicalBytes = 0;
+            _snapshot.MissingSqliteArticles = 0;
+            _snapshot.StaleSqliteArticles = 0;
+            _snapshot.ArticleConflicts = 0;
+            _snapshot.CorruptOrIncomplete = 0;
+            _snapshot.SkippedLifecycle = 0;
+            _snapshot.RecentDiscrepancies.Clear();
         }
 
         /// <summary>Pauses the worker when the volume path is unavailable.</summary>
@@ -304,6 +355,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                 _snapshot.FilesDiscovered,
                 _snapshot.SegmentsValidated,
                 _snapshot.OrphanPhysicalSegments,
+                _snapshot.OrphanPhysicalBytes,
                 _snapshot.MissingPhysicalSegments,
                 _snapshot.CorruptOrIncomplete,
                 _snapshot.SkippedLifecycle,
@@ -313,7 +365,8 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                 _snapshot.RetryCount,
                 _snapshot.BytesRead,
                 _snapshot.LastCompletedRelativePath ?? string.Empty,
-                _snapshot.FullTraversalCompleted);
+                _snapshot.FullTraversalCompleted,
+                _snapshot.LastFullTraversalUtc?.ToString("O") ?? string.Empty);
         }
 
         /// <summary>Persists progress; contained faults must not stop StorageService.</summary>

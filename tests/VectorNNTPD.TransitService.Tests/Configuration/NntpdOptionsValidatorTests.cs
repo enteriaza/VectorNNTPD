@@ -929,8 +929,17 @@ public sealed class NntpdConfigurationTests
         Assert.False(root.TryGetProperty("BindAddress", out _));
         Assert.False(root.TryGetProperty("BindPort", out _));
         Assert.False(root.TryGetProperty("BindPortTls", out _));
-        Assert.Equal("198.18.0.66", nntpd.GetProperty("BindAddress")[0].GetString());
-        Assert.Equal("2c0f:f030:1442:501:198:18:0:66", nntpd.GetProperty("BindAddress")[1].GetString());
+
+        // Assert structure and parseability — do not hard-code machine/site-specific NIC addresses
+        // that drift between services and fail on hosts that do not assign those addresses.
+        var bind = nntpd.GetProperty("BindAddress");
+        Assert.Equal(2, bind.GetArrayLength());
+        Assert.True(System.Net.IPAddress.TryParse(bind[0].GetString(), out var ipv4));
+        Assert.True(System.Net.IPAddress.TryParse(bind[1].GetString(), out var ipv6));
+        Assert.Equal(System.Net.Sockets.AddressFamily.InterNetwork, ipv4.AddressFamily);
+        Assert.Equal(System.Net.Sockets.AddressFamily.InterNetworkV6, ipv6.AddressFamily);
+        Assert.False(AcmeCloudflareOptions.IsBindAddressWildcard(bind[0].GetString()!));
+        Assert.False(AcmeCloudflareOptions.IsBindAddressWildcard(bind[1].GetString()!));
         Assert.Equal(1199, nntpd.GetProperty("BindPort").GetInt32());
         Assert.Equal(5633, nntpd.GetProperty("BindPortTls").GetInt32());
     }

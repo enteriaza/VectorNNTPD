@@ -6,7 +6,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>
         /// Write → managed <c>FlushAsync</c> → <c>Flush(true)</c> → close → atomic rename → SQLite
         /// commit → release buffer. Strongest of the three modes for the sealed segment at publish
-        /// time. Selected when <c>Hot:ArticleStore:FlushToDiskOnPublish=true</c>.
+        /// time. Selected when <c>StorageServer:StorageSpool:RWCache:FlushToDiskOnPublish=true</c>.
         /// </summary>
         /// <remarks>
         /// Requests durable writeback through the OS before the segment is considered published to
@@ -18,7 +18,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>
         /// Write → close → rename → SQLite commit → release buffer. No <c>Flush(true)</c>.
         /// Published files may remain only in the OS page cache after rename (default production
-        /// mapping when <c>Hot:ArticleStore:FlushToDiskOnPublish=false</c>).
+        /// mapping when <c>StorageServer:StorageSpool:RWCache:FlushToDiskOnPublish=false</c>).
         /// </summary>
         NoForcedFlush = 1,
 

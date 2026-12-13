@@ -352,9 +352,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             await using var svc = new HotSegmentMigrationService(
                 Microsoft.Extensions.Options.Options.Create(new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions
+                    RWCache = new StorageRWCacheOptions
                     {
-                        Directory = live.Root,
+                        Path = live.Root,
                         MaxBytes = 1L << 40,
                         Migration = new HotSegmentMigrationOptions
                         {
@@ -363,7 +363,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                             CopyBufferBytes = 256 * 1024,
                         },
                     },
-                    Jbod = [new StorageJbodSpoolOptions { Path = jbod, VolumeId = "jbod-0000" }],
+                    ROCache = [new StorageROCacheOptions { Path = jbod, VolumeId = "jbod-0000" }],
                 }),
                 live.Store,
                 resolver,
@@ -406,9 +406,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             await using var svc = new HotSegmentMigrationService(
                 Microsoft.Extensions.Options.Options.Create(new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions
+                    RWCache = new StorageRWCacheOptions
                     {
-                        Directory = h.Root,
+                        Path = h.Root,
                         MaxBytes = 1L << 40,
                         Migration = new HotSegmentMigrationOptions
                         {
@@ -416,7 +416,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                             RetryBackoff = TimeSpan.FromMilliseconds(50),
                         },
                     },
-                    Jbod = [new StorageJbodSpoolOptions { Path = jbod, VolumeId = "jbod-0000" }],
+                    ROCache = [new StorageROCacheOptions { Path = jbod, VolumeId = "jbod-0000" }],
                 }),
                 h.Store,
                 new MappedDiskResolver(jbod, "disk:health-cap"),

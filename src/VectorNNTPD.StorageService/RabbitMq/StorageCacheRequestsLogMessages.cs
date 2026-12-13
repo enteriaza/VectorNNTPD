@@ -137,7 +137,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
         public static partial void WorkerFailed(ILogger logger, Exception exception, int WorkerIndex, string Queue);
 
         /// <summary>
-        /// Logs event 2965 (warning): mandatory reply publish failed with an uncertain/transient error
+        /// Logs event 2969 (warning): mandatory reply publish failed with an uncertain/transient error
         /// (delivery NACK'd with requeue).
         /// </summary>
         /// <param name="logger">Logger that receives the event.</param>
@@ -146,7 +146,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
         /// <param name="CorrelationId">AMQP correlation id when present.</param>
         /// <param name="ReplyTo">AMQP ReplyTo queue that was targeted.</param>
         [LoggerMessage(
-            EventId = 2965,
+            EventId = 2969,
             Level = LogLevel.Warning,
             Message = "cache.requests reply publish failed (requestId={RequestId} correlationId={CorrelationId} replyTo={ReplyTo})")]
         public static partial void ReplyPublishFailed(
@@ -208,5 +208,41 @@ namespace VectorNNTPD.StorageService.RabbitMq
             Level = LogLevel.Warning,
             Message = "cache shared-queue rejected delivery from unexpected exchange (exchange={Exchange} deliveryTag={DeliveryTag})")]
         public static partial void UnknownExchangeRejected(ILogger logger, string Exchange, ulong DeliveryTag);
+
+        /// <summary>
+        /// Logs event 2965 (warning): reattach did not quiesce within the shutdown budget; stop continues
+        /// with the live fence held so a late completion cannot publish workers.
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="Queue">Exclusive queue name.</param>
+        /// <param name="BudgetMilliseconds">Shutdown budget applied to reattach quiescence.</param>
+        [LoggerMessage(
+            EventId = 2965,
+            Level = LogLevel.Warning,
+            Message = "cache shared-queue reattach did not quiesce within shutdown budget (queue={Queue} budgetMs={BudgetMilliseconds}); continuing stop with live fence held")]
+        public static partial void ConsumersReattachQuiesceBudgetExceeded(
+            ILogger logger,
+            string Queue,
+            long BudgetMilliseconds);
+
+        /// <summary>
+        /// Logs event 2968 (warning): publisher-confirm wait timed out; publication outcome is uncertain
+        /// and the delivery is NACK'd with requeue.
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="RequestId">Lookup request id.</param>
+        /// <param name="CorrelationId">AMQP correlation id when present.</param>
+        /// <param name="ReplyTo">AMQP ReplyTo queue that was targeted.</param>
+        /// <param name="TimeoutMilliseconds">Configured confirm timeout that elapsed.</param>
+        [LoggerMessage(
+            EventId = 2968,
+            Level = LogLevel.Warning,
+            Message = "cache.requests reply publish confirm timed out (requestId={RequestId} correlationId={CorrelationId} replyTo={ReplyTo} timeoutMs={TimeoutMilliseconds}); NACK with requeue")]
+        public static partial void ReplyPublishConfirmTimedOut(
+            ILogger logger,
+            Guid RequestId,
+            string? CorrelationId,
+            string? ReplyTo,
+            long TimeoutMilliseconds);
     }
 }

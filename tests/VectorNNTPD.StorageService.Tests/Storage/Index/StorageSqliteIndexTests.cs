@@ -13,6 +13,21 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
     public sealed class StorageSqliteIndexTests
     {
         /// <summary>
+        /// Verifies WAL, synchronous, foreign_keys, busy_timeout, and journal_size_limit on the owned connection.
+        /// </summary>
+        [Fact]
+        public async Task Open_AppliesExpectedPragmas()
+        {
+            await using var db = await OpenTempAsync();
+            Assert.True(db.Index.IsOpen);
+            Assert.Equal("wal", db.Index.ReadPragmaForTests("journal_mode"), ignoreCase: true);
+            Assert.Equal("1", db.Index.ReadPragmaForTests("synchronous")); // NORMAL
+            Assert.Equal("1", db.Index.ReadPragmaForTests("foreign_keys"));
+            Assert.Equal("5000", db.Index.ReadPragmaForTests("busy_timeout"));
+            Assert.Equal("67108864", db.Index.ReadPragmaForTests("journal_size_limit"));
+        }
+
+        /// <summary>
         /// Verifies open creates schema and survives reopen.
         /// </summary>
         [Fact]
@@ -481,15 +496,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         /// <param name="directory">Directory that holds the temporary index or inventory.</param>
         /// <param name="db">The db argument.</param>
         /// <returns>Result used by the surrounding StorageService test.</returns>
-        private static StorageSqliteIndex CreateIndex(string directory, string fileName = "articles.db") =>
-            new(Options.Create(new StorageIndexOptions
-            {
-                Directory = directory,
-                FileName = fileName,
-                Enabled = true,
-                Synchronous = "NORMAL",
-                BusyTimeoutMs = 5_000,
-            }));
+        private static StorageSqliteIndex CreateIndex(string directory, string fileName = "ArticlesDB.sqlite") =>
+            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(directory, fileName));
 
         /// <summary>
         /// Creates and opens a temporary SQLite index harness.
@@ -501,7 +509,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
             Directory.CreateDirectory(dir);
             var index = CreateIndex(dir);
             await index.OpenAsync();
-            return new TempDb(dir, "articles.db", index);
+            return new TempDb(dir, "ArticlesDB.sqlite", index);
         }
 
         /// <summary>

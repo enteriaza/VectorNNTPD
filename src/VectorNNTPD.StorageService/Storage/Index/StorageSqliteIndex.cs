@@ -1,7 +1,10 @@
+using System.Diagnostics;
 using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Options;
+using VectorNNTPD.Common.Core;
 using VectorNNTPD.StorageService.Configuration;
+using VectorNNTPD.StorageService.Diagnostics.Prometheus;
 using VectorNNTPD.StorageService.Storage.Hot;
 using VectorNNTPD.StorageService.Storage.Hot.Segments;
 
@@ -19,8 +22,11 @@ namespace VectorNNTPD.StorageService.Storage.Index
     /// </para>
     /// <para>
     /// Durability contract: segment files are published first; this index is updated only after a
-    /// published <c>.hsg</c> exists. WAL + <c>synchronous=NORMAL</c> protects against process crash
-    /// for committed index transactions; it does not replace segment-file integrity.
+    /// published <c>.hsg</c> exists. WAL + configurable <c>synchronous</c> (default <c>NORMAL</c>)
+    /// protects committed index transactions against process crash; sudden OS/power loss can still
+    /// lose the last WAL commit(s) under NORMAL. It does not replace segment-file integrity.
+    /// Connection pooling is disabled so dispose closes the handle and allows a last-connection
+    /// checkpoint; <c>journal_size_limit</c> bounds residual WAL file size after checkpoints.
     /// </para>
     /// <para>
     /// A single connection is serialized by <see cref="_gate"/>. Hot-path TAKETHIS does not call
@@ -30,8 +36,20 @@ namespace VectorNNTPD.StorageService.Storage.Index
     /// </remarks>
     public sealed class StorageSqliteIndex : IStorageSqliteIndex
     {
-        /// <summary>Bound index options (directory, file name, busy timeout, synchronous mode).</summary>
+        /// <summary>Primary SQLite result code <c>SQLITE_BUSY</c>.</summary>
+        private const int SqliteBusyErrorCode = 5;
+
+        /// <summary>Primary SQLite result code <c>SQLITE_LOCKED</c>.</summary>
+        private const int SqliteLockedErrorCode = 6;
+
+        /// <summary>Bound index options (enabled, busy timeout, synchronous mode).</summary>
         private readonly StorageIndexOptions _options;
+
+        /// <summary>Configured <see cref="StorageServerOptions.DbDir"/> when using host composition.</summary>
+        private readonly string? _configuredDbDir;
+
+        /// <summary>Explicit database path for tests; bypasses DbDir resolution.</summary>
+        private readonly string? _explicitDatabasePath;
 
         /// <summary>Serializes all SQLite access on the shared connection.</summary>
         private readonly object _gate = new();
@@ -45,12 +63,28 @@ namespace VectorNNTPD.StorageService.Storage.Index
         /// <summary>0 = closed; 1 = open.</summary>
         private int _open;
 
-        /// <summary>Creates an unopened index.</summary>
-        /// <param name="options">Index options.</param>
-        public StorageSqliteIndex(IOptions<StorageIndexOptions> options)
+        /// <summary>Creates an unopened index under <see cref="StorageServerOptions.DbDir"/>.</summary>
+        /// <param name="indexOptions">Index behaviour options.</param>
+        /// <param name="serverOptions">Host options including DbDir.</param>
+        public StorageSqliteIndex(
+            IOptions<StorageIndexOptions> indexOptions,
+            IOptions<StorageServerOptions> serverOptions)
+        {
+            ArgumentNullException.ThrowIfNull(indexOptions);
+            ArgumentNullException.ThrowIfNull(serverOptions);
+            _options = indexOptions.Value;
+            _configuredDbDir = serverOptions.Value.DbDir;
+        }
+
+        /// <summary>Test constructor with an explicit ArticlesDB path (skips legacy relocate).</summary>
+        /// <param name="options">Index behaviour options.</param>
+        /// <param name="databasePath">Absolute or relative SQLite path.</param>
+        internal StorageSqliteIndex(IOptions<StorageIndexOptions> options, string databasePath)
         {
             ArgumentNullException.ThrowIfNull(options);
+            ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
             _options = options.Value;
+            _explicitDatabasePath = Path.GetFullPath(databasePath);
         }
 
         /// <inheritdoc />
@@ -75,24 +109,48 @@ namespace VectorNNTPD.StorageService.Storage.Index
                     return Task.CompletedTask;
                 }
 
-                var dir = _options.Directory.Trim();
-                if (!Path.IsPathRooted(dir))
+                string dbPath;
+                try
                 {
-                    dir = Path.Combine(AppContext.BaseDirectory, dir);
+                    if (_explicitDatabasePath is not null)
+                    {
+                        var dir = Path.GetDirectoryName(_explicitDatabasePath);
+                        if (!string.IsNullOrWhiteSpace(dir))
+                        {
+                            Directory.CreateDirectory(dir);
+                        }
+
+                        dbPath = _explicitDatabasePath;
+                    }
+                    else
+                    {
+                        var dbDir = StorageDatabasePaths.ResolveDbDir(
+                            _configuredDbDir ?? StorageServerOptions.DefaultDbDir);
+                        dbPath = StorageDatabasePaths.ResolveArticlesDatabasePath(dbDir, out _);
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    throw new InvalidOperationException(
+                        "ArticlesDB path under StorageServer:DbDir could not be resolved. "
+                        + "Normal startup does not rebuild from segment files. "
+                        + ex.Message,
+                        ex);
                 }
 
-                dir = Path.GetFullPath(dir);
-                Directory.CreateDirectory(dir);
-                var dbPath = Path.Combine(dir, _options.FileName.Trim());
                 _databasePath = dbPath;
 
                 SQLitePCL.Batteries_V2.Init();
 
+                // Pooling=False: this type owns one long-lived connection serialized by _gate.
+                // Default pooling would return the handle to the process pool on Dispose and defer
+                // the last-connection WAL checkpoint until ClearAllPools / process exit.
                 var csb = new SqliteConnectionStringBuilder
                 {
                     DataSource = dbPath,
                     Mode = SqliteOpenMode.ReadWriteCreate,
                     Cache = SqliteCacheMode.Shared,
+                    Pooling = false,
                 };
 
                 try
@@ -136,22 +194,35 @@ namespace VectorNNTPD.StorageService.Storage.Index
             var fileName = Path.GetFileName(relativePath.Replace('/', Path.DirectorySeparatorChar));
             lock (_gate)
             {
-                using var tx = _connection!.BeginTransaction();
-                UpsertSegment(
-                    tx,
-                    new IndexedSegmentRow(
-                        segmentId,
-                        StorageIndexConstants.HotVolumeId,
-                        IndexedStorageTier.Hot,
-                        NormalizeRelative(relativePath),
-                        fileName,
-                        fileLengthBytes,
-                        IndexedSegmentState.Published,
-                        utcNow,
-                        utcNow,
-                        utcNow));
-                InsertArticlesIgnore(tx, articles, utcNow);
-                tx.Commit();
+                var started = Stopwatch.GetTimestamp();
+                int inserted;
+                try
+                {
+                    using var tx = _connection!.BeginTransaction();
+                    UpsertSegment(
+                        tx,
+                        new IndexedSegmentRow(
+                            segmentId,
+                            StorageIndexConstants.HotVolumeId,
+                            IndexedStorageTier.Hot,
+                            NormalizeRelative(relativePath),
+                            fileName,
+                            fileLengthBytes,
+                            IndexedSegmentState.Published,
+                            utcNow,
+                            utcNow,
+                            utcNow));
+                    inserted = InsertArticlesIgnore(tx, articles, utcNow);
+                    tx.Commit();
+                }
+                catch (Exception ex)
+                {
+                    RecordTransactionFailure(StoragePrometheusOperations.IndexPublish, ex);
+                    throw;
+                }
+
+                RecordTransactionCommit(StoragePrometheusOperations.IndexPublish, started);
+                TryRecordHotPublishRows(articles.Count, inserted);
             }
         }
 
@@ -173,47 +244,67 @@ namespace VectorNNTPD.StorageService.Storage.Index
             var fileName = Path.GetFileName(relativePath.Replace('/', Path.DirectorySeparatorChar));
             lock (_gate)
             {
-                using var cmd = _connection!.CreateCommand();
-                cmd.CommandText =
-                    """
-                    UPDATE segments
-                    SET storage_volume_id = $vol,
-                        storage_tier = $tier,
-                        relative_path = $rel,
-                        file_name = $name,
-                        file_length_bytes = $len,
-                        segment_state = $state,
-                        published_utc = $pub,
-                        last_verified_utc = $ver
-                    WHERE segment_id = $id;
-                    """;
-                cmd.Parameters.AddWithValue("$vol", jbodVolumeId.Trim());
-                cmd.Parameters.AddWithValue("$tier", (int)IndexedStorageTier.Cold);
-                cmd.Parameters.AddWithValue("$rel", NormalizeRelative(relativePath));
-                cmd.Parameters.AddWithValue("$name", fileName);
-                cmd.Parameters.AddWithValue("$len", fileLengthBytes);
-                cmd.Parameters.AddWithValue("$state", (int)IndexedSegmentState.Published);
-                cmd.Parameters.AddWithValue("$pub", utcNow.UtcDateTime.ToString("o", CultureInfo.InvariantCulture));
-                cmd.Parameters.AddWithValue("$ver", utcNow.UtcDateTime.ToString("o", CultureInfo.InvariantCulture));
-                cmd.Parameters.AddWithValue("$id", unchecked((long)segmentId));
-                var updated = cmd.ExecuteNonQuery();
-                if (updated == 0)
+                var started = Stopwatch.GetTimestamp();
+                int updated;
+                try
                 {
-                    // Migration of a segment that never made it into SQLite (legacy/crash) — insert row.
-                    UpsertSegment(
-                        null,
-                        new IndexedSegmentRow(
-                            segmentId,
-                            jbodVolumeId.Trim(),
-                            IndexedStorageTier.Cold,
-                            NormalizeRelative(relativePath),
-                            fileName,
-                            fileLengthBytes,
-                            IndexedSegmentState.Published,
-                            utcNow,
-                            utcNow,
-                            utcNow));
+                    using var tx = _connection!.BeginTransaction();
+                    using var cmd = _connection.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText =
+                        """
+                        UPDATE segments
+                        SET storage_volume_id = $vol,
+                            storage_tier = $tier,
+                            relative_path = $rel,
+                            file_name = $name,
+                            file_length_bytes = $len,
+                            segment_state = $state,
+                            published_utc = $pub,
+                            last_verified_utc = $ver
+                        WHERE segment_id = $id;
+                        """;
+                    cmd.Parameters.AddWithValue("$vol", jbodVolumeId.Trim());
+                    cmd.Parameters.AddWithValue("$tier", (int)IndexedStorageTier.Cold);
+                    cmd.Parameters.AddWithValue("$rel", NormalizeRelative(relativePath));
+                    cmd.Parameters.AddWithValue("$name", fileName);
+                    cmd.Parameters.AddWithValue("$len", fileLengthBytes);
+                    cmd.Parameters.AddWithValue("$state", (int)IndexedSegmentState.Published);
+                    cmd.Parameters.AddWithValue("$pub", utcNow.UtcDateTime.ToString("o", CultureInfo.InvariantCulture));
+                    cmd.Parameters.AddWithValue("$ver", utcNow.UtcDateTime.ToString("o", CultureInfo.InvariantCulture));
+                    cmd.Parameters.AddWithValue("$id", unchecked((long)segmentId));
+                    updated = cmd.ExecuteNonQuery();
+                    if (updated == 0)
+                    {
+                        // Migration of a segment that never made it into SQLite (legacy/crash) — insert row.
+                        UpsertSegment(
+                            tx,
+                            new IndexedSegmentRow(
+                                segmentId,
+                                jbodVolumeId.Trim(),
+                                IndexedStorageTier.Cold,
+                                NormalizeRelative(relativePath),
+                                fileName,
+                                fileLengthBytes,
+                                IndexedSegmentState.Published,
+                                utcNow,
+                                utcNow,
+                                utcNow));
+                    }
+
+                    tx.Commit();
                 }
+                catch (Exception ex)
+                {
+                    RecordTransactionFailure(StoragePrometheusOperations.LocationUpdate, ex);
+                    throw;
+                }
+
+                RecordTransactionCommit(StoragePrometheusOperations.LocationUpdate, started);
+                TryRecordSqliteRows(
+                    StoragePrometheusOperations.LocationUpdate,
+                    updated == 0 ? StoragePrometheusSqliteOpTypes.Insert : StoragePrometheusSqliteOpTypes.Update,
+                    updated == 0 ? 1 : updated);
             }
         }
 
@@ -251,24 +342,40 @@ namespace VectorNNTPD.StorageService.Storage.Index
 
             lock (_gate)
             {
-                using var tx = _connection!.BeginTransaction();
-                using (var delArts = _connection.CreateCommand())
+                var started = Stopwatch.GetTimestamp();
+                long deleted;
+                try
                 {
-                    delArts.Transaction = tx;
-                    delArts.CommandText = "DELETE FROM articles WHERE segment_id = $id;";
-                    delArts.Parameters.AddWithValue("$id", unchecked((long)segmentId));
-                    delArts.ExecuteNonQuery();
+                    using var tx = _connection!.BeginTransaction();
+                    using (var delArts = _connection.CreateCommand())
+                    {
+                        delArts.Transaction = tx;
+                        delArts.CommandText = "DELETE FROM articles WHERE segment_id = $id;";
+                        delArts.Parameters.AddWithValue("$id", unchecked((long)segmentId));
+                        deleted = delArts.ExecuteNonQuery();
+                    }
+
+                    using (var delSeg = _connection.CreateCommand())
+                    {
+                        delSeg.Transaction = tx;
+                        delSeg.CommandText = "DELETE FROM segments WHERE segment_id = $id;";
+                        delSeg.Parameters.AddWithValue("$id", unchecked((long)segmentId));
+                        deleted += delSeg.ExecuteNonQuery();
+                    }
+
+                    tx.Commit();
+                }
+                catch (Exception ex)
+                {
+                    RecordTransactionFailure(StoragePrometheusOperations.IndexDelete, ex);
+                    throw;
                 }
 
-                using (var delSeg = _connection.CreateCommand())
-                {
-                    delSeg.Transaction = tx;
-                    delSeg.CommandText = "DELETE FROM segments WHERE segment_id = $id;";
-                    delSeg.Parameters.AddWithValue("$id", unchecked((long)segmentId));
-                    delSeg.ExecuteNonQuery();
-                }
-
-                tx.Commit();
+                RecordTransactionCommit(StoragePrometheusOperations.IndexDelete, started);
+                TryRecordSqliteRows(
+                    StoragePrometheusOperations.IndexDelete,
+                    StoragePrometheusSqliteOpTypes.Delete,
+                    deleted);
             }
         }
 
@@ -525,10 +632,113 @@ namespace VectorNNTPD.StorageService.Storage.Index
             ArgumentNullException.ThrowIfNull(articles);
             lock (_gate)
             {
-                using var tx = _connection!.BeginTransaction();
-                UpsertSegment(tx, segment);
-                InsertArticlesIgnore(tx, articles, segment.PublishedUtc);
-                tx.Commit();
+                var started = Stopwatch.GetTimestamp();
+                int inserted;
+                try
+                {
+                    using var tx = _connection!.BeginTransaction();
+                    UpsertSegment(tx, segment);
+                    inserted = InsertArticlesIgnore(tx, articles, segment.PublishedUtc);
+                    tx.Commit();
+                }
+                catch (Exception ex)
+                {
+                    RecordTransactionFailure(StoragePrometheusOperations.IndexPublish, ex);
+                    throw;
+                }
+
+                RecordTransactionCommit(StoragePrometheusOperations.IndexPublish, started);
+                TryRecordHotPublishRows(articles.Count, inserted);
+            }
+        }
+
+        /// <summary>Records a committed ArticlesDB transaction and its duration on the ambient Prometheus metrics.</summary>
+        /// <param name="operation">One of <see cref="StoragePrometheusOperations"/>.</param>
+        /// <param name="startTimestamp"><see cref="Stopwatch.GetTimestamp"/> taken when the transaction began.</param>
+        private static void RecordTransactionCommit(string operation, long startTimestamp)
+        {
+            try
+            {
+                var prometheus = StoragePrometheusMetrics.Current;
+                prometheus.RecordSqliteTransaction(
+                    StoragePrometheusDatabases.Articles,
+                    operation,
+                    StoragePrometheusOutcomes.Sqlite.Commit);
+                prometheus.ObserveSqliteTransactionSeconds(
+                    StoragePrometheusDatabases.Articles,
+                    operation,
+                    Stopwatch.GetElapsedTime(startTimestamp).TotalSeconds);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        /// <summary>
+        /// Records a failed ArticlesDB transaction (and a busy/locked event when SQLite reported one).
+        /// The caller rethrows; this method never throws for the failure it observes.
+        /// </summary>
+        /// <param name="operation">One of <see cref="StoragePrometheusOperations"/>.</param>
+        /// <param name="failure">Exception that aborted the transaction.</param>
+        private static void RecordTransactionFailure(string operation, Exception failure)
+        {
+            try
+            {
+                var prometheus = StoragePrometheusMetrics.Current;
+                prometheus.RecordSqliteTransaction(
+                    StoragePrometheusDatabases.Articles,
+                    operation,
+                    StoragePrometheusOutcomes.Sqlite.Error);
+                if (failure is SqliteException { SqliteErrorCode: SqliteBusyErrorCode or SqliteLockedErrorCode })
+                {
+                    prometheus.RecordSqliteBusy(StoragePrometheusDatabases.Articles);
+                }
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        /// <summary>Records durable publish row counts without allowing metrics faults to escape.</summary>
+        private static void TryRecordHotPublishRows(int articleCount, int inserted)
+        {
+            try
+            {
+                var prometheus = StoragePrometheusMetrics.Current;
+                prometheus.RecordArticlesSqliteCommitted(articleCount);
+                prometheus.RecordSqliteRows(
+                    StoragePrometheusDatabases.Articles,
+                    StoragePrometheusOperations.IndexPublish,
+                    StoragePrometheusSqliteOpTypes.Insert,
+                    inserted);
+                prometheus.RecordSqliteRows(
+                    StoragePrometheusDatabases.Articles,
+                    StoragePrometheusOperations.IndexPublish,
+                    StoragePrometheusSqliteOpTypes.Ignore,
+                    articleCount - inserted);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        /// <summary>Records SQLite row counts without allowing metrics faults to escape.</summary>
+        private static void TryRecordSqliteRows(string operation, string opType, long rows)
+        {
+            try
+            {
+                StoragePrometheusMetrics.Current.RecordSqliteRows(
+                    StoragePrometheusDatabases.Articles,
+                    operation,
+                    opType,
+                    rows);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
             }
         }
 
@@ -545,8 +755,36 @@ namespace VectorNNTPD.StorageService.Storage.Index
             await Task.CompletedTask.ConfigureAwait(false);
         }
 
-        /// <summary>Applies WAL, synchronous mode, temp_store, foreign keys, and busy timeout.</summary>
+        /// <summary>
+        /// Reads a connection-local pragma from the owned ArticlesDB connection (tests only).
+        /// </summary>
+        /// <param name="pragmaName">Pragma identifier without the <c>PRAGMA</c> keyword.</param>
+        /// <returns>Scalar string form of the pragma value.</returns>
+        internal string ReadPragmaForTests(string pragmaName)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(pragmaName);
+            if (!IsOpen)
+            {
+                throw new InvalidOperationException("ArticlesDB is not open.");
+            }
+
+            lock (_gate)
+            {
+                using var cmd = _connection!.CreateCommand();
+                cmd.CommandText = "PRAGMA " + pragmaName.Trim() + ";";
+                var value = cmd.ExecuteScalar();
+                return Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
+            }
+        }
+
+        /// <summary>
+        /// Applies WAL, synchronous mode, temp_store, foreign keys, busy timeout, and WAL size bound.
+        /// </summary>
         /// <param name="connection">Open connection.</param>
+        /// <remarks>
+        /// <c>journal_size_limit</c> caps residual WAL file size after checkpoints (default SQLite is
+        /// unlimited). Autocheckpoint remains enabled; this does not force a checkpoint per segment.
+        /// </remarks>
         private void ApplyPragmas(SqliteConnection connection)
         {
             Execute(connection, "PRAGMA journal_mode=WAL;");
@@ -560,6 +798,8 @@ namespace VectorNNTPD.StorageService.Storage.Index
             Execute(connection, "PRAGMA temp_store=MEMORY;");
             Execute(connection, "PRAGMA foreign_keys=ON;");
             Execute(connection, "PRAGMA busy_timeout=" + _options.BusyTimeoutMs.ToString(CultureInfo.InvariantCulture) + ";");
+            // 64 MiB: truncates the WAL after successful checkpoints once it exceeds this size.
+            Execute(connection, "PRAGMA journal_size_limit=67108864;");
         }
 
         /// <summary>Creates <c>meta</c>, <c>segments</c>, <c>articles</c>, and indexes if absent.</summary>
@@ -662,7 +902,8 @@ namespace VectorNNTPD.StorageService.Storage.Index
         /// <param name="tx">Active transaction.</param>
         /// <param name="articles">Locators to insert.</param>
         /// <param name="utcNow">Created timestamp for new rows.</param>
-        private void InsertArticlesIgnore(
+        /// <returns>Rows actually inserted; duplicates ignored by <c>INSERT OR IGNORE</c> are not counted.</returns>
+        private int InsertArticlesIgnore(
             SqliteTransaction tx,
             IReadOnlyList<(HashedMessageId Key, SegmentIndexEntry Entry)> articles,
             DateTimeOffset utcNow)
@@ -685,6 +926,7 @@ namespace VectorNNTPD.StorageService.Storage.Index
             var pCreated = cmd.Parameters.Add("$created", SqliteType.Text);
             var created = utcNow.UtcDateTime.ToString("o", CultureInfo.InvariantCulture);
 
+            var inserted = 0;
             foreach (var (key, entry) in articles)
             {
                 pKey.Value = key.ToByteArray();
@@ -694,8 +936,10 @@ namespace VectorNNTPD.StorageService.Storage.Index
                 pPoff.Value = entry.PayloadOffset;
                 pPlen.Value = entry.PayloadLength;
                 pCreated.Value = created;
-                cmd.ExecuteNonQuery();
+                inserted += cmd.ExecuteNonQuery();
             }
+
+            return inserted;
         }
 
         /// <summary>Loads segment rows matching an optional SQL <c>WHERE</c> clause.</summary>

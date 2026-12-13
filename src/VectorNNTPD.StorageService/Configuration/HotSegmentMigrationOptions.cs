@@ -3,10 +3,12 @@ using System.ComponentModel.DataAnnotations;
 namespace VectorNNTPD.StorageService.Configuration
 {
     /// <summary>
-    /// Mandatory NVMe→SATA sealed-segment migration settings under <see cref="StorageHotSpoolOptions"/>.
-    /// Concurrency is fixed at one active migration per JBOD entry; there is no enable/disable switch.
-    /// Cold destinations are derived from each <see cref="StorageJbodSpoolOptions.Path"/> via
-    /// <c>SegmentPathLayout.GetColdSegmentPath</c> (256 hex shards under the JBOD path) — not configured here.
+    /// Mandatory NVMe→SATA sealed-segment migration settings under <see cref="StorageRWCacheOptions"/>.
+    /// Concurrency is fixed at one active migration per ROCache entry; there is no enable/disable switch.
+    /// Cold destinations are derived from each <see cref="StorageROCacheOptions.Path"/> via
+    /// <c>SegmentPathLayout.GetColdSegmentPath</c> (256 hex shards under the volume path) — not configured here.
+    /// Destination flush before cold publish is controlled by
+    /// <see cref="StorageRWCacheOptions.FlushToDiskOnPublish"/> (not a migration-local setting).
     /// </summary>
     public sealed class HotSegmentMigrationOptions
     {
@@ -23,12 +25,6 @@ namespace VectorNNTPD.StorageService.Configuration
         /// <value>Default <see cref="DefaultCopyBufferBytes"/>.</value>
         [Range(64 * 1024, 64 * 1024 * 1024)]
         public int CopyBufferBytes { get; set; } = DefaultCopyBufferBytes;
-
-        /// <summary>
-        /// When true, <c>Flush(true)</c> the destination before atomic publish.
-        /// Default false (copy + rename completion; not durable-media confirmation).
-        /// </summary>
-        public bool FlushDestinationBeforePublish { get; set; }
 
         /// <summary>Idle poll interval for workers seeking eligible segments.</summary>
         public TimeSpan PollInterval { get; set; } = DefaultPollInterval;

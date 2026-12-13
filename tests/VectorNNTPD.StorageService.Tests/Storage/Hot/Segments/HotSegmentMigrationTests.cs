@@ -27,6 +27,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.Null(typeof(HotSegmentMigrationOptions).GetField(
                 "DefaultColdRelativeDirectory",
                 BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic));
+            Assert.Null(typeof(HotSegmentMigrationOptions).GetProperty(
+                "FlushDestinationBeforePublish",
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic));
+            Assert.NotNull(typeof(StorageRWCacheOptions).GetProperty(
+                nameof(StorageRWCacheOptions.FlushToDiskOnPublish),
+                BindingFlags.Instance | BindingFlags.Public));
         }
 
         /// <summary>
@@ -405,13 +411,13 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             await using var svc = new HotSegmentMigrationService(
                 Microsoft.Extensions.Options.Options.Create(new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions
+                    RWCache = new StorageRWCacheOptions
                     {
-                        Directory = h.Root,
+                        Path = h.Root,
                         MaxBytes = 1L << 40,
                         // Migration omitted → defaults; must not disable workers.
                     },
-                    Jbod = [new StorageJbodSpoolOptions { Path = jbod, VolumeId = "jbod-0000" }],
+                    ROCache = [new StorageROCacheOptions { Path = jbod, VolumeId = "jbod-0000" }],
                 }),
                 h.Store,
                 resolver,
@@ -453,9 +459,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             await using var svc = new HotSegmentMigrationService(
                 Microsoft.Extensions.Options.Options.Create(new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions
+                    RWCache = new StorageRWCacheOptions
                     {
-                        Directory = h.Root,
+                        Path = h.Root,
                         MaxBytes = 1L << 40,
                         Migration = new HotSegmentMigrationOptions
                         {
@@ -464,7 +470,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                             RetryBackoff = TimeSpan.FromMilliseconds(50),
                         },
                     },
-                    Jbod = [new StorageJbodSpoolOptions { Path = jbod, VolumeId = "jbod-0000" }],
+                    ROCache = [new StorageROCacheOptions { Path = jbod, VolumeId = "jbod-0000" }],
                 }),
                 h.Store,
                 resolver,
@@ -521,8 +527,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             await using var svc = CreateService(
                 h,
                 [
-                    new StorageJbodSpoolOptions { Path = jbod0, VolumeId = "jbod-0000" },
-                    new StorageJbodSpoolOptions { Path = jbod1, VolumeId = "jbod-0001" },
+                    new StorageROCacheOptions { Path = jbod0, VolumeId = "jbod-0000" },
+                    new StorageROCacheOptions { Path = jbod1, VolumeId = "jbod-0001" },
                 ],
                 resolver);
 
@@ -543,7 +549,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             var resolver = new FakeDiskResolver(new Dictionary<string, string>(), failPath: jbod);
             await using var svc = CreateService(
                 h,
-                [new StorageJbodSpoolOptions { Path = jbod, VolumeId = "jbod-0000" }],
+                [new StorageROCacheOptions { Path = jbod, VolumeId = "jbod-0000" }],
                 resolver);
 
             var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => svc.StartAsync(CancellationToken.None));
@@ -568,7 +574,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             });
             await using var svc = CreateService(
                 h,
-                [new StorageJbodSpoolOptions { Path = jbod, VolumeId = "jbod-0000" }],
+                [new StorageROCacheOptions { Path = jbod, VolumeId = "jbod-0000" }],
                 resolver);
 
             var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => svc.StartAsync(CancellationToken.None));
@@ -600,7 +606,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             });
             await using var svc = CreateService(
                 h,
-                [new StorageJbodSpoolOptions { Path = jbod, VolumeId = "jbod-0000" }],
+                [new StorageROCacheOptions { Path = jbod, VolumeId = "jbod-0000" }],
                 resolver,
                 migration: new HotSegmentMigrationOptions
                 {
@@ -636,9 +642,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             await using var svc = new HotSegmentMigrationService(
                 Microsoft.Extensions.Options.Options.Create(new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions
+                    RWCache = new StorageRWCacheOptions
                     {
-                        Directory = h.Root,
+                        Path = h.Root,
                         MaxBytes = 1L << 40,
                         Migration = new HotSegmentMigrationOptions
                         {
@@ -647,10 +653,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                             RetryBackoff = TimeSpan.FromMilliseconds(50),
                         },
                     },
-                    Jbod =
+                    ROCache =
                     [
-                        new StorageJbodSpoolOptions { Path = jbod0, VolumeId = "jbod-0000" },
-                        new StorageJbodSpoolOptions { Path = jbod1, VolumeId = "jbod-0001" },
+                        new StorageROCacheOptions { Path = jbod0, VolumeId = "jbod-0000" },
+                        new StorageROCacheOptions { Path = jbod1, VolumeId = "jbod-0001" },
                     ],
                 }),
                 h.Store,
@@ -685,7 +691,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         /// <param name="resolver">The resolver argument.</param>
         private static HotSegmentMigrationService CreateService(
             StoreHarness h,
-            StorageJbodSpoolOptions[] jbod,
+            StorageROCacheOptions[] jbod,
             IJbodPhysicalDiskIdentityResolver resolver,
             HotSegmentMigrationOptions? migration = null,
             IJbodMigrationDestinationHealth? destinationHealth = null)
@@ -693,13 +699,13 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             return new HotSegmentMigrationService(
                 Microsoft.Extensions.Options.Options.Create(new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions
+                    RWCache = new StorageRWCacheOptions
                     {
-                        Directory = h.Root,
+                        Path = h.Root,
                         MaxBytes = 1L << 40,
                         Migration = migration ?? new HotSegmentMigrationOptions(),
                     },
-                    Jbod = jbod,
+                    ROCache = jbod,
                 }),
                 h.Store,
                 resolver,

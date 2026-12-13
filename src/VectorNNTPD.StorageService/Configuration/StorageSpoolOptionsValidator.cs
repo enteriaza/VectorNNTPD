@@ -8,8 +8,8 @@ namespace VectorNNTPD.StorageService.Configuration
     public sealed class StorageSpoolOptionsValidator : IValidateOptions<StorageSpoolOptions>
     {
         /// <summary>
-        /// Validates hot/JBOD layout, monitor interval, inventory directory, I/O gate bounds,
-        /// volume ids, hot≠JBOD path uniqueness, and nested migration settings.
+        /// Validates RWCache/ROCache layout, monitor interval, I/O gate bounds, volume ids,
+        /// RWCache≠ROCache path uniqueness, and nested migration settings.
         /// </summary>
         /// <param name="name">Options instance name; unused.</param>
         /// <param name="options">Bound spool options.</param>
@@ -19,43 +19,43 @@ namespace VectorNNTPD.StorageService.Configuration
             ArgumentNullException.ThrowIfNull(options);
             var failures = new List<string>();
 
-            if (options.Hot is null)
+            if (options.RWCache is null)
             {
-                failures.Add($"{nameof(StorageSpoolOptions.Hot)} is required.");
+                failures.Add($"{nameof(StorageSpoolOptions.RWCache)} is required.");
             }
             else
             {
-                if (string.IsNullOrWhiteSpace(options.Hot.Directory))
+                if (string.IsNullOrWhiteSpace(options.RWCache.Path))
                 {
-                    failures.Add($"{nameof(StorageSpoolOptions.Hot)}.{nameof(StorageHotSpoolOptions.Directory)} is required.");
+                    failures.Add($"{nameof(StorageSpoolOptions.RWCache)}.{nameof(StorageRWCacheOptions.Path)} is required.");
                 }
 
-                if (options.Hot.MaxBytes <= 0)
+                if (options.RWCache.MaxBytes <= 0)
                 {
-                    failures.Add($"{nameof(StorageSpoolOptions.Hot)}.{nameof(StorageHotSpoolOptions.MaxBytes)} must be positive.");
+                    failures.Add($"{nameof(StorageSpoolOptions.RWCache)}.{nameof(StorageRWCacheOptions.MaxBytes)} must be positive.");
                 }
             }
 
-            if (options.Jbod is null || options.Jbod.Length == 0)
+            if (options.ROCache is null || options.ROCache.Length == 0)
             {
-                failures.Add($"{nameof(StorageSpoolOptions.Jbod)} must contain at least one path.");
+                failures.Add($"{nameof(StorageSpoolOptions.ROCache)} must contain at least one path.");
             }
             else
             {
-                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                for (var i = 0; i < options.Jbod.Length; i++)
+                var seen = new HashSet<string>(StoragePathNormalization.ComparisonComparer);
+                for (var i = 0; i < options.ROCache.Length; i++)
                 {
-                    var entry = options.Jbod[i];
+                    var entry = options.ROCache[i];
                     if (entry is null || string.IsNullOrWhiteSpace(entry.Path))
                     {
-                        failures.Add($"{nameof(StorageSpoolOptions.Jbod)}[{i}].{nameof(StorageJbodSpoolOptions.Path)} is required.");
+                        failures.Add($"{nameof(StorageSpoolOptions.ROCache)}[{i}].{nameof(StorageROCacheOptions.Path)} is required.");
                         continue;
                     }
 
                     var key = StoragePathNormalization.NormalizeForComparison(entry.Path);
                     if (!seen.Add(key))
                     {
-                        failures.Add($"{nameof(StorageSpoolOptions.Jbod)} contains duplicate path '{entry.Path.Trim()}'.");
+                        failures.Add($"{nameof(StorageSpoolOptions.ROCache)} contains duplicate path '{entry.Path.Trim()}'.");
                     }
                 }
             }
@@ -63,11 +63,6 @@ namespace VectorNNTPD.StorageService.Configuration
             if (options.MonitorInterval <= TimeSpan.Zero || options.MonitorInterval > TimeSpan.FromHours(1))
             {
                 failures.Add($"{nameof(StorageSpoolOptions.MonitorInterval)} must be greater than zero and at most one hour.");
-            }
-
-            if (string.IsNullOrWhiteSpace(options.InventoryDirectory))
-            {
-                failures.Add($"{nameof(StorageSpoolOptions.InventoryDirectory)} is required.");
             }
 
             if (options.VolumeIoMaxOutstanding < 1 || options.VolumeIoMaxOutstanding > 4096)
@@ -97,12 +92,12 @@ namespace VectorNNTPD.StorageService.Configuration
                 failures.Add($"{nameof(StorageSpoolOptions.VolumeRecoveryMaxConcurrency)} must be between 1 and 64.");
             }
 
-            if (options.Jbod is { Length: > 0 })
+            if (options.ROCache is { Length: > 0 })
             {
                 var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                for (var i = 0; i < options.Jbod.Length; i++)
+                for (var i = 0; i < options.ROCache.Length; i++)
                 {
-                    var entry = options.Jbod[i];
+                    var entry = options.ROCache[i];
                     if (entry is null || string.IsNullOrWhiteSpace(entry.VolumeId))
                     {
                         continue;
@@ -111,59 +106,59 @@ namespace VectorNNTPD.StorageService.Configuration
                     if (!Storage.Volumes.StorageVolumeId.TryParse(entry.VolumeId, out _))
                     {
                         failures.Add(
-                            $"{nameof(StorageSpoolOptions.Jbod)}[{i}].{nameof(StorageJbodSpoolOptions.VolumeId)} must match 'jbod-NNNN'.");
+                            $"{nameof(StorageSpoolOptions.ROCache)}[{i}].{nameof(StorageROCacheOptions.VolumeId)} must match 'jbod-NNNN'.");
                         continue;
                     }
 
                     if (!seenIds.Add(entry.VolumeId.Trim()))
                     {
                         failures.Add(
-                            $"{nameof(StorageSpoolOptions.Jbod)} contains duplicate VolumeId '{entry.VolumeId.Trim()}'.");
+                            $"{nameof(StorageSpoolOptions.ROCache)} contains duplicate VolumeId '{entry.VolumeId.Trim()}'.");
                     }
                 }
             }
 
-            if (options.Hot is not null
-                && !string.IsNullOrWhiteSpace(options.Hot.Directory)
-                && options.Jbod is { Length: > 0 })
+            if (options.RWCache is not null
+                && !string.IsNullOrWhiteSpace(options.RWCache.Path)
+                && options.ROCache is { Length: > 0 })
             {
-                var hotKey = StoragePathNormalization.NormalizeForComparison(options.Hot.Directory);
-                foreach (var entry in options.Jbod)
+                var rwKey = StoragePathNormalization.NormalizeForComparison(options.RWCache.Path);
+                foreach (var entry in options.ROCache)
                 {
                     if (entry is null || string.IsNullOrWhiteSpace(entry.Path))
                     {
                         continue;
                     }
 
-                    var jbodKey = StoragePathNormalization.NormalizeForComparison(entry.Path);
-                    if (string.Equals(hotKey, jbodKey, StringComparison.OrdinalIgnoreCase))
+                    var roKey = StoragePathNormalization.NormalizeForComparison(entry.Path);
+                    if (StoragePathNormalization.ComparisonComparer.Equals(rwKey, roKey))
                     {
                         failures.Add(
-                            $"{nameof(StorageSpoolOptions.Hot)}.{nameof(StorageHotSpoolOptions.Directory)} must not match a {nameof(StorageSpoolOptions.Jbod)} path.");
+                            $"{nameof(StorageSpoolOptions.RWCache)}.{nameof(StorageRWCacheOptions.Path)} must not match a {nameof(StorageSpoolOptions.ROCache)} path.");
                         break;
                     }
                 }
             }
 
-            var migration = options.Hot?.Migration;
+            var migration = options.RWCache?.Migration;
             if (migration is not null)
             {
                 if (migration.CopyBufferBytes < 64 * 1024 || migration.CopyBufferBytes > 64 * 1024 * 1024)
                 {
                     failures.Add(
-                        $"{nameof(StorageSpoolOptions.Hot)}.{nameof(StorageHotSpoolOptions.Migration)}.{nameof(HotSegmentMigrationOptions.CopyBufferBytes)} must be between 64 KiB and 64 MiB.");
+                        $"{nameof(StorageSpoolOptions.RWCache)}.{nameof(StorageRWCacheOptions.Migration)}.{nameof(HotSegmentMigrationOptions.CopyBufferBytes)} must be between 64 KiB and 64 MiB.");
                 }
 
                 if (migration.PollInterval <= TimeSpan.Zero || migration.PollInterval > TimeSpan.FromHours(1))
                 {
                     failures.Add(
-                        $"{nameof(StorageSpoolOptions.Hot)}.{nameof(StorageHotSpoolOptions.Migration)}.{nameof(HotSegmentMigrationOptions.PollInterval)} must be greater than zero and at most one hour.");
+                        $"{nameof(StorageSpoolOptions.RWCache)}.{nameof(StorageRWCacheOptions.Migration)}.{nameof(HotSegmentMigrationOptions.PollInterval)} must be greater than zero and at most one hour.");
                 }
 
                 if (migration.RetryBackoff < TimeSpan.Zero || migration.RetryBackoff > TimeSpan.FromHours(1))
                 {
                     failures.Add(
-                        $"{nameof(StorageSpoolOptions.Hot)}.{nameof(StorageHotSpoolOptions.Migration)}.{nameof(HotSegmentMigrationOptions.RetryBackoff)} must be between zero and one hour.");
+                        $"{nameof(StorageSpoolOptions.RWCache)}.{nameof(StorageRWCacheOptions.Migration)}.{nameof(HotSegmentMigrationOptions.RetryBackoff)} must be between zero and one hour.");
                 }
             }
 
@@ -177,10 +172,22 @@ namespace VectorNNTPD.StorageService.Configuration
     internal static class StoragePathNormalization
     {
         /// <summary>
+        /// Path equality for duplicate detection: case-insensitive on Windows (NTFS default),
+        /// ordinal on Unix so distinct case-sensitive paths are not collapsed.
+        /// </summary>
+        internal static StringComparer ComparisonComparer { get; } =
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+        /// <summary>
         /// Trims whitespace, expands rooted paths via
         /// <see cref="Path.GetFullPath(string)"/> when possible,
-        /// and strips trailing directory separators for case-insensitive comparison keys.
+        /// and strips trailing <c>/</c> and <c>\</c> separators for comparison keys.
         /// </summary>
+        /// <remarks>
+        /// Both slash forms are stripped on every OS so operator config that uses a trailing
+        /// backslash (common in Windows examples) still matches the same location on Linux,
+        /// where <see cref="Path.AltDirectorySeparatorChar"/> is not <c>\</c>.
+        /// </remarks>
         /// <param name="path">Non-empty candidate path.</param>
         /// <returns>Comparison key; keeps the trimmed form when the OS cannot expand the path.</returns>
         internal static string NormalizeForComparison(string path)
@@ -199,7 +206,8 @@ namespace VectorNNTPD.StorageService.Configuration
                 // Keep the trimmed form when the OS cannot expand the path.
             }
 
-            return trimmed.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            // Explicit '/' and '\\' — do not rely solely on Path.*SeparatorChar (Unix Alt is '/').
+            return trimmed.TrimEnd('/', '\\');
         }
     }
 }

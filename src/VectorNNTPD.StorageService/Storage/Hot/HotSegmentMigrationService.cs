@@ -105,7 +105,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             try
             {
                 var spool = _options.Value;
-                var migration = spool.Hot?.Migration ?? new HotSegmentMigrationOptions();
+                var rwCache = spool.RWCache ?? new StorageRWCacheOptions();
+                var migration = rwCache.Migration ?? new HotSegmentMigrationOptions();
+                var flushToDiskOnPublish = rwCache.FlushToDiskOnPublish;
 
                 if (!_store.IsReady)
                 {
@@ -113,11 +115,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                         "HotSegmentMigration requires HotArticleDatastore to open MemoryDumpSegmentStore first.");
                 }
 
-                var jbod = spool.Jbod ?? [];
+                var jbod = spool.ROCache ?? [];
                 if (jbod.Length == 0)
                 {
                     throw new InvalidOperationException(
-                        "HotSegmentMigration requires at least one StorageSpool:Jbod entry.");
+                        "HotSegmentMigration requires at least one StorageServer:StorageSpool:ROCache entry.");
                 }
 
                 var entries = new List<(string Path, string Label)>(jbod.Length);
@@ -125,11 +127,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                 for (var i = 0; i < jbod.Length; i++)
                 {
                     var entry = jbod[i] ?? throw new InvalidOperationException(
-                        "StorageSpool:Jbod[" + i.ToString() + "] is null.");
+                        "StorageServer:StorageSpool:ROCache[" + i.ToString() + "] is null.");
                     if (string.IsNullOrWhiteSpace(entry.Path))
                     {
                         throw new InvalidOperationException(
-                            "StorageSpool:Jbod[" + i.ToString() + "].Path is required for migration.");
+                            "StorageServer:StorageSpool:ROCache[" + i.ToString() + "].Path is required for migration.");
                     }
 
                     var path = Path.GetFullPath(entry.Path.Trim());
@@ -201,6 +203,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                     var worker = new Worker(
                         dest,
                         migration,
+                        flushToDiskOnPublish,
                         _store,
                         _diskIdentity,
                         _destinationHealth,
@@ -216,7 +219,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                     _logger,
                     _workers.Count,
                     migration.CopyBufferBytes,
-                    migration.FlushDestinationBeforePublish);
+                    flushToDiskOnPublish);
                 return Task.CompletedTask;
             }
             catch
@@ -302,6 +305,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             /// <summary>Migration timing and copy options.</summary>
             private readonly HotSegmentMigrationOptions _options;
 
+            /// <summary>
+            /// When true, <c>Flush(true)</c> the cold temp before rename (same setting as RW-cache publish).
+            /// </summary>
+            private readonly bool _flushToDiskOnPublish;
+
             /// <summary>Segment store for claims and cold publish.</summary>
             private readonly MemoryDumpSegmentStore _store;
 
@@ -341,6 +349,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             /// <summary>Creates a worker for one destination.</summary>
             /// <param name="destination">Bound JBOD destination.</param>
             /// <param name="options">Migration options.</param>
+            /// <param name="flushToDiskOnPublish">Shared flush setting from <see cref="StorageRWCacheOptions"/>.</param>
             /// <param name="store">Segment store.</param>
             /// <param name="diskIdentity">Physical identity resolver.</param>
             /// <param name="destinationHealth">Destination health gate.</param>
@@ -351,6 +360,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             public Worker(
                 Destination destination,
                 HotSegmentMigrationOptions options,
+                bool flushToDiskOnPublish,
                 MemoryDumpSegmentStore store,
                 IJbodPhysicalDiskIdentityResolver diskIdentity,
                 IJbodMigrationDestinationHealth destinationHealth,
@@ -361,6 +371,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             {
                 _destination = destination;
                 _options = options;
+                _flushToDiskOnPublish = flushToDiskOnPublish;
                 _store = store;
                 _diskIdentity = diskIdentity;
                 _destinationHealth = destinationHealth;
@@ -474,6 +485,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                     return false;
                 }
 
+                // Prefer finishing hot-source deletion for segments already cold-published
+                // (timeout/IO failure after PublishColdSegmentLocation, or restart recovery).
+                if (_store.TryTakeColdPublishedHotDeletePending(_destination.VolumeId, out var pendingHotDelete))
+                {
+                    return await TryCompletePendingHotDeleteAsync(pendingHotDelete).ConfigureAwait(false);
+                }
+
                 if (!_store.TryClaimOldestHotSegmentForMigration(out var victim))
                 {
                     return false;
@@ -540,7 +558,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                         RequireEligible("post-copy");
                         EnsureBoundPhysicalIdentity();
 
-                        if (_options.FlushDestinationBeforePublish)
+                        if (_flushToDiskOnPublish)
                         {
                             var flushStart = Stopwatch.GetTimestamp();
                             await using (var fs = new FileStream(
@@ -580,6 +598,49 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                     var mibps = copyMs > 0
                         ? victim.Length / (1024.0 * 1024.0) / (copyMs / 1000.0)
                         : 0;
+                    try
+                    {
+                        var prometheus = Diagnostics.Prometheus.StoragePrometheusMetrics.Current;
+                        prometheus.ObserveMigrationSeconds(
+                            (copyTicks + flushTicks + deleteTicks) / (double)Stopwatch.Frequency);
+                        if (copyTicks > 0)
+                        {
+                            var copySeconds = copyTicks / (double)Stopwatch.Frequency;
+                            prometheus.ObserveMigrationPhaseSeconds(
+                                Diagnostics.Prometheus.StoragePrometheusOutcomes.MigrationPhase.Copy,
+                                copySeconds);
+                            prometheus.RecordStorageIo(
+                                Diagnostics.Prometheus.StoragePrometheusTiers.RoCache,
+                                Diagnostics.Prometheus.StoragePrometheusIoOps.Write,
+                                victim.Length,
+                                copySeconds);
+                        }
+
+                        if (flushTicks > 0)
+                        {
+                            var flushSeconds = flushTicks / (double)Stopwatch.Frequency;
+                            prometheus.ObserveMigrationPhaseSeconds(
+                                Diagnostics.Prometheus.StoragePrometheusOutcomes.MigrationPhase.Flush,
+                                flushSeconds);
+                            prometheus.RecordStorageIo(
+                                Diagnostics.Prometheus.StoragePrometheusTiers.RoCache,
+                                Diagnostics.Prometheus.StoragePrometheusIoOps.Flush,
+                                bytes: 0,
+                                flushSeconds);
+                        }
+
+                        if (deleteTicks > 0)
+                        {
+                            prometheus.ObserveMigrationPhaseSeconds(
+                                Diagnostics.Prometheus.StoragePrometheusOutcomes.MigrationPhase.Delete,
+                                deleteTicks / (double)Stopwatch.Frequency);
+                        }
+                    }
+                    catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                    {
+                        ExpectedException.Ignore(ex);
+                    }
+
                     HotSegmentMigrationLogMessages.SegmentMigrated(
                         _logger,
                         victim.SegmentId,
@@ -601,7 +662,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                     _metrics.OnFailure(victim.Length);
                     _metrics.OnHealthAbort();
                     CleanupTemp(victim.SegmentId);
-                    _store.ReleaseHotMigrationClaim(victim.SegmentId);
+                    HandleMigrationFailureAfterAttempt(victim.SegmentId);
                     HotSegmentMigrationLogMessages.MigrationAbortedForHealth(
                         _logger,
                         victim.SegmentId,
@@ -621,7 +682,86 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                     _metrics.OnFailure(victim.Length);
                     _metrics.OnRetry();
                     CleanupTemp(victim.SegmentId);
-                    _store.ReleaseHotMigrationClaim(victim.SegmentId);
+                    HandleMigrationFailureAfterAttempt(victim.SegmentId);
+                    HotSegmentMigrationLogMessages.SegmentMigrationFailed(
+                        _logger,
+                        victim.SegmentId,
+                        _destination.VolumeId,
+                        ex.GetType().Name);
+                    await Task.Delay(_options.RetryBackoff, _cancellationToken).ConfigureAwait(false);
+                    return true;
+                }
+            }
+
+            /// <summary>
+            /// After a failed migrate attempt: release an ordinary claim only when cold is not yet
+            /// authoritative; otherwise keep cold-published / hot-delete-pending protection.
+            /// </summary>
+            /// <param name="segmentId">Segment that was claimed for this attempt.</param>
+            private void HandleMigrationFailureAfterAttempt(uint segmentId)
+            {
+                if (_store.IsColdSegment(segmentId))
+                {
+                    _store.EnsureColdPublishedHotDeletePending(segmentId);
+                    return;
+                }
+
+                _store.ReleaseHotMigrationClaim(segmentId);
+            }
+
+            /// <summary>
+            /// Completes a previously cold-published hot-source deletion without re-copying.
+            /// </summary>
+            /// <param name="victim">Hot source still pending delete.</param>
+            /// <returns><see langword="true"/> when work was attempted (success or scheduled retry).</returns>
+            private async Task<bool> TryCompletePendingHotDeleteAsync(RetainedSegmentVictim victim)
+            {
+                _metrics.OnStart(victim.Length);
+                try
+                {
+                    RequireEligible("pending-hot-delete");
+                    EnsureBoundPhysicalIdentity();
+                    var deleteStart = Stopwatch.GetTimestamp();
+                    await _store.CompleteHotSourceDeletionAfterMigrationAsync(victim, _cancellationToken)
+                        .ConfigureAwait(false);
+                    var deleteTicks = Stopwatch.GetTimestamp() - deleteStart;
+                    _metrics.OnSuccess(victim.Length);
+                    HotSegmentMigrationLogMessages.SegmentMigrated(
+                        _logger,
+                        victim.SegmentId,
+                        victim.Length,
+                        _destination.VolumeId,
+                        CopyMs: 0,
+                        MiBps: 0,
+                        FlushMs: 0,
+                        DeleteMs: TicksToMs(deleteTicks));
+                    return true;
+                }
+                catch (MigrationDestinationHealthException ex)
+                {
+                    _metrics.OnFailure(victim.Length);
+                    _metrics.OnHealthAbort();
+                    _store.EnsureColdPublishedHotDeletePending(victim.SegmentId);
+                    HotSegmentMigrationLogMessages.MigrationAbortedForHealth(
+                        _logger,
+                        victim.SegmentId,
+                        _destination.VolumeId,
+                        ex.Reason,
+                        ex.Message);
+                    await Task.Delay(_options.PollInterval, _cancellationToken).ConfigureAwait(false);
+                    return true;
+                }
+                catch (OperationCanceledException) when (_cancellationToken.IsCancellationRequested)
+                {
+                    _metrics.OnFailure(victim.Length);
+                    _store.EnsureColdPublishedHotDeletePending(victim.SegmentId);
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _metrics.OnFailure(victim.Length);
+                    _metrics.OnRetry();
+                    _store.EnsureColdPublishedHotDeletePending(victim.SegmentId);
                     HotSegmentMigrationLogMessages.SegmentMigrationFailed(
                         _logger,
                         victim.SegmentId,

@@ -55,6 +55,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 runtime.Fqdn,
                 TimeProvider.System,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
 
             Assert.Equal(StorageCacheDeliveryDispatcher.Settlement.Acknowledged, settlement);
@@ -99,6 +100,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 "cache01.usenet.ninja",
                 TimeProvider.System,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
 
             Assert.Equal(StorageCacheDeliveryDispatcher.Settlement.Acknowledged, settlement);
@@ -144,6 +146,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 "cache01.usenet.ninja",
                 TimeProvider.System,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
 
             Assert.Equal([3UL], channel.Acks);
@@ -189,6 +192,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 runtime.Fqdn,
                 TimeProvider.System,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
 
             Assert.Equal(StorageCacheDeliveryDispatcher.Settlement.NackNoRequeue, settlement);
@@ -222,6 +226,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 "cache01.usenet.ninja",
                 TimeProvider.System,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
 
             Assert.Equal(StorageCacheDeliveryDispatcher.Settlement.Acknowledged, settlement);
@@ -256,6 +261,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 "cache01.usenet.ninja",
                 TimeProvider.System,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
 
             Assert.Equal([5UL], channel.Acks);

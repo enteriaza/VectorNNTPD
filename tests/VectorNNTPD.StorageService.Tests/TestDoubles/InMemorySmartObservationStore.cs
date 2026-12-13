@@ -15,6 +15,11 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         private readonly Dictionary<string, List<SmartObservation>> _byKey = new(StringComparer.Ordinal);
 
         /// <inheritdoc />
+        public void EnsureReady()
+        {
+        }
+
+        /// <inheritdoc />
         public void Append(SmartObservation observation)
         {
             ArgumentNullException.ThrowIfNull(observation);

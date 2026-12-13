@@ -1,38 +1,23 @@
 {
-  "StorageIndex": {
-    "BusyTimeoutMs": 5000,
-    "Directory": "C:\\VectorNNTP\\storage-index",
-    "Enabled": true,
-    "FileName": "articles.db",
-    "Synchronous": "NORMAL"
-  },
-  "StorageSmart": {
-    "Enabled": true,
-    "HistoryDirectory": "C:\\VectorNNTP\\smart-history",
-    "MaxConcurrentCollections": 2,
-    "MonitoringInterval": "00:05:00"
-  },
-  "StorageSpool": {
-    "Hot": {
-      "ArticleStore": {
-        "FlushToDiskOnPublish": false
-      },
-      "Directory": "C:\\VectorNNTP\\hot",
-      "MaxBytes": 1099511627776,
-      "Migration": {
-        "CopyBufferBytes": 4194304,
-        "FlushDestinationBeforePublish": false,
-        "PollInterval": "00:00:05",
-        "RetryBackoff": "00:00:15"
+  "StorageServer": {
+    "StorageSpool": {
+      "MonitorInterval": "00:00:05",
+      "ROCache": [
+        {
+          "Path": "E:\\",
+          "VolumeId": "jbod-0000"
+        }
+      ],
+      "RWCache": {
+        "FlushToDiskOnPublish": false,
+        "MaxBytes": 1099511627776,
+        "Migration": {
+          "CopyBufferBytes": 4194304,
+          "PollInterval": "00:00:05",
+          "RetryBackoff": "00:00:15"
+        },
+        "Path": "C:\\VectorNNTP\\hot"
       }
-    },
-    "InventoryDirectory": "C:\\VectorNNTP\\volume-inventory",
-    "Jbod": [
-      {
-        "Path": "E:\\",
-        "VolumeId": "jbod-0000"
-      }
-    ],
-    "MonitorInterval": "00:00:05"
+    }
   }
 }

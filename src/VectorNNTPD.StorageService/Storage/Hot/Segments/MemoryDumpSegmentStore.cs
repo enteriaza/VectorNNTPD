@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using VectorNNTPD.Common.Core;
+using VectorNNTPD.StorageService.Diagnostics.Prometheus;
 using VectorNNTPD.StorageService.Storage.Index;
 
 namespace VectorNNTPD.StorageService.Storage.Hot.Segments
@@ -114,6 +116,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>1 when another sweep is requested while one is in flight.</summary>
         private int _retentionSweepNeeded;
 
+        /// <summary>Test-only remaining injected retention delete failures.</summary>
+        private int _testRetentionDeleteFailuresRemaining;
+
         /// <summary>Single-slot channel from rotation handoff to the dump worker.</summary>
         private readonly Channel<DumpJob> _dumpChannel = Channel.CreateBounded<DumpJob>(
             new BoundedChannelOptions(1)
@@ -172,6 +177,15 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>Latched dump failure; non-null blocks further admits until process restart.</summary>
         private Exception? _dumpFault;
 
+        /// <summary>UTC ticks when <see cref="_dumpFault"/> was latched; 0 when clear.</summary>
+        private long _dumpFaultUtcTicks;
+
+        /// <summary>Segment id of the dump that latched <see cref="_dumpFault"/>; 0 when clear.</summary>
+        private uint _dumpFaultSegmentId;
+
+        /// <summary>Exception type name for the latched dump fault; null when clear.</summary>
+        private string? _dumpFaultErrorType;
+
         /// <summary>Sum of indexed stuffed payload lengths (excludes record overhead).</summary>
         private long _payloadBytes;
 
@@ -214,8 +228,69 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// </summary>
         internal Action<FileStream>? TestForceFlushToDisk { get; set; }
 
+        /// <summary>
+        /// Test-only: next N retention physical deletes throw before <c>File.Delete</c>, then succeed.
+        /// Zero in production. Used to prove delete-failure re-arms the single-flight sweep.
+        /// </summary>
+        internal int TestRetentionDeleteFailuresRemaining
+        {
+            get => Volatile.Read(ref _testRetentionDeleteFailuresRemaining);
+            set => Volatile.Write(ref _testRetentionDeleteFailuresRemaining, value);
+        }
+
         /// <summary>Gets whether a dump fault is latched (admits blocked until process restart).</summary>
         internal bool HasDumpFault => Volatile.Read(ref _dumpFault) is not null;
+
+        /// <summary>Test observation: current dump-slot semaphore count (1 = free, 0 = held).</summary>
+        internal int TestDumpSlotCurrentCount => _dumpSlot.CurrentCount;
+
+        /// <summary>Test observation: append-gate semaphore count (1 = free, 0 = held).</summary>
+        internal int TestAppendGateCurrentCount => _appendGate.CurrentCount;
+
+        /// <summary>
+        /// Point-in-time RAM-first durability exposure (sealed backlog, dump-in-progress, dump fault,
+        /// opt-in OS force-flush completions). Does not claim hardware power-loss durability.
+        /// </summary>
+        public HotSegmentDurabilityExposure GetDurabilityExposure()
+        {
+            var fault = Volatile.Read(ref _dumpFault);
+            DateTimeOffset? faultUtc = null;
+            var faultTicks = Volatile.Read(ref _dumpFaultUtcTicks);
+            if (fault is not null && faultTicks > 0)
+            {
+                faultUtc = new DateTimeOffset(faultTicks, TimeSpan.Zero);
+            }
+
+            uint? faultSegment = null;
+            var faultSeg = Volatile.Read(ref _dumpFaultSegmentId);
+            if (fault is not null && faultSeg != 0)
+            {
+                faultSegment = faultSeg;
+            }
+
+            var oldestTicks = _metrics.OldestSealedUndumpedUtcTicks;
+            DateTimeOffset? oldestUtc = oldestTicks > 0
+                ? new DateTimeOffset(oldestTicks, TimeSpan.Zero)
+                : null;
+
+            return new HotSegmentDurabilityExposure(
+                PersistenceMode: _options.PersistenceMode,
+                ForceFlushConfigured: _options.PersistenceMode == MemoryDumpPersistenceMode.FlushBeforePublish,
+                DumpFaultActive: fault is not null,
+                DumpFaultUtc: faultUtc,
+                DumpFaultSegmentId: faultSegment,
+                DumpFaultErrorType: Volatile.Read(ref _dumpFaultErrorType),
+                SealedAwaitingDumpCount: _metrics.SealedAwaitingDumpCount,
+                SealedAwaitingDumpBytes: _metrics.SealedAwaitingDumpBytes,
+                DumpInProgressCount: _metrics.DumpInProgressCount,
+                DumpInProgressBytes: _metrics.DumpInProgressBytes,
+                SealedUndumpedCount: _metrics.SealedUndumpedCount,
+                SealedUndumpedBytes: _metrics.SealedUndumpedBytes,
+                OldestSealedUndumpedUtc: oldestUtc,
+                OsForceFlushCompletions: _metrics.OsForceFlushCompletions,
+                DumpFailures: _metrics.DumpFailures,
+                SegmentsDumped: _metrics.SegmentsDumped);
+        }
 
         /// <summary>UTC ticks when the current active segment was activated (fill sample).</summary>
         private long _activeActivatedUtcTicks;
@@ -292,7 +367,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>Configured store root (same as <see cref="MemoryDumpSegmentOptions.RootDirectory"/>).</summary>
         public string RetentionRootDirectory => _options.RootDirectory;
 
-        /// <summary>Retention target (<c>StorageSpool:Hot:MaxBytes</c> / <see cref="MemoryDumpSegmentOptions.LogicalMaxBytes"/>).</summary>
+        /// <summary>Retention target (<c>StorageServer:StorageSpool:RWCache:MaxBytes</c> / <see cref="MemoryDumpSegmentOptions.LogicalMaxBytes"/>).</summary>
         public long RetentionMaxBytes => _retention.MaxBytes;
 
         /// <summary>Aggregate actual length of retained completed <c>.hsg</c> files (includes pending delete).</summary>
@@ -618,7 +693,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     }
 
                     Stream stream = new MemoryBoundedReadStream(mem, (int)entry.PayloadOffset, entry.PayloadLength);
-                    return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.Found, stream, locator));
+                    return ValueTask.FromResult(new HotArticleOpenResult(
+                        HotArticleOpenStatus.Found,
+                        stream,
+                        locator,
+                        StoragePrometheusTiers.Ram));
                 }
                 catch
                 {
@@ -639,6 +718,20 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
 
             return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.NotFound, null, locator));
+        }
+
+        /// <summary>
+        /// Cheap snapshot of the active writable RAM buffer for Prometheus sampling (approximate under append races).
+        /// </summary>
+        internal (long Bytes, long CapacityBytes, long Articles, int ActiveSegments) GetActiveBufferSnapshot()
+        {
+            var active = _active;
+            if (active is null)
+            {
+                return (0, _options.SegmentCapacityBytes, 0, 0);
+            }
+
+            return (active.Used, active.Capacity, active.RecordCount, 1);
         }
 
         /// <inheritdoc />
@@ -1124,10 +1217,12 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     SealStopwatchTicks: 0,
                     SwapStopwatchTicks: 0,
                     HandoffPublishStopwatchTicks: 0);
+                _metrics.NoteSealedAwaitingDump(solo.SegmentId, solo.Used, handoffUtc, solo.RecordCount);
                 NoteDumpEnqueued();
                 if (!_dumpChannel.Writer.TryWrite(job))
                 {
                     NoteDumpCompleted();
+                    _metrics.NoteDumpPublished(solo.SegmentId);
                     _dumping = null;
                     _dumpSlot.Release();
                     return new HotArticlePublishResult(
@@ -1446,6 +1541,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             if (active.IsSealed)
             {
                 // Sealed without a live pending rotation — recreate coordination for this sealed buffer.
+                var sealedUtcTicks = DateTime.UtcNow.Ticks;
                 var fill = new FillSnapshot(
                     active.SegmentId,
                     active.Used,
@@ -1453,10 +1549,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     _activeActivatedUtcTicks,
                     _activeFirstRecordUtcTicks,
                     _activeLastRecordUtcTicks,
-                    DateTime.UtcNow.Ticks,
+                    sealedUtcTicks,
                     _activeAppendWorkTicks,
                     _activeGateWaitTicks,
                     DumpSlotWaitStopwatchTicks: 0);
+                _metrics.NoteSealedAwaitingDump(active.SegmentId, active.Used, sealedUtcTicks, active.RecordCount);
                 var pending = new PendingRotation(
                     active,
                     fill,
@@ -1501,23 +1598,36 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     cancellationToken.ThrowIfCancellationRequested();
                     ThrowIfDumpFaulted();
 
-                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     var slotWaitStart = Stopwatch.GetTimestamp();
-                    var dumpWaitTask = _dumpSlot.WaitAsync(linked.Token);
+                    // Never cancel SemaphoreSlim.WaitAsync for rotation completion: cancel-after-acquire
+                    // and abandoned pending waits permanently leak the single dump slot. Observe
+                    // completion / caller cancellation via WhenAny, and release or continue-with-release
+                    // any in-flight wait that is abandoned.
+                    var dumpWaitTask = _dumpSlot.WaitAsync(CancellationToken.None);
                     var doneTask = pending.Completion.Task;
-                    var finished = await Task.WhenAny(dumpWaitTask, doneTask).ConfigureAwait(false);
+                    Task finished;
+                    if (cancellationToken.CanBeCanceled)
+                    {
+                        var cancelTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                        using (cancellationToken.Register(static s => ((TaskCompletionSource)s!).TrySetResult(), cancelTcs))
+                        {
+                            finished = await Task.WhenAny(dumpWaitTask, doneTask, cancelTcs.Task)
+                                .ConfigureAwait(false);
+                            if (ReferenceEquals(finished, cancelTcs.Task))
+                            {
+                                ReleaseDumpSlotIfWaitAcquiredOrAbandon(dumpWaitTask);
+                                cancellationToken.ThrowIfCancellationRequested();
+                            }
+                        }
+                    }
+                    else
+                    {
+                        finished = await Task.WhenAny(dumpWaitTask, doneTask).ConfigureAwait(false);
+                    }
+
                     if (finished == doneTask)
                     {
-                        linked.Cancel();
-                        try
-                        {
-                            await dumpWaitTask.ConfigureAwait(false);
-                            _dumpSlot.Release();
-                        }
-                        catch (OperationCanceledException)
-                        {
-                        }
-
+                        ReleaseDumpSlotIfWaitAcquiredOrAbandon(dumpWaitTask);
                         await doneTask.ConfigureAwait(false);
                         return;
                     }
@@ -1527,49 +1637,71 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     if (slotWaitTicks > 0)
                     {
                         _metrics.AddBackpressure(slotWaitTicks);
+                        StoragePrometheusMetrics.Current.RecordBackpressureEvent();
                         _metrics.AddDumpSlotWaitOutsideGate(slotWaitTicks);
                         pending.Fill = pending.Fill with { DumpSlotWaitStopwatchTicks = slotWaitTicks };
                     }
 
-                    // Slot acquired — wait until the free buffer is reusable (owner release may
-                    // still be in flight on the dump worker after it released the dump slot).
-                    var free = GetFreeBuffer(pending.SealedBuffer);
-                    if (!free.CanReuse)
+                    // Slot acquired — must release on every non-handoff exit, including dump-fault throws
+                    // from TryCompleteRotationAsync. Leaking the slot permanently wedges rotation waiters.
+                    var slotHeld = true;
+                    try
                     {
-                        var readerStart = Stopwatch.GetTimestamp();
-                        try
+                        // Wait until the free buffer is reusable (owner release may still be in flight
+                        // on the dump worker after it released the dump slot).
+                        var free = GetFreeBuffer(pending.SealedBuffer);
+                        if (!free.CanReuse)
                         {
-                            using var reuseCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                            reuseCts.CancelAfter(TimeSpan.FromSeconds(30));
-                            ThrowIfDumpFaulted();
-                            await free.WaitUntilReusableAsync(reuseCts.Token, ThrowIfDumpFaulted)
-                                .ConfigureAwait(false);
+                            var readerStart = Stopwatch.GetTimestamp();
+                            try
+                            {
+                                using var reuseCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                                reuseCts.CancelAfter(TimeSpan.FromSeconds(30));
+                                ThrowIfDumpFaulted();
+                                // Also exit if another participant completed the rotation while we wait.
+                                var reuseWait = free.WaitUntilReusableAsync(reuseCts.Token, ThrowIfDumpFaulted).AsTask();
+                                var completed = await Task.WhenAny(reuseWait, pending.Completion.Task)
+                                    .ConfigureAwait(false);
+                                if (completed == pending.Completion.Task)
+                                {
+                                    await pending.Completion.Task.ConfigureAwait(false);
+                                    return;
+                                }
+
+                                await reuseWait.ConfigureAwait(false);
+                            }
+                            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                            {
+                                ThrowIfDumpFaulted();
+                                throw new InvalidOperationException(
+                                    "Free segment buffer is not reusable after dump-slot acquisition.");
+                            }
+
+                            var readerWait = Stopwatch.GetTimestamp() - readerStart;
+                            _metrics.AddReaderWaitOutsideGate(readerWait);
+                            _metrics.AddBufferReuseWait(readerWait);
                         }
-                        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+
+                        // True only when this participant published to the dump worker (slot ownership transferred).
+                        var handedOff = await TryCompleteRotationAsync(pending, cancellationToken).ConfigureAwait(false);
+                        if (handedOff)
                         {
-                            ThrowIfDumpFaulted();
+                            slotHeld = false;
+                            return;
+                        }
+
+                        if (pending.Completion.Task.IsCompleted)
+                        {
+                            await pending.Completion.Task.ConfigureAwait(false);
+                            return;
+                        }
+                    }
+                    finally
+                    {
+                        if (slotHeld)
+                        {
                             _dumpSlot.Release();
-                            throw new InvalidOperationException(
-                                "Free segment buffer is not reusable after dump-slot acquisition.");
                         }
-
-                        var readerWait = Stopwatch.GetTimestamp() - readerStart;
-                        _metrics.AddReaderWaitOutsideGate(readerWait);
-                        _metrics.AddBufferReuseWait(readerWait);
-                    }
-
-                    // True only when this participant published to the dump worker (slot ownership transferred).
-                    var handedOff = await TryCompleteRotationAsync(pending, cancellationToken).ConfigureAwait(false);
-                    if (handedOff)
-                    {
-                        return;
-                    }
-
-                    _dumpSlot.Release();
-                    if (pending.Completion.Task.IsCompleted)
-                    {
-                        await pending.Completion.Task.ConfigureAwait(false);
-                        return;
                     }
                 }
 
@@ -1640,10 +1772,16 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     swapTicks,
                     handoffTicks);
 
+                _metrics.NoteSealedAwaitingDump(
+                    pending.SealedBuffer.SegmentId,
+                    pending.Fill.BytesUsed,
+                    pending.Fill.SealedUtcTicks,
+                    pending.Fill.ArticleCount);
                 NoteDumpEnqueued();
                 if (!_dumpChannel.Writer.TryWrite(job))
                 {
                     NoteDumpCompleted();
+                    _metrics.NoteDumpPublished(pending.SealedBuffer.SegmentId);
                     _dumping = null;
                     _pendingRotation = null;
                     var ex = new InvalidOperationException(
@@ -1656,6 +1794,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 _pendingRotation = null;
                 _metrics.AddHandoff(pending.SealStopwatchTicks, swapTicks, handoffTicks);
                 _metrics.AddRotationCompleted();
+                StoragePrometheusMetrics.Current.RecordSegmentRotation();
                 pending.Completion.TrySetResult();
                 return true;
             }
@@ -1711,14 +1850,52 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         }
 
         /// <summary>
-        /// Best-effort fault of the current pending rotation after a dump worker failure
-        /// (does not take the append gate; may race with completion).
+        /// When a rotation waiter loses a WhenAny race to completion while a dump-slot
+        /// wait is still in flight, either release immediately if the wait already acquired or attach
+        /// a continuation that releases on a late acquire so the slot cannot be abandoned.
         /// </summary>
+        /// <param name="dumpWaitTask">In-flight or completed dump-slot wait.</param>
+        private void ReleaseDumpSlotIfWaitAcquiredOrAbandon(Task dumpWaitTask)
+        {
+            if (dumpWaitTask.IsCompleted)
+            {
+                if (dumpWaitTask.Status == TaskStatus.RanToCompletion)
+                {
+                    _dumpSlot.Release();
+                }
+
+                return;
+            }
+
+            _ = dumpWaitTask.ContinueWith(
+                static (t, state) =>
+                {
+                    if (t.Status == TaskStatus.RanToCompletion)
+                    {
+                        ((SemaphoreSlim)state!).Release();
+                    }
+                },
+                _dumpSlot,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
+        /// <summary>
+        /// Best-effort fault of the pending rotation that sealed <paramref name="failedBuffer"/> after a
+        /// dump worker failure (does not take the append gate; may race with completion).
+        /// </summary>
+        /// <remarks>
+        /// Must not fault a newer pending rotation for a different sealed buffer. While dump N runs,
+        /// publishers may already have installed a pending rotation for buffer N+1; waking that TCS
+        /// with dump N's failure would complete the wrong waiters.
+        /// </remarks>
+        /// <param name="failedBuffer">Sealed buffer whose dump failed.</param>
         /// <param name="ex">Underlying dump failure.</param>
-        private void SignalPendingRotationFault(Exception ex)
+        private void SignalPendingRotationFault(MemorySegmentBuffer failedBuffer, Exception ex)
         {
             var pending = _pendingRotation;
-            if (pending is null)
+            if (pending is null || !ReferenceEquals(pending.SealedBuffer, failedBuffer))
             {
                 return;
             }
@@ -1792,6 +1969,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <returns>Fill sample attached to the dump job / metrics.</returns>
         private FillSnapshot CaptureAndResetFillState(MemorySegmentBuffer sealedBuf)
         {
+            var sealedUtcTicks = DateTime.UtcNow.Ticks;
             var snapshot = new FillSnapshot(
                 sealedBuf.SegmentId,
                 sealedBuf.Used,
@@ -1799,10 +1977,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 _activeActivatedUtcTicks,
                 _activeFirstRecordUtcTicks,
                 _activeLastRecordUtcTicks,
-                DateTime.UtcNow.Ticks,
+                sealedUtcTicks,
                 _activeAppendWorkTicks,
                 _activeGateWaitTicks,
                 DumpSlotWaitStopwatchTicks: 0);
+            _metrics.NoteSealedAwaitingDump(sealedBuf.SegmentId, sealedBuf.Used, sealedUtcTicks, sealedBuf.RecordCount);
             _activeAppendWorkTicks = 0;
             _activeGateWaitTicks = 0;
             _activeFirstRecordUtcTicks = 0;
@@ -1827,6 +2006,12 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             var tempPath = SegmentPathLayout.GetHotSegmentTempPath(root, sealedBuf.SegmentId);
             var finalPath = SegmentPathLayout.GetHotSegmentPath(root, sealedBuf.SegmentId);
             var incomingBytes = (long)sealedBuf.Used;
+            _metrics.NoteSealedAwaitingDump(
+                sealedBuf.SegmentId,
+                incomingBytes,
+                sealedUtcTicks > 0 ? sealedUtcTicks : DateTime.UtcNow.Ticks,
+                fill.ArticleCount);
+            _metrics.NoteDumpInProgress(sealedBuf.SegmentId);
             var totalStart = Stopwatch.GetTimestamp();
             var scheduleDelayTicks = Math.Max(0, totalStart - job.HandoffPublishedStopwatchTimestamp);
             _metrics.AddDumpScheduleDelay(scheduleDelayTicks);
@@ -1881,6 +2066,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                         ForceFlushSegmentToDisk(fs);
                         flushToDiskTicks = Stopwatch.GetTimestamp() - phase;
                         flushToDiskCompletedUtcTicks = DateTime.UtcNow.Ticks;
+                        _metrics.AddOsForceFlushCompletion();
                     }
                 }
                 finally
@@ -1935,6 +2121,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 // Publish succeeded — retention catches up asynchronously (may temporarily overshoot).
                 RequestRetentionSweep("post-publish");
 
+                _metrics.NoteDumpPublished(sealedBuf.SegmentId);
                 _metrics.AddDumpSuccess(
                     new MemoryDumpSegmentSample(
                         sealedBuf.SegmentId,
@@ -1968,12 +2155,27 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                         job.HandoffPublishStopwatchTicks,
                         scheduleDelayTicks,
                         openTicks));
+
+                // Terminal success: the segment is on disk and committed to SQLite. Recorded after the last
+                // step that can throw so a segment never counts as both dumped and failed.
+                TryRecordDumpSuccessMetrics(
+                    incomingBytes,
+                    fill.ArticleCount,
+                    totalStart,
+                    writeTicks,
+                    flushManagedTicks + flushToDiskTicks,
+                    renameTicks);
             }
             catch (Exception ex)
             {
                 _metrics.AddDumpFailure();
+                TryRecordDumpFailureMetrics();
+                Volatile.Write(ref _dumpFaultUtcTicks, DateTime.UtcNow.Ticks);
+                Volatile.Write(ref _dumpFaultSegmentId, sealedBuf.SegmentId);
+                Volatile.Write(ref _dumpFaultErrorType, ex.GetType().Name);
                 Volatile.Write(ref _dumpFault, ex);
-                SignalPendingRotationFault(ex);
+                // Keep sealedBuf in the undumped backlog (InProgress) — process-local durability exposure.
+                SignalPendingRotationFault(sealedBuf, ex);
                 MemoryDumpRetentionLogMessages.SegmentDumpFailed(
                     _logger,
                     ex,
@@ -2003,6 +2205,65 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 }
 
                 _dumpSlot.Release();
+            }
+        }
+
+        /// <summary>Records dump success and RWCache I/O without allowing metrics faults into the dump path.</summary>
+        private static void TryRecordDumpSuccessMetrics(
+            long incomingBytes,
+            long articleCount,
+            long totalStart,
+            long writeTicks,
+            long flushTicks,
+            long renameTicks)
+        {
+            try
+            {
+                var prometheus = StoragePrometheusMetrics.Current;
+                prometheus.RecordSegmentDumped(incomingBytes);
+                prometheus.ObserveSegmentDumpSeconds(Stopwatch.GetElapsedTime(totalStart).TotalSeconds);
+                prometheus.ObserveSegmentSizeBytes(incomingBytes);
+                prometheus.ObserveArticlesPerSegment(articleCount);
+                var writeSeconds = writeTicks / (double)Stopwatch.Frequency;
+                prometheus.RecordStorageIo(
+                    StoragePrometheusTiers.RwCache,
+                    StoragePrometheusIoOps.Write,
+                    incomingBytes,
+                    writeSeconds);
+                if (flushTicks > 0)
+                {
+                    prometheus.RecordStorageIo(
+                        StoragePrometheusTiers.RwCache,
+                        StoragePrometheusIoOps.Flush,
+                        bytes: 0,
+                        flushTicks / (double)Stopwatch.Frequency);
+                }
+
+                prometheus.RecordStorageIo(
+                    StoragePrometheusTiers.RwCache,
+                    StoragePrometheusIoOps.Rename,
+                    bytes: 0,
+                    renameTicks / (double)Stopwatch.Frequency);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        /// <summary>Records dump failure without allowing metrics faults into the dump path.</summary>
+        private static void TryRecordDumpFailureMetrics()
+        {
+            try
+            {
+                var prometheus = StoragePrometheusMetrics.Current;
+                prometheus.RecordSegmentDumpFailure();
+                prometheus.RecordStorageIoFailure(StoragePrometheusTiers.RwCache, StoragePrometheusIoOps.Write);
+                prometheus.RecordWorkerFailure(StoragePrometheusWorkers.SegmentDump);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
             }
         }
 
@@ -2098,10 +2359,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                         var flushStart = Stopwatch.GetTimestamp();
                         fs.Flush(flushToDisk: true);
                         _metrics.AddDeferredFlushCompleted(Stopwatch.GetTimestamp() - flushStart);
+                        StoragePrometheusMetrics.Current.RecordDeferredFlush(
+                            StoragePrometheusOutcomes.DeferredFlush.Success);
                     }
                     catch (Exception) when (!cancellationToken.IsCancellationRequested)
                     {
                         // Best-effort deferred persistence; skip failures without faulting ingest.
+                        StoragePrometheusMetrics.Current.RecordDeferredFlush(
+                            StoragePrometheusOutcomes.DeferredFlush.Failure);
                     }
                 }
             }
@@ -2282,11 +2547,16 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             string locator,
             bool coldTier)
         {
+            var tier = coldTier ? StoragePrometheusTiers.RoCache : StoragePrometheusTiers.RwCache;
             if (!_diskLeases.TryAcquire(entry.SegmentId))
             {
+                TryRecordLeaseAcquire(StoragePrometheusOutcomes.Lease.Tombstoned);
                 return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.NotFound, null, locator));
             }
 
+            TryRecordLeaseAcquire(StoragePrometheusOutcomes.Lease.Success);
+            TryAdjustLeasesActive(1);
+            var openStart = Stopwatch.GetTimestamp();
             try
             {
                 if (_readHandles is not null && _readHandles.TryGetHandle(entry.SegmentId, path, out var handle))
@@ -2295,13 +2565,23 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     if (entry.PayloadOffset + entry.PayloadLength > len)
                     {
                         _diskLeases.Release(entry.SegmentId);
+                        TryAdjustLeasesActive(-1);
                         return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.NotFound, null, locator));
                     }
 
                     Stream stream = new LeaseReleasingStream(
                         new RandomAccessBoundedReadStream(handle, entry.PayloadOffset, entry.PayloadLength),
-                        () => _diskLeases.Release(entry.SegmentId));
-                    return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.Found, stream, locator));
+                        () =>
+                        {
+                            _diskLeases.Release(entry.SegmentId);
+                            TryAdjustLeasesActive(-1);
+                        });
+                    TryRecordStorageIo(tier, StoragePrometheusIoOps.Read, entry.PayloadLength, openStart);
+                    return ValueTask.FromResult(new HotArticleOpenResult(
+                        HotArticleOpenStatus.Found,
+                        stream,
+                        locator,
+                        tier));
                 }
 
                 var file = new FileStream(
@@ -2315,18 +2595,30 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 {
                     file.Dispose();
                     _diskLeases.Release(entry.SegmentId);
+                    TryAdjustLeasesActive(-1);
                     return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.NotFound, null, locator));
                 }
 
                 Stream owned = new LeaseReleasingStream(
                     new BoundedReadStream(file, entry.PayloadOffset, entry.PayloadLength),
-                    () => _diskLeases.Release(entry.SegmentId));
-                return ValueTask.FromResult(new HotArticleOpenResult(HotArticleOpenStatus.Found, owned, locator));
+                    () =>
+                    {
+                        _diskLeases.Release(entry.SegmentId);
+                        TryAdjustLeasesActive(-1);
+                    });
+                TryRecordStorageIo(tier, StoragePrometheusIoOps.Read, entry.PayloadLength, openStart);
+                return ValueTask.FromResult(new HotArticleOpenResult(
+                    HotArticleOpenStatus.Found,
+                    owned,
+                    locator,
+                    tier));
             }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or IOException)
             {
                 _diskLeases.Release(entry.SegmentId);
-                MarkSegmentUnavailable(entry.SegmentId, path, ex);
+                TryAdjustLeasesActive(-1);
+                TryRecordStorageIoFailure(tier, StoragePrometheusIoOps.Read);
+                MarkSegmentUnavailable(entry.SegmentId, path, ex, coldTier);
                 // Indexed but unreadable: cold faults may recover with the volume; hot faults are storage errors.
                 // Never report NotFound for an indexed article solely because disk I/O failed.
                 var status = coldTier ? HotArticleOpenStatus.Unavailable : HotArticleOpenStatus.StorageError;
@@ -2335,7 +2627,98 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             catch
             {
                 _diskLeases.Release(entry.SegmentId);
+                TryAdjustLeasesActive(-1);
                 throw;
+            }
+        }
+
+        private static void TryRecordLeaseAcquire(string result)
+        {
+            try
+            {
+                StoragePrometheusMetrics.Current.RecordLeaseAcquire(result);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        private static void TryAdjustLeasesActive(int delta)
+        {
+            try
+            {
+                StoragePrometheusMetrics.Current.AdjustLeasesActive(delta);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        private static void TryRecordStorageIo(string tier, string op, long bytes, long startTimestamp)
+        {
+            try
+            {
+                StoragePrometheusMetrics.Current.RecordStorageIo(
+                    tier,
+                    op,
+                    bytes,
+                    Stopwatch.GetElapsedTime(startTimestamp).TotalSeconds);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        private static void TryRecordStorageIoFailure(string tier, string op)
+        {
+            try
+            {
+                StoragePrometheusMetrics.Current.RecordStorageIoFailure(tier, op);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        private static void TryAdjustLeaseDrainWaiting(int delta)
+        {
+            try
+            {
+                StoragePrometheusMetrics.Current.AdjustLeaseDrainWaiting(delta);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        private static void TryRecordLeaseDrain(string result, long startTimestamp)
+        {
+            try
+            {
+                var prometheus = StoragePrometheusMetrics.Current;
+                prometheus.ObserveLeaseDrainSeconds(Stopwatch.GetElapsedTime(startTimestamp).TotalSeconds);
+                prometheus.RecordLeaseDrain(result);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        private static void TryRecordHotDeletedBytes(long bytes)
+        {
+            try
+            {
+                StoragePrometheusMetrics.Current.RecordHotDeletedBytes(bytes);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
             }
         }
 
@@ -2448,6 +2831,14 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     Volatile.Write(ref _retentionSweepNeeded, 0);
                     while (_retention.TrySelectOldestVictim(out var victim))
                     {
+                        // Cold-published segments must never enter ordinary hot eviction, even if a
+                        // migration claim was incorrectly released after PublishColdSegmentLocation.
+                        if (_coldPaths.ContainsKey(victim.SegmentId))
+                        {
+                            EnsureColdPublishedHotDeletePending(victim.SegmentId);
+                            continue;
+                        }
+
                         if (BeginEviction(victim, reason))
                         {
                             evicted++;
@@ -2482,6 +2873,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// </summary>
         private bool BeginEviction(RetainedSegmentVictim victim, string reason)
         {
+            if (_coldPaths.ContainsKey(victim.SegmentId))
+            {
+                // Authoritative cold copy exists — refuse cascade-delete of SQLite / unindex.
+                EnsureColdPublishedHotDeletePending(victim.SegmentId);
+                return false;
+            }
+
             _diskPaths.TryRemove(victim.SegmentId, out _);
             _sqlite.MarkSegmentPendingDelete(victim.SegmentId, DateTimeOffset.UtcNow);
             UnindexSegmentArticles(victim.SegmentId);
@@ -2497,10 +2895,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 victim.SegmentId,
                 onDrained: () =>
                 {
-                    if (TryDeleteVictim(victim, reason))
-                    {
-                        RequestRetentionSweep(reason);
-                    }
+                    // Always re-arm: success continues convergence; failure must not leave
+                    // _retentionSweepNeeded set while no sweep task is running (async drain after
+                    // the single-flight loop has already exited).
+                    _ = TryDeleteVictim(victim, reason);
+                    RequestRetentionSweep(reason);
                 });
 
             // Tombstone may have invoked onDrained synchronously when refs were already zero.
@@ -2521,6 +2920,12 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             var retainedBefore = _retention.RetainedBytes;
             try
             {
+                if (Volatile.Read(ref _testRetentionDeleteFailuresRemaining) > 0
+                    && Interlocked.Decrement(ref _testRetentionDeleteFailuresRemaining) >= 0)
+                {
+                    throw new IOException("injected retention delete failure");
+                }
+
                 _readHandles?.Remove(victim.SegmentId);
                 if (File.Exists(victim.Path))
                 {
@@ -2550,13 +2955,52 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 _retention.ClearPendingDelete(victim.SegmentId);
                 // Keep tombstone + absent index/path so readers stay rejected; retry later.
                 // SQLite remains PendingDelete until a successful physical delete.
-                Volatile.Write(ref _retentionSweepNeeded, 1);
+                // Re-arm even when the caller is an async onDrained after the sweep task exited.
+                RequestRetentionSweep(reason);
                 return false;
             }
         }
 
         /// <summary>True when a segment has an authoritative cold path.</summary>
         internal bool IsColdSegment(uint segmentId) => _coldPaths.ContainsKey(segmentId);
+
+        /// <summary>
+        /// Test seam: when set, replaces <see cref="File.Delete(string)"/> for hot-source removal so
+        /// I/O failures after cold publish can be injected without OS-specific file locks.
+        /// </summary>
+        internal Action<string>? HotSourceDeleteOverrideForTests { get; set; }
+
+        /// <summary>
+        /// Test seam: when set, replaces <see cref="File.Delete(string)"/> for cold-segment eviction
+        /// so physical delete failures can be injected without OS-specific file locks.
+        /// </summary>
+        internal Action<string>? ColdSourceDeleteOverrideForTests { get; set; }
+
+        /// <summary>
+        /// True when the cold registry still accounts <paramref name="segmentId"/> as pending-delete
+        /// (tombstoned/unindexed, physical delete not yet completed).
+        /// </summary>
+        /// <param name="segmentId">Cold segment id.</param>
+        /// <returns><see langword="true"/> when pending-delete accounting still holds the bytes.</returns>
+        internal bool IsColdPendingDelete(uint segmentId) =>
+            _coldRegistry.TryGetValue(segmentId, out var reg) && Volatile.Read(ref reg.PendingDelete) != 0;
+
+        /// <summary>
+        /// Test seam: attempts ordinary hot retention victim selection (respects migration protection).
+        /// </summary>
+        /// <param name="victim">Selected victim when true.</param>
+        /// <returns><see langword="true"/> when a victim was selected.</returns>
+        internal bool TrySelectOldestHotVictimForTests(out RetainedSegmentVictim victim) =>
+            _retention.TrySelectOldestVictim(out victim);
+
+        /// <summary>
+        /// Test seam: invokes <see cref="BeginEviction"/> (refuses cold-published segments).
+        /// </summary>
+        /// <param name="victim">Candidate hot retention victim.</param>
+        /// <param name="reason">Diagnostic reason.</param>
+        /// <returns><see langword="true"/> when deleted immediately.</returns>
+        internal bool TryBeginEvictionForTests(RetainedSegmentVictim victim, string reason) =>
+            BeginEviction(victim, reason);
 
         /// <summary>True when a segment still has a hot disk path.</summary>
         internal bool IsHotDiskSegment(uint segmentId) => _diskPaths.ContainsKey(segmentId);
@@ -2780,7 +3224,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             try
             {
                 _readHandles?.Remove(victim.SegmentId);
-                if (File.Exists(victim.Path))
+                if (ColdSourceDeleteOverrideForTests is { } deleteOverride)
+                {
+                    deleteOverride(victim.Path);
+                }
+                else if (File.Exists(victim.Path))
                 {
                     File.Delete(victim.Path);
                 }
@@ -2909,9 +3357,20 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             return false;
         }
 
-        /// <summary>Releases a migration claim after failure (hot source preserved).</summary>
+        /// <summary>
+        /// Releases a migration claim after a <em>pre-cold-publish</em> failure (hot source preserved).
+        /// When an authoritative cold location already exists, the claim is retained as
+        /// cold-published / hot-delete-pending instead — ordinary hot eviction must not select it.
+        /// </summary>
+        /// <param name="segmentId">Segment whose pre-publish migration claim is released.</param>
         internal void ReleaseHotMigrationClaim(uint segmentId)
         {
+            if (_coldPaths.ContainsKey(segmentId))
+            {
+                EnsureColdPublishedHotDeletePending(segmentId);
+                return;
+            }
+
             _retention.ReleaseMigrationClaim(segmentId);
             var index = _migrationIndex;
             if (index is not null && index.TryGet(segmentId, out var rec) && rec.Tier == HotSegmentTier.Migrating)
@@ -2923,8 +3382,163 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         }
 
         /// <summary>
-        /// Installs the published cold path as authoritative for new readers while hot leases drain.
+        /// True when <paramref name="segmentId"/> is held under a migration claim or
+        /// cold-published hot-delete-pending protection (skipped by ordinary hot retention).
         /// </summary>
+        /// <param name="segmentId">Segment id to inspect.</param>
+        /// <returns><see langword="true"/> when retention will not select the segment as a hot victim.</returns>
+        internal bool IsMigrationProtected(uint segmentId) => _retention.IsMigrating(segmentId);
+
+        /// <summary>
+        /// Keeps a cold-published segment protected from ordinary hot eviction while the hot source
+        /// file may still exist. Prefers retaining both copies over cascade-deleting SQLite.
+        /// </summary>
+        /// <param name="segmentId">Segment with an authoritative cold location.</param>
+        internal void EnsureColdPublishedHotDeletePending(uint segmentId)
+        {
+            if (!_coldPaths.ContainsKey(segmentId))
+            {
+                return;
+            }
+
+            var root = _root ?? Path.GetFullPath(_options.RootDirectory);
+            var hotPath = SegmentPathLayout.GetHotSegmentPath(root, segmentId);
+            var index = _migrationIndex;
+            HotSegmentMigrationRecord? rec = null;
+            if (index is not null && index.TryGet(segmentId, out var existing))
+            {
+                rec = existing;
+                if (!string.IsNullOrWhiteSpace(existing.HotPath))
+                {
+                    hotPath = existing.HotPath;
+                }
+            }
+
+            long length = 0;
+            if (rec is not null && rec.Length > 0)
+            {
+                length = rec.Length;
+            }
+            else if (_coldRegistry.TryGetValue(segmentId, out var reg))
+            {
+                length = reg.Length;
+            }
+            else if (File.Exists(hotPath))
+            {
+                length = new FileInfo(hotPath).Length;
+            }
+
+            var retained = _retention.GetRetainedSegmentIdsAscending();
+            var inRetention = false;
+            for (var i = 0; i < retained.Length; i++)
+            {
+                if (retained[i] == segmentId)
+                {
+                    inRetention = true;
+                    break;
+                }
+            }
+
+            if (!inRetention && File.Exists(hotPath))
+            {
+                _retention.AddPublished(segmentId, hotPath, length);
+            }
+
+            _retention.EnsureMigrationProtected(segmentId);
+
+            if (index is not null)
+            {
+                var record = rec ?? new HotSegmentMigrationRecord { SegmentId = segmentId };
+                record.Tier = HotSegmentTier.Cold;
+                record.HotPath = File.Exists(hotPath) ? hotPath : record.HotPath;
+                if (_coldPaths.TryGetValue(segmentId, out var coldPath))
+                {
+                    record.ColdPath = coldPath;
+                }
+
+                if (_coldRegistry.TryGetValue(segmentId, out var coldReg)
+                    && !string.IsNullOrWhiteSpace(coldReg.VolumeId))
+                {
+                    record.JbodVolumeId = coldReg.VolumeId;
+                }
+
+                if (length > 0)
+                {
+                    record.Length = length;
+                }
+
+                index.Upsert(record);
+            }
+
+            Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
+        }
+
+        /// <summary>
+        /// Selects one cold-published segment on <paramref name="jbodVolumeId"/> whose hot source
+        /// still needs lease-safe deletion. Keeps migration protection while the delete is attempted.
+        /// </summary>
+        /// <param name="jbodVolumeId">Destination volume id that owns the cold copy.</param>
+        /// <param name="victim">Hot source victim when pending work exists.</param>
+        /// <returns><see langword="true"/> when a pending hot delete was found.</returns>
+        internal bool TryTakeColdPublishedHotDeletePending(
+            string jbodVolumeId,
+            out RetainedSegmentVictim victim)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(jbodVolumeId);
+            var index = _migrationIndex;
+            if (index is null)
+            {
+                victim = default;
+                return false;
+            }
+
+            foreach (var rec in index.Snapshot())
+            {
+                if (rec.Tier != HotSegmentTier.Cold)
+                {
+                    continue;
+                }
+
+                if (!string.Equals(rec.JbodVolumeId, jbodVolumeId, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!_coldPaths.ContainsKey(rec.SegmentId))
+                {
+                    continue;
+                }
+
+                var hotPath = rec.HotPath;
+                if (string.IsNullOrWhiteSpace(hotPath))
+                {
+                    var root = _root ?? Path.GetFullPath(_options.RootDirectory);
+                    hotPath = SegmentPathLayout.GetHotSegmentPath(root, rec.SegmentId);
+                }
+
+                if (!File.Exists(hotPath))
+                {
+                    continue;
+                }
+
+                EnsureColdPublishedHotDeletePending(rec.SegmentId);
+                var length = rec.Length > 0 ? rec.Length : new FileInfo(hotPath).Length;
+                victim = new RetainedSegmentVictim(rec.SegmentId, hotPath, length);
+                return true;
+            }
+
+            victim = default;
+            return false;
+        }
+
+        /// <summary>
+        /// Installs the published cold path as authoritative for new readers while hot leases drain.
+        /// Leaves the segment migration-protected until <see cref="CompleteHotSourceDeletionAfterMigrationAsync"/>
+        /// removes the hot source; failures after this point must not release ordinary hot eviction eligibility.
+        /// </summary>
+        /// <param name="victim">Hot source still accounted in retention.</param>
+        /// <param name="coldPath">Final cold <c>.hsg</c> path.</param>
+        /// <param name="jbodVolumeId">Configured JBOD volume id for the cold copy.</param>
         internal void PublishColdSegmentLocation(
             RetainedSegmentVictim victim,
             string coldPath,
@@ -2932,6 +3546,23 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(coldPath);
             ArgumentException.ThrowIfNullOrWhiteSpace(jbodVolumeId);
+
+            // Durable location first: SQLite is the restart authority. Mutating in-memory cold/hot
+            // maps before a successful commit left a window where RAM advertised cold while SQLite
+            // still recorded hot after a failed CommitColdSegmentLocation.
+            var coldFull = Path.GetFullPath(coldPath);
+            var shardDir = Path.GetDirectoryName(coldFull)
+                ?? throw new InvalidOperationException("Cold path has no shard directory.");
+            var jbodRoot = Path.GetDirectoryName(shardDir)
+                ?? throw new InvalidOperationException("Cold path has no JBOD root.");
+            var relative = Path.GetRelativePath(jbodRoot, coldFull).Replace('\\', '/');
+            _sqlite.CommitColdSegmentLocation(
+                victim.SegmentId,
+                jbodVolumeId,
+                relative,
+                victim.Length,
+                DateTimeOffset.UtcNow);
+
             RegisterColdSegment(victim.SegmentId, coldPath, jbodVolumeId, victim.Length);
             _diskPaths.TryRemove(victim.SegmentId, out _);
             var index = _migrationIndex;
@@ -2945,45 +3576,84 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 Length = victim.Length,
             });
 
-            var coldFull = Path.GetFullPath(coldPath);
-            var shardDir = Path.GetDirectoryName(coldFull)
-                ?? throw new InvalidOperationException("Cold path has no shard directory.");
-            var jbodRoot = Path.GetDirectoryName(shardDir)
-                ?? throw new InvalidOperationException("Cold path has no JBOD root.");
-            var relative = Path.GetRelativePath(jbodRoot, coldFull).Replace('\\', '/');
-            _sqlite.CommitColdSegmentLocation(
-                victim.SegmentId,
-                jbodVolumeId,
-                relative,
-                victim.Length,
-                DateTimeOffset.UtcNow);
+            // Cold is now authoritative — keep hot-delete-pending protection even if a caller
+            // later invokes ReleaseHotMigrationClaim.
+            _retention.EnsureMigrationProtected(victim.SegmentId);
         }
 
         /// <summary>
         /// Deletes the NVMe source after cold publish once hot reader leases drain, then drops hot retention bytes.
+        /// Idempotent when the hot file is already gone. Does not touch the authoritative cold SQLite row.
         /// </summary>
+        /// <param name="victim">Hot source path/length accounted in retention.</param>
+        /// <param name="cancellationToken">Cancels the lease wait; cold-published state is preserved by the caller.</param>
+        /// <param name="leaseDrainTimeout">
+        /// Maximum wait for disk reader leases; defaults to five minutes. Tests may inject a short bound.
+        /// </param>
+        /// <exception cref="TimeoutException">Leases did not drain before <paramref name="leaseDrainTimeout"/>.</exception>
         internal async Task CompleteHotSourceDeletionAfterMigrationAsync(
             RetainedSegmentVictim victim,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            TimeSpan? leaseDrainTimeout = null)
         {
-            var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(5);
-            while (_diskLeases.GetRefCount(victim.SegmentId) > 0)
+            var timeout = leaseDrainTimeout ?? TimeSpan.FromMinutes(5);
+            var deadline = DateTime.UtcNow + timeout;
+            var drainStart = Stopwatch.GetTimestamp();
+            TryAdjustLeaseDrainWaiting(1);
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (DateTime.UtcNow >= deadline)
+                while (_diskLeases.GetRefCount(victim.SegmentId) > 0)
                 {
-                    throw new TimeoutException(
-                        "Timed out waiting for hot reader leases before deleting migrated segment "
-                        + victim.SegmentId.ToString());
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (DateTime.UtcNow >= deadline)
+                    {
+                        TryRecordLeaseDrain(
+                            StoragePrometheusOutcomes.LeaseDrain.Timeout,
+                            drainStart);
+                        throw new TimeoutException(
+                            "Timed out waiting for hot reader leases before deleting migrated segment "
+                            + victim.SegmentId.ToString());
+                    }
+
+                    await Task.Delay(5, cancellationToken).ConfigureAwait(false);
                 }
 
-                await Task.Delay(5, cancellationToken).ConfigureAwait(false);
+                TryRecordLeaseDrain(StoragePrometheusOutcomes.LeaseDrain.Success, drainStart);
+            }
+            catch (OperationCanceledException)
+            {
+                TryRecordLeaseDrain(StoragePrometheusOutcomes.LeaseDrain.Cancelled, drainStart);
+                throw;
+            }
+            finally
+            {
+                TryAdjustLeaseDrainWaiting(-1);
             }
 
             _readHandles?.Remove(victim.SegmentId);
-            if (File.Exists(victim.Path))
+            var deleteStart = Stopwatch.GetTimestamp();
+            try
             {
-                File.Delete(victim.Path);
+                if (HotSourceDeleteOverrideForTests is { } deleteOverride)
+                {
+                    deleteOverride(victim.Path);
+                }
+                else if (File.Exists(victim.Path))
+                {
+                    File.Delete(victim.Path);
+                }
+
+                TryRecordStorageIo(
+                    StoragePrometheusTiers.RwCache,
+                    StoragePrometheusIoOps.Delete,
+                    victim.Length,
+                    deleteStart);
+                TryRecordHotDeletedBytes(victim.Length);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                TryRecordStorageIoFailure(StoragePrometheusTiers.RwCache, StoragePrometheusIoOps.Delete);
+                throw;
             }
 
             _retention.CompleteMigrationRemoval(victim);
@@ -2991,12 +3661,23 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             var index = _migrationIndex;
             if (index is not null)
             {
+                string? jbodVolumeId = null;
+                if (index.TryGet(victim.SegmentId, out var existing))
+                {
+                    jbodVolumeId = existing.JbodVolumeId;
+                }
+                else if (_coldRegistry.TryGetValue(victim.SegmentId, out var reg))
+                {
+                    jbodVolumeId = reg.VolumeId;
+                }
+
                 index.Upsert(new HotSegmentMigrationRecord
                 {
                     SegmentId = victim.SegmentId,
                     Tier = HotSegmentTier.Cold,
                     HotPath = null,
                     ColdPath = _coldPaths.TryGetValue(victim.SegmentId, out var cold) ? cold : null,
+                    JbodVolumeId = jbodVolumeId,
                     Length = victim.Length,
                 });
             }
@@ -3133,7 +3814,107 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     jbodDestinations);
             }
 
+            // ReplaceInventory clears migration marks. Re-arm cold-published / hot-delete-pending
+            // so ordinary hot retention cannot cascade-delete the authoritative cold SQLite row.
+            RestoreColdPublishedHotDeletePendingAfterRecovery();
+
             Interlocked.Exchange(ref _segmentBytesOnDisk, _retention.RetainedBytes);
+        }
+
+        /// <summary>
+        /// After SQLite location install, re-accounts any remaining hot sources for cold-published
+        /// segments and keeps them migration-protected until lease-safe deletion completes.
+        /// </summary>
+        private void RestoreColdPublishedHotDeletePendingAfterRecovery()
+        {
+            var root = _root ?? Path.GetFullPath(_options.RootDirectory);
+            var index = _migrationIndex;
+
+            void ArmPending(uint segmentId, string hotPath, long length, string? jbodVolumeId, string? coldPath)
+            {
+                if (!_coldPaths.ContainsKey(segmentId) || !File.Exists(hotPath))
+                {
+                    return;
+                }
+
+                var retained = _retention.GetRetainedSegmentIdsAscending();
+                var inRetention = false;
+                for (var i = 0; i < retained.Length; i++)
+                {
+                    if (retained[i] == segmentId)
+                    {
+                        inRetention = true;
+                        break;
+                    }
+                }
+
+                if (!inRetention)
+                {
+                    _retention.AddPublished(segmentId, hotPath, length > 0 ? length : new FileInfo(hotPath).Length);
+                }
+
+                _retention.EnsureMigrationProtected(segmentId);
+
+                if (index is not null)
+                {
+                    var record = index.TryGet(segmentId, out var existing)
+                        ? existing
+                        : new HotSegmentMigrationRecord { SegmentId = segmentId };
+                    record.Tier = HotSegmentTier.Cold;
+                    record.HotPath = hotPath;
+                    record.ColdPath = coldPath ?? record.ColdPath;
+                    if (!string.IsNullOrWhiteSpace(jbodVolumeId))
+                    {
+                        record.JbodVolumeId = jbodVolumeId;
+                    }
+
+                    if (length > 0)
+                    {
+                        record.Length = length;
+                    }
+                    else if (record.Length <= 0)
+                    {
+                        record.Length = new FileInfo(hotPath).Length;
+                    }
+
+                    index.Upsert(record);
+                }
+            }
+
+            if (index is not null)
+            {
+                foreach (var rec in index.Snapshot())
+                {
+                    if (rec.Tier != HotSegmentTier.Cold)
+                    {
+                        continue;
+                    }
+
+                    var hotPath = !string.IsNullOrWhiteSpace(rec.HotPath)
+                        ? rec.HotPath!
+                        : SegmentPathLayout.GetHotSegmentPath(root, rec.SegmentId);
+                    ArmPending(rec.SegmentId, hotPath, rec.Length, rec.JbodVolumeId, rec.ColdPath);
+                }
+            }
+
+            if (_sqlite.IsOpen)
+            {
+                foreach (var seg in _sqlite.ListPublishedSegments())
+                {
+                    if (seg.Tier != IndexedStorageTier.Cold || seg.State != IndexedSegmentState.Published)
+                    {
+                        continue;
+                    }
+
+                    var hotPath = SegmentPathLayout.GetHotSegmentPath(root, seg.SegmentId);
+                    ArmPending(
+                        seg.SegmentId,
+                        hotPath,
+                        seg.FileLengthBytes,
+                        seg.StorageVolumeId,
+                        _coldPaths.TryGetValue(seg.SegmentId, out var cold) ? cold : null);
+                }
+            }
         }
 
         /// <summary>Test helper: waits until retention is at/under target or timeout (readers may delay).</summary>
@@ -3250,12 +4031,22 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
         /// <summary>
         /// After a disk open I/O fault for an indexed article: drops path maps, unindexes articles,
-        /// and marks the segment missing in SQLite when open.
+        /// marks the segment missing in SQLite when open, and records an open-fault counter.
         /// </summary>
         /// <param name="segmentId">Faulted segment.</param>
         /// <param name="path">Path that failed.</param>
         /// <param name="ex">I/O exception (type name logged; payload never logged).</param>
-        private void MarkSegmentUnavailable(uint segmentId, string path, Exception ex)
+        /// <param name="coldTier">
+        /// <see langword="true"/> when the fault was on the cold path (ARTICLE maps to Unavailable);
+        /// <see langword="false"/> for hot (StorageError).
+        /// </param>
+        /// <remarks>
+        /// This is the deferred detection path for presence/retrievability mismatch: <c>cache.requests</c>
+        /// / <see cref="ContainsPublished"/> may have advertised the article until this open failed.
+        /// Subsequent presence lookups return false after unindex. Volume health recovery alone does
+        /// not reinstall Missing SQLite rows onto the RAM index.
+        /// </remarks>
+        private void MarkSegmentUnavailable(uint segmentId, string path, Exception ex, bool coldTier)
         {
             _diskPaths.TryRemove(segmentId, out _);
             _coldPaths.TryRemove(segmentId, out _);
@@ -3266,10 +4057,13 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 _sqlite.MarkSegmentMissing(segmentId, DateTimeOffset.UtcNow);
             }
 
-            MemoryDumpRetentionLogMessages.InventorySkipped(
+            _metrics.AddSegmentOpenFaultUnindexed();
+            MemoryDumpRetentionLogMessages.SegmentOpenFaultUnindexed(
                 _logger,
+                segmentId,
                 path,
-                "segment-unavailable:" + ex.GetType().Name);
+                ex.GetType().Name,
+                coldTier ? "cold" : "hot");
         }
 
         /// <summary>

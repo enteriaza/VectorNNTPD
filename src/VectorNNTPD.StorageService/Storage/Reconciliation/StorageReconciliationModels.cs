@@ -128,6 +128,23 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         /// <value>Counter for <see cref="StorageReconciliationDiscrepancyKind.OrphanPhysicalSegment"/>.</value>
         public long OrphanPhysicalSegments { get; set; }
 
+        /// <summary>
+        /// Aggregate physical bytes of confirmed final orphan <c>.hsg</c> files observed this generation.
+        /// </summary>
+        /// <remarks>
+        /// Physical filesystem consumption for Class B orphans only. Not logical retention inventory
+        /// (<see cref="Index.IndexedSegmentRow.FileLengthBytes"/>) and not a complete pool inventory
+        /// until <see cref="FullTraversalCompleted"/> is true with no worker failure.
+        /// </remarks>
+        /// <value>Sum of orphan file lengths when known.</value>
+        public long OrphanPhysicalBytes { get; set; }
+
+        /// <summary>
+        /// UTC time of the last completed full traversal for this worker (null until one finishes).
+        /// </summary>
+        /// <value>Detection success timestamp for operator visibility.</value>
+        public DateTimeOffset? LastFullTraversalUtc { get; set; }
+
         /// <summary>Physical articles absent from SQLite.</summary>
         /// <value>Counter for <see cref="StorageReconciliationDiscrepancyKind.MissingSqliteArticle"/>.</value>
         public long MissingSqliteArticles { get; set; }

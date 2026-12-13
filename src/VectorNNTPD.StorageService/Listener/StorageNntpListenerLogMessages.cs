@@ -137,5 +137,38 @@ namespace VectorNNTPD.StorageService.Listener
             Level = LogLevel.Error,
             Message = "Storage NNTP Listener connection drain observed unexpected task failure")]
         public static partial void ConnectionDrainFailed(ILogger logger, Exception exception);
+
+        /// <summary>
+        /// Warning: graceful connection drain exceeded <c>GracefulShutdownTimeout</c>; remaining
+        /// sessions are force-closed.
+        /// </summary>
+        /// <param name="logger">Listener logger.</param>
+        /// <param name="Remaining">Tracked connections still running at budget expiry.</param>
+        /// <param name="BudgetMilliseconds">Graceful drain budget that elapsed.</param>
+        [LoggerMessage(
+            EventId = 5414,
+            Level = LogLevel.Warning,
+            Message = "Storage NNTP Listener drain budget expired remaining={Remaining} budgetMs={BudgetMilliseconds}; force-closing sessions")]
+        public static partial void DrainBudgetExpired(ILogger logger, int Remaining, long BudgetMilliseconds);
+
+        /// <summary>Information: force-close issued against one tracked session.</summary>
+        /// <param name="logger">Listener logger.</param>
+        /// <param name="Remote">Remote endpoint string when known.</param>
+        [LoggerMessage(
+            EventId = 5415,
+            Level = LogLevel.Information,
+            Message = "Storage NNTP Listener force-closing session remote={Remote}")]
+        public static partial void SessionForceClosed(ILogger logger, string Remote);
+
+        /// <summary>
+        /// Information: a remaining session received an RFC temporary-unavailable <c>400</c> before force-close.
+        /// </summary>
+        /// <param name="logger">Listener logger.</param>
+        /// <param name="Remote">Remote endpoint string when known.</param>
+        [LoggerMessage(
+            EventId = 5416,
+            Level = LogLevel.Information,
+            Message = "Storage NNTP Listener shutdown notified session with 400 remote={Remote}")]
+        public static partial void SessionShutdownNotified(ILogger logger, string Remote);
     }
 }

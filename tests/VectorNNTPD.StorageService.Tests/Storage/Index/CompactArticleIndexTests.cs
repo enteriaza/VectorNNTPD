@@ -198,48 +198,63 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
             }
         }
         /// <summary>
-        /// Verifies measure allocated bytes per article at100k.
+        /// Verifies structural bucket cost and that pre-sized inserts allocate negligibly per article.
         /// </summary>
+        /// <remarks>
+        /// Uses <see cref="GC.GetAllocatedBytesForCurrentThread"/> over a warmed, pre-sized insert loop.
+        /// Process-wide <see cref="GC.GetTotalMemory"/> is not a valid allocator meter under parallel
+        /// xUnit runs (background GC and other tests contaminate the delta).
+        /// </remarks>
         [Fact]
         public void Measure_AllocatedBytesPerArticle_At100k()
         {
             const int n = 100_000;
-            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-            GC.WaitForPendingFinalizers();
-            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-            var before = GC.GetTotalMemory(forceFullCollection: true);
+
+            // Pre-create keys outside the measurement window (digest arrays / hashing allocate).
+            var ids = new HashedMessageId[n];
+            for (var i = 0; i < n; i++)
+            {
+                ids[i] = HashedMessageId.FromDigest(CreateDigest(i));
+            }
+
+            // Warm JIT + insert path on a throwaway index so measurement excludes cold compilation.
+            {
+                var warm = new CompactArticleIndex(n);
+                for (var i = 0; i < 2_000; i++)
+                {
+                    Assert.True(warm.TryAdd(ids[i], new SegmentIndexEntry((uint)(i % 1000), (uint)(64 + (i % 1000)), 100)));
+                }
+            }
 
             var index = new CompactArticleIndex(n);
             var sw = Stopwatch.StartNew();
+            var beforeAlloc = GC.GetAllocatedBytesForCurrentThread();
             for (var i = 0; i < n; i++)
             {
-                var id = HashedMessageId.FromDigest(CreateDigest(i));
-                Assert.True(index.TryAdd(id, new SegmentIndexEntry((uint)(i % 1000), (uint)(64 + (i % 1000)), 100)));
+                Assert.True(index.TryAdd(ids[i], new SegmentIndexEntry((uint)(i % 1000), (uint)(64 + (i % 1000)), 100)));
             }
 
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - beforeAlloc;
             sw.Stop();
-            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-            var after = GC.GetTotalMemory(forceFullCollection: true);
-            var delta = after - before;
-            var perArticle = delta / (double)n;
+
+            var perArticleAlloc = allocated / (double)n;
             var bucketBytes = index.BucketArrayBytes;
             var theoretical = CompactArticleIndex.EstimateBucketArrayBytes(n);
 
             Assert.Equal(n, index.Count);
             Assert.True(bucketBytes >= theoretical * 0.9);
-            // Bucket array is the structural cost (~48 B/slot at ≤0.70 load). GC.GetTotalMemory
-            // includes allocator slack; keep well below ConcurrentDictionary (~100+ B/entry objects).
+            // Bucket array is the structural cost (~48 B/slot at ≤0.70 load).
             Assert.True(
                 bucketBytes / (double)n < 80,
                 "Bucket bytes/article " + (bucketBytes / (double)n).ToString("F1"));
-            Assert.True(perArticle < 200, "Observed managed growth " + perArticle.ToString("F1") + " B/article");
+            // Pre-sized TryAdd must not grow the bucket array; keep per-article alloc tiny.
+            Assert.True(
+                perArticleAlloc < 8,
+                "Insert allocated " + perArticleAlloc.ToString("F2") + " B/article (thread-local)");
             Assert.True(sw.Elapsed < TimeSpan.FromSeconds(30));
 
-            // Lookup smoke
-            var probe = HashedMessageId.FromDigest(CreateDigest(42));
+            var probe = ids[42];
             Assert.True(index.TryGet(probe, out _));
-            _ = perArticle;
-            _ = bucketBytes;
         }
 
         /// <summary>
@@ -263,12 +278,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         /// <param name="directory">Directory that holds the temporary index or inventory.</param>
         /// <returns>Result used by the surrounding StorageService test.</returns>
         private static StorageSqliteIndex CreateSqlite(string directory) =>
-            new(Options.Create(new StorageIndexOptions
-            {
-                Directory = directory,
-                FileName = "articles.db",
-                Enabled = true,
-            }));
+            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(directory, "ArticlesDB.sqlite"));
 
         /// <summary>
         /// Best-effort recursive delete that swallows cleanup failures.

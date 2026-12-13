@@ -11,6 +11,7 @@ using VectorNNTPD.Common.Core;
 using VectorNNTPD.Common.NntpDb;
 using VectorNNTPD.StorageService.Acme;
 using VectorNNTPD.StorageService.Configuration;
+using VectorNNTPD.StorageService.Diagnostics.Prometheus;
 using VectorNNTPD.StorageService.Hosting.Systemd;
 using VectorNNTPD.StorageService.Listener;
 using VectorNNTPD.StorageService.NntpDb;
@@ -89,7 +90,9 @@ namespace VectorNNTPD.StorageService.Hosting
             {
                 var opts = sp.GetRequiredService<IOptions<StorageIndexOptions>>().Value;
                 return opts.Enabled
-                    ? new StorageSqliteIndex(sp.GetRequiredService<IOptions<StorageIndexOptions>>())
+                    ? new StorageSqliteIndex(
+                        sp.GetRequiredService<IOptions<StorageIndexOptions>>(),
+                        sp.GetRequiredService<IOptions<StorageServerOptions>>())
                     : new NullStorageSqliteIndex();
             });
 
@@ -128,6 +131,21 @@ namespace VectorNNTPD.StorageService.Hosting
                     validateSharedCredentials: false));
             builder.Services.AddSingleton<IValidateOptions<AcmeCloudflareOptions>, TlsOnlyAcmeCloudflareOptionsValidator>();
             builder.Services.AddSingleton<IDnsPublicationLease, ListenerBoundDnsPublicationLease>();
+            // TimeProvider and ApplicationHealth must be registered before ACME observation so the
+            // watchdog can resolve them; ApplicationHealth uses Lazy<ApplicationLifecycle> to avoid a
+            // cycle with the application-service graph that includes ACME.
+            builder.Services.TryAddSingleton(TimeProvider.System);
+            builder.Services.AddSingleton(static provider =>
+                new ApplicationHealth(
+                    new Lazy<ApplicationLifecycle>(provider.GetRequiredService<ApplicationLifecycle>),
+                    provider.GetRequiredService<TimeProvider>()));
+            builder.Services.AddSingleton<IApplicationHealth>(static provider =>
+                provider.GetRequiredService<ApplicationHealth>());
+            builder.Services.AddSingleton<IAcmeCertificateObservation>(static provider =>
+                new AcmeCertificateWatchdog(
+                    provider.GetRequiredService<ApplicationHealth>(),
+                    provider.GetRequiredService<ILogger<AcmeCertificateWatchdog>>(),
+                    provider.GetRequiredService<TimeProvider>()));
             builder.Services.AddAcmeCloudflareInfrastructure();
 
             builder.Services.TryAddSingleton<StorageServerRuntimeOptionsSource>();
@@ -139,8 +157,6 @@ namespace VectorNNTPD.StorageService.Hosting
                 {
                     host.ShutdownTimeout = options.Value.GracefulShutdownTimeout;
                 });
-
-            builder.Services.TryAddSingleton(TimeProvider.System);
             builder.Services.TryAddSingleton<IRabbitMqConnectionNameProvider>(static sp =>
                 new DelegateRabbitMqConnectionNameProvider(() =>
                     RabbitMqRuntimeOptions.GetDefaultConnectionName(
@@ -149,7 +165,7 @@ namespace VectorNNTPD.StorageService.Hosting
             builder.Services.AddRabbitMqInfrastructure();
 
             builder.Services.TryAddSingleton<IFileSystemCapacityProbe, DriveInfoFileSystemCapacityProbe>();
-            builder.Services.TryAddSingleton<IStorageVolumeInventoryStore, FileStorageVolumeInventoryStore>();
+            builder.Services.TryAddSingleton<IStorageVolumeInventoryStore, SqliteStorageVolumeInventoryStore>();
             builder.Services.TryAddSingleton<StorageVolumeRegistry>();
             builder.Services.TryAddSingleton<IStorageVolumeRegistry>(static sp =>
                 sp.GetRequiredService<StorageVolumeRegistry>());
@@ -175,13 +191,13 @@ namespace VectorNNTPD.StorageService.Hosting
             builder.Services.TryAddSingleton(static sp =>
             {
                 var spool = sp.GetRequiredService<IOptions<StorageSpoolOptions>>().Value;
-                var hot = spool.Hot ?? throw new InvalidOperationException("StorageSpool:Hot is required.");
-                var article = hot.ArticleStore ?? new HotArticleStoreOptions();
-                var jbodEntries = spool.Jbod ?? [];
-                var cold = new List<(string VolumeId, string JbodPath)>(jbodEntries.Length);
-                for (var i = 0; i < jbodEntries.Length; i++)
+                var rwCache = spool.RWCache
+                    ?? throw new InvalidOperationException("StorageServer:StorageSpool:RWCache is required.");
+                var roCacheEntries = spool.ROCache ?? [];
+                var cold = new List<(string VolumeId, string JbodPath)>(roCacheEntries.Length);
+                for (var i = 0; i < roCacheEntries.Length; i++)
                 {
-                    var entry = jbodEntries[i];
+                    var entry = roCacheEntries[i];
                     if (entry is null || string.IsNullOrWhiteSpace(entry.Path))
                     {
                         continue;
@@ -196,9 +212,9 @@ namespace VectorNNTPD.StorageService.Hosting
                 return new MemoryDumpSegmentStore(
                     new MemoryDumpSegmentOptions
                     {
-                        RootDirectory = Path.GetFullPath(hot.Directory.Trim()),
-                        LogicalMaxBytes = hot.MaxBytes,
-                        PersistenceMode = article.FlushToDiskOnPublish
+                        RootDirectory = Path.GetFullPath(rwCache.Path.Trim()),
+                        LogicalMaxBytes = rwCache.MaxBytes,
+                        PersistenceMode = rwCache.FlushToDiskOnPublish
                             ? MemoryDumpPersistenceMode.FlushBeforePublish
                             : MemoryDumpPersistenceMode.NoForcedFlush,
                     },
@@ -293,7 +309,6 @@ namespace VectorNNTPD.StorageService.Hosting
                 sp.GetRequiredService<IApplicationLifecycleOptions>(),
                 sp.GetRequiredService<ILogger<ApplicationLifecycle>>()));
             builder.Services.AddSingleton<StorageServerHostShutdown>();
-            builder.Services.AddSingleton<IApplicationHealth, ApplicationHealth>();
 
             builder.Services.TryAddSingleton<ISystemdNotifyBridge, SystemdNotifyBridge>();
             builder.Services.TryAddSingleton<ISystemdRuntime, SystemdRuntime>();
@@ -304,7 +319,55 @@ namespace VectorNNTPD.StorageService.Hosting
             builder.Services.AddHostedService<SystemdWatchdogService>();
             builder.Services.AddHostedService<StorageServerHostedService>();
 
+            // Prometheus export is last so ambient metrics install after the application lifecycle is Running
+            // and are uninstalled first on host stop.
+            builder.Services.AddSingleton<IStoragePrometheusMetrics>(static provider =>
+                new StoragePrometheusMetrics(ResolvePrometheusInstance(provider)));
+            builder.Services.AddSingleton(static provider =>
+                new PrometheusPushExporterHostedService(
+                    provider.GetRequiredService<INntpSharedConfigurationCatalogue>(),
+                    provider.GetRequiredService<IStoragePrometheusMetrics>(),
+                    provider.GetRequiredService<MemoryDumpSegmentStore>(),
+                    provider.GetRequiredService<HotSegmentMigrationMetrics>(),
+                    provider.GetRequiredService<IStorageVolumeRegistry>(),
+                    provider.GetRequiredService<StorageCapacitySnapshotState>(),
+                    provider.GetRequiredService<ILogger<PrometheusPushExporterHostedService>>(),
+                    TimeProvider.System));
+            builder.Services.AddHostedService(static provider =>
+                provider.GetRequiredService<PrometheusPushExporterHostedService>());
+
             return builder;
+        }
+
+        /// <summary>
+        /// Resolves the Prometheus <c>instance</c> label: the published runtime FQDN, else the bound options FQDN,
+        /// else <c>cache{ServerId:00}</c>.
+        /// </summary>
+        /// <param name="provider">Service provider.</param>
+        /// <returns>Non-empty instance label value.</returns>
+        /// <remarks>
+        /// Hosted services are constructed before the application lifecycle publishes the runtime snapshot, so the
+        /// generated FQDN (which needs the <c>nntpsharedconfig</c> DNS suffix) is typically unavailable here and the
+        /// <c>cache{ServerId:00}</c> fallback is used.
+        /// </remarks>
+        private static string ResolvePrometheusInstance(IServiceProvider provider)
+        {
+            var source = provider.GetRequiredService<StorageServerRuntimeOptionsSource>();
+            if (source.IsPublished && !string.IsNullOrWhiteSpace(source.Current.Fqdn))
+            {
+                return source.Current.Fqdn;
+            }
+
+            var options = provider.GetRequiredService<IOptions<StorageServerOptions>>().Value;
+            var fqdn = options.Fqdn;
+            if (!string.IsNullOrWhiteSpace(fqdn))
+            {
+                return fqdn;
+            }
+
+            return options.ServerId is { } serverId
+                ? StorageServerOptions.ApplicationPrefix + serverId.ToString("00", System.Globalization.CultureInfo.InvariantCulture)
+                : StorageServerOptions.ApplicationPrefix;
         }
 
         /// <summary>

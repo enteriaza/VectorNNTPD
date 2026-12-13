@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using VectorNNTPD.StorageService.Storage.Smart;
 using VectorNNTPD.StorageService.Storage.Volumes;
 
@@ -110,7 +111,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             Directory.CreateDirectory(dir);
             try
             {
-                var store = new FileSmartObservationStore(dir, retention: 16);
+                var store = new SqliteSmartObservationStore(Path.Combine(dir, "StorageMetadataDB.sqlite"), TimeSpan.FromDays(183));
                 store.Append(new SmartObservation
                 {
                     DeviceKey = "serial:x",
@@ -151,30 +152,42 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             }
         }
         /// <summary>
-        /// Verifies observation store corrupt history does not become healthy baseline.
+        /// Verifies failed collections are retained and never surface as the latest successful health.
         /// </summary>
         [Fact]
-        public void ObservationStore_CorruptHistory_DoesNotBecomeHealthyBaseline()
+        public async Task ObservationStore_FailedCollection_IsNotLatestSuccessful()
         {
-            var dir = Path.Combine(Path.GetTempPath(), "smart-corrupt-" + Guid.NewGuid().ToString("N"));
+            var dir = Path.Combine(Path.GetTempPath(), "smart-fail-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
             try
             {
-                var store = new FileSmartObservationStore(dir, retention: 8);
-                // Force a file path by appending once, then overwrite with garbage.
-                store.Append(new SmartObservation
+                var path = Path.Combine(dir, "StorageMetadataDB.sqlite");
+                await using (var store = new SqliteSmartObservationStore(path, TimeSpan.FromDays(183)))
                 {
-                    DeviceKey = "serial:c",
-                    AtUtc = DateTimeOffset.UtcNow,
-                    CollectionStatus = SmartCollectionStatus.Succeeded,
-                    Health = SmartHealthState.Healthy,
-                });
-                var files = Directory.GetFiles(dir, "*.json");
-                Assert.NotEmpty(files);
-                File.WriteAllText(files[0], "{not-json");
+                    store.Append(new SmartObservation
+                    {
+                        DeviceKey = "serial:c",
+                        AtUtc = DateTimeOffset.UtcNow.AddMinutes(-1),
+                        CollectionStatus = SmartCollectionStatus.Succeeded,
+                        Health = SmartHealthState.Healthy,
+                    });
+                    store.Append(new SmartObservation
+                    {
+                        DeviceKey = "serial:c",
+                        AtUtc = DateTimeOffset.UtcNow,
+                        CollectionStatus = SmartCollectionStatus.TransportError,
+                        Health = null,
+                        Reasons = ["transport failed"],
+                    });
 
-                var reopened = new FileSmartObservationStore(dir, retention: 8);
-                Assert.Null(reopened.GetLatestSuccessful("serial:c"));
+                    Assert.Equal(SmartHealthState.Healthy, store.GetLatestSuccessful("serial:c")!.Health);
+                    Assert.Equal(2, store.GetHistory("serial:c").Count);
+                    Assert.Equal(SmartCollectionStatus.TransportError, store.GetHistory("serial:c")[^1].CollectionStatus);
+                }
+
+                await using var reopened = new SqliteSmartObservationStore(path, TimeSpan.FromDays(183));
+                Assert.Equal(SmartHealthState.Healthy, reopened.GetLatestSuccessful("serial:c")!.Health);
+                Assert.Equal(2, reopened.GetHistory("serial:c").Count);
             }
             finally
             {
@@ -187,29 +200,51 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 }
             }
         }
+
         /// <summary>
-        /// Verifies observation store retention bound.
+        /// Verifies six-month retention is enforced independently per volume bucket.
         /// </summary>
         [Fact]
-        public void ObservationStore_RetentionBound()
+        public void ObservationStore_Retention_IsIndependentPerVolume()
         {
             var dir = Path.Combine(Path.GetTempPath(), "smart-ret-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
             try
             {
-                var store = new FileSmartObservationStore(dir, retention: 3);
-                for (var i = 0; i < 10; i++)
-                {
-                    store.Append(new SmartObservation
-                    {
-                        DeviceKey = "serial:r",
-                        AtUtc = DateTimeOffset.UtcNow.AddMinutes(i),
-                        CollectionStatus = SmartCollectionStatus.Succeeded,
-                        Health = SmartHealthState.Healthy,
-                    });
-                }
+                var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-06-01T00:00:00Z"));
+                var store = new SqliteSmartObservationStore(
+                    Path.Combine(dir, "StorageMetadataDB.sqlite"),
+                    TimeSpan.FromDays(183),
+                    clock);
 
-                Assert.Equal(3, store.GetHistory("serial:r").Count);
+                store.Append(new SmartObservation
+                {
+                    DeviceKey = "serial:a",
+                    VolumeId = "jbod-0000",
+                    AtUtc = clock.GetUtcNow().AddDays(-200),
+                    CollectionStatus = SmartCollectionStatus.Succeeded,
+                    Health = SmartHealthState.Healthy,
+                });
+                store.Append(new SmartObservation
+                {
+                    DeviceKey = "serial:b",
+                    VolumeId = "jbod-0001",
+                    AtUtc = clock.GetUtcNow().AddDays(-10),
+                    CollectionStatus = SmartCollectionStatus.Succeeded,
+                    Health = SmartHealthState.Warning,
+                });
+                store.Append(new SmartObservation
+                {
+                    DeviceKey = "serial:a",
+                    VolumeId = "jbod-0000",
+                    AtUtc = clock.GetUtcNow(),
+                    CollectionStatus = SmartCollectionStatus.Succeeded,
+                    Health = SmartHealthState.Healthy,
+                });
+
+                Assert.Single(store.GetHistory("serial:a"));
+                Assert.Single(store.GetHistory("serial:b"));
+                Assert.Equal(SmartHealthState.Warning, store.GetLatestSuccessful("serial:b")!.Health);
             }
             finally
             {

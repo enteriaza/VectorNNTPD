@@ -10,6 +10,7 @@ using VectorNNTPD.Common.Cloudflare;
 using VectorNNTPD.Common.Core;
 using VectorNNTPD.StorageService.Acme;
 using VectorNNTPD.StorageService.Configuration;
+using VectorNNTPD.StorageService.Diagnostics.Prometheus;
 using VectorNNTPD.StorageService.Hosting;
 using VectorNNTPD.StorageService.Hosting.Systemd;
 using VectorNNTPD.StorageService.Listener;
@@ -43,12 +44,24 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             var hosted = host.Services.GetServices<IHostedService>()
                 .Where(static service => service.GetType().Assembly == typeof(StorageServerServiceCollectionExtensions).Assembly)
                 .ToArray();
-            Assert.Equal(3, hosted.Length);
+            Assert.Equal(4, hosted.Length);
             Assert.IsType<SystemdLifecycleNotifier>(hosted[0]);
             Assert.IsType<SystemdWatchdogService>(hosted[1]);
             Assert.IsType<StorageServerHostedService>(hosted[2]);
+            Assert.IsType<PrometheusPushExporterHostedService>(hosted[3]);
+            Assert.Same(
+                host.Services.GetRequiredService<PrometheusPushExporterHostedService>(),
+                hosted[3]);
+            Assert.IsType<StoragePrometheusMetrics>(host.Services.GetRequiredService<IStoragePrometheusMetrics>());
 
             Assert.NotNull(host.Services.GetRequiredService<IApplicationHealth>());
+            Assert.Same(
+                host.Services.GetRequiredService<ApplicationHealth>(),
+                host.Services.GetRequiredService<IApplicationHealth>());
+            var observation = Assert.IsType<AcmeCertificateWatchdog>(
+                host.Services.GetRequiredService<IAcmeCertificateObservation>());
+            Assert.Same(observation, host.Services.GetRequiredService<IAcmeCertificateObservation>());
+            Assert.Single(host.Services.GetServices<IAcmeCertificateObservation>());
             Assert.NotNull(host.Services.GetRequiredService<ISystemdNotifyBridge>());
             Assert.NotNull(host.Services.GetRequiredService<ISystemdRuntime>());
             Assert.NotNull(host.Services.GetRequiredService<ApplicationLifecycle>());
@@ -109,15 +122,15 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                 segmentStore,
                 host.Services.GetRequiredService<VectorNNTPD.StorageService.Storage.Hot.IHotArticleStore>());
             var spool = host.Services.GetRequiredService<IOptions<StorageSpoolOptions>>().Value;
-            Assert.Equal(spool.Hot.MaxBytes, segmentStore.RetentionMaxBytes);
+            Assert.Equal(spool.RWCache.MaxBytes, segmentStore.RetentionMaxBytes);
             Assert.Equal(
-                Path.GetFullPath(spool.Hot.Directory),
+                Path.GetFullPath(spool.RWCache.Path),
                 Path.GetFullPath(segmentStore.RetentionRootDirectory));
         }
 
         [Fact]
         /// <summary>
-        /// StorageSpool:Hot:MaxBytes configuration reaches MemoryDumpSegmentStore.RetentionMaxBytes.
+        /// StorageServer:StorageSpool:RWCache:MaxBytes configuration reaches MemoryDumpSegmentStore.RetentionMaxBytes.
         /// </summary>
         public void HotMaxBytes_EnvironmentOverride_ReachesMemoryDumpStore()
         {
@@ -129,7 +142,7 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
                     builder.Configuration.AddInMemoryCollection(
                         new Dictionary<string, string?>
                         {
-                            ["StorageSpool:Hot:MaxBytes"] = "1234567890",
+                            ["StorageServer:StorageSpool:RWCache:MaxBytes"] = "1234567890",
                         });
                 });
 
@@ -137,7 +150,7 @@ namespace VectorNNTPD.StorageService.Tests.Hosting
             Assert.Equal(1234567890L, store.RetentionMaxBytes);
             Assert.Equal(
                 1234567890L,
-                host.Services.GetRequiredService<IOptions<StorageSpoolOptions>>().Value.Hot.MaxBytes);
+                host.Services.GetRequiredService<IOptions<StorageSpoolOptions>>().Value.RWCache.MaxBytes);
         }
 
         [Fact]

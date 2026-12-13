@@ -276,7 +276,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             {
                 return Ineligible(
                     "smart-monitoring-disabled",
-                    "StorageSmart:Enabled is false; migration refuses to treat SMART as healthy.",
+                    "StorageServer:MetadataDb:Enabled is false; migration refuses to treat SMART as healthy.",
                     state,
                     smart: SmartHealthState.Unavailable,
                     smartFresh: false,

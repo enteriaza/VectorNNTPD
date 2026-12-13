@@ -1,12 +1,19 @@
 {
   "StorageServer": {
     "AcmeStateDir": "certs",
+    "ArticleDB": {
+      "BusyTimeoutMs": 5000,
+      "Enabled": true,
+      "Synchronous": "NORMAL"
+    },
     "BindAddress": [
       "198.18.0.66",
       "2c0f:f030:1442:502:198:18:0:66"
     ],
     "BindPort": 0,
     "BindPortTls": 1191,
+    "CacheRequestsWorkerCount": 1,
+    "DbDir": "Db",
     "GracefulShutdownTimeout": "00:00:30",
     "Listener": {
       "ArticleReceiveTimeoutSeconds": 300,
@@ -35,8 +42,13 @@
         "Protocol": "Udp"
       }
     },
+    "MetadataDb": {
+      "Enabled": true,
+      "MaxConcurrentCollections": 2,
+      "MonitoringInterval": "00:05:00",
+      "ObservationRetentionDays": 183
+    },
     "ServerId": 1,
-    "CacheRequestsWorkerCount": 1,
     "StopHostOnUnexpectedServiceTermination": true,
     "Systemd": {
       "EnableWatchdog": true,

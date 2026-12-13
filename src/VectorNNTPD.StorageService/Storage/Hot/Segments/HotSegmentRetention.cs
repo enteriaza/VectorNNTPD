@@ -23,7 +23,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>Segment ids claimed for hot→cold migration (skipped by retention victims).</summary>
         private readonly HashSet<uint> _migrating = new();
 
-        /// <summary>Configured retention target (<c>StorageSpool:Hot:MaxBytes</c> / logical max).</summary>
+        /// <summary>Configured retention target (<c>StorageServer:StorageSpool:RWCache:MaxBytes</c> / logical max).</summary>
         private readonly long _maxBytes;
 
         /// <summary>Sum of accounted hot file lengths (SQLite <c>FileLengthBytes</c> or measured).</summary>
@@ -36,7 +36,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             _maxBytes = maxBytes;
         }
 
-        /// <summary>Configured retention target (<c>StorageSpool:Hot:MaxBytes</c>).</summary>
+        /// <summary>Configured retention target (<c>StorageServer:StorageSpool:RWCache:MaxBytes</c>).</summary>
         public long MaxBytes => _maxBytes;
 
         /// <summary>Sum of actual published hot <c>.hsg</c> lengths still accounted (includes pending delete / migrating).</summary>
@@ -174,12 +174,31 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
         }
 
-        /// <summary>Releases a migration claim after failure so retention may select the segment again.</summary>
+        /// <summary>
+        /// Releases a migration claim after a <em>pre-cold-publish</em> failure so retention may
+        /// select the segment again. Callers must not invoke this after cold publication succeeds.
+        /// </summary>
         public void ReleaseMigrationClaim(uint segmentId)
         {
             lock (_gate)
             {
                 _migrating.Remove(segmentId);
+            }
+        }
+
+        /// <summary>
+        /// Ensures <paramref name="segmentId"/> remains migration-protected while still in inventory
+        /// (cold-published, hot-delete-pending). No-op when the segment is not retained.
+        /// </summary>
+        public void EnsureMigrationProtected(uint segmentId)
+        {
+            lock (_gate)
+            {
+                if (_segments.ContainsKey(segmentId))
+                {
+                    _migrating.Add(segmentId);
+                    _pendingDelete.Remove(segmentId);
+                }
             }
         }
 

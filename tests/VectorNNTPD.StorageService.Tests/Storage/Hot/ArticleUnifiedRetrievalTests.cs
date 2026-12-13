@@ -245,6 +245,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
                 runtime,
                 static () => true,
                 NullLogger.Instance,
+                TimeSpan.FromSeconds(10),
                 CancellationToken.None);
 
             Assert.Equal(StorageCacheRequestsProcessor.Settlement.Acknowledged, settlement);

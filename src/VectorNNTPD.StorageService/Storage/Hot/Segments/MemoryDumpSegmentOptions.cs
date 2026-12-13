@@ -27,8 +27,16 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// </summary>
         public int DumpWriteChunkBytes { get; init; } = 4 * 1024 * 1024;
 
-        /// <summary>Persistence policy for sealed segment publication.</summary>
-        public MemoryDumpPersistenceMode PersistenceMode { get; init; } = MemoryDumpPersistenceMode.FlushBeforePublish;
+        /// <summary>
+        /// Persistence policy for sealed segment publication.
+        /// </summary>
+        /// <value>
+        /// Defaults to <see cref="MemoryDumpPersistenceMode.NoForcedFlush"/> (page-cache), matching
+        /// <c>StorageServer:StorageSpool:RWCache:FlushToDiskOnPublish=false</c> and the StorageService host mapping.
+        /// Opt in to <see cref="MemoryDumpPersistenceMode.FlushBeforePublish"/> via
+        /// <c>FlushToDiskOnPublish=true</c> or by setting this property explicitly.
+        /// </value>
+        public MemoryDumpPersistenceMode PersistenceMode { get; init; } = MemoryDumpPersistenceMode.NoForcedFlush;
 
         /// <summary>
         /// True when <see cref="PersistenceMode"/> is <see cref="MemoryDumpPersistenceMode.FlushBeforePublish"/>.
@@ -38,7 +46,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
         /// <summary>
         /// Retention target for aggregate retained hot segment files (<c>.hsg</c>), matching
-        /// <c>StorageSpool:Hot:MaxBytes</c>. After each successful publication the store evicts
+        /// <c>StorageServer:StorageSpool:RWCache:MaxBytes</c>. After each successful publication the store evicts
         /// oldest segments until usage is at or below this target. Temporary overage is allowed;
         /// dumps never fail because of retention.
         /// </summary>

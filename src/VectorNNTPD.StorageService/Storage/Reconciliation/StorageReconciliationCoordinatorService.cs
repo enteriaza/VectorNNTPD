@@ -9,7 +9,8 @@ using VectorNNTPD.StorageService.Storage.Volumes;
 namespace VectorNNTPD.StorageService.Storage.Reconciliation
 {
     /// <summary>
-    /// Starts one read-only discrepancy-detection worker per configured JBOD after the hot datastore is ready.
+    /// Starts one read-only discrepancy-detection worker for the hot pool and each configured JBOD
+    /// after the hot datastore is ready.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -20,7 +21,9 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
     /// Reconciliation is strictly read-only against the authoritative SQLite article/segment index
     /// and physical <c>.hsg</c> files: it does not import, repair, or delete. Progress uses a
     /// separate sidecar database. Orphan recovery remains an explicit offline
-    /// <see cref="StorageIndexRebuilder"/> maintenance pass.
+    /// <see cref="StorageIndexRebuilder"/> maintenance pass. Phase-1 counters are known discrepancies
+    /// from workers that have run — not a substitute for a stopped-service
+    /// <see cref="StorageIndexRebuilder.Detect"/> complete inventory when operators need certainty.
     /// </para>
     /// </remarks>
     public sealed class StorageReconciliationCoordinatorService : IApplicationService, IAsyncDisposable
@@ -28,8 +31,11 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         /// <summary>Bound reconciliation options.</summary>
         private readonly IOptions<StorageReconciliationOptions> _options;
 
-        /// <summary>Spool options (JBOD paths and inventory directory).</summary>
+        /// <summary>Spool options (JBOD paths).</summary>
         private readonly IOptions<StorageSpoolOptions> _spool;
+
+        /// <summary>Host options (default reconcile progress location is DbDir).</summary>
+        private readonly IOptions<StorageServerOptions> _serverOptions;
 
         /// <summary>Authoritative SQLite index.</summary>
         private readonly IStorageSqliteIndex _index;
@@ -43,7 +49,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         /// <summary>Structured logger.</summary>
         private readonly ILogger<StorageReconciliationCoordinatorService> _logger;
 
-        /// <summary>Spawned per-JBOD workers.</summary>
+        /// <summary>Spawned per-volume workers (hot + JBOD).</summary>
         private readonly List<StorageReconciliationWorker> _workers = new();
 
         /// <summary>Sidecar progress database.</summary>
@@ -64,6 +70,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         /// <summary>Creates the reconciliation coordinator.</summary>
         /// <param name="options">Reconciliation options.</param>
         /// <param name="spool">Spool options.</param>
+        /// <param name="serverOptions">Host options including DbDir.</param>
         /// <param name="index">Authoritative SQLite index.</param>
         /// <param name="store">Hot segment store.</param>
         /// <param name="diskIdentity">Physical identity resolver.</param>
@@ -71,6 +78,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         public StorageReconciliationCoordinatorService(
             IOptions<StorageReconciliationOptions> options,
             IOptions<StorageSpoolOptions> spool,
+            IOptions<StorageServerOptions> serverOptions,
             IStorageSqliteIndex index,
             MemoryDumpSegmentStore store,
             IJbodPhysicalDiskIdentityResolver diskIdentity,
@@ -78,12 +86,14 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         {
             ArgumentNullException.ThrowIfNull(options);
             ArgumentNullException.ThrowIfNull(spool);
+            ArgumentNullException.ThrowIfNull(serverOptions);
             ArgumentNullException.ThrowIfNull(index);
             ArgumentNullException.ThrowIfNull(store);
             ArgumentNullException.ThrowIfNull(diskIdentity);
             ArgumentNullException.ThrowIfNull(logger);
             _options = options;
             _spool = spool;
+            _serverOptions = serverOptions;
             _index = index;
             _store = store;
             _diskIdentity = diskIdentity;
@@ -100,6 +110,109 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         /// <value>Copied snapshots from each spawned worker.</value>
         public IReadOnlyList<StorageReconciliationWorkerSnapshot> WorkerSnapshots =>
             _workers.Select(static w => w.Snapshot).ToArray();
+
+        /// <summary>
+        /// Sum of detect-only orphan physical segment counts across worker snapshots.
+        /// </summary>
+        /// <remarks>
+        /// Known discrepancies observed by Phase-1 reconciliation for the latest generation per
+        /// worker — not an estimate of undiscovered orphans, and not a trigger for import/delete/repair.
+        /// Offline <see cref="StorageIndexRebuilder"/> remains the explicit recovery path. Prefer
+        /// <see cref="StorageIndexRebuilder.Detect"/> when a complete offline inventory is required.
+        /// </remarks>
+        /// <value>Aggregate <see cref="StorageReconciliationWorkerSnapshot.OrphanPhysicalSegments"/>.</value>
+        public long DetectedOrphanPhysicalSegmentsTotal =>
+            _workers.Sum(static w => w.Snapshot.OrphanPhysicalSegments);
+
+        /// <summary>Aggregate physical bytes of detected final orphans across workers.</summary>
+        /// <remarks>
+        /// Filesystem consumption only. Not logical hot retention inventory
+        /// (<see cref="IndexedSegmentRow.FileLengthBytes"/>). Incomplete until
+        /// <see cref="DetectionInventoryComplete"/> is true.
+        /// </remarks>
+        /// <value>Sum of <see cref="StorageReconciliationWorkerSnapshot.OrphanPhysicalBytes"/>.</value>
+        public long DetectedOrphanPhysicalBytesTotal =>
+            _workers.Sum(static w => w.Snapshot.OrphanPhysicalBytes);
+
+        /// <summary>Hot-pool orphan segment count from the hot worker snapshot.</summary>
+        /// <value>Orphans with volume id <see cref="StorageIndexConstants.HotVolumeId"/>.</value>
+        public long DetectedHotOrphanPhysicalSegmentsTotal =>
+            _workers
+                .Where(static w => IsHotWorker(w.Snapshot.VolumeId))
+                .Sum(static w => w.Snapshot.OrphanPhysicalSegments);
+
+        /// <summary>Hot-pool orphan physical bytes.</summary>
+        /// <value>Sum of hot-worker orphan bytes.</value>
+        public long DetectedHotOrphanPhysicalBytesTotal =>
+            _workers
+                .Where(static w => IsHotWorker(w.Snapshot.VolumeId))
+                .Sum(static w => w.Snapshot.OrphanPhysicalBytes);
+
+        /// <summary>Cold/JBOD orphan segment count across JBOD workers.</summary>
+        /// <value>Orphans from non-hot workers.</value>
+        public long DetectedColdOrphanPhysicalSegmentsTotal =>
+            _workers
+                .Where(static w => !IsHotWorker(w.Snapshot.VolumeId))
+                .Sum(static w => w.Snapshot.OrphanPhysicalSegments);
+
+        /// <summary>Cold/JBOD orphan physical bytes.</summary>
+        /// <value>Sum of cold-worker orphan bytes.</value>
+        public long DetectedColdOrphanPhysicalBytesTotal =>
+            _workers
+                .Where(static w => !IsHotWorker(w.Snapshot.VolumeId))
+                .Sum(static w => w.Snapshot.OrphanPhysicalBytes);
+
+        /// <summary>
+        /// Latest successful full-traversal timestamp across workers, or null when none have finished.
+        /// </summary>
+        /// <value>Max of <see cref="StorageReconciliationWorkerSnapshot.LastFullTraversalUtc"/>.</value>
+        public DateTimeOffset? LastSuccessfulDetectionUtc
+        {
+            get
+            {
+                DateTimeOffset? max = null;
+                foreach (var worker in _workers)
+                {
+                    var utc = worker.Snapshot.LastFullTraversalUtc;
+                    if (utc is null)
+                    {
+                        continue;
+                    }
+
+                    if (max is null || utc > max)
+                    {
+                        max = utc;
+                    }
+                }
+
+                return max;
+            }
+        }
+
+        /// <summary>
+        /// True when every spawned worker has completed at least one full filesystem traversal.
+        /// </summary>
+        /// <remarks>
+        /// Still not a guarantee that every file validated successfully — check
+        /// <see cref="DetectionPartial"/> and per-worker <c>LastError</c> / corrupt counters.
+        /// </remarks>
+        /// <value>
+        /// <see langword="true"/> when workers exist and each has
+        /// <see cref="StorageReconciliationWorkerSnapshot.LastFullTraversalUtc"/>.
+        /// </value>
+        public bool DetectionInventoryComplete =>
+            _workers.Count > 0
+            && _workers.All(static w => w.Snapshot.LastFullTraversalUtc is not null);
+
+        /// <summary>
+        /// True when any worker is paused/failed or reports a last error (partial inventory).
+        /// </summary>
+        /// <value>Partial-scan indicator for operators.</value>
+        public bool DetectionPartial =>
+            _workers.Any(static w =>
+                w.Snapshot.State is StorageReconciliationWorkerState.Paused
+                    or StorageReconciliationWorkerState.Failed
+                || !string.IsNullOrEmpty(w.Snapshot.LastError));
 
         /// <summary>Progress database path when open (tests).</summary>
         /// <value>Sidecar DB path, or <see langword="null"/> when not open.</value>
@@ -131,17 +244,17 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                 }
 
                 var progressDir = string.IsNullOrWhiteSpace(opts.ProgressDirectory)
-                    ? _spool.Value.InventoryDirectory
+                    ? StorageDatabasePaths.ResolveDbDir(_serverOptions.Value.DbDir)
                     : opts.ProgressDirectory;
                 await _progress.OpenAsync(progressDir, opts.ProgressFileName, cancellationToken)
                     .ConfigureAwait(false);
 
-                var jbod = _spool.Value.Jbod ?? [];
+                var jbod = _spool.Value.ROCache ?? [];
                 var entries = new List<(string Path, string Label)>(jbod.Length);
                 for (var i = 0; i < jbod.Length; i++)
                 {
                     var entry = jbod[i] ?? throw new InvalidOperationException(
-                        "StorageSpool:Jbod[" + i.ToString() + "] is null.");
+                        "StorageServer:StorageSpool:ROCache[" + i.ToString() + "] is null.");
                     if (string.IsNullOrWhiteSpace(entry.Path))
                     {
                         continue;
@@ -178,6 +291,25 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                 }
 
                 _cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+                var hotDirectory = _spool.Value.RWCache?.Path;
+                if (!string.IsNullOrWhiteSpace(hotDirectory))
+                {
+                    var hotPath = Path.GetFullPath(hotDirectory.Trim());
+                    var hotWorker = new StorageReconciliationWorker(
+                        StorageIndexConstants.HotVolumeId,
+                        StorageIndexConstants.HotVolumeId,
+                        hotPath,
+                        opts,
+                        _index,
+                        _progress,
+                        _logger,
+                        _cts.Token,
+                        layout: StorageReconciliationLayout.HotPool);
+                    _workers.Add(hotWorker);
+                    hotWorker.Start();
+                }
+
                 for (var i = 0; i < entries.Count; i++)
                 {
                     var (path, volumeId) = entries[i];
@@ -192,7 +324,8 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                         _index,
                         _progress,
                         _logger,
-                        _cts.Token);
+                        _cts.Token,
+                        layout: StorageReconciliationLayout.ColdJbod);
                     _workers.Add(worker);
                     worker.Start();
                 }
@@ -271,7 +404,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             await _progress.DisposeAsync().ConfigureAwait(false);
         }
 
-        /// <summary>Periodically emits worker summary logs until cancelled.</summary>
+        /// <summary>Periodically emits worker and aggregate orphan inventory summaries until cancelled.</summary>
         /// <param name="token">Supervisor cancellation.</param>
         private async Task SuperviseAsync(CancellationToken token)
         {
@@ -291,6 +424,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                             snap.FilesDiscovered,
                             snap.SegmentsValidated,
                             snap.OrphanPhysicalSegments,
+                            snap.OrphanPhysicalBytes,
                             snap.MissingPhysicalSegments,
                             snap.CorruptOrIncomplete,
                             snap.SkippedLifecycle,
@@ -300,13 +434,32 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                             snap.RetryCount,
                             snap.BytesRead,
                             snap.LastCompletedRelativePath ?? string.Empty,
-                            snap.FullTraversalCompleted);
+                            snap.FullTraversalCompleted,
+                            snap.LastFullTraversalUtc?.ToString("O") ?? string.Empty);
                     }
+
+                    StorageReconciliationLogMessages.OrphanInventorySummary(
+                        _logger,
+                        DetectedOrphanPhysicalSegmentsTotal,
+                        DetectedOrphanPhysicalBytesTotal,
+                        DetectedHotOrphanPhysicalSegmentsTotal,
+                        DetectedHotOrphanPhysicalBytesTotal,
+                        DetectedColdOrphanPhysicalSegmentsTotal,
+                        DetectedColdOrphanPhysicalBytesTotal,
+                        LastSuccessfulDetectionUtc?.ToString("O") ?? string.Empty,
+                        DetectionInventoryComplete,
+                        DetectionPartial);
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
             }
         }
+
+        /// <summary>Returns true when <paramref name="volumeId"/> is the hot pool label.</summary>
+        /// <param name="volumeId">Worker volume id.</param>
+        /// <returns><see langword="true"/> for the hot worker.</returns>
+        private static bool IsHotWorker(string volumeId) =>
+            string.Equals(volumeId, StorageIndexConstants.HotVolumeId, StringComparison.OrdinalIgnoreCase);
     }
 }

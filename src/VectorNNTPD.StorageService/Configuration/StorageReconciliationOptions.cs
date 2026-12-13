@@ -35,7 +35,7 @@ namespace VectorNNTPD.StorageService.Configuration
 
         /// <summary>
         /// Directory for the sidecar progress database (system volume). Relative paths resolve
-        /// against <see cref="AppContext.BaseDirectory"/>. Empty uses <c>StorageSpool:InventoryDirectory</c>.
+        /// against <see cref="AppContext.BaseDirectory"/>. Empty uses <c>StorageServer:DbDir</c>.
         /// </summary>
         public string ProgressDirectory { get; set; } = string.Empty;
 

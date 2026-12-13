@@ -33,8 +33,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             var state = new StorageCapacitySnapshotState();
             var options = Options.Create(new StorageSpoolOptions
             {
-                Hot = new StorageHotSpoolOptions { Directory = @"C:\hot", MaxBytes = 1_000 },
-                Jbod = [new StorageJbodSpoolOptions { Path = @"E:\" }],
+                RWCache = new StorageRWCacheOptions { Path = @"C:\hot", MaxBytes = 1_000 },
+                ROCache = [new StorageROCacheOptions { Path = @"E:\" }],
                 MonitorInterval = TimeSpan.FromHours(1),
             });
             var monitor = new StorageCapacityMonitorService(
@@ -84,8 +84,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             var monitor = new StorageCapacityMonitorService(
                 Options.Create(new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions { Directory = @"C:\hot", MaxBytes = 40 },
-                    Jbod = [new StorageJbodSpoolOptions { Path = @"E:\" }],
+                    RWCache = new StorageRWCacheOptions { Path = @"C:\hot", MaxBytes = 40 },
+                    ROCache = [new StorageROCacheOptions { Path = @"E:\" }],
                     MonitorInterval = TimeSpan.FromHours(1),
                 }),
                 probe,
@@ -134,8 +134,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage
             var monitor = new StorageCapacityMonitorService(
                 Options.Create(new StorageSpoolOptions
                 {
-                    Hot = new StorageHotSpoolOptions { Directory = "hot", MaxBytes = 10 },
-                    Jbod = [new StorageJbodSpoolOptions { Path = "jbod" }],
+                    RWCache = new StorageRWCacheOptions { Path = "hot", MaxBytes = 10 },
+                    ROCache = [new StorageROCacheOptions { Path = "jbod" }],
                     MonitorInterval = TimeSpan.FromHours(1),
                 }),
                 probe,

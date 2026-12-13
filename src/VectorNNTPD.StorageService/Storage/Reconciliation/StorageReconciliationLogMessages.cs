@@ -37,7 +37,8 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         /// <param name="State">Worker state name.</param>
         /// <param name="Files">Files discovered.</param>
         /// <param name="Validated">Segments validated.</param>
-        /// <param name="Orphans">Orphan physical segments.</param>
+        /// <param name="Orphans">Orphan physical segments (this generation).</param>
+        /// <param name="OrphanBytes">Physical orphan bytes (this generation).</param>
         /// <param name="Missing">Missing physical segments.</param>
         /// <param name="Corrupt">Corrupt/incomplete segments.</param>
         /// <param name="Skipped">Lifecycle skips.</param>
@@ -48,10 +49,11 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
         /// <param name="Bytes">Bytes read.</param>
         /// <param name="Checkpoint">Last completed relative path.</param>
         /// <param name="FullTraversal">Whether a full listing traversal finished.</param>
+        /// <param name="LastDetectionUtc">ISO-8601 last successful full traversal, or empty.</param>
         [LoggerMessage(
             EventId = 7802,
             Level = LogLevel.Information,
-            Message = "Storage reconciliation worker summary (volumeId={VolumeId} generation={Generation} state={State} files={Files} validated={Validated} orphans={Orphans} missing={Missing} corrupt={Corrupt} skipped={Skipped} missingSqliteArticles={MissingSqliteArticles} staleSqliteArticles={StaleSqliteArticles} articleConflicts={ArticleConflicts} retries={Retries} bytes={Bytes} checkpoint={Checkpoint} fullTraversal={FullTraversal})")]
+            Message = "Storage reconciliation worker summary (volumeId={VolumeId} generation={Generation} state={State} files={Files} validated={Validated} orphans={Orphans} orphanBytes={OrphanBytes} missing={Missing} corrupt={Corrupt} skipped={Skipped} missingSqliteArticles={MissingSqliteArticles} staleSqliteArticles={StaleSqliteArticles} articleConflicts={ArticleConflicts} retries={Retries} bytes={Bytes} checkpoint={Checkpoint} fullTraversal={FullTraversal} lastDetectionUtc={LastDetectionUtc})")]
         public static partial void WorkerSummary(
             ILogger logger,
             string VolumeId,
@@ -60,6 +62,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             long Files,
             long Validated,
             long Orphans,
+            long OrphanBytes,
             long Missing,
             long Corrupt,
             long Skipped,
@@ -69,7 +72,37 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             long Retries,
             long Bytes,
             string Checkpoint,
-            bool FullTraversal);
+            bool FullTraversal,
+            string LastDetectionUtc);
+
+        /// <summary>
+        /// Information (EventId 7808): coordinator aggregate orphan visibility snapshot.
+        /// </summary>
+        /// <param name="logger">Target logger.</param>
+        /// <param name="Orphans">Aggregate final orphan segments across workers.</param>
+        /// <param name="OrphanBytes">Aggregate orphan physical bytes.</param>
+        /// <param name="HotOrphans">Hot-pool orphan segments.</param>
+        /// <param name="HotOrphanBytes">Hot-pool orphan bytes.</param>
+        /// <param name="ColdOrphans">Cold/JBOD orphan segments.</param>
+        /// <param name="ColdOrphanBytes">Cold/JBOD orphan bytes.</param>
+        /// <param name="LastDetectionUtc">Latest successful full traversal across workers, or empty.</param>
+        /// <param name="InventoryComplete">Whether every worker has completed at least one full traversal.</param>
+        /// <param name="DetectionPartial">Whether any worker is paused/failed or reports an error.</param>
+        [LoggerMessage(
+            EventId = 7808,
+            Level = LogLevel.Information,
+            Message = "Storage reconciliation orphan inventory (orphans={Orphans} orphanBytes={OrphanBytes} hotOrphans={HotOrphans} hotOrphanBytes={HotOrphanBytes} coldOrphans={ColdOrphans} coldOrphanBytes={ColdOrphanBytes} lastDetectionUtc={LastDetectionUtc} inventoryComplete={InventoryComplete} detectionPartial={DetectionPartial})")]
+        public static partial void OrphanInventorySummary(
+            ILogger logger,
+            long Orphans,
+            long OrphanBytes,
+            long HotOrphans,
+            long HotOrphanBytes,
+            long ColdOrphans,
+            long ColdOrphanBytes,
+            string LastDetectionUtc,
+            bool InventoryComplete,
+            bool DetectionPartial);
 
         /// <summary>
         /// Warning (EventId 7803): one read-only discrepancy observation (no repair).

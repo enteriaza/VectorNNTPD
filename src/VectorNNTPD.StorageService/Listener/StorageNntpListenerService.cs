@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Authentication;
@@ -8,6 +9,7 @@ using VectorNNTPD.Common.Networking.Certificates;
 using VectorNNTPD.Common.Networking.Proxy;
 using VectorNNTPD.Common.Networking.Transport;
 using VectorNNTPD.StorageService.Configuration;
+using VectorNNTPD.StorageService.Diagnostics.Prometheus;
 using VectorNNTPD.StorageService.Storage.Hot;
 using VectorNNTPD.Common.Networking.Listeners;
 
@@ -49,8 +51,8 @@ namespace VectorNNTPD.StorageService.Listener
         /// <summary>Bound accept listeners for each planned TLS endpoint.</summary>
         private readonly List<SocketAcceptListener> _listeners = [];
 
-        /// <summary>In-flight connection processing tasks keyed for drain on shutdown.</summary>
-        private readonly ConcurrentDictionary<Task, byte> _connections = new();
+        /// <summary>In-flight connection processing tasks and force-close handles.</summary>
+        private readonly ConcurrentDictionary<Task, TrackedConnection> _connections = new();
 
         /// <summary>Cancels accept/session work when the listener retires.</summary>
         private readonly CancellationTokenSource _runCts = new();
@@ -58,17 +60,54 @@ namespace VectorNNTPD.StorageService.Listener
         /// <summary>Aggregate accept-loop task set when the listener reaches <see cref="StorageNntpListenerState.Running"/>.</summary>
         private Task? _acceptTask;
 
+        /// <summary>Shared stop task so concurrent/repeated <see cref="StopAsync"/> awaits one shutdown.</summary>
+        private Task? _stopTask;
+
         /// <summary>Local listener lifecycle state.</summary>
         private StorageNntpListenerState _state = StorageNntpListenerState.Created;
 
         /// <summary>1 after <see cref="StartAsync"/> has begun (idempotent start).</summary>
         private int _started;
 
-        /// <summary>1 after <see cref="DisposeAsync"/> has begun.</summary>
+        /// <summary>1 after shutdown has begun (invalidates admit and new session work).</summary>
+        private int _stopping;
+
+        /// <summary>1 after shutdown resources have been released.</summary>
         private int _disposed;
 
         /// <summary>Currently admitted connections against <c>Listener:MaxActiveConnections</c>.</summary>
         private int _activeConnections;
+
+        /// <summary>1 after drain budget expired and force-close was issued (tests).</summary>
+        private int _forceCloseIssued;
+
+        /// <summary>
+        /// Test seam: replaces <see cref="StorageServerRuntimeOptions.GracefulShutdownTimeout"/> for drain budget.
+        /// </summary>
+        internal TimeSpan? TestGracefulDrainBudgetOverride { get; set; }
+
+        /// <summary>
+        /// Test seam: replaces the derived protocol-notification sub-budget reserved from the drain budget.
+        /// When null, <see cref="ResolveNotificationReserve"/> derives a slice from the total drain budget.
+        /// </summary>
+        internal TimeSpan? TestNotificationBudgetOverride { get; set; }
+
+        /// <summary>Test observation: force-close was issued after drain budget expiry.</summary>
+        internal bool TestForceCloseIssued => Volatile.Read(ref _forceCloseIssued) == 1;
+
+        /// <summary>Test observation: number of sessions that flushed a shutdown <c>400</c>.</summary>
+        internal int TestShutdownNotificationsWritten => Volatile.Read(ref _shutdownNotificationsWritten);
+
+        /// <summary>
+        /// Test seam: invoked once per new session after construction (before <see cref="StorageNntpFeedSession.RunAsync"/>).
+        /// </summary>
+        internal Action<StorageNntpFeedSession>? TestConfigureSession { get; set; }
+
+        /// <summary>Count of successful shutdown <c>400</c> writes (tests).</summary>
+        private int _shutdownNotificationsWritten;
+
+        /// <summary>Increments <see cref="TestShutdownNotificationsWritten"/> (session callback / tests).</summary>
+        internal void NoteShutdownNotifyWritten() => Interlocked.Increment(ref _shutdownNotificationsWritten);
 
         /// <summary>Send buffer of the most recently accepted socket, in bytes. Zero before the first accept.</summary>
         internal static int LastAcceptedSendBuffer { get; private set; }
@@ -272,26 +311,54 @@ namespace VectorNNTPD.StorageService.Listener
         }
 
         /// <inheritdoc />
-        public async Task StopAsync(CancellationToken cancellationToken)
+        /// <remarks>
+        /// Host cancellation must not skip invalidation or force-close. The graceful drain budget is
+        /// <see cref="StorageServerRuntimeOptions.GracefulShutdownTimeout"/> (independent of an
+        /// already-cancelled host token). Concurrent and repeated calls share one stop task.
+        /// </remarks>
+        public Task StopAsync(CancellationToken cancellationToken)
         {
-            await DisposeAsync().ConfigureAwait(false);
+            _ = cancellationToken;
+            lock (_gate)
+            {
+                if (_stopTask is not null)
+                {
+                    return _stopTask;
+                }
+
+                _stopTask = StopCoreAsync();
+                return _stopTask;
+            }
         }
 
         /// <inheritdoc />
         public async ValueTask DisposeAsync()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) == 1)
-            {
-                return;
-            }
+            await StopAsync(CancellationToken.None).ConfigureAwait(false);
+        }
 
+        /// <summary>
+        /// Marks stopping, signals sessions for NNTP <c>400</c> notification, closes listen sockets,
+        /// drains with a bounded budget, force-closes stragglers, then awaits session cleanup before returning.
+        /// </summary>
+        /// <remarks>
+        /// <see cref="_runCts"/> is cancelled after the drain/force-close path so active sessions can finish
+        /// ordered TAKETHIS statuses and emit a shutdown <c>400</c> within the graceful budget. Accept stops
+        /// via listen-socket dispose. Force-close still disposes transports when notification cannot complete.
+        /// </remarks>
+        private async Task StopCoreAsync()
+        {
+            Interlocked.Exchange(ref _stopping, 1);
             lock (_gate)
             {
                 _state = StorageNntpListenerState.Retiring;
             }
 
             StorageNntpListenerLogMessages.Retiring(_logger);
-            await _runCts.CancelAsync().ConfigureAwait(false);
+
+            // Wake idle sessions and stop admitting new work before tearing down listen sockets.
+            SignalServiceShutdown();
+
             await CloseListenSocketsAsync().ConfigureAwait(false);
 
             var accept = _acceptTask;
@@ -307,10 +374,30 @@ namespace VectorNNTPD.StorageService.Listener
                 }
             }
 
-            // Drain in-flight sessions (including TAKETHIS body discard) before releasing listen resources.
             await DrainConnectionsAsync().ConfigureAwait(false);
+
+            try
+            {
+                await _runCts.CancelAsync().ConfigureAwait(false);
+            }
+            // codeql[cs/catch-of-all-exceptions] Shutdown must continue even when cancel races with disposal.
+            catch (Exception)
+            {
+            }
+
             await DisposeBoundResourcesAsync().ConfigureAwait(false);
-            _runCts.Dispose();
+
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                try
+                {
+                    _runCts.Dispose();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+
             lock (_gate)
             {
                 _state = StorageNntpListenerState.Stopped;
@@ -399,13 +486,25 @@ namespace VectorNNTPD.StorageService.Listener
             if (!TryAdmit())
             {
                 StorageNntpListenerLogMessages.CapacityRejected(_logger, remote, Runtime.Listener.MaxActiveConnections);
+                try
+                {
+                    StoragePrometheusMetrics.Current.RecordConnectionFailure(
+                        StoragePrometheusOutcomes.ConnectionFailure.Capacity);
+                }
+                catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                {
+                    ExpectedException.Ignore(ex);
+                }
+
                 accepted.Dispose();
                 return ValueTask.CompletedTask;
             }
 
             StorageNntpListenerLogMessages.Accepted(_logger, remote, ActiveConnections);
-            var connection = ProcessAsync(accepted, remote, cancellationToken);
-            _connections[connection] = 0;
+            var tracked = new TrackedConnection(remote);
+            tracked.AttachAcceptedSocket(accepted);
+            var connection = ProcessAsync(accepted, remote, tracked, cancellationToken);
+            _connections[connection] = tracked;
             _ = connection.ContinueWith(
                 static (task, state) => ((StorageNntpListenerService)state!)._connections.TryRemove(task, out _),
                 this,
@@ -418,9 +517,19 @@ namespace VectorNNTPD.StorageService.Listener
         /// </summary>
         /// <param name="accepted">Accepted socket; disposed here when handshake does not take ownership.</param>
         /// <param name="remote">Remote endpoint string for diagnostics.</param>
+        /// <param name="tracked">Force-close registration for this connection.</param>
         /// <param name="cancellationToken">Listener run token.</param>
-        private async Task ProcessAsync(Socket accepted, string remote, CancellationToken cancellationToken)
+        private async Task ProcessAsync(
+            Socket accepted,
+            string remote,
+            TrackedConnection tracked,
+            CancellationToken cancellationToken)
         {
+            // Captured once so the active-connection gauge is decremented on the instance that was incremented.
+            // Metrics must never change accept/handshake/session control flow. Connection-accepted metrics are
+            // recorded only after AttachSession so they cannot widen the race between TryAdmit and session tracking.
+            var metrics = StoragePrometheusMetrics.Current;
+            var countedActive = false;
             var handshakeCompleted = false;
             var socketOwnedByConnection = false;
             try
@@ -436,8 +545,12 @@ namespace VectorNNTPD.StorageService.Listener
                 using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 handshakeCts.CancelAfter(Runtime.Listener.TlsHandshakeTimeout);
                 NntpConnection connection;
+                var handshakeStart = Stopwatch.GetTimestamp();
+                var sessionStart = handshakeStart;
+                var countedHandshakeInFlight = false;
                 try
                 {
+                    TryAdjustTlsHandshakesInFlight(metrics, 1, ref countedHandshakeInFlight);
                     connection = await NntpConnection.StartTlsAsync(
                             accepted,
                             _certificates,
@@ -446,12 +559,25 @@ namespace VectorNNTPD.StorageService.Listener
                             handshakeCts.Token)
                         .ConfigureAwait(false);
                     socketOwnedByConnection = true;
+                    tracked.AttachConnection(connection);
                 }
                 catch (OperationCanceledException) when (handshakeCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                 {
+                    TryAdjustTlsHandshakesInFlight(metrics, -1, ref countedHandshakeInFlight);
+                    TryRecordTlsHandshake(metrics, StoragePrometheusOutcomes.TlsHandshake.Timeout, handshakeStart);
+                    TryRecordConnectionFailure(metrics, StoragePrometheusOutcomes.ConnectionFailure.Handshake);
                     throw new TimeoutException("tls-handshake");
                 }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // Protocol, certificate, or I/O failure; the outer handlers log and classify it.
+                    TryAdjustTlsHandshakesInFlight(metrics, -1, ref countedHandshakeInFlight);
+                    TryRecordTlsHandshake(metrics, StoragePrometheusOutcomes.TlsHandshake.Failure, handshakeStart);
+                    TryRecordConnectionFailure(metrics, StoragePrometheusOutcomes.ConnectionFailure.Handshake);
+                    throw;
+                }
 
+                TryAdjustTlsHandshakesInFlight(metrics, -1, ref countedHandshakeInFlight);
                 handshakeCompleted = true;
                 await using (connection)
                 {
@@ -464,7 +590,19 @@ namespace VectorNNTPD.StorageService.Listener
                         _hotStore ?? UnavailableHotArticleStore.Instance,
                         _logger,
                         Runtime.Fqdn);
+                    // Track and arm notify before any metrics work so drain can always observe the session.
+                    tracked.AttachSession(session);
+                    session.ShutdownNotifyWrittenCallback = NoteShutdownNotifyWritten;
+                    TryRecordTlsHandshake(metrics, StoragePrometheusOutcomes.TlsHandshake.Success, handshakeStart);
+                    TryRecordConnectionAccepted(metrics, ref countedActive);
+                    TestConfigureSession?.Invoke(session);
+                    if (Volatile.Read(ref _stopping) == 1)
+                    {
+                        session.RequestServiceShutdown();
+                    }
+
                     var endReason = await session.RunAsync(cancellationToken).ConfigureAwait(false);
+                    TryObserveSessionSeconds(metrics, sessionStart);
                     if (endReason == StorageNntpFeedSessionEndReason.PeerDisconnected)
                     {
                         // Shared transport surfaces peer close as EOF on the next command read;
@@ -499,6 +637,7 @@ namespace VectorNNTPD.StorageService.Listener
             }
             finally
             {
+                tracked.Clear();
                 if (!socketOwnedByConnection)
                 {
                     try
@@ -513,18 +652,150 @@ namespace VectorNNTPD.StorageService.Listener
                 }
 
                 ReleaseAdmit();
+                if (countedActive)
+                {
+                    try
+                    {
+                        metrics.RecordConnectionClosed();
+                        metrics.AdjustConnectionsActive(-1);
+                    }
+                    catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                    {
+                        ExpectedException.Ignore(ex);
+                    }
+                }
+            }
+        }
+
+        /// <summary>High-water mark of concurrent admitted connections (process lifetime).</summary>
+        private int _connectionsPeak;
+
+        /// <summary>Records accept after the session is tracked; never throws into the accept path.</summary>
+        private void TryRecordConnectionAccepted(IStoragePrometheusMetrics metrics, ref bool countedActive)
+        {
+            try
+            {
+                metrics.RecordConnectionAccepted();
+                metrics.AdjustConnectionsActive(1);
+                countedActive = true;
+                var active = ActiveConnections;
+                while (true)
+                {
+                    var peak = Volatile.Read(ref _connectionsPeak);
+                    if (active <= peak)
+                    {
+                        break;
+                    }
+
+                    if (Interlocked.CompareExchange(ref _connectionsPeak, active, peak) == peak)
+                    {
+                        metrics.SetConnectionsPeak(active);
+                        break;
+                    }
+                }
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        /// <summary>Records a TLS handshake outcome without allowing metrics faults to escape.</summary>
+        private static void TryRecordTlsHandshake(
+            IStoragePrometheusMetrics metrics,
+            string result,
+            long handshakeStartTimestamp)
+        {
+            try
+            {
+                metrics.RecordTlsHandshake(result);
+                metrics.ObserveTlsHandshakeSeconds(Stopwatch.GetElapsedTime(handshakeStartTimestamp).TotalSeconds);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        private static void TryAdjustTlsHandshakesInFlight(
+            IStoragePrometheusMetrics metrics,
+            int delta,
+            ref bool counted)
+        {
+            if (delta > 0)
+            {
+                try
+                {
+                    metrics.AdjustTlsHandshakesInFlight(1);
+                    counted = true;
+                }
+                catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                {
+                    ExpectedException.Ignore(ex);
+                }
+
+                return;
+            }
+
+            if (!counted)
+            {
+                return;
+            }
+
+            try
+            {
+                metrics.AdjustTlsHandshakesInFlight(-1);
+                counted = false;
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        private static void TryRecordConnectionFailure(IStoragePrometheusMetrics metrics, string reason)
+        {
+            try
+            {
+                metrics.RecordConnectionFailure(reason);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
+            }
+        }
+
+        private static void TryObserveSessionSeconds(IStoragePrometheusMetrics metrics, long sessionStartTimestamp)
+        {
+            try
+            {
+                metrics.ObserveSessionSeconds(Stopwatch.GetElapsedTime(sessionStartTimestamp).TotalSeconds);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                ExpectedException.Ignore(ex);
             }
         }
 
         /// <summary>
         /// Atomically increments <see cref="_activeConnections"/> when under
-        /// <c>Listener:MaxActiveConnections</c>.
+        /// <c>Listener:MaxActiveConnections</c> and the listener is still live.
         /// </summary>
         /// <returns><see langword="true"/> when the connection was admitted.</returns>
         private bool TryAdmit()
         {
+            if (Volatile.Read(ref _stopping) == 1)
+            {
+                return false;
+            }
+
             while (true)
             {
+                if (Volatile.Read(ref _stopping) == 1)
+                {
+                    return false;
+                }
+
                 var current = Volatile.Read(ref _activeConnections);
                 if (current >= Runtime.Listener.MaxActiveConnections)
                 {
@@ -533,6 +804,12 @@ namespace VectorNNTPD.StorageService.Listener
 
                 if (Interlocked.CompareExchange(ref _activeConnections, current + 1, current) == current)
                 {
+                    if (Volatile.Read(ref _stopping) == 1)
+                    {
+                        Interlocked.Decrement(ref _activeConnections);
+                        return false;
+                    }
+
                     return true;
                 }
             }
@@ -565,20 +842,122 @@ namespace VectorNNTPD.StorageService.Listener
         }
 
         /// <summary>
-        /// Awaits every tracked connection task so in-flight TAKETHIS bodies can finish before stop completes.
+        /// Signals every tracked session that service shutdown has begun so idle sessions can emit
+        /// <c>400</c> and exit during the graceful drain window.
         /// </summary>
+        private void SignalServiceShutdown()
+        {
+            foreach (var pair in _connections.ToArray())
+            {
+                pair.Value.RequestServiceShutdown();
+            }
+        }
+
+        /// <summary>
+        /// Best-effort <c>400</c> notification under the drain budget, then awaits session exit.
+        /// Stragglers are force-closed; session cleanup is awaited so the datastore cannot stop underneath them.
+        /// </summary>
+        /// <remarks>
+        /// Notification runs first (in parallel) so idle sessions receive <c>400</c> and exit without
+        /// waiting for force-close. TAKETHIS drain/abandon shares the same budget token. Any remaining
+        /// session after the budget is force-closed without a second notification attempt.
+        /// </remarks>
         private async Task DrainConnectionsAsync()
         {
-            var tasks = _connections.Keys.ToArray();
-            if (tasks.Length == 0)
+            var snapshot = _connections.ToArray();
+            if (snapshot.Length == 0)
+            {
+                return;
+            }
+
+            var tasks = snapshot.Select(static pair => pair.Key).ToArray();
+            var totalBudget = ResolveDrainBudget();
+            var notifyReserve = ResolveNotificationReserve(totalBudget);
+
+            // Zero total budget: M1 immediate force-close (no protocol notification window).
+            if (totalBudget <= TimeSpan.Zero)
+            {
+                StorageNntpListenerLogMessages.DrainBudgetExpired(_logger, snapshot.Length, 0);
+                Interlocked.Exchange(ref _forceCloseIssued, 1);
+                await ForceCloseRemainingAsync(snapshot).ConfigureAwait(false);
+                await AwaitSessionCleanupAsync(tasks).ConfigureAwait(false);
+                return;
+            }
+
+            // Protocol notification consumes the reserved slice derived from the overall budget.
+            using (var notifyCts = new CancellationTokenSource())
+            {
+                var notifyBudget = notifyReserve > TimeSpan.Zero ? notifyReserve : totalBudget;
+                notifyCts.CancelAfter(notifyBudget);
+                await NotifyAllSessionsAsync(snapshot, notifyCts.Token).ConfigureAwait(false);
+            }
+
+            var gracefulBudget = totalBudget - (notifyReserve > TimeSpan.Zero ? notifyReserve : TimeSpan.Zero);
+            if (gracefulBudget < TimeSpan.Zero)
+            {
+                gracefulBudget = TimeSpan.Zero;
+            }
+
+            using var budgetCts = new CancellationTokenSource();
+            if (gracefulBudget <= TimeSpan.Zero)
+            {
+                await budgetCts.CancelAsync().ConfigureAwait(false);
+            }
+            else
+            {
+                budgetCts.CancelAfter(gracefulBudget);
+            }
+
+            var drainedGracefully = false;
+            try
+            {
+                await Task.WhenAll(tasks).WaitAsync(budgetCts.Token).ConfigureAwait(false);
+                drainedGracefully = true;
+            }
+            catch (OperationCanceledException) when (budgetCts.IsCancellationRequested)
+            {
+                var remaining = _connections.ToArray();
+                StorageNntpListenerLogMessages.DrainBudgetExpired(
+                    _logger,
+                    remaining.Length,
+                    (long)totalBudget.TotalMilliseconds);
+                Interlocked.Exchange(ref _forceCloseIssued, 1);
+                await ForceCloseRemainingAsync(remaining).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException ex)
+            {
+                ExpectedException.Ignore(ex);
+                drainedGracefully = true;
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                // ProcessAsync logs expected connection faults and completes successfully; a faulted
+                // tracked task here is unexpected and must remain observable without aborting drain.
+                LogUnexpectedDrainFailures(tasks, ex);
+                drainedGracefully = true;
+            }
+
+            if (drainedGracefully)
+            {
+                return;
+            }
+
+            await AwaitSessionCleanupAsync(_connections.Keys.ToArray()).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Awaits session task completion while the datastore is still running (ownership completion).
+        /// </summary>
+        private async Task AwaitSessionCleanupAsync(Task[] sessionTasks)
+        {
+            if (sessionTasks.Length == 0)
             {
                 return;
             }
 
             try
             {
-                // Wait for every tracked connection so one fault cannot skip cleanup of the others.
-                await Task.WhenAll(tasks).ConfigureAwait(false);
+                await Task.WhenAll(sessionTasks).ConfigureAwait(false);
             }
             catch (OperationCanceledException ex)
             {
@@ -586,11 +965,123 @@ namespace VectorNNTPD.StorageService.Listener
             }
             catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
             {
-                // ProcessAsync logs expected connection faults and completes successfully; a faulted
-                // tracked task here is unexpected and must remain observable without aborting drain.
-                LogUnexpectedDrainFailures(tasks, ex);
+                LogUnexpectedDrainFailures(sessionTasks, ex);
             }
         }
+
+        /// <summary>
+        /// Attempts a bounded shutdown <c>400</c> on every tracked session in parallel.
+        /// </summary>
+        private async Task NotifyAllSessionsAsync(
+            KeyValuePair<Task, TrackedConnection>[] sessions,
+            CancellationToken budget)
+        {
+            if (sessions.Length == 0)
+            {
+                return;
+            }
+
+            var notifyTasks = new Task[sessions.Length];
+            for (var i = 0; i < sessions.Length; i++)
+            {
+                notifyTasks[i] = NotifyOneSessionAsync(sessions[i].Value, budget);
+            }
+
+            try
+            {
+                await Task.WhenAll(notifyTasks).ConfigureAwait(false);
+            }
+            // codeql[cs/catch-of-all-exceptions] Individual notify faults are observed per session.
+            catch (Exception)
+            {
+            }
+        }
+
+        /// <summary>Notifies one session and records a successful <c>400</c> write for tests.</summary>
+        private async Task NotifyOneSessionAsync(TrackedConnection tracked, CancellationToken budget)
+        {
+            try
+            {
+                var result = await tracked.TryNotifyServiceUnavailableAsync(budget).ConfigureAwait(false);
+                if (result == StorageShutdownNotifyResult.Written)
+                {
+                    StorageNntpListenerLogMessages.SessionShutdownNotified(_logger, tracked.Remote);
+                }
+            }
+            // codeql[cs/catch-of-all-exceptions] Notification is best-effort per session.
+            catch (Exception)
+            {
+            }
+        }
+
+        /// <summary>Resolves the graceful drain budget from runtime options or the test override.</summary>
+        private TimeSpan ResolveDrainBudget()
+        {
+            if (TestGracefulDrainBudgetOverride is { } overrideBudget)
+            {
+                return overrideBudget < TimeSpan.Zero ? TimeSpan.Zero : overrideBudget;
+            }
+
+            var configured = Runtime.GracefulShutdownTimeout;
+            return configured < TimeSpan.Zero ? TimeSpan.Zero : configured;
+        }
+
+        /// <summary>
+        /// Derives the protocol-notification sub-budget from the remaining overall shutdown budget.
+        /// Does not extend <see cref="StorageServerRuntimeOptions.GracefulShutdownTimeout"/>.
+        /// </summary>
+        /// <param name="totalBudget">Total drain budget for this stop.</param>
+        /// <returns>Reserved notification slice; zero when the total budget is zero.</returns>
+        private TimeSpan ResolveNotificationReserve(TimeSpan totalBudget)
+        {
+            if (TestNotificationBudgetOverride is { } overrideBudget)
+            {
+                if (overrideBudget < TimeSpan.Zero)
+                {
+                    return TimeSpan.Zero;
+                }
+
+                return overrideBudget > totalBudget ? totalBudget : overrideBudget;
+            }
+
+            if (totalBudget <= TimeSpan.Zero)
+            {
+                return TimeSpan.Zero;
+            }
+
+            // Cap at 2s or 25% of the total budget, whichever is smaller.
+            var quarterMs = totalBudget.TotalMilliseconds / 4.0;
+            var reserveMs = Math.Min(2000.0, quarterMs);
+            return TimeSpan.FromMilliseconds(reserveMs);
+        }
+
+        /// <summary>
+        /// Force-closes every still-tracked connection after notification was already attempted.
+        /// </summary>
+        /// <param name="remaining">Snapshot of tracked connections at budget expiry.</param>
+        private async Task ForceCloseRemainingAsync(KeyValuePair<Task, TrackedConnection>[] remaining)
+        {
+            foreach (var pair in remaining)
+            {
+                try
+                {
+                    // Unblock ExitAfterShutdownNotifyAsync when notify never started or is stuck.
+                    pair.Value.CompleteShutdownNotifyWithoutWrite();
+                    StorageNntpListenerLogMessages.SessionForceClosed(_logger, pair.Value.Remote);
+                    await pair.Value.ForceCloseAsync().ConfigureAwait(false);
+                }
+                // codeql[cs/catch-of-all-exceptions] Force-close must continue across all remaining sessions.
+                catch (Exception)
+                {
+                }
+            }
+        }
+
+        /// <summary>
+        /// Test helper: registers a synthetic tracked connection (completed/faulted tasks for drain tests).
+        /// </summary>
+        internal bool TryAddTrackedConnectionForTests(Task task) =>
+            _connections.TryAdd(task, new TrackedConnection("<test>"));
 
         /// <summary>
         /// Logs unexpected faulted connection tasks observed during drain (expected faults complete successfully).
@@ -628,6 +1119,186 @@ namespace VectorNNTPD.StorageService.Listener
 
         /// <summary>Disposes listen sockets after accept has stopped (alias of <see cref="CloseListenSocketsAsync"/>).</summary>
         private Task DisposeBoundResourcesAsync() => CloseListenSocketsAsync();
+
+        /// <summary>
+        /// Tracks one admitted connection for graceful drain, shutdown notification, and force-close.
+        /// Force-close disposes the TLS <see cref="NntpConnection"/> (or the accepted socket before
+        /// handshake ownership transfers).
+        /// </summary>
+        internal sealed class TrackedConnection
+        {
+            /// <summary>Protects socket/connection/session swap and force-close.</summary>
+            private readonly object _gate = new();
+
+            /// <summary>Accepted TCP socket before TLS ownership transfer; null afterwards.</summary>
+            private Socket? _acceptedSocket;
+
+            /// <summary>Established TLS connection; null before handshake completes.</summary>
+            private NntpConnection? _connection;
+
+            /// <summary>Active feed session after TLS; null before session construction.</summary>
+            private StorageNntpFeedSession? _session;
+
+            /// <summary>1 after <see cref="ForceCloseAsync"/> has run.</summary>
+            private int _forceClosed;
+
+            /// <summary>Initializes tracking for <paramref name="remote"/>.</summary>
+            /// <param name="remote">Remote endpoint diagnostic string.</param>
+            public TrackedConnection(string remote)
+            {
+                Remote = remote;
+            }
+
+            /// <summary>Remote endpoint string for diagnostics.</summary>
+            public string Remote { get; }
+
+            /// <summary>Test observation: force-close has been issued for this connection.</summary>
+            public bool ForceClosed => Volatile.Read(ref _forceClosed) == 1;
+
+            /// <summary>Registers the accepted socket until TLS takes ownership.</summary>
+            /// <param name="accepted">Accepted TCP socket.</param>
+            public void AttachAcceptedSocket(Socket accepted)
+            {
+                lock (_gate)
+                {
+                    _acceptedSocket = accepted;
+                }
+            }
+
+            /// <summary>Registers the TLS connection and clears the pre-handshake socket reference.</summary>
+            /// <param name="connection">Established NNTP TLS connection.</param>
+            public void AttachConnection(NntpConnection connection)
+            {
+                ArgumentNullException.ThrowIfNull(connection);
+                lock (_gate)
+                {
+                    _acceptedSocket = null;
+                    _connection = connection;
+                }
+            }
+
+            /// <summary>Registers the feed session for shutdown signaling and <c>400</c> notification.</summary>
+            /// <param name="session">Active <see cref="StorageNntpFeedSession"/>.</param>
+            public void AttachSession(StorageNntpFeedSession session)
+            {
+                ArgumentNullException.ThrowIfNull(session);
+                lock (_gate)
+                {
+                    _session = session;
+                }
+            }
+
+            /// <summary>Forwards service-shutdown to the attached session when present.</summary>
+            public void RequestServiceShutdown()
+            {
+                StorageNntpFeedSession? session;
+                lock (_gate)
+                {
+                    session = _session;
+                }
+
+                session?.RequestServiceShutdown();
+            }
+
+            /// <summary>
+            /// Best-effort session <c>400</c> notification under <paramref name="budget"/>.
+            /// </summary>
+            /// <param name="budget">Remaining notification sub-budget.</param>
+            /// <returns>Notify outcome; <see cref="StorageShutdownNotifyResult.Skipped"/> when no session.</returns>
+            public Task<StorageShutdownNotifyResult> TryNotifyServiceUnavailableAsync(
+                CancellationToken budget)
+            {
+                StorageNntpFeedSession? session;
+                lock (_gate)
+                {
+                    session = _session;
+                }
+
+                if (session is null)
+                {
+                    return Task.FromResult(StorageShutdownNotifyResult.Skipped);
+                }
+
+                return session.TryNotifyServiceUnavailableAsync(budget);
+            }
+
+            /// <summary>
+            /// Completes a pending shutdown-notify wait without writing so force-close can unblock the session.
+            /// </summary>
+            public void CompleteShutdownNotifyWithoutWrite()
+            {
+                StorageNntpFeedSession? session;
+                lock (_gate)
+                {
+                    session = _session;
+                }
+
+                session?.CompleteShutdownNotifyWithoutWrite();
+            }
+
+            /// <summary>Clears references when <see cref="ProcessAsync"/> finishes (idempotent with force-close).</summary>
+            public void Clear()
+            {
+                lock (_gate)
+                {
+                    _acceptedSocket = null;
+                    _connection = null;
+                    _session = null;
+                }
+            }
+
+            /// <summary>
+            /// Closes the underlying socket/connection so blocked session I/O unblocks. Idempotent.
+            /// Does not dispose the hot store; in-flight storage ops continue until they complete.
+            /// TLS close-notify is attempted via <see cref="NntpConnection.DisposeAsync"/> and is not
+            /// awaited beyond that dispose; a blocked dispose is the transport's concern and force-close
+            /// has already abandoned protocol notification.
+            /// </summary>
+            public async Task ForceCloseAsync()
+            {
+                if (Interlocked.Exchange(ref _forceClosed, 1) == 1)
+                {
+                    return;
+                }
+
+                Socket? socket;
+                NntpConnection? connection;
+                lock (_gate)
+                {
+                    socket = _acceptedSocket;
+                    connection = _connection;
+                    _acceptedSocket = null;
+                }
+
+                if (connection is not null)
+                {
+                    try
+                    {
+                        await connection.DisposeAsync().ConfigureAwait(false);
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                    // codeql[cs/catch-of-all-exceptions] Force-close must not fail the drain of other sessions.
+                    catch (Exception)
+                    {
+                    }
+
+                    return;
+                }
+
+                if (socket is not null)
+                {
+                    try
+                    {
+                        socket.Dispose();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                }
+            }
+        }
     }
 
     /// <summary>Local lifecycle states for the StorageServer NNTP listener.</summary>

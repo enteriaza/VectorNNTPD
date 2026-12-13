@@ -49,7 +49,7 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
         /// <returns>Key/value map for <see cref="ConfigurationBuilder.AddInMemoryCollection"/>.</returns>
         /// <remarks>
         /// Creates unique temp directories for logs, ACME state, hot spool, JBOD, inventory, and index.
-        /// <c>StorageIndex:Enabled</c> defaults to false; SQLite durability tests enable it explicitly.
+        /// <c>StorageServer:ArticleDB:Enabled</c> defaults to false; SQLite durability tests enable it explicitly.
         /// </remarks>
         internal static Dictionary<string, string?> CreateValidConfigurationPairs()
         {
@@ -60,10 +60,10 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
 
             var hotDir = Path.Join(Path.GetTempPath(), "vectornntp-storageserver-testhost-hot", Guid.NewGuid().ToString("N"));
             var jbodDir = Path.Join(Path.GetTempPath(), "vectornntp-storageserver-testhost-jbod", Guid.NewGuid().ToString("N"));
-            var inventoryDir = Path.Join(Path.GetTempPath(), "vectornntp-storageserver-testhost-inventory", Guid.NewGuid().ToString("N"));
+            var dbDir = Path.Join(Path.GetTempPath(), "vectornntp-storageserver-testhost-db", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(hotDir);
             Directory.CreateDirectory(jbodDir);
-            Directory.CreateDirectory(inventoryDir);
+            Directory.CreateDirectory(dbDir);
 
             return new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
             {
@@ -75,17 +75,15 @@ namespace VectorNNTPD.StorageService.Tests.Fixtures
                 ["StorageServer:AcmeStateDir"] = acmeDir,
                 ["StorageServer:CertificateDirectory"] = acmeDir,
                 ["StorageServer:GracefulShutdownTimeout"] = "00:00:30",
-                ["StorageSpool:Hot:Directory"] = hotDir,
-                ["StorageSpool:Hot:MaxBytes"] = "1099511627776",
-                ["StorageSpool:Hot:ArticleStore:FlushToDiskOnPublish"] = "false",
-                ["StorageSpool:Jbod:0:Path"] = jbodDir,
-                ["StorageSpool:InventoryDirectory"] = inventoryDir,
-                ["StorageSpool:MonitorInterval"] = "00:00:05",
+                ["StorageServer:DbDir"] = dbDir,
+                ["StorageServer:StorageSpool:RWCache:Path"] = hotDir,
+                ["StorageServer:StorageSpool:RWCache:MaxBytes"] = "1099511627776",
+                ["StorageServer:StorageSpool:RWCache:FlushToDiskOnPublish"] = "false",
+                ["StorageServer:StorageSpool:ROCache:0:Path"] = jbodDir,
+                ["StorageServer:StorageSpool:MonitorInterval"] = "00:00:05",
                 // Host composition tests default to a disabled index; SQLite durability tests enable
-                // explicitly with an isolated temp directory.
-                ["StorageIndex:Enabled"] = "false",
-                ["StorageIndex:Directory"] = Path.Join(Path.GetTempPath(), "vectornntp-storageserver-testhost-index", Guid.NewGuid().ToString("N")),
-                ["StorageIndex:FileName"] = "articles.db",
+                // explicitly with an isolated DbDir.
+                ["StorageServer:ArticleDB:Enabled"] = "false",
                 ["ConnectionStrings:NntpDB"] = FakeNntpDbConnectionFactory.ConnectionString,
                 ["RabbitMQ:Hosts:0"] = "127.0.0.1",
                 ["RabbitMQ:Port"] = "5672",

@@ -1,7 +1,9 @@
+using Microsoft.Extensions.Options;
 using VectorNNTPD.Common.Messaging.Cache;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 using VectorNNTPD.Common.Core;
 using VectorNNTPD.StorageService.Configuration;
+using VectorNNTPD.StorageService.RabbitMq;
 
 namespace VectorNNTPD.StorageService.Storage
 {
@@ -39,6 +41,8 @@ namespace VectorNNTPD.StorageService.Storage
         private readonly IStorageCapacityReader _capacityReader;
         /// <summary>Clock used for advertisement timestamps and the one-second publish cadence.</summary>
         private readonly TimeProvider _timeProvider;
+        /// <summary>Bound for each <c>PublishConfirmedAsync</c> wait.</summary>
+        private readonly TimeSpan _publishConfirmTimeout;
         /// <summary>Structured logger for publish, Draining, and channel lifecycle events.</summary>
         private readonly ILogger<StorageServerAdvertisementPublisherService> _logger;
         /// <summary>Serializes capacity and Draining publishes on the shared confirm channel.</summary>
@@ -66,12 +70,16 @@ namespace VectorNNTPD.StorageService.Storage
         /// <param name="capacityReader">Source of advertised byte totals.</param>
         /// <param name="logger">Structured publisher logger.</param>
         /// <param name="timeProvider">Optional clock; defaults to <see cref="TimeProvider.System"/>.</param>
+        /// <param name="publishConfirmTimeout">
+        /// Optional confirm wait override; defaults to 10s when omitted (tests).
+        /// </param>
         internal StorageServerAdvertisementPublisherService(
             IRabbitMqService rabbitMq,
             StorageServerRuntimeOptions runtime,
             IStorageCapacityReader capacityReader,
             ILogger<StorageServerAdvertisementPublisherService> logger,
-            TimeProvider? timeProvider = null)
+            TimeProvider? timeProvider = null,
+            TimeSpan? publishConfirmTimeout = null)
         {
             ArgumentNullException.ThrowIfNull(rabbitMq);
             ArgumentNullException.ThrowIfNull(runtime);
@@ -82,6 +90,9 @@ namespace VectorNNTPD.StorageService.Storage
             _capacityReader = capacityReader;
             _logger = logger;
             _timeProvider = timeProvider ?? TimeProvider.System;
+            _publishConfirmTimeout = publishConfirmTimeout is { } configured && configured > TimeSpan.Zero
+                ? configured
+                : TimeSpan.FromSeconds(10);
         }
 
         /// <summary>
@@ -91,24 +102,28 @@ namespace VectorNNTPD.StorageService.Storage
         /// <param name="rabbitMq">Shared RabbitMQ connectivity service.</param>
         /// <param name="runtimeSource">Source of the validated StorageServer runtime snapshot.</param>
         /// <param name="capacityReader">Source of advertised byte totals.</param>
+        /// <param name="rabbitMqOptions">Bound RabbitMQ options supplying publish-confirm timeout.</param>
         /// <param name="logger">Structured publisher logger.</param>
         /// <param name="timeProvider">Optional clock; defaults to <see cref="TimeProvider.System"/>.</param>
         public StorageServerAdvertisementPublisherService(
             IRabbitMqService rabbitMq,
             StorageServerRuntimeOptionsSource runtimeSource,
             IStorageCapacityReader capacityReader,
+            IOptions<RabbitMqOptions> rabbitMqOptions,
             ILogger<StorageServerAdvertisementPublisherService> logger,
             TimeProvider? timeProvider = null)
         {
             ArgumentNullException.ThrowIfNull(rabbitMq);
             ArgumentNullException.ThrowIfNull(runtimeSource);
             ArgumentNullException.ThrowIfNull(capacityReader);
+            ArgumentNullException.ThrowIfNull(rabbitMqOptions);
             ArgumentNullException.ThrowIfNull(logger);
             _rabbitMq = rabbitMq;
             _runtimeSource = runtimeSource;
             _capacityReader = capacityReader;
             _logger = logger;
             _timeProvider = timeProvider ?? TimeProvider.System;
+            _publishConfirmTimeout = StoragePublishConfirm.ResolveConfirmTimeout(rabbitMqOptions.Value);
         }
 
         /// <summary>Gets the published runtime snapshot; throws when start has not published it.</summary>
@@ -236,7 +251,8 @@ namespace VectorNNTPD.StorageService.Storage
             try
             {
                 var channel = await EnsurePublishChannelAsync(cancellationToken).ConfigureAwait(false);
-                await channel.PublishConfirmedAsync(
+                await StoragePublishConfirm.PublishConfirmedAsync(
+                        channel,
                         new RabbitMqConfirmedPublication(
                             CacheFleetTopology.BroadcastExchangeName,
                             // Fanout ignores the key. The common publisher rejects empty keys;
@@ -251,6 +267,7 @@ namespace VectorNNTPD.StorageService.Storage
                             Persistent: false,
                             Mandatory: false,
                             Body: body),
+                        _publishConfirmTimeout,
                         cancellationToken)
                     .ConfigureAwait(false);
                 Interlocked.Increment(ref _publishedCount);
@@ -358,7 +375,8 @@ namespace VectorNNTPD.StorageService.Storage
             try
             {
                 var channel = await EnsurePublishChannelAsync(cancellationToken).ConfigureAwait(false);
-                await channel.PublishConfirmedAsync(
+                await StoragePublishConfirm.PublishConfirmedAsync(
+                        channel,
                         new RabbitMqConfirmedPublication(
                             CacheFleetTopology.BroadcastExchangeName,
                             RoutingKey: CacheFleetTopology.BroadcastExchangeName,
@@ -371,6 +389,7 @@ namespace VectorNNTPD.StorageService.Storage
                             Persistent: false,
                             Mandatory: false,
                             Body: body),
+                        _publishConfirmTimeout,
                         cancellationToken)
                     .ConfigureAwait(false);
             }

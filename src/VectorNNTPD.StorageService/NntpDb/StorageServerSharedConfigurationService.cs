@@ -14,8 +14,8 @@ namespace VectorNNTPD.StorageService.NntpDb
     /// </summary>
     /// <remarks>
     /// The initial load fails startup. A later refresh failure keeps the last known-good snapshot.
-    /// This service does not create schema or run migrations, and it does not read
-    /// <c>maxartsize</c>, <c>sitename</c>, or <c>prometheusurl</c>. The listener's runtime snapshot is
+    /// This service does not create schema or run migrations. It reads <c>prometheusurl</c>, which the Storage
+    /// Prometheus push exporter interprets; it does not read <c>maxartsize</c> or <c>sitename</c>. The listener's runtime snapshot is
     /// published once from the initial row. Refreshes update the live ACME and RabbitMQ options.
     /// </remarks>
     internal sealed class StorageServerSharedConfigurationService : INntpSharedConfigurationCatalogue, IApplicationService

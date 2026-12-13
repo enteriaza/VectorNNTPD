@@ -4,7 +4,7 @@ using VectorNNTPD.StorageService.Storage.Hot.Segments;
 namespace VectorNNTPD.StorageService.Storage.Index
 {
     /// <summary>
-    /// No-op index used when <c>StorageIndex:Enabled</c> is false (tests / durability disabled).
+    /// No-op index used when <c>StorageServer:ArticleDB:Enabled</c> is false (tests / durability disabled).
     /// </summary>
     /// <remarks>
     /// Always reports closed. Mutating methods are no-ops; queries return empty / not-found.

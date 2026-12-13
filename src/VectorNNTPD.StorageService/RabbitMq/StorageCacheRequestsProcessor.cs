@@ -1,6 +1,9 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using VectorNNTPD.Common.Messaging.Cache;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 using VectorNNTPD.StorageService.Configuration;
+using VectorNNTPD.StorageService.Diagnostics.Prometheus;
 using VectorNNTPD.StorageService.Storage.Hot;
 
 namespace VectorNNTPD.StorageService.RabbitMq
@@ -18,8 +21,10 @@ namespace VectorNNTPD.StorageService.RabbitMq
     /// the default exchange with the request <c>CorrelationId</c> (<c>mandatory: true</c>); ACK
     /// occurs only after a successful publisher confirm (not a return). A confirmed mandatory
     /// unroutable return (<see cref="RabbitMqPublicationUnroutableException"/>) is terminal: NACK
-    /// without requeue (no DLX on <c>cache.{fqdn}</c> → broker discard). Other publish failures
-    /// NACK-requeue (at-least-once). Cancellation before settlement leaves the delivery unsettled.
+    /// without requeue (no DLX on <c>cache.{fqdn}</c> → broker discard). Other publish failures and
+    /// publisher-confirm timeouts NACK-requeue (at-least-once; timeout means the broker may already
+    /// have the reply). Caller cancellation before settlement leaves the delivery unsettled.
+    /// Confirm waits are bounded by <c>RabbitMQ:PublishConfirmTimeoutSeconds</c>.
     /// </remarks>
     internal static class StorageCacheRequestsProcessor
     {
@@ -53,6 +58,10 @@ namespace VectorNNTPD.StorageService.RabbitMq
         /// When false, the delivery is treated as a miss (ACK, no reply) even if the article is indexed.
         /// </param>
         /// <param name="logger">Structured request/reply diagnostic logger.</param>
+        /// <param name="publishConfirmTimeout">
+        /// Bound for the mandatory reply <c>PublishConfirmedAsync</c> wait
+        /// (<c>RabbitMQ:PublishConfirmTimeoutSeconds</c>).
+        /// </param>
         /// <param name="cancellationToken">Cancels before ACK/NACK; leaves the delivery unsettled.</param>
         /// <returns>Settlement outcome for the worker; see <see cref="Settlement"/> members.</returns>
         /// <exception cref="ArgumentNullException">Thrown when a required dependency is null.</exception>
@@ -64,6 +73,81 @@ namespace VectorNNTPD.StorageService.RabbitMq
             StorageServerRuntimeOptions runtime,
             Func<bool> isRetrievalEndpointReady,
             ILogger logger,
+            TimeSpan publishConfirmTimeout,
+            CancellationToken cancellationToken)
+        {
+            // Captured once so the in-flight gauge is decremented on the instance that was incremented.
+            var metrics = StoragePrometheusMetrics.Current;
+            var startTimestamp = Stopwatch.GetTimestamp();
+            metrics.RecordCacheRequestReceived();
+            metrics.AdjustCacheRequestsInFlight(1);
+            var replied = new StrongBox<bool>();
+            try
+            {
+                var settlement = await ProcessCoreAsync(
+                        delivery,
+                        consumeChannel,
+                        publishChannel,
+                        store,
+                        runtime,
+                        isRetrievalEndpointReady,
+                        logger,
+                        publishConfirmTimeout,
+                        replied,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+
+                // Cancelled leaves the delivery unsettled: no terminal outcome is recorded for it.
+                var outcome = settlement switch
+                {
+                    Settlement.Acknowledged => replied.Value
+                        ? StoragePrometheusOutcomes.CacheRequest.Hit
+                        : StoragePrometheusOutcomes.CacheRequest.MissSilent,
+                    Settlement.NackRequeue => StoragePrometheusOutcomes.CacheRequest.NackRequeue,
+                    Settlement.NackNoRequeue => StoragePrometheusOutcomes.CacheRequest.NackDrop,
+                    _ => null,
+                };
+                if (outcome is not null)
+                {
+                    metrics.RecordCacheRequestOutcome(outcome);
+                    metrics.ObserveCacheRequestSeconds(Stopwatch.GetElapsedTime(startTimestamp).TotalSeconds);
+                }
+
+                return settlement;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                metrics.RecordCacheRequestOutcome(StoragePrometheusOutcomes.CacheRequest.Error);
+                throw;
+            }
+            finally
+            {
+                metrics.AdjustCacheRequestsInFlight(-1);
+            }
+        }
+
+        /// <summary>Delivery handling behind <see cref="ProcessAsync"/>; carries no metrics other than the reply flag.</summary>
+        /// <param name="delivery">Manual-ack delivery.</param>
+        /// <param name="consumeChannel">Channel that owns ACK/NACK.</param>
+        /// <param name="publishChannel">Confirm publish channel for the reply.</param>
+        /// <param name="store">Hot store presence source.</param>
+        /// <param name="runtime">Runtime identity copied into a positive reply.</param>
+        /// <param name="isRetrievalEndpointReady">False forces a silent miss.</param>
+        /// <param name="logger">Diagnostic logger.</param>
+        /// <param name="publishConfirmTimeout">Bound for the reply publisher confirm.</param>
+        /// <param name="replied">Set to <see langword="true"/> once the positive reply is confirmed, before the ACK.</param>
+        /// <param name="cancellationToken">Cancels before ACK/NACK.</param>
+        /// <returns>Settlement outcome.</returns>
+        private static async Task<Settlement> ProcessCoreAsync(
+            RabbitMqManualAckDelivery delivery,
+            IRabbitMqManualAckChannel consumeChannel,
+            IRabbitMqPublishChannel publishChannel,
+            IHotArticleStore store,
+            StorageServerRuntimeOptions runtime,
+            Func<bool> isRetrievalEndpointReady,
+            ILogger logger,
+            TimeSpan publishConfirmTimeout,
+            StrongBox<bool> replied,
             CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(consumeChannel);
@@ -142,7 +226,8 @@ namespace VectorNNTPD.StorageService.RabbitMq
 
             try
             {
-                await publishChannel.PublishConfirmedAsync(
+                await StoragePublishConfirm.PublishConfirmedAsync(
+                        publishChannel,
                         new RabbitMqConfirmedPublication(
                             Exchange: string.Empty,
                             RoutingKey: delivery.ReplyTo,
@@ -155,13 +240,29 @@ namespace VectorNNTPD.StorageService.RabbitMq
                             Persistent: false,
                             Mandatory: true,
                             Body: body),
+                        publishConfirmTimeout,
                         cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                // Publication outcome uncertain — leave the original delivery unsettled.
+                // Caller/shutdown cancel — publication outcome uncertain; leave unsettled (shutdown path).
                 return Settlement.Cancelled;
+            }
+            catch (OperationCanceledException)
+            {
+                // Confirm deadline elapsed while the caller token is still live. The broker may already
+                // have the reply; do not ACK. NACK-requeue preserves at-least-once without treating
+                // timeout as proof the publish never happened.
+                StorageCacheRequestsLogMessages.ReplyPublishConfirmTimedOut(
+                    logger,
+                    request.RequestId,
+                    delivery.CorrelationId,
+                    delivery.ReplyTo,
+                    (long)publishConfirmTimeout.TotalMilliseconds);
+                await consumeChannel.BasicNackAsync(delivery.DeliveryTag, requeue: true, CancellationToken.None)
+                    .ConfigureAwait(false);
+                return Settlement.NackRequeue;
             }
             catch (RabbitMqPublicationUnroutableException ex)
             {
@@ -200,6 +301,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
                 delivery.CorrelationId,
                 runtime.Fqdn,
                 runtime.BindPortTls);
+            replied.Value = true;
             return await AckAsync(consumeChannel, delivery, logger, cancellationToken).ConfigureAwait(false);
         }
 
