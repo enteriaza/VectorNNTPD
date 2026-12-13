@@ -485,13 +485,36 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// </remarks>
         internal Task RetireForRecoveryAsync(CancellationToken shutdownToken)
         {
-            Interlocked.Exchange(ref _forceCancelWorkOnRetire, 1);
-            var retireTask = RetireAsync(shutdownToken);
-            // If a non-recovery RetireAsync already won publication, RetireCore may still be waiting
-            // under FinishActiveArticles. Cancel both tokens so a hung handler cannot deadlock rebuild.
-            _queueCts.Cancel();
-            _workCts.Cancel();
+            var (retireTask, releaseCoreStart) = BeginRetireForRecovery(shutdownToken);
+            releaseCoreStart();
             return retireTask;
+        }
+
+        /// <summary>
+        /// Publishes recovery retirement without releasing <see cref="RetireCoreAsync"/> past its start gate.
+        /// </summary>
+        /// <param name="shutdownToken">Forwarded into the session retirement budget.</param>
+        /// <returns>
+        /// The shared retirement task and an action that releases <see cref="RetireCoreAsync"/> then cancels
+        /// queued and active work tokens (covering the case where a non-recovery retire already owns the task).
+        /// </returns>
+        /// <remarks>
+        /// Used by concurrent batch retirement so every sibling can publish
+        /// <see cref="ArticleWorkConsumerState.Retiring"/> before any idle peer reaches
+        /// <see cref="ArticleWorkConsumerState.Stopped"/>.
+        /// </remarks>
+        internal (Task RetireTask, Action ReleaseCoreStart) BeginRetireForRecovery(CancellationToken shutdownToken)
+        {
+            Interlocked.Exchange(ref _forceCancelWorkOnRetire, 1);
+            var (retireTask, releaseCoreStart) = BeginRetire(shutdownToken);
+            return (retireTask, () =>
+            {
+                releaseCoreStart();
+                // If a non-recovery RetireAsync already won publication, RetireCore may still be waiting
+                // under FinishActiveArticles. Cancel both tokens so a hung handler cannot deadlock rebuild.
+                _queueCts.Cancel();
+                _workCts.Cancel();
+            });
         }
 
         /// <summary>
@@ -520,6 +543,22 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             RetireAsync(shutdownToken, afterRetiringVisible: null);
 
         /// <summary>
+        /// Publishes <see cref="ArticleWorkConsumerState.Retiring"/> without releasing <see cref="RetireCoreAsync"/> past its start gate.
+        /// </summary>
+        /// <param name="shutdownToken">Host shutdown or recovery budget linked onto the session retirement budget.</param>
+        /// <returns>
+        /// The shared retirement task and an action that releases <see cref="RetireCoreAsync"/>.
+        /// When retirement was already in flight or the session was already stopped, the action is a no-op.
+        /// </returns>
+        /// <remarks>
+        /// Concurrent batch retirement calls this for every session before invoking any release action so an idle
+        /// sibling cannot reach <see cref="ArticleWorkConsumerState.Stopped"/> while a peer is still
+        /// <see cref="ArticleWorkConsumerState.Running"/>.
+        /// </remarks>
+        internal (Task RetireTask, Action ReleaseCoreStart) BeginRetire(CancellationToken shutdownToken) =>
+            BeginRetire(shutdownToken, afterRetiringVisible: null);
+
+        /// <summary>
         /// Publishes retirement, optionally runs <paramref name="afterRetiringVisible"/> while
         /// <see cref="ArticleWorkConsumerState.Retiring"/> is visible and before <see cref="RetireCoreAsync"/> proceeds,
         /// then releases the retirement start gate.
@@ -534,6 +573,24 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <returns>The single retirement task for this session.</returns>
         private Task RetireAsync(CancellationToken shutdownToken, Action? afterRetiringVisible)
         {
+            var (retireTask, releaseCoreStart) = BeginRetire(shutdownToken, afterRetiringVisible);
+            releaseCoreStart();
+            return retireTask;
+        }
+
+        /// <summary>
+        /// Publishes retirement and returns a release action for <see cref="RetireCoreAsync"/>'s start gate.
+        /// </summary>
+        /// <param name="shutdownToken">Host shutdown or recovery budget linked onto the session retirement budget.</param>
+        /// <param name="afterRetiringVisible">
+        /// Optional callback invoked by the returned release action after Retiring is visible and before the start
+        /// gate opens (M2 channel-fault reconcile notify).
+        /// </param>
+        /// <returns>The shared retirement task and the matching core-start release action.</returns>
+        private (Task RetireTask, Action ReleaseCoreStart) BeginRetire(
+            CancellationToken shutdownToken,
+            Action? afterRetiringVisible)
+        {
             TaskCompletionSource started;
             Task retireTask;
             lock (_gate)
@@ -541,19 +598,21 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 if (_retireTask is not null)
                 {
                     LinkRetirementBudget_NoLock(shutdownToken, escalateLog: true);
-                    return _retireTask;
+                    return (_retireTask, static () => { });
                 }
 
                 if (_state == ArticleWorkConsumerState.Stopped)
                 {
                     _retireTask = Task.CompletedTask;
-                    return _retireTask;
+                    return (_retireTask, static () => { });
                 }
 
                 _state = ArticleWorkConsumerState.Retiring;
                 var channel = _channel;
                 var tag = _consumerTag;
-                started = new TaskCompletionSource();
+                // RunContinuationsAsynchronously keeps RetireCore off the publisher thread so release ordering
+                // across a concurrent retire batch cannot let an idle peer reach Stopped mid-loop.
+                started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 _retireBudgetCts = new CancellationTokenSource();
                 _retireBudgetRegistrations = [];
                 LinkRetirementBudget_NoLock(shutdownToken, escalateLog: false);
@@ -566,18 +625,19 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 _queueCts.Cancel();
             }
 
-            try
+            return (retireTask, () =>
             {
-                afterRetiringVisible?.Invoke();
-            }
-            finally
-            {
-                // Release RetireCore only after retiring is visible and the optional fault-reconcile notify has run.
-                // Otherwise RetireCore can complete synchronously on this thread before OnChannelFaulted notifies.
-                started.TrySetResult();
-            }
-
-            return retireTask;
+                try
+                {
+                    afterRetiringVisible?.Invoke();
+                }
+                finally
+                {
+                    // Release RetireCore only after retiring is visible and the optional fault-reconcile notify has run.
+                    // Otherwise RetireCore can complete synchronously on this thread before OnChannelFaulted notifies.
+                    started.TrySetResult();
+                }
+            });
         }
 
         /// <summary>

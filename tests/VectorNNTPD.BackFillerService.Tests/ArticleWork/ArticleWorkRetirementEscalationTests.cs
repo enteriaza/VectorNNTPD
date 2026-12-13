@@ -165,6 +165,54 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
         }
 
         /// <summary>
+        /// <see cref="ArticleWorkConsumerSession.BeginRetire"/> publishes <see cref="ArticleWorkConsumerState.Retiring"/>
+        /// without releasing RetireCore, so an idle peer cannot reach <see cref="ArticleWorkConsumerState.Stopped"/>
+        /// until every batch release action runs.
+        /// </summary>
+        [Fact]
+        public async Task BeginRetire_holds_core_gate_until_release_across_independent_sessions()
+        {
+            var blocked = new ControllableArticleWorkHandler
+            {
+                Outcome = ArticleWorkOutcome.ArticleNotFound,
+                Error = "held",
+                Started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+                Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            };
+            await using var blockedContext = await SessionContext.StartAsync(blocked);
+            await using var idleContext = await SessionContext.StartAsync();
+
+            var blockedChannel = Assert.IsType<FakeBackFillerRabbitMqChannel>(blockedContext.Session.Channel);
+            var blockedDelivery = blockedChannel.DeliverAsync(ArticleWorkTestDeliveries.Canonical());
+            await blocked.Started!.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+            var (blockedRetire, releaseBlocked) = blockedContext.Session.BeginRetire(CancellationToken.None);
+            var (idleRetire, releaseIdle) = idleContext.Session.BeginRetire(CancellationToken.None);
+
+            Assert.Equal(ArticleWorkConsumerState.Retiring, blockedContext.Session.State);
+            Assert.Equal(ArticleWorkConsumerState.Retiring, idleContext.Session.State);
+            Assert.False(blockedRetire.IsCompleted);
+            Assert.False(idleRetire.IsCompleted);
+
+            // Yield so a wrongly synchronous RetireCore continuation would have reached Stopped already.
+            await Task.Yield();
+            Assert.Equal(ArticleWorkConsumerState.Retiring, idleContext.Session.State);
+            Assert.False(idleRetire.IsCompleted);
+
+            releaseIdle();
+            await idleRetire.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(ArticleWorkConsumerState.Stopped, idleContext.Session.State);
+            Assert.Equal(ArticleWorkConsumerState.Retiring, blockedContext.Session.State);
+            Assert.False(blockedRetire.IsCompleted);
+
+            releaseBlocked();
+            blocked.Gate!.TrySetResult();
+            await blockedDelivery.WaitAsync(TimeSpan.FromSeconds(2));
+            await blockedRetire.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(ArticleWorkConsumerState.Stopped, blockedContext.Session.State);
+        }
+
+        /// <summary>
         /// Reconcile starts independent session retirements concurrently: a blocked session does not delay a sibling's stop.
         /// </summary>
         [Fact]
@@ -210,9 +258,14 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             var blockedDelivery = giganewsChannel.DeliverAsync(ArticleWorkTestDeliveries.Canonical());
             await blocked.Started!.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
+            Assert.Equal(ArticleWorkConsumerState.Running, giganews.State);
+            Assert.Equal(ArticleWorkConsumerState.Running, eweka.State);
+
             capacity.PublishSnapshot(new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase));
             var reconcile = consumer.ReconcileAsync(CancellationToken.None);
 
+            // Idle Eweka can reach Stopped as soon as its RetireCore start gate opens; by then every
+            // concurrent-batch peer must already have left Running (two-phase BeginRetire / ReleaseCoreStart).
             await WaitUntilAsync(() => eweka.State == ArticleWorkConsumerState.Stopped);
             Assert.Equal(ArticleWorkConsumerState.Retiring, giganews.State);
             Assert.False(reconcile.IsCompleted);
