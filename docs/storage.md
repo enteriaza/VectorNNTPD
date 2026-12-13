@@ -783,11 +783,52 @@ durability](#hot-publication-durability)).
 StorageService pushes operational metrics to a Prometheus **Pushgateway**. It never listens for scrapes.
 
 - **Enablement.** The destination is `nntpsharedconfig.prometheusurl`. `StorageServerSharedConfigurationReader` selects the column and `PrometheusPushExporterHostedService` interprets it through `PrometheusUrlInterpreter`. A non-empty absolute `http`/`https` URI enables export. A null, empty, whitespace, or non-absolute value disables export completely: no HTTP client is created and nothing is pushed. There is no appsettings switch and no default endpoint.
-- **Live reconfiguration.** The exporter re-reads the published shared configuration on every push interval (default 15 s). Changing the column switches the destination, and clearing it stops export, without restarting the service.
+- **Live reconfiguration.** The exporter re-reads the published shared configuration on every push interval (default 5 s). Changing the column switches the destination, and clearing it stops export, without restarting the service.
 - **Identity.** Pushes go to `<prometheusurl>/job/vectornntpd_storage/instance/<instance>`. `instance` is the Storage FQDN once the runtime options are published; if the exporter is constructed before that, it falls back to `cache{ServerId:00}`. Every series also carries an `instance` label with the same value.
+- **HTTPS trust.** HTTPS uses standard .NET TLS validation against the operating system’s trusted CA infrastructure. Publicly trusted Pushgateway certificates work without an application-managed PEM bundle. There is no trust-all bypass and no HTTPS→HTTP downgrade.
+- **Application heartbeat.** Each successful push includes `storage_last_push_timestamp_seconds` (Unix seconds) in the payload. That timestamp is the authoritative liveness signal for Grafana/PromQL. `storage_prometheus_exporter_up` reports exporter health (armed / last push outcome) and must not be treated as proof of current liveness on its own. Pushgateway scrape time is not application liveness.
+- **Graceful cleanup.** On normal shutdown the exporter DELETEs only its own `vectornntpd_storage` / instance grouping (bounded timeout). Cleanup failure never blocks shutdown. Process crashes cannot DELETE; detect them via a stale `storage_last_push_timestamp_seconds`.
 - **Failures never stop Storage.** A refused connection, timeout, or non-2xx response from the gateway increments `storage_prometheus_push_failures_total`, is logged as a rate-limited warning, and is retried on the next interval. Exporter faults are caught on the push loop. Ingest, `ARTICLE` serving, and shutdown do not depend on the exporter. Destinations are redacted (user-info and query removed) before they reach a log.
 - **Hot-path cost.** Hot-path hooks write to an ambient no-op until the exporter installs its metrics, and then only update in-memory counters and histograms. Process, backlog, RWCache, migration, volume, capacity, and index-size gauges are sampled from in-process state on the push loop, off the `TAKETHIS` and `ARTICLE` paths. Labels come from closed sets. Message-IDs, segment IDs, paths, IP addresses, and volume IDs are never labels.
 - **`239` is not durability.** `storage_articles_ram_accepted_total` counts queue admission. `storage_articles_sqlite_committed_total` counts ArticlesDB commits after hot segment publish (WAL/`synchronous=NORMAL` is not power-loss durability). Sampled gauges `storage_ram_not_sqlite_committed_*`, `storage_active_buffer_*`, and sealed/dump backlog series show the path between RAM acceptance and SQLite commit. See `.artifacts/reports/storage-service-prometheus-observability-phase2.md`.
+
+### PromQL (liveness and session gauges)
+
+Last successful push age:
+
+```promql
+time() - storage_last_push_timestamp_seconds{job="vectornntpd_storage"}
+```
+
+Stale (no successful push for more than 15 seconds), including absent series:
+
+```promql
+(time() - storage_last_push_timestamp_seconds{job="vectornntpd_storage"}) > 15
+or
+absent(storage_last_push_timestamp_seconds{job="vectornntpd_storage"})
+```
+
+Missing expected job/instance grouping:
+
+```promql
+absent(storage_last_push_timestamp_seconds{job="vectornntpd_storage", instance="cache01.example.test"})
+```
+
+Exporter reporting failure (not a substitute for heartbeat age):
+
+```promql
+storage_prometheus_exporter_up{job="vectornntpd_storage"} == 0
+```
+
+Session / connection gauges only while the heartbeat is fresh (example pattern; substitute the real session gauge name and labels your scrape exposes):
+
+```promql
+storage_connections_active{job="vectornntpd_storage"}
+  and on(instance)
+  (time() - storage_last_push_timestamp_seconds{job="vectornntpd_storage"}) < 15
+```
+
+Grafana alerts: (1) last push age &gt; 15s, (2) absent expected `job`/`instance`, (3) `storage_prometheus_exporter_up == 0` while export is expected, (4) recovery when age returns below 15s after a successful push. Do not invent labels the exporter does not publish; use `job` from Pushgateway grouping and the `instance` label on the series.
 
 The metric catalogue, bucket choices, instrumentation points, and known gaps are in the local evidence report `.artifacts/reports/storage-service-prometheus-observability.md` (gitignored; it is not a committed contract). The authoritative metric list is `IStoragePrometheusMetrics` / `StoragePrometheusMetrics` under `src/VectorNNTPD.StorageService/Diagnostics/Prometheus/`.
 

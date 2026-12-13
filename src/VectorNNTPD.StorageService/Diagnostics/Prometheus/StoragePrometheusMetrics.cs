@@ -266,6 +266,7 @@ namespace VectorNNTPD.StorageService.Diagnostics.Prometheus
         private readonly Counter _prometheusPushSuccesses;
         private readonly Counter _prometheusPushFailures;
         private readonly Gauge _prometheusLastSuccessTimestamp;
+        private readonly Gauge _prometheusExporterUp;
 
         private int _disposed;
 
@@ -395,8 +396,10 @@ namespace VectorNNTPD.StorageService.Diagnostics.Prometheus
             // Push health
             _prometheusPushSuccesses = NewCounter(factory, "storage_prometheus_push_successes_total", "Successful Pushgateway push operations.", InstanceLabel);
             _prometheusPushFailures = NewCounter(factory, "storage_prometheus_push_failures_total", "Failed Pushgateway push operations.", InstanceLabel);
-            _prometheusLastSuccessTimestamp = NewGauge(factory, "storage_prometheus_last_success_timestamp_seconds", "Unix timestamp of the last successful Pushgateway push (0 = never).", InstanceLabel);
+            _prometheusLastSuccessTimestamp = NewGauge(factory, "storage_last_push_timestamp_seconds", "Unix timestamp of the last successful Pushgateway publishing cycle (0 = never). Authoritative application heartbeat for stale detection.", InstanceLabel);
             _prometheusLastSuccessTimestamp.WithLabels(_instance).Set(0);
+            _prometheusExporterUp = NewGauge(factory, "storage_prometheus_exporter_up", "1 when Pushgateway export is armed and the latest push succeeded (or has not failed since arming); 0 when disabled or after push failure. Not proof of current liveness — use storage_last_push_timestamp_seconds.", InstanceLabel);
+            _prometheusExporterUp.WithLabels(_instance).Set(0);
 
             InitPhase2(factory);
         }
@@ -787,8 +790,12 @@ namespace VectorNNTPD.StorageService.Diagnostics.Prometheus
             _prometheusPushFailures.WithLabels(_instance).Inc();
 
         /// <inheritdoc />
-        public void SetPrometheusLastSuccessTimestampSeconds(double unixSeconds) =>
+        public void SetLastPushTimestampSeconds(double unixSeconds) =>
             _prometheusLastSuccessTimestamp.WithLabels(_instance).Set(unixSeconds);
+
+        /// <inheritdoc />
+        public void SetPrometheusExporterUp(bool up) =>
+            _prometheusExporterUp.WithLabels(_instance).Set(up ? 1 : 0);
 
         /// <summary>Clears the ambient install when it still points at this instance.</summary>
         /// <remarks>The registry is not disposed; the owner of the exporter controls its lifetime.</remarks>
@@ -1134,7 +1141,11 @@ namespace VectorNNTPD.StorageService.Diagnostics.Prometheus
             {
             }
 
-            public void SetPrometheusLastSuccessTimestampSeconds(double unixSeconds)
+            public void SetLastPushTimestampSeconds(double unixSeconds)
+            {
+            }
+
+            public void SetPrometheusExporterUp(bool up)
             {
             }
         }

@@ -118,7 +118,33 @@ Common still stores `prometheusurl` without interpreting it. BackFiller alone tr
 
 StorageService also interprets this same `prometheusurl` column with identical enable/disable rules (job `vectornntpd_storage`); see [storage.md](storage.md#prometheus-observability). This document otherwise describes BackFiller only.
 
-For the shipped TLS configuration, this is the only environment setting startup validation requires. `TlsOnlyAcmeCloudflareOptionsValidator` requires `BindPortTls` in the range 1–65535, and the shipped JSON already sets that port. ACME and Cloudflare credential validation is not enabled at startup (`validateSharedCredentials: false`).
+**HTTPS trust.** Pushgateway HTTPS uses standard .NET TLS validation against the operating system’s trusted CA infrastructure (Windows certificate trust / Linux system CA bundle). No application-managed PEM trust bundle is required for publicly trusted certificates. There is no trust-all bypass and no HTTPS→HTTP downgrade.
+
+**Liveness.** Each successful push publishes `backfiller_last_push_timestamp_seconds` (Unix seconds) in the Pushgateway payload. That heartbeat is authoritative for stale detection; `backfiller_prometheus_exporter_up` is exporter health only and must not be treated as current liveness. Graceful shutdown DELETEs only `job=vectornntpd_backfiller` / this instance; crashes leave metrics on the gateway and are detected by heartbeat age.
+
+Last successful push age:
+
+```promql
+time() - backfiller_last_push_timestamp_seconds{job="vectornntpd_backfiller"}
+```
+
+Stale (no successful push for more than 15 seconds), including absent series:
+
+```promql
+(time() - backfiller_last_push_timestamp_seconds{job="vectornntpd_backfiller"}) > 15
+or
+absent(backfiller_last_push_timestamp_seconds{job="vectornntpd_backfiller"})
+```
+
+Session gauges only while the heartbeat is fresh (example):
+
+```promql
+backfiller_nntp_session_established{job="vectornntpd_backfiller"}
+  and on(instance)
+  (time() - backfiller_last_push_timestamp_seconds{job="vectornntpd_backfiller"}) < 15
+```
+
+For the shipped listener TLS configuration, `ConnectionStrings__NntpDB` is the only environment setting startup validation requires beyond JSON. `TlsOnlyAcmeCloudflareOptionsValidator` requires `BindPortTls` in the range 1–65535, and the shipped JSON already sets that port. ACME and Cloudflare credential validation is not enabled at startup (`validateSharedCredentials: false`).
 
 ## Linux environment file
 

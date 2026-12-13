@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Text;
 using VectorNNTPD.BackFillerService.Accounts;
+using VectorNNTPD.BackFillerService.Configuration;
 using VectorNNTPD.BackFillerService.Nntp;
 using VectorNNTPD.BackFillerService.Retention;
 using VectorNNTPD.Common.Core;
@@ -16,6 +17,16 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
     /// Failures never stop Article Work. Configuration refresh is observed on the push interval.
     /// Push success/failure counters are updated from the actual HTTP result of each attempt.
     /// When exporting is disabled, only the lightweight ambient metrics install remains.
+    /// The push loop owns an independent cancellation source cancelled only from
+    /// <see cref="StopAsync"/>; it is not linked to the Generic Host startup token.
+    /// The first sample and push run immediately after enablement, then every push interval.
+    /// HTTPS uses standard .NET TLS validation against the operating system's trusted CA
+    /// infrastructure (no application-managed PEM trust bundle). Auto-redirect is disabled so
+    /// HTTPS never silently downgrades to HTTP.
+    /// <c>backfiller_last_push_timestamp_seconds</c> is the authoritative application heartbeat;
+    /// <c>backfiller_prometheus_exporter_up</c> is exporter health only and must not be treated as
+    /// current liveness. Graceful stop DELETEs only this job/instance grouping; crashes rely on
+    /// heartbeat staleness because DELETE cannot run.
     /// </remarks>
     internal sealed class PrometheusPushExporterHostedService : IHostedService, IAsyncDisposable
     {
@@ -23,7 +34,10 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
         internal const string JobName = "vectornntpd_backfiller";
 
         /// <summary>Default push interval.</summary>
-        internal static readonly TimeSpan DefaultPushInterval = TimeSpan.FromSeconds(15);
+        internal static readonly TimeSpan DefaultPushInterval = TimeSpan.FromSeconds(5);
+
+        /// <summary>Bounded budget for Pushgateway grouping DELETE during shutdown.</summary>
+        internal static readonly TimeSpan ShutdownDeleteBudget = TimeSpan.FromSeconds(2);
 
         /// <summary>Minimum gap between repeated push-failure warnings.</summary>
         private static readonly TimeSpan PushFailureLogInterval = TimeSpan.FromSeconds(60);
@@ -34,10 +48,11 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
         private readonly NntpProviderRegistry _providers;
         private readonly IBackFillerProviderCatalog _catalog;
         private readonly IBackboneUsableCapacityProvider _capacity;
+        private readonly BackFillerRuntimeOptions? _runtime;
         private readonly ILogger<PrometheusPushExporterHostedService> _logger;
         private readonly TimeProvider _time;
         private readonly TimeSpan _pushInterval;
-        private readonly HttpMessageHandler? _httpHandler;
+        private readonly HttpMessageHandler _httpHandler;
         private readonly bool _ownsHttpHandler;
 
         private readonly object _gate = new();
@@ -49,10 +64,26 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
         private int _consecutivePushFailures;
         private int _disposed;
         private bool _disabledLogged;
+        private bool _pushSucceededLogged;
+        private double _publishedLastPushTimestamp;
 
         /// <summary>
         /// Creates the exporter hosted service.
         /// </summary>
+        /// <param name="shared">Published <c>nntpsharedconfig</c> catalogue supplying <c>prometheusurl</c>.</param>
+        /// <param name="metrics">Metrics registry and recorder.</param>
+        /// <param name="retention">Retention authority sampled for gauges.</param>
+        /// <param name="providers">Provider session registry sampled for capacity gauges.</param>
+        /// <param name="catalog">Provider catalog sampled for backbone labels.</param>
+        /// <param name="capacity">Usable session capacity provider.</param>
+        /// <param name="logger">Lifecycle logger.</param>
+        /// <param name="time">Clock and timer source; defaults to <see cref="TimeProvider.System"/>.</param>
+        /// <param name="pushInterval">Push interval; non-positive or null selects <see cref="DefaultPushInterval"/>.</param>
+        /// <param name="httpHandler">Optional handler (tests). When supplied, it is not disposed by this service.</param>
+        /// <param name="runtime">
+        /// Optional runtime snapshot whose live FQDN is preferred for the Pushgateway
+        /// <c>instance</c> path when non-empty; otherwise <see cref="IBackFillerPrometheusMetrics.Instance"/>.
+        /// </param>
         internal PrometheusPushExporterHostedService(
             INntpSharedConfigurationCatalogue shared,
             IBackFillerPrometheusMetrics metrics,
@@ -63,7 +94,8 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
             ILogger<PrometheusPushExporterHostedService> logger,
             TimeProvider? time = null,
             TimeSpan? pushInterval = null,
-            HttpMessageHandler? httpHandler = null)
+            HttpMessageHandler? httpHandler = null,
+            BackFillerRuntimeOptions? runtime = null)
         {
             _shared = shared ?? throw new ArgumentNullException(nameof(shared));
             _metrics = metrics ?? throw new ArgumentNullException(nameof(metrics));
@@ -72,13 +104,14 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
             _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
             _capacity = capacity ?? throw new ArgumentNullException(nameof(capacity));
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+            _runtime = runtime;
             _time = time ?? TimeProvider.System;
             _pushInterval = pushInterval is { } interval && interval > TimeSpan.Zero
                 ? interval
                 : DefaultPushInterval;
             if (httpHandler is null)
             {
-                _httpHandler = new HttpClientHandler();
+                _httpHandler = CreateDefaultPushHttpHandler();
                 _ownsHttpHandler = true;
             }
             else
@@ -87,6 +120,23 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
                 _ownsHttpHandler = false;
             }
         }
+
+        /// <summary>
+        /// Creates the production Pushgateway HTTP handler: platform TLS certificate validation
+        /// (OS trusted CAs), no custom trust callbacks, and no automatic redirects
+        /// (blocks HTTPS→HTTP downgrade).
+        /// </summary>
+        /// <returns>Caller-owned <see cref="SocketsHttpHandler"/>.</returns>
+        /// <remarks>
+        /// <see cref="System.Net.Security.SslClientAuthenticationOptions.RemoteCertificateValidationCallback"/>
+        /// is left unset so .NET validates the chain, expiry, EKU, and hostname against the
+        /// operating system's normal trust infrastructure.
+        /// </remarks>
+        internal static SocketsHttpHandler CreateDefaultPushHttpHandler() =>
+            new()
+            {
+                AllowAutoRedirect = false,
+            };
 
         /// <summary>Currently active push endpoint, or null when disabled. Test observation only.</summary>
         internal string? ActiveEndpoint
@@ -103,8 +153,11 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
         /// <inheritdoc />
         public Task StartAsync(CancellationToken cancellationToken)
         {
+            // Own the loop CTS explicitly. StopAsync is the only cancel path; do not link to the
+            // Generic Host startup token (that token's CTS is disposed when host start completes).
+            _ = cancellationToken;
             BackFillerPrometheusMetrics.Install(_metrics);
-            _loopCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _loopCts = new CancellationTokenSource();
             _loop = RunAsync(_loopCts.Token);
             return Task.CompletedTask;
         }
@@ -134,6 +187,11 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
                 }
             }
 
+            // Best-effort DELETE of this job/instance only. Never blocks shutdown on failure.
+            // Crashes cannot run this path; stale last-push timestamps remain the liveness signal.
+            await TryDeleteGroupingKeyAsync(ShutdownDeleteBudget).ConfigureAwait(false);
+
+            _metrics.SetPrometheusExporterUp(false);
             StopExport();
             BackFillerPrometheusMetrics.Install(null);
             PrometheusExporterLogMessages.ExportStopped(_logger);
@@ -151,7 +209,7 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
             _loopCts?.Dispose();
             if (_ownsHttpHandler)
             {
-                _httpHandler?.Dispose();
+                _httpHandler.Dispose();
             }
         }
 
@@ -159,24 +217,30 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
         {
             try
             {
-                ReconcileExporter();
+                await SampleAndPushCycleAsync(cancellationToken).ConfigureAwait(false);
                 using var timer = new PeriodicTimer(_pushInterval, _time);
                 while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
                 {
-                    try
-                    {
-                        ReconcileExporter();
-                        SampleLocalState();
-                        await TryPushAsync(cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex) && ex is not OperationCanceledException)
-                    {
-                        PrometheusExporterLogMessages.InitFailed(_logger, ex.GetType().Name);
-                    }
+                    await SampleAndPushCycleAsync(cancellationToken).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+            }
+        }
+
+        /// <summary>Reconciles configuration, samples gauges, and attempts one push when armed.</summary>
+        private async Task SampleAndPushCycleAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                ReconcileExporter();
+                SampleLocalState();
+                await TryPushAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex) && ex is not OperationCanceledException)
+            {
+                PrometheusExporterLogMessages.InitFailed(_logger, ex.GetType().Name);
             }
         }
 
@@ -212,19 +276,22 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
                 DisposeHttpClientLocked();
                 try
                 {
-                    _http = new HttpClient(_httpHandler!, disposeHandler: false)
+                    _http = new HttpClient(_httpHandler, disposeHandler: false)
                     {
                         Timeout = TimeSpan.FromSeconds(10),
                     };
                     _activeEndpoint = endpoint;
                     _consecutivePushFailures = 0;
+                    _pushSucceededLogged = false;
+                    _metrics.SetPrometheusExporterUp(true);
+                    var pushInstance = ResolvePushInstance();
                     if (previous is null)
                     {
                         PrometheusExporterLogMessages.ExportEnabled(
                             _logger,
                             PrometheusUrlInterpreter.RedactForLog(endpoint),
                             JobName,
-                            _metrics.Instance,
+                            pushInstance,
                             (int)_pushInterval.TotalMilliseconds);
                     }
                     else
@@ -239,6 +306,7 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
                 {
                     _http = null;
                     _activeEndpoint = null;
+                    _metrics.SetPrometheusExporterUp(false);
                     PrometheusExporterLogMessages.InitFailed(_logger, ex.GetType().Name);
                 }
             }
@@ -261,6 +329,7 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
                 }
             }
 
+            _metrics.SetPrometheusExporterUp(false);
             if (stopped || !_disabledLogged)
             {
                 _disabledLogged = true;
@@ -281,6 +350,7 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
             var http = _http;
             _http = null;
             _activeEndpoint = null;
+            _pushSucceededLogged = false;
             http?.Dispose();
         }
 
@@ -299,8 +369,13 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
                 http = _http;
             }
 
+            var previousTimestamp = _publishedLastPushTimestamp;
+            var pushTimestamp = _time.GetUtcNow().ToUnixTimeSeconds();
             try
             {
+                // Stamp the heartbeat before collect so the Pushgateway payload carries this cycle's time.
+                // On failure the local gauge is restored; Pushgateway retains the prior successful payload.
+                _metrics.SetLastPushTimestampSeconds(pushTimestamp);
                 await using var stream = new MemoryStream();
                 await _metrics.Registry.CollectAndExportAsTextAsync(stream, cancellationToken).ConfigureAwait(false);
                 var payload = stream.ToArray();
@@ -310,34 +385,70 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
                     CharSet = Encoding.UTF8.WebName,
                 };
 
-                var url = BuildPushUrl(endpoint, JobName, _metrics.Instance);
+                var pushInstance = ResolvePushInstance();
+                var url = BuildPushUrl(endpoint, JobName, pushInstance);
                 using var response = await http
                     .PostAsync(url, content, cancellationToken)
                     .ConfigureAwait(false);
                 if (response.IsSuccessStatusCode)
                 {
+                    var priorFailures = _consecutivePushFailures;
                     _consecutivePushFailures = 0;
+                    _publishedLastPushTimestamp = pushTimestamp;
                     _metrics.RecordPrometheusPushSuccess();
-                    _metrics.SetPrometheusLastSuccessTimestampSeconds(_time.GetUtcNow().ToUnixTimeSeconds());
+                    _metrics.SetPrometheusExporterUp(true);
+                    OnPushSuccess(endpoint, pushInstance, priorFailures);
                     return;
                 }
 
+                _metrics.SetLastPushTimestampSeconds(previousTimestamp);
                 OnPushFailure(new HttpRequestException(
                     $"Pushgateway returned {(int)response.StatusCode} {response.ReasonPhrase}."));
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                _metrics.SetLastPushTimestampSeconds(previousTimestamp);
                 throw;
             }
             catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
             {
+                _metrics.SetLastPushTimestampSeconds(previousTimestamp);
                 OnPushFailure(ex);
+            }
+        }
+
+        /// <summary>
+        /// Prefers the live runtime FQDN (updated when <c>nntpsharedconfig</c> publishes) over the
+        /// metrics instance captured at DI construction.
+        /// </summary>
+        private string ResolvePushInstance()
+        {
+            if (_runtime is not null && !string.IsNullOrWhiteSpace(_runtime.Fqdn))
+            {
+                return _runtime.Fqdn;
+            }
+
+            return _metrics.Instance;
+        }
+
+        private void OnPushSuccess(string endpoint, string pushInstance, int priorFailures)
+        {
+            var destination = PrometheusUrlInterpreter.RedactForLog(endpoint);
+            if (!_pushSucceededLogged)
+            {
+                _pushSucceededLogged = true;
+                PrometheusExporterLogMessages.PushSucceeded(_logger, destination, JobName, pushInstance);
+            }
+            else if (priorFailures > 0)
+            {
+                PrometheusExporterLogMessages.PushRecovered(_logger, destination);
             }
         }
 
         private void OnPushFailure(Exception ex)
         {
             _metrics.RecordPrometheusPushFailure();
+            _metrics.SetPrometheusExporterUp(false);
             var now = _time.GetTimestamp();
             var failures = Interlocked.Increment(ref _consecutivePushFailures);
             var last = Interlocked.Read(ref _lastPushFailureLogTimestamp);
@@ -354,7 +465,58 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
         }
 
         /// <summary>
-        /// Builds the Pushgateway PUT/POST target used by prometheus-net MetricPusher-compatible endpoints.
+        /// Best-effort DELETE of this process's Pushgateway grouping key. Never throws into shutdown.
+        /// </summary>
+        private async Task TryDeleteGroupingKeyAsync(TimeSpan budget)
+        {
+            string endpoint;
+            HttpClient http;
+            lock (_gate)
+            {
+                if (_activeEndpoint is null || _http is null)
+                {
+                    return;
+                }
+
+                endpoint = _activeEndpoint;
+                http = _http;
+            }
+
+            var destination = PrometheusUrlInterpreter.RedactForLog(endpoint);
+            var pushInstance = ResolvePushInstance();
+            try
+            {
+                using var cts = new CancellationTokenSource(budget);
+                var url = BuildPushUrl(endpoint, JobName, pushInstance);
+                using var request = new HttpRequestMessage(HttpMethod.Delete, url);
+                using var response = await http.SendAsync(request, cts.Token).ConfigureAwait(false);
+                if (response.IsSuccessStatusCode)
+                {
+                    PrometheusExporterLogMessages.GroupingDeleted(_logger, destination, JobName, pushInstance);
+                }
+                else
+                {
+                    PrometheusExporterLogMessages.GroupingDeleteFailed(
+                        _logger,
+                        destination,
+                        JobName,
+                        pushInstance,
+                        $"HTTP{(int)response.StatusCode}");
+                }
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                PrometheusExporterLogMessages.GroupingDeleteFailed(
+                    _logger,
+                    destination,
+                    JobName,
+                    pushInstance,
+                    ex.GetType().Name);
+            }
+        }
+
+        /// <summary>
+        /// Builds the Pushgateway PUT/POST/DELETE target used by prometheus-net MetricPusher-compatible endpoints.
         /// </summary>
         internal static string BuildPushUrl(string endpoint, string job, string instance)
         {

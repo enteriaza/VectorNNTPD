@@ -223,15 +223,15 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
             metrics.RecordPrometheusPushFailure();
 
             var before = await CollectAsync(metrics.Registry);
-            Assert.Equal(0, Value(before, "storage_prometheus_last_success_timestamp_seconds", ("instance", Instance)));
+            Assert.Equal(0, Value(before, "storage_last_push_timestamp_seconds", ("instance", Instance)));
             Assert.Equal(1, Value(before, "storage_prometheus_push_failures_total", ("instance", Instance)));
             Assert.Null(Value(before, "storage_prometheus_push_successes_total", ("instance", Instance)));
 
             metrics.RecordPrometheusPushSuccess();
-            metrics.SetPrometheusLastSuccessTimestampSeconds(1_700_000_000);
+            metrics.SetLastPushTimestampSeconds(1_700_000_000);
             var after = await CollectAsync(metrics.Registry);
             Assert.Equal(1, Value(after, "storage_prometheus_push_successes_total", ("instance", Instance)));
-            Assert.Equal(1_700_000_000, Value(after, "storage_prometheus_last_success_timestamp_seconds", ("instance", Instance)));
+            Assert.Equal(1_700_000_000, Value(after, "storage_last_push_timestamp_seconds", ("instance", Instance)));
         }
 
         [Fact]

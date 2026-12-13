@@ -20,6 +20,12 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
     {
         private const string Instance = "cache01.test.example";
 
+        [Fact]
+        public void DefaultPushInterval_is_five_seconds()
+        {
+            Assert.Equal(TimeSpan.FromSeconds(5), PrometheusPushExporterHostedService.DefaultPushInterval);
+        }
+
         [Theory]
         [InlineData(null)]
         [InlineData("")]
@@ -68,6 +74,175 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
             context.Shared.Set("http://pushgateway.test:9091");
             context.Exporter.ReconcileExporter();
             Assert.Equal("http://pushgateway.test:9091", context.Exporter.ActiveEndpoint);
+        }
+
+        [Fact]
+        public void BuildPushUrl_appends_job_and_instance_without_duplicating_metrics_segment()
+        {
+            var url = PrometheusPushExporterHostedService.BuildPushUrl(
+                "https://admin.example/pushgateway/metrics",
+                PrometheusPushExporterHostedService.JobName,
+                "cache01.example.test");
+
+            Assert.Equal(
+                "https://admin.example/pushgateway/metrics/job/vectornntpd_storage/instance/cache01.example.test",
+                url);
+        }
+
+        [Fact]
+        public async Task StartAsync_pushes_immediately_without_waiting_for_interval()
+        {
+            using var handler = new SignalingHandler(HttpStatusCode.OK);
+            await using var context = CreateContext(
+                "http://pushgateway.test:9091/metrics",
+                handler,
+                pushInterval: TimeSpan.FromHours(1));
+
+            await context.Exporter.StartAsync(CancellationToken.None);
+            try
+            {
+                await AwaitRequestCountAsync(handler, expected: 1);
+                var request = Assert.Single(handler.Requests);
+                Assert.Equal(HttpMethod.Post, request.Method);
+                Assert.Equal(
+                    "/metrics/job/vectornntpd_storage/instance/cache01.test.example",
+                    request.Uri.AbsolutePath);
+                Assert.Contains("text/plain", request.ContentType, StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                await context.Exporter.StopAsync(CancellationToken.None);
+            }
+        }
+
+        [Fact]
+        public async Task Periodic_push_runs_after_default_interval_with_FakeTimeProvider()
+        {
+            var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-13T12:00:00Z"));
+            using var handler = new SignalingHandler(HttpStatusCode.OK);
+            await using var context = CreateContext(
+                "http://pushgateway.test:9091/metrics",
+                handler,
+                time: clock,
+                pushInterval: PrometheusPushExporterHostedService.DefaultPushInterval);
+
+            await context.Exporter.StartAsync(CancellationToken.None);
+            try
+            {
+                await AwaitRequestCountAsync(handler, expected: 1);
+                Assert.Single(handler.Requests);
+
+                clock.Advance(PrometheusPushExporterHostedService.DefaultPushInterval);
+                await AwaitRequestCountAsync(handler, expected: 2);
+                Assert.Equal(2, handler.Requests.Count);
+            }
+            finally
+            {
+                await context.Exporter.StopAsync(CancellationToken.None);
+            }
+        }
+
+        [Fact]
+        public async Task Reenable_after_disable_pushes_on_next_cycle_without_extra_interval()
+        {
+            var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-13T12:00:00Z"));
+            using var handler = new SignalingHandler(HttpStatusCode.OK);
+            await using var context = CreateContext(
+                "http://pushgateway.test:9091/metrics",
+                handler,
+                time: clock,
+                pushInterval: PrometheusPushExporterHostedService.DefaultPushInterval);
+
+            await context.Exporter.StartAsync(CancellationToken.None);
+            try
+            {
+                await AwaitRequestCountAsync(handler, expected: 1);
+
+                context.Shared.Set(null);
+                clock.Advance(PrometheusPushExporterHostedService.DefaultPushInterval);
+                await AwaitRequestCountAsync(handler, expected: 1, settle: true);
+                Assert.Null(context.Exporter.ActiveEndpoint);
+                Assert.Single(handler.Requests);
+
+                context.Shared.Set("http://pushgateway.test:9091/metrics");
+                clock.Advance(PrometheusPushExporterHostedService.DefaultPushInterval);
+                await AwaitRequestCountAsync(handler, expected: 2);
+                Assert.NotNull(context.Exporter.ActiveEndpoint);
+            }
+            finally
+            {
+                await context.Exporter.StopAsync(CancellationToken.None);
+            }
+        }
+
+        [Fact]
+        public async Task Slow_push_does_not_overlap_another_push()
+        {
+            var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-13T12:00:00Z"));
+            using var handler = new BlockingHandler(HttpStatusCode.OK);
+            await using var context = CreateContext(
+                "http://pushgateway.test:9091/metrics",
+                handler,
+                time: clock,
+                pushInterval: PrometheusPushExporterHostedService.DefaultPushInterval);
+
+            await context.Exporter.StartAsync(CancellationToken.None);
+            try
+            {
+                // Immediate push runs before PeriodicTimer is created; a slow push holds the loop there.
+                await handler.Entered.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal(1, handler.InFlight);
+                Assert.Equal(1, handler.Started);
+
+                clock.Advance(PrometheusPushExporterHostedService.DefaultPushInterval);
+                clock.Advance(PrometheusPushExporterHostedService.DefaultPushInterval);
+                await Task.Yield();
+                Assert.Equal(1, handler.InFlight);
+                Assert.Equal(1, handler.Started);
+
+                handler.Release();
+                await AwaitConditionAsync(() => handler.InFlight == 0, TimeSpan.FromSeconds(5));
+
+                // Advance until the loop has entered WaitForNextTickAsync and consumed a period.
+                var tickStart = TimeProvider.System.GetTimestamp();
+                while (handler.Started < 2)
+                {
+                    if (TimeProvider.System.GetElapsedTime(tickStart) >= TimeSpan.FromSeconds(5))
+                    {
+                        Assert.Fail($"Timed out waiting for second push; started={handler.Started}.");
+                    }
+
+                    clock.Advance(PrometheusPushExporterHostedService.DefaultPushInterval);
+                    await Task.Delay(10);
+                }
+
+                Assert.True(handler.MaxInFlight == 1, $"Overlapping pushes observed: maxInFlight={handler.MaxInFlight}");
+            }
+            finally
+            {
+                handler.Release();
+                await context.Exporter.StopAsync(CancellationToken.None);
+            }
+        }
+
+        [Fact]
+        public async Task StopAsync_cancels_timer_wait_without_premature_cts_dispose()
+        {
+            var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-13T12:00:00Z"));
+            using var handler = new SignalingHandler(HttpStatusCode.OK);
+            await using var context = CreateContext(
+                "http://pushgateway.test:9091/metrics",
+                handler,
+                time: clock,
+                pushInterval: TimeSpan.FromHours(1));
+
+            await context.Exporter.StartAsync(CancellationToken.None);
+            await AwaitRequestCountAsync(handler, expected: 1);
+
+            var stop = context.Exporter.StopAsync(CancellationToken.None);
+            await stop.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(stop.IsCompletedSuccessfully);
+            Assert.Null(context.Exporter.ActiveEndpoint);
         }
 
         [Fact]
@@ -152,7 +327,7 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
             Assert.Contains($"storage_prometheus_push_attempts_total{{instance=\"{Instance}\"}} 1", text, StringComparison.Ordinal);
             Assert.Contains($"storage_prometheus_push_failures_total{{instance=\"{Instance}\"}} 1", text, StringComparison.Ordinal);
             Assert.DoesNotContain("storage_prometheus_push_successes_total{", text, StringComparison.Ordinal);
-            Assert.Contains($"storage_prometheus_last_success_timestamp_seconds{{instance=\"{Instance}\"}} 0", text, StringComparison.Ordinal);
+            Assert.Contains($"storage_last_push_timestamp_seconds{{instance=\"{Instance}\"}} 0", text, StringComparison.Ordinal);
             Assert.NotNull(context.Exporter.ActiveEndpoint);
         }
 
@@ -181,7 +356,7 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
             Assert.DoesNotContain("storage_prometheus_push_failures_total{", text, StringComparison.Ordinal);
             var expected = new DateTimeOffset(2026, 12, 13, 0, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
             Assert.Contains(
-                $"storage_prometheus_last_success_timestamp_seconds{{instance=\"{Instance}\"}} {expected}",
+                $"storage_last_push_timestamp_seconds{{instance=\"{Instance}\"}} {expected}",
                 text,
                 StringComparison.Ordinal);
         }
@@ -211,6 +386,117 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
             await context.Exporter.PushOnceForTestsAsync();
 
             Assert.Empty(handler.Requests);
+        }
+
+        [Fact]
+        public async Task Successful_push_includes_last_push_timestamp_and_exporter_up_in_payload()
+        {
+            var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-13T12:00:00Z"));
+            using var handler = new RecordingHandler(HttpStatusCode.OK);
+            await using var context = CreateContext("http://pushgateway.test:9091/metrics", handler, clock);
+
+            context.Exporter.ReconcileExporter();
+            await context.Exporter.PushOnceForTestsAsync();
+
+            var request = Assert.Single(handler.Requests);
+            Assert.Contains("storage_last_push_timestamp_seconds{", request.Body, StringComparison.Ordinal);
+            Assert.Contains(
+                $" {clock.GetUtcNow().ToUnixTimeSeconds()}",
+                request.Body.Split('\n').First(l => l.StartsWith("storage_last_push_timestamp_seconds{", StringComparison.Ordinal)),
+                StringComparison.Ordinal);
+            Assert.Contains("storage_prometheus_exporter_up{", request.Body, StringComparison.Ordinal);
+
+            var text = await CollectAsync(context.Metrics.Registry);
+            Assert.Contains(
+                $"storage_last_push_timestamp_seconds{{instance=\"{Instance}\"}} {clock.GetUtcNow().ToUnixTimeSeconds()}",
+                text,
+                StringComparison.Ordinal);
+            Assert.Contains($"storage_prometheus_exporter_up{{instance=\"{Instance}\"}} 1", text, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public async Task Last_push_timestamp_advances_between_successful_pushes_only()
+        {
+            var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-13T12:00:00Z"));
+            using var handler = new RecordingHandler(HttpStatusCode.OK);
+            await using var context = CreateContext("http://pushgateway.test:9091/metrics", handler, clock);
+
+            context.Exporter.ReconcileExporter();
+            await context.Exporter.PushOnceForTestsAsync();
+            var first = clock.GetUtcNow().ToUnixTimeSeconds();
+
+            clock.Advance(TimeSpan.FromSeconds(5));
+            await context.Exporter.PushOnceForTestsAsync();
+            var second = clock.GetUtcNow().ToUnixTimeSeconds();
+            Assert.True(second > first);
+            Assert.Equal(2, handler.Requests.Count);
+
+            handler.SetStatus(HttpStatusCode.BadGateway);
+            clock.Advance(TimeSpan.FromSeconds(5));
+            await context.Exporter.PushOnceForTestsAsync();
+
+            var text = await CollectAsync(context.Metrics.Registry);
+            Assert.Contains(
+                $"storage_last_push_timestamp_seconds{{instance=\"{Instance}\"}} {second}",
+                text,
+                StringComparison.Ordinal);
+            Assert.Contains($"storage_prometheus_exporter_up{{instance=\"{Instance}\"}} 0", text, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public async Task Graceful_stop_deletes_only_this_job_instance_grouping()
+        {
+            using var handler = new RecordingHandler(HttpStatusCode.OK);
+            await using var context = CreateContext("http://pushgateway.test:9091/metrics", handler);
+
+            context.Exporter.ReconcileExporter();
+            await context.Exporter.PushOnceForTestsAsync();
+            Assert.Single(handler.Requests);
+
+            await context.Exporter.StopAsync(CancellationToken.None);
+
+            Assert.Equal(2, handler.Requests.Count);
+            var delete = handler.Requests[1];
+            Assert.Equal(HttpMethod.Delete, delete.Method);
+            Assert.Contains("/job/vectornntpd_storage/instance/", delete.Uri.AbsolutePath, StringComparison.Ordinal);
+            Assert.DoesNotContain("vectornntpd_backfiller", delete.Uri.AbsolutePath, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public async Task Grouping_delete_failure_does_not_prevent_shutdown()
+        {
+            using var handler = new RecordingHandler(HttpStatusCode.OK);
+            await using var context = CreateContext("http://pushgateway.test:9091/metrics", handler);
+
+            context.Exporter.ReconcileExporter();
+            await context.Exporter.PushOnceForTestsAsync();
+            handler.SetStatus(HttpStatusCode.InternalServerError);
+
+            var stop = context.Exporter.StopAsync(CancellationToken.None);
+            await stop;
+            Assert.True(stop.IsCompletedSuccessfully);
+            Assert.Null(context.Exporter.ActiveEndpoint);
+        }
+
+        [Fact]
+        public async Task Stale_last_push_age_is_observable_after_publishing_stops()
+        {
+            var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-13T12:00:00Z"));
+            using var handler = new RecordingHandler(HttpStatusCode.OK);
+            await using var context = CreateContext("http://pushgateway.test:9091/metrics", handler, clock);
+
+            context.Exporter.ReconcileExporter();
+            await context.Exporter.PushOnceForTestsAsync();
+            var pushedAt = clock.GetUtcNow().ToUnixTimeSeconds();
+
+            clock.Advance(TimeSpan.FromSeconds(20));
+            Assert.True(clock.GetUtcNow().ToUnixTimeSeconds() - pushedAt > 15);
+
+            var text = await CollectAsync(context.Metrics.Registry);
+            Assert.Contains(
+                $"storage_last_push_timestamp_seconds{{instance=\"{Instance}\"}} {pushedAt}",
+                text,
+                StringComparison.Ordinal);
         }
 
         [Fact]
@@ -309,7 +595,8 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
             HttpMessageHandler? handler = null,
             TimeProvider? time = null,
             bool published = true,
-            bool installAmbientMetrics = false)
+            bool installAmbientMetrics = false,
+            TimeSpan? pushInterval = null)
         {
             var metrics = new StoragePrometheusMetrics(Instance);
             var shared = new FakeSharedCatalogue(prometheusUrl, published);
@@ -325,10 +612,47 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
                 capacity,
                 NullLogger<PrometheusPushExporterHostedService>.Instance,
                 time ?? TimeProvider.System,
-                pushInterval: TimeSpan.FromHours(1),
+                pushInterval: pushInterval ?? TimeSpan.FromHours(1),
                 httpHandler: handler,
                 installAmbientMetrics: installAmbientMetrics);
             return new ExporterContext(exporter, shared, metrics, volumes, migration, capacity);
+        }
+
+        private static async Task AwaitRequestCountAsync(
+            SignalingHandler handler,
+            int expected,
+            bool settle = false)
+        {
+            var start = TimeProvider.System.GetTimestamp();
+            while (handler.Requests.Count < expected)
+            {
+                if (TimeProvider.System.GetElapsedTime(start) >= TimeSpan.FromSeconds(5))
+                {
+                    Assert.Fail($"Timed out waiting for {expected} push(es); saw {handler.Requests.Count}.");
+                }
+
+                await Task.Delay(10).ConfigureAwait(false);
+            }
+
+            if (settle)
+            {
+                await Task.Yield();
+                await Task.Delay(20).ConfigureAwait(false);
+            }
+        }
+
+        private static async Task AwaitConditionAsync(Func<bool> condition, TimeSpan timeout)
+        {
+            var start = TimeProvider.System.GetTimestamp();
+            while (!condition())
+            {
+                if (TimeProvider.System.GetElapsedTime(start) >= timeout)
+                {
+                    Assert.Fail("Timed out waiting for condition.");
+                }
+
+                await Task.Delay(10).ConfigureAwait(false);
+            }
         }
 
         private static async Task<string> CollectAsync(CollectorRegistry registry)
@@ -410,15 +734,33 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
         /// <summary>Records each request and replies with a fixed status; never touches the network.</summary>
         private sealed class RecordingHandler : HttpMessageHandler
         {
-            private readonly HttpStatusCode _status;
+            private HttpStatusCode _status;
             private readonly List<RecordedRequest> _requests = [];
+            private readonly object _gate = new();
 
             public RecordingHandler(HttpStatusCode status)
             {
                 _status = status;
             }
 
-            public IReadOnlyList<RecordedRequest> Requests => _requests;
+            public void SetStatus(HttpStatusCode status)
+            {
+                lock (_gate)
+                {
+                    _status = status;
+                }
+            }
+
+            public IReadOnlyList<RecordedRequest> Requests
+            {
+                get
+                {
+                    lock (_gate)
+                    {
+                        return _requests.ToArray();
+                    }
+                }
+            }
 
             protected override async Task<HttpResponseMessage> SendAsync(
                 HttpRequestMessage request,
@@ -427,12 +769,121 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
                 var body = request.Content is null
                     ? string.Empty
                     : await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                _requests.Add(new RecordedRequest(
-                    request.Method,
-                    request.RequestUri!,
-                    request.Content?.Headers.ContentType?.ToString() ?? string.Empty,
-                    body));
+                HttpStatusCode status;
+                lock (_gate)
+                {
+                    _requests.Add(new RecordedRequest(
+                        request.Method,
+                        request.RequestUri!,
+                        request.Content?.Headers.ContentType?.ToString() ?? string.Empty,
+                        body));
+                    status = _status;
+                }
+
+                return new HttpResponseMessage(status);
+            }
+        }
+
+        /// <summary>Records requests and replies with a fixed status; never touches the network.</summary>
+        private sealed class SignalingHandler : HttpMessageHandler
+        {
+            private readonly HttpStatusCode _status;
+            private readonly List<RecordedRequest> _requests = [];
+            private readonly object _gate = new();
+
+            public SignalingHandler(HttpStatusCode status) => _status = status;
+
+            public IReadOnlyList<RecordedRequest> Requests
+            {
+                get
+                {
+                    lock (_gate)
+                    {
+                        return _requests.ToArray();
+                    }
+                }
+            }
+
+            protected override async Task<HttpResponseMessage> SendAsync(
+                HttpRequestMessage request,
+                CancellationToken cancellationToken)
+            {
+                var body = request.Content is null
+                    ? string.Empty
+                    : await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                lock (_gate)
+                {
+                    _requests.Add(new RecordedRequest(
+                        request.Method,
+                        request.RequestUri!,
+                        request.Content?.Headers.ContentType?.ToString() ?? string.Empty,
+                        body));
+                }
+
                 return new HttpResponseMessage(_status);
+            }
+        }
+
+        /// <summary>Holds SendAsync until <see cref="Release"/> so overlap can be observed.</summary>
+        private sealed class BlockingHandler : HttpMessageHandler
+        {
+            private readonly HttpStatusCode _status;
+            private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private int _inFlight;
+            private int _started;
+            private int _maxInFlight;
+
+            public BlockingHandler(HttpStatusCode status) => _status = status;
+
+            public Task Entered => _entered.Task;
+
+            public int InFlight => Volatile.Read(ref _inFlight);
+
+            public int Started => Volatile.Read(ref _started);
+
+            public int MaxInFlight => Volatile.Read(ref _maxInFlight);
+
+            public void Release() => _release.TrySetResult();
+
+            protected override async Task<HttpResponseMessage> SendAsync(
+                HttpRequestMessage request,
+                CancellationToken cancellationToken)
+            {
+                var started = Interlocked.Increment(ref _started);
+                var inflight = Interlocked.Increment(ref _inFlight);
+                UpdateMax(inflight);
+                if (started == 1)
+                {
+                    _entered.TrySetResult();
+                }
+
+                try
+                {
+                    await _release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    return new HttpResponseMessage(_status);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref _inFlight);
+                }
+            }
+
+            private void UpdateMax(int inflight)
+            {
+                while (true)
+                {
+                    var current = Volatile.Read(ref _maxInFlight);
+                    if (inflight <= current)
+                    {
+                        return;
+                    }
+
+                    if (Interlocked.CompareExchange(ref _maxInFlight, inflight, current) == current)
+                    {
+                        return;
+                    }
+                }
             }
         }
 
