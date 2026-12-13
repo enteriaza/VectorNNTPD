@@ -43,6 +43,15 @@ namespace VectorNNTPD.StorageService.Listener
         public PipeWriter Output => _connection.Output;
 
         /// <inheritdoc />
+        public long OutboundIdleVersion => _connection.OutboundIdleVersion;
+
+        /// <inheritdoc />
+        public Task WaitForOutboundDeliveryAsync(
+            long outboundIdleVersionBeforeFlush,
+            CancellationToken cancellationToken = default) =>
+            _connection.WaitForOutboundDeliveryAsync(outboundIdleVersionBeforeFlush, cancellationToken);
+
+        /// <inheritdoc />
         public async ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 1)

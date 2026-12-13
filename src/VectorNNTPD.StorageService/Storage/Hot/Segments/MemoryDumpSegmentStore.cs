@@ -3638,9 +3638,26 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 {
                     deleteOverride(victim.Path);
                 }
-                else if (File.Exists(victim.Path))
+                else
                 {
-                    File.Delete(victim.Path);
+                    // Prefer the claimed path; fall back to the canonical hot layout when inventory
+                    // retained a divergent string (case/normalization) so success never skips delete.
+                    var path = victim.Path;
+                    if (!File.Exists(path) && _root is { } root)
+                    {
+                        var canonical = SegmentPathLayout.GetHotSegmentPath(root, victim.SegmentId);
+                        if (File.Exists(canonical))
+                        {
+                            path = canonical;
+                        }
+                    }
+
+                    if (File.Exists(path))
+                    {
+                        File.Delete(path);
+                    }
+
+                    _diskPaths.TryRemove(victim.SegmentId, out _);
                 }
 
                 TryRecordStorageIo(

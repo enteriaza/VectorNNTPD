@@ -16,8 +16,18 @@ using VectorNNTPD.StorageService.Tests.TestDoubles;
 namespace VectorNNTPD.StorageService.Tests.Listener
 {
     /// <summary>
+    /// Serializes TLS listener shutdown tests so concurrent harnesses cannot race loopback ports,
+    /// thread-pool scheduling, or ambient transport completion against each other.
+    /// </summary>
+    [CollectionDefinition(nameof(StorageNntpListenerShutdownBudgetTests), DisableParallelization = true)]
+    public sealed class StorageNntpListenerShutdownBudgetTestsCollection
+    {
+    }
+
+    /// <summary>
     /// M1: bounded graceful drain via <c>GracefulShutdownTimeout</c> and force-close of remaining sessions.
     /// </summary>
+    [Collection(nameof(StorageNntpListenerShutdownBudgetTests))]
     public sealed class StorageNntpListenerShutdownBudgetTests
     {
         /// <summary>Safety bound for coordinated waits (not the pass condition).</summary>
@@ -124,13 +134,15 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             var stop = h.Service.StopAsync(CancellationToken.None);
 
             // While stopping, a new TCP+TLS attempt must not remain admitted.
+            // Bound the late connect: a half-closed listener can stall AuthenticateAsClient without a
+            // timeout and block this test while StopAsync runs concurrently.
             try
             {
-                await using var late = await ConnectAsync(h.Port);
+                await using var late = await ConnectAsync(h.Port).WaitAsync(TimeSpan.FromSeconds(5));
             }
             catch (Exception)
             {
-                // Connection refused / handshake failure is acceptable once listen sockets close.
+                // Connection refused / handshake failure / timeout is acceptable once listen sockets close.
             }
 
             await stop.WaitAsync(Safety);
@@ -274,19 +286,41 @@ namespace VectorNNTPD.StorageService.Tests.Listener
 
             await using var client = await ConnectAsync(h.Port);
             await ReadGreetingAsync(client);
-            await WaitUntilAsync(() => h.Service.ActiveConnections == 1);
+            // ActiveConnections increments at TryAdmit; wait for AttachSession so drain's shutdown
+            // snapshot cannot miss the session between greeting and StopAsync.
+            await WaitUntilAsync(() => h.Service.TestSessionsAttached >= 1 && h.Service.ActiveConnections == 1);
 
             // Start the peer read before stop so the 400 cannot race a post-dispose EOF.
             var lineTask = ReadLineAsync(client);
             var stop = h.Service.StopAsync(CancellationToken.None);
-            var line = await lineTask.WaitAsync(Safety);
+            string line;
+            try
+            {
+                line = await lineTask.WaitAsync(Safety);
+            }
+            catch (Exception ex)
+            {
+                Assert.Fail(
+                    $"peer read failed ({ex.GetType().Name}: {ex.Message}); "
+                    + $"written={h.Service.TestShutdownNotificationsWritten}; "
+                    + $"force={h.Service.TestForceCloseIssued}; "
+                    + $"active={h.Service.ActiveConnections}; "
+                    + $"attached={h.Service.TestSessionsAttached}; "
+                    + $"state={h.Service.State}; "
+                    + $"skip={h.Service.TestLastShutdownNotifySkipReason ?? "<none>"}");
+                throw;
+            }
+
             Assert.Equal("400 Service temporarily unavailable; server shutting down", line);
 
             // Connection should close promptly (EOF or reset) — no multi-second peer timeout.
             await AssertConnectionClosedAsync(client);
             await stop.WaitAsync(Safety);
 
-            Assert.Equal(1, h.Service.TestShutdownNotificationsWritten);
+            Assert.True(
+                h.Service.TestShutdownNotificationsWritten == 1,
+                $"expected one shutdown 400 write counter; written={h.Service.TestShutdownNotificationsWritten}; "
+                + $"force={h.Service.TestForceCloseIssued}; skip={h.Service.TestLastShutdownNotifySkipReason ?? "<none>"}");
             Assert.False(h.Service.TestForceCloseIssued);
             Assert.Equal(0, h.Service.ActiveConnections);
         }
@@ -443,7 +477,7 @@ namespace VectorNNTPD.StorageService.Tests.Listener
 
             await using var client = await ConnectAsync(h.Port);
             await ReadGreetingAsync(client);
-            await WaitUntilAsync(() => h.Service.ActiveConnections == 1);
+            await WaitUntilAsync(() => h.Service.TestSessionsAttached >= 1 && h.Service.ActiveConnections == 1);
 
             var lineTask = ReadLineAsync(client);
             await h.Service.StopAsync(CancellationToken.None).WaitAsync(Safety);
@@ -525,9 +559,8 @@ namespace VectorNNTPD.StorageService.Tests.Listener
 
             await using var client = await ConnectAsync(h.Port);
             await ReadGreetingAsync(client);
-            // Session must be tracked before StopAsync; otherwise drain sees an empty snapshot,
-            // skips the shutdown 400, and the peer observes EOF/timeout instead of temporary 400.
-            await WaitUntilAsync(() => h.Service.ActiveConnections == 1);
+            // Session must be AttachSession-tracked before StopAsync; ActiveConnections alone is TryAdmit.
+            await WaitUntilAsync(() => h.Service.TestSessionsAttached >= 1 && h.Service.ActiveConnections == 1);
 
             // Start the peer read before stop so the 400 cannot race a post-dispose EOF.
             var lineTask = ReadLineAsync(client);
@@ -805,6 +838,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
         /// <summary>Started listener + gateable hot store.</summary>
         private sealed class Harness : IAsyncDisposable
         {
+            /// <summary>1 while this harness holds <see cref="StorageTlsListenerGate.Mutex"/>.</summary>
+            private int _gateHeld;
+
             private Harness(StorageNntpListenerService service, GateHotStore store, int port)
             {
                 Service = service;
@@ -820,24 +856,35 @@ namespace VectorNNTPD.StorageService.Tests.Listener
 
             public static async Task<Harness> CreateAsync(int maxConnections = 8)
             {
-                var port = StorageServerTestOptions.GetFreeTcpPort();
-                var identity = StorageServerTestOptions.CreateValid();
-                identity.Listener.MaxActiveConnections = maxConnections;
-                var acme = StorageServerTestOptions.CreateValidAcme(identity);
-                acme.BindAddress = ["127.0.0.1"];
-                acme.BindPortTls = port;
-                var runtime = StorageServerRuntimeOptionsFactory.Create(identity, acme);
-                var readiness = new AcmeCertificateReadiness();
-                readiness.MarkReady();
-                var store = new GateHotStore();
-                var service = new StorageNntpListenerService(
-                    runtime,
-                    TestListenerCertificates.CreatePublishedProvider(),
-                    readiness,
-                    NullLogger<StorageNntpListenerService>.Instance,
-                    hotStore: store);
-                await service.StartAsync(CancellationToken.None);
-                return new Harness(service, store, port);
+                await StorageTlsListenerGate.Mutex.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    var port = StorageServerTestOptions.GetFreeTcpPort();
+                    var identity = StorageServerTestOptions.CreateValid();
+                    identity.Listener.MaxActiveConnections = maxConnections;
+                    var acme = StorageServerTestOptions.CreateValidAcme(identity);
+                    acme.BindAddress = ["127.0.0.1"];
+                    acme.BindPortTls = port;
+                    var runtime = StorageServerRuntimeOptionsFactory.Create(identity, acme);
+                    var readiness = new AcmeCertificateReadiness();
+                    readiness.MarkReady();
+                    var store = new GateHotStore();
+                    var service = new StorageNntpListenerService(
+                        runtime,
+                        TestListenerCertificates.CreatePublishedProvider(),
+                        readiness,
+                        NullLogger<StorageNntpListenerService>.Instance,
+                        hotStore: store);
+                    await service.StartAsync(CancellationToken.None).ConfigureAwait(false);
+                    var harness = new Harness(service, store, port);
+                    Interlocked.Exchange(ref harness._gateHeld, 1);
+                    return harness;
+                }
+                catch
+                {
+                    StorageTlsListenerGate.Mutex.Release();
+                    throw;
+                }
             }
 
             public async ValueTask DisposeAsync()
@@ -851,6 +898,10 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                 }
 
                 await Store.DisposeAsync();
+                if (Interlocked.Exchange(ref _gateHeld, 0) == 1)
+                {
+                    StorageTlsListenerGate.Mutex.Release();
+                }
             }
         }
 

@@ -28,7 +28,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             await using var svc = CreateService(h, jbod, "jbod-0000", "disk:ok", health, metrics);
 
             await svc.StartAsync(CancellationToken.None);
-            await WaitForAsync(() => metrics.Succeeded >= 1, TimeSpan.FromSeconds(30));
+            // SealActive leaves the remainder segment on hot after the first full rotation; wait until
+            // every claimable hot file has migrated — Succeeded >= 1 alone can observe a partial drain.
+            await WaitForAsync(
+                () => metrics.Succeeded >= 1
+                      && SegmentPathLayout.EnumerateHotSegmentFiles(h.Root).Count() == 0,
+                TimeSpan.FromSeconds(30));
             Assert.True(metrics.Succeeded >= 1);
             Assert.Empty(SegmentPathLayout.EnumerateHotSegmentFiles(h.Root).ToArray());
             Assert.NotEmpty(SegmentPathLayout.EnumerateColdSegmentFiles(jbod).ToArray());

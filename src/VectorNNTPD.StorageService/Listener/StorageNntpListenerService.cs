@@ -98,6 +98,9 @@ namespace VectorNNTPD.StorageService.Listener
         /// <summary>Test observation: number of sessions that flushed a shutdown <c>400</c>.</summary>
         internal int TestShutdownNotificationsWritten => Volatile.Read(ref _shutdownNotificationsWritten);
 
+        /// <summary>Test observation: last session shutdown-notify skip reason (if any).</summary>
+        internal string? TestLastShutdownNotifySkipReason { get; private set; }
+
         /// <summary>
         /// Test seam: invoked once per new session after construction (before <see cref="StorageNntpFeedSession.RunAsync"/>).
         /// </summary>
@@ -106,8 +109,20 @@ namespace VectorNNTPD.StorageService.Listener
         /// <summary>Count of successful shutdown <c>400</c> writes (tests).</summary>
         private int _shutdownNotificationsWritten;
 
+        /// <summary>Sessions that have reached <see cref="TrackedConnection.AttachSession"/> (tests).</summary>
+        private int _sessionsAttached;
+
+        /// <summary>
+        /// Connections present when <see cref="SignalServiceShutdown"/> ran; drain notifies this snapshot
+        /// so a session that exits between signal and drain cannot be skipped.
+        /// </summary>
+        private KeyValuePair<Task, TrackedConnection>[]? _shutdownDrainSnapshot;
+
         /// <summary>Increments <see cref="TestShutdownNotificationsWritten"/> (session callback / tests).</summary>
         internal void NoteShutdownNotifyWritten() => Interlocked.Increment(ref _shutdownNotificationsWritten);
+
+        /// <summary>Test observation: sessions that have been attached for shutdown notification.</summary>
+        internal int TestSessionsAttached => Volatile.Read(ref _sessionsAttached);
 
         /// <summary>Send buffer of the most recently accepted socket, in bytes. Zero before the first accept.</summary>
         internal static int LastAcceptedSendBuffer { get; private set; }
@@ -592,6 +607,7 @@ namespace VectorNNTPD.StorageService.Listener
                         Runtime.Fqdn);
                     // Track and arm notify before any metrics work so drain can always observe the session.
                     tracked.AttachSession(session);
+                    tracked.NoteAttached(this);
                     session.ShutdownNotifyWrittenCallback = NoteShutdownNotifyWritten;
                     TryRecordTlsHandshake(metrics, StoragePrometheusOutcomes.TlsHandshake.Success, handshakeStart);
                     TryRecordConnectionAccepted(metrics, ref countedActive);
@@ -602,12 +618,34 @@ namespace VectorNNTPD.StorageService.Listener
                     }
 
                     var endReason = await session.RunAsync(cancellationToken).ConfigureAwait(false);
+                    TestLastShutdownNotifySkipReason = session.LastShutdownNotifySkipReason;
+                    if (session.ShutdownNotifyWritten
+                        && Volatile.Read(ref _shutdownNotificationsWritten) == 0)
+                    {
+                        NoteShutdownNotifyWritten();
+                    }
+
                     TryObserveSessionSeconds(metrics, sessionStart);
-                    if (endReason == StorageNntpFeedSessionEndReason.PeerDisconnected)
+                    if (endReason == StorageNntpFeedSessionEndReason.PeerDisconnected
+                        && !session.ShutdownNotifyWritten)
                     {
                         // Shared transport surfaces peer close as EOF on the next command read;
                         // that path completes RunAsync without throwing IOException.
                         StorageNntpListenerLogMessages.ConnectionPeerDisconnected(_logger, remote);
+                    }
+
+                    // Shutdown 400 was flushed to the pipe. Start graceful connection completion so
+                    // await-using DisposeAsync joins the send-pump drain instead of aborting early.
+                    if (session.ShutdownNotifyWritten && !tracked.ForceClosed)
+                    {
+                        try
+                        {
+                            await connection.CompleteAsync().ConfigureAwait(false);
+                        }
+                        catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                        {
+                            ExpectedException.Ignore(ex);
+                        }
                     }
                 }
             }
@@ -847,7 +885,11 @@ namespace VectorNNTPD.StorageService.Listener
         /// </summary>
         private void SignalServiceShutdown()
         {
-            foreach (var pair in _connections.ToArray())
+            // Capture before signaling so DrainConnectionsAsync notifies the same set even if a
+            // session completes and removes itself from _connections before drain starts.
+            var snapshot = _connections.ToArray();
+            Volatile.Write(ref _shutdownDrainSnapshot, snapshot);
+            foreach (var pair in snapshot)
             {
                 pair.Value.RequestServiceShutdown();
             }
@@ -864,7 +906,7 @@ namespace VectorNNTPD.StorageService.Listener
         /// </remarks>
         private async Task DrainConnectionsAsync()
         {
-            var snapshot = _connections.ToArray();
+            var snapshot = Volatile.Read(ref _shutdownDrainSnapshot) ?? _connections.ToArray();
             if (snapshot.Length == 0)
             {
                 return;
@@ -1003,7 +1045,22 @@ namespace VectorNNTPD.StorageService.Listener
             try
             {
                 var result = await tracked.TryNotifyServiceUnavailableAsync(budget).ConfigureAwait(false);
-                if (result == StorageShutdownNotifyResult.Written)
+                // If the session's ExitAfter won the notify CAS, wait for that attempt to finish so
+                // drain does not dispose before the winner's pipe flush completes.
+                if (result == StorageShutdownNotifyResult.AlreadyAttempted)
+                {
+                    try
+                    {
+                        var waitToken = budget.IsCancellationRequested ? CancellationToken.None : budget;
+                        await tracked.WaitForShutdownNotifyFinishedAsync(waitToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (budget.IsCancellationRequested)
+                    {
+                    }
+                }
+
+                if (result == StorageShutdownNotifyResult.Written
+                    || tracked.ShutdownNotifyWritten)
                 {
                     StorageNntpListenerLogMessages.SessionShutdownNotified(_logger, tracked.Remote);
                 }
@@ -1188,6 +1245,11 @@ namespace VectorNNTPD.StorageService.Listener
                 }
             }
 
+            /// <summary>Forwards attach accounting for the owning listener (tests).</summary>
+            /// <param name="listener">Listener that tracks attached session counts.</param>
+            public void NoteAttached(StorageNntpListenerService listener) =>
+                Interlocked.Increment(ref listener._sessionsAttached);
+
             /// <summary>Forwards service-shutdown to the attached session when present.</summary>
             public void RequestServiceShutdown()
             {
@@ -1220,6 +1282,39 @@ namespace VectorNNTPD.StorageService.Listener
                 }
 
                 return session.TryNotifyServiceUnavailableAsync(budget);
+            }
+
+            /// <summary>True when the attached session flushed a shutdown <c>400</c>.</summary>
+            public bool ShutdownNotifyWritten
+            {
+                get
+                {
+                    StorageNntpFeedSession? session;
+                    lock (_gate)
+                    {
+                        session = _session;
+                    }
+
+                    return session?.ShutdownNotifyWritten == true;
+                }
+            }
+
+            /// <summary>Waits for the session's single shutdown-notify attempt to finish.</summary>
+            /// <param name="budget">Remaining notification budget.</param>
+            public Task WaitForShutdownNotifyFinishedAsync(CancellationToken budget)
+            {
+                StorageNntpFeedSession? session;
+                lock (_gate)
+                {
+                    session = _session;
+                }
+
+                if (session is null)
+                {
+                    return Task.CompletedTask;
+                }
+
+                return session.ShutdownNotifyFinished.WaitAsync(budget);
             }
 
             /// <summary>
@@ -1274,6 +1369,13 @@ namespace VectorNNTPD.StorageService.Listener
                 {
                     try
                     {
+                        // If a graceful CompleteAsync is already draining, drop the socket so a stuck
+                        // SslStream.Write cannot hang force-close / StopAsync (and the process-wide TLS gate).
+                        connection.CancelAndDropTransportBestEffort();
+                        // Abortive complete cancels the send pump before awaiting drain so a stuck
+                        // peer cannot hang force-close; graceful DisposeAsync alone would wait for TLS writes.
+                        await connection.CompleteAsync(new IOException("storage-listener-force-close"))
+                            .ConfigureAwait(false);
                         await connection.DisposeAsync().ConfigureAwait(false);
                     }
                     catch (ObjectDisposedException)
