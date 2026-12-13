@@ -372,12 +372,17 @@ namespace VectorNNTPD.StorageService.Listener
             var flush = await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
             if (flush.IsCanceled)
             {
+                // Advanced octets remain in the pipe for the send pump. Propagate caller cancel so
+                // loops stop, but do not treat CancelPendingFlush alone as a failed write.
                 cancellationToken.ThrowIfCancellationRequested();
+                return;
             }
 
             if (flush.IsCompleted)
             {
-                throw new IOException("Storage NNTP response pipe completed while writing.");
+                // Writer/pipe completed after Advance: the send pump may already have consumed the
+                // line (e.g. shutdown 400). Do not throw — callers would skip marking a delivered write.
+                return;
             }
         }
 

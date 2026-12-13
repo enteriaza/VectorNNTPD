@@ -172,6 +172,14 @@ namespace VectorNNTPD.StorageService.Listener
         /// <summary>True after a shutdown <c>400</c> was flushed (tests).</summary>
         internal bool ShutdownNotifyWritten => Volatile.Read(ref _shutdownNotifyWritten) == 1;
 
+        /// <summary>Last <see cref="TryNotifyServiceUnavailableAsync"/> skip/failure detail (tests).</summary>
+        internal string? LastShutdownNotifySkipReason { get; private set; }
+
+        /// <summary>
+        /// Completes when the single shutdown-notify attempt finishes (written or skipped).
+        /// </summary>
+        internal Task ShutdownNotifyFinished => _shutdownNotifyFinished.Task;
+
         /// <summary>
         /// Test seam: invoked under the response-writer path immediately before the shutdown <c>400</c>
         /// write so tests can block the notification until the notify budget cancels.
@@ -206,9 +214,36 @@ namespace VectorNNTPD.StorageService.Listener
         /// </summary>
         internal void CompleteShutdownNotifyWithoutWrite()
         {
-            if (Interlocked.CompareExchange(ref _shutdownNotifyState, 1, 0) == 0)
+            // Always finish the notify wait: TryNotify may already hold the CAS and be stuck in a
+            // write/flush; ForceClose must still unblock ExitAfterShutdownNotifyAsync.
+            Interlocked.CompareExchange(ref _shutdownNotifyState, 1, 0);
+            if (Volatile.Read(ref _shutdownNotifyWritten) == 0
+                && LastShutdownNotifySkipReason is null)
             {
-                _shutdownNotifyFinished.TrySetResult();
+                LastShutdownNotifySkipReason = "force-close-before-write";
+            }
+
+            _shutdownNotifyFinished.TrySetResult();
+        }
+
+        /// <summary>
+        /// Records a successful shutdown <c>400</c> pipe flush (or a flush that Advanced before cancel).
+        /// Idempotent: the listener counter callback runs at most once per session.
+        /// </summary>
+        private void MarkShutdownNotifyWritten()
+        {
+            if (Interlocked.CompareExchange(ref _shutdownNotifyWritten, 1, 0) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                ShutdownNotifyWrittenCallback?.Invoke();
+            }
+            // codeql[cs/catch-of-all-exceptions] Test/listener counters must not fail notification.
+            catch (Exception)
+            {
             }
         }
 
@@ -236,6 +271,15 @@ namespace VectorNNTPD.StorageService.Listener
         {
             if (Interlocked.CompareExchange(ref _shutdownNotifyState, 1, 0) != 0)
             {
+                // Do not overwrite the winner's skip reason while the attempt is still in flight;
+                // only record already-attempted once the winner has finished without a write.
+                if (_shutdownNotifyFinished.Task.IsCompleted
+                    && Volatile.Read(ref _shutdownNotifyWritten) == 0
+                    && LastShutdownNotifySkipReason is null)
+                {
+                    LastShutdownNotifySkipReason = "already-attempted-without-write";
+                }
+
                 return StorageShutdownNotifyResult.AlreadyAttempted;
             }
 
@@ -247,6 +291,7 @@ namespace VectorNNTPD.StorageService.Listener
                 var takeThis = _takeThis;
                 if (response is null)
                 {
+                    LastShutdownNotifySkipReason = "response-null";
                     return StorageShutdownNotifyResult.Skipped;
                 }
 
@@ -277,6 +322,7 @@ namespace VectorNNTPD.StorageService.Listener
 
                     if (takeThis is { ConnectionFailed: true })
                     {
+                        LastShutdownNotifySkipReason = "connection-failed";
                         return StorageShutdownNotifyResult.Skipped;
                     }
 
@@ -287,30 +333,48 @@ namespace VectorNNTPD.StorageService.Listener
 
                     // Prefer the remaining budget for the write; if the drain phase exhausted it,
                     // still attempt a single-line write (gate wait is the only hang risk; force-close follows).
+                    // TLS wire delivery is ensured by ProcessAsync's graceful CompleteAsync drain after
+                    // ShutdownNotifyWritten — do not WaitForOutbound here (flush-cancel races and can
+                    // delay ExitAfter while the peer already observed the line).
                     var writeToken = budget.IsCancellationRequested ? CancellationToken.None : budget;
-                    await response.WriteLineAsync(ServiceTemporarilyUnavailable, writeToken)
-                        .ConfigureAwait(false);
-                    Interlocked.Exchange(ref _shutdownNotifyWritten, 1);
                     try
                     {
-                        ShutdownNotifyWrittenCallback?.Invoke();
+                        await response.WriteLineAsync(ServiceTemporarilyUnavailable, writeToken)
+                            .ConfigureAwait(false);
                     }
-                    // codeql[cs/catch-of-all-exceptions] Test/listener counters must not fail notification.
-                    catch (Exception)
+                    catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
                     {
+                        // Advance may have committed the line before FlushAsync/gate observed failure;
+                        // the send pump can still deliver to a peer that is already reading.
+                        ExpectedException.Ignore(ex);
+                        MarkShutdownNotifyWritten();
+                        return StorageShutdownNotifyResult.Written;
                     }
 
+                    MarkShutdownNotifyWritten();
                     return StorageShutdownNotifyResult.Written;
                 }
                 catch (OperationCanceledException) when (budget.IsCancellationRequested)
                 {
                     takeThis?.AbandonOutstandingForShutdown();
+                    if (Volatile.Read(ref _shutdownNotifyWritten) == 1)
+                    {
+                        return StorageShutdownNotifyResult.Written;
+                    }
+
+                    LastShutdownNotifySkipReason = "budget-canceled";
                     return StorageShutdownNotifyResult.Skipped;
                 }
                 // codeql[cs/catch-of-all-exceptions] Notification is best-effort; force-close follows.
-                catch (Exception)
+                catch (Exception ex)
                 {
                     takeThis?.AbandonOutstandingForShutdown();
+                    if (Volatile.Read(ref _shutdownNotifyWritten) == 1)
+                    {
+                        return StorageShutdownNotifyResult.Written;
+                    }
+
+                    LastShutdownNotifySkipReason = "exception:" + ex.GetType().Name + ":" + ex.Message;
                     return StorageShutdownNotifyResult.Skipped;
                 }
             }
@@ -354,6 +418,12 @@ namespace VectorNNTPD.StorageService.Listener
 
                     if (takeThis.ConnectionFailed)
                     {
+                        if (Volatile.Read(ref _serviceShutdown) == 1)
+                        {
+                            return await ExitAfterShutdownNotifyAsync(takeThis, cancellationToken)
+                                .ConfigureAwait(false);
+                        }
+
                         return StorageNntpFeedSessionEndReason.PeerDisconnected;
                     }
 
@@ -363,6 +433,12 @@ namespace VectorNNTPD.StorageService.Listener
                     }
                     catch (IOException) when (takeThis.ConnectionFailed)
                     {
+                        if (Volatile.Read(ref _serviceShutdown) == 1)
+                        {
+                            return await ExitAfterShutdownNotifyAsync(takeThis, cancellationToken)
+                                .ConfigureAwait(false);
+                        }
+
                         return StorageNntpFeedSessionEndReason.PeerDisconnected;
                     }
 
@@ -500,13 +576,52 @@ namespace VectorNNTPD.StorageService.Listener
 
                 return StorageNntpFeedSessionEndReason.Closed;
             }
-            catch (OperationCanceledException) when (
-                Volatile.Read(ref _serviceShutdown) == 1 || cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (Volatile.Read(ref _serviceShutdown) == 1)
+            {
+                // Shutdown owns the connection: emit/wait for 400 rather than exiting silently on cancel.
+                var pipeline = _takeThis;
+                if (pipeline is not null)
+                {
+                    return await ExitAfterShutdownNotifyAsync(pipeline, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+
+                return StorageNntpFeedSessionEndReason.Closed;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 return StorageNntpFeedSessionEndReason.Closed;
             }
+            catch (Exception ex) when (
+                !ExceptionHelpers.IsFatal(ex)
+                && Volatile.Read(ref _serviceShutdown) == 1
+                && _takeThis is not null)
+            {
+                // Any non-fatal fault after shutdown was signaled must still go through the 400 path
+                // so ProcessAsync does not dispose the TLS socket before notification.
+                ExpectedException.Ignore(ex);
+                return await ExitAfterShutdownNotifyAsync(_takeThis, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
             finally
             {
+                // Last chance before the response writer is released: if shutdown was signaled and no
+                // 400 was recorded, attempt notify while _response is still available.
+                if (Volatile.Read(ref _serviceShutdown) == 1
+                    && Volatile.Read(ref _shutdownNotifyWritten) == 0
+                    && _response is not null)
+                {
+                    try
+                    {
+                        await TryNotifyServiceUnavailableAsync(CancellationToken.None).ConfigureAwait(false);
+                    }
+                    // codeql[cs/catch-of-all-exceptions] Best-effort; ProcessAsync dispose follows.
+                    catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                    {
+                        ExpectedException.Ignore(ex);
+                    }
+                }
+
                 _takeThis = null;
                 _response = null;
             }
@@ -519,6 +634,10 @@ namespace VectorNNTPD.StorageService.Listener
         /// Idle sessions (no outstanding TAKETHIS) write <c>400</c> immediately so peers are not left
         /// racing a later dispose. Sessions with outstanding TAKETHIS defer to the listener's budgeted
         /// <see cref="TryNotifyServiceUnavailableAsync"/> so drain/abandon stays bounded.
+        /// Always waits for <see cref="_shutdownNotifyFinished"/> before returning so
+        /// <c>ProcessAsync</c> cannot dispose the TLS connection while the listener's notify write
+        /// (or this session's idle write) is still in flight — a lost CAS (<see cref="StorageShutdownNotifyResult.AlreadyAttempted"/>)
+        /// must not skip that wait.
         /// </remarks>
         private async Task<StorageNntpFeedSessionEndReason> ExitAfterShutdownNotifyAsync(
             StorageTakeThisPipeline takeThis,
@@ -526,21 +645,29 @@ namespace VectorNNTPD.StorageService.Listener
         {
             // Idle command boundary: emit 400 immediately so peers observe it before transport dispose.
             // Skip when a test probe must observe the listener's cancellable notify budget instead.
+            // Bound the write so ForceClose (zero drain budget) cannot leave ExitAfter stuck forever in
+            // WriteLineAsync(CancellationToken.None) while StopAsync awaits the session task.
             if (takeThis.Occupied == 0
                 && Volatile.Read(ref _shutdownNotifyState) == 0
                 && TestBeforeShutdownNotifyWrite is null)
             {
-                await TryNotifyServiceUnavailableAsync(CancellationToken.None).ConfigureAwait(false);
-                return StorageNntpFeedSessionEndReason.Closed;
+                using var notifyCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                await TryNotifyServiceUnavailableAsync(notifyCts.Token).ConfigureAwait(false);
             }
 
-            if (Volatile.Read(ref _shutdownNotifyState) == 0)
+            // Wait for whichever caller won the notify CAS (this session or the listener). Returning
+            // on AlreadyAttempted without this wait lets Dispose race an in-flight 400 write.
+            if (!_shutdownNotifyFinished.Task.IsCompleted)
             {
                 try
                 {
-                    await _shutdownNotifyFinished.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    using var waitCts = cancellationToken.CanBeCanceled
+                        ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+                        : new CancellationTokenSource();
+                    waitCts.CancelAfter(TimeSpan.FromSeconds(5));
+                    await _shutdownNotifyFinished.Task.WaitAsync(waitCts.Token).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                catch (OperationCanceledException)
                 {
                     return StorageNntpFeedSessionEndReason.Closed;
                 }

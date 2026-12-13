@@ -637,28 +637,33 @@ namespace VectorNNTPD.Common.Networking.Transport
         }
 
         /// <summary>
-        /// Single completion sequence: cancel, complete pipes, drain pumps, then close the owned transport/socket.
+        /// Single completion sequence: complete outbound, drain the send pump, cancel, join receive, then close.
         /// </summary>
         /// <param name="exception">Optional abortive completion cause from the first caller.</param>
         /// <returns>A task that completes only after transport cleanup has finished.</returns>
         /// <remarks>
+        /// <para>
         /// Invoked once via <see cref="CompleteAsync"/>. Concurrent callers await the same task.
         /// <see cref="IsCompleted"/> becomes true when this sequence starts; logical completion for observers
         /// is the completion of this task after <see cref="CloseTransportSocketAsync"/>.
+        /// </para>
+        /// <para>
+        /// Graceful completion (<paramref name="exception"/> null) completes <see cref="Output"/> first and
+        /// gives the send pump a short bounded window to drain while the connection token is still live
+        /// so octets already flushed into the pipe (for example a Storage shutdown <c>400</c>) reach TLS.
+        /// The connection token is then cancelled so an uncooperative peer cannot hang dispose.
+        /// Abortive completion cancels before the writer complete so stuck writes fail fast.
+        /// </para>
         /// </remarks>
         private async Task CompleteCoreAsync(Exception? exception)
         {
             NoteDisconnectReason(ClassifyCompleteReason(exception));
             LogTcpDisconnectedOnce();
 
-            try
+            var abortive = exception is not null;
+            if (abortive)
             {
-                await _connectionCts.CancelAsync().ConfigureAwait(false);
-            }
-            catch (ObjectDisposedException ex)
-            {
-                _ = ex; // observed; intentionally ignored at this boundary
-                // Already disposed.
+                await CancelConnectionTokenBestEffortAsync().ConfigureAwait(false);
             }
 
             try
@@ -676,26 +681,80 @@ namespace VectorNNTPD.Common.Networking.Transport
                 Interlocked.Exchange(ref _outputWriterCompleted, 1);
             }
 
-            var receive = _receiveTask;
-            var send = _sendTask;
-            if (receive is not null)
+            if (!abortive)
             {
+                // Cooperative peers (e.g. Storage shutdown 400 with a pending read): drain the send pump
+                // while the connection token is still live so flushed pipe octets reach TLS. Cap the wait
+                // so an uncooperative peer (full TCP window, writer-timeout floods) cannot hang dispose.
                 try
                 {
-                    await receive.ConfigureAwait(false);
+                    await AwaitSendPumpBestEffortAsync(exception)
+                        .WaitAsync(TimeSpan.FromSeconds(2))
+                        .ConfigureAwait(false);
                 }
-                // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                catch (Exception ignored) when (!ExceptionHelpers.IsFatal(ignored))
+                catch (TimeoutException)
                 {
-                    _ = ignored; // observed; intentionally ignored at this best-effort boundary
-                    // Observed via pump logging.
+                    // Fall through to cancel + join.
                 }
-            }
-            else
-            {
-                await CompleteInputWriterAsync(exception).ConfigureAwait(false);
             }
 
+            await CancelConnectionTokenBestEffortAsync().ConfigureAwait(false);
+
+            // SslStream.WriteAsync may ignore cancellation once a write is admitted. Cap the post-cancel
+            // pump join; on timeout drop the socket so pumps unblock, then join briefly again.
+            // Unbounded awaits here deadlocked Storage TLS harnesses that share a process-wide gate.
+            const int postCancelPumpJoinMs = 2000;
+            try
+            {
+                await Task.WhenAll(
+                        AwaitSendPumpBestEffortAsync(exception),
+                        AwaitReceivePumpBestEffortAsync(exception))
+                    .WaitAsync(TimeSpan.FromMilliseconds(postCancelPumpJoinMs))
+                    .ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                await CloseTransportSocketAsync().ConfigureAwait(false);
+                try
+                {
+                    await Task.WhenAll(
+                            AwaitSendPumpBestEffortAsync(exception),
+                            AwaitReceivePumpBestEffortAsync(exception))
+                        .WaitAsync(TimeSpan.FromMilliseconds(postCancelPumpJoinMs))
+                        .ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    // Pumps abandoned after socket drop; continue cleanup.
+                }
+
+                WriteTransportIoDump();
+                return;
+            }
+
+            WriteTransportIoDump();
+            await CloseTransportSocketAsync().ConfigureAwait(false);
+        }
+
+        /// <summary>Cancels <see cref="_connectionCts"/>; ignores dispose races.</summary>
+        private async Task CancelConnectionTokenBestEffortAsync()
+        {
+            try
+            {
+                await _connectionCts.CancelAsync().ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException ex)
+            {
+                _ = ex; // observed; intentionally ignored at this boundary
+                // Already disposed.
+            }
+        }
+
+        /// <summary>Awaits the send pump or completes the output reader when no pump was started.</summary>
+        /// <param name="exception">Optional abortive cause forwarded to reader completion.</param>
+        private async Task AwaitSendPumpBestEffortAsync(Exception? exception)
+        {
+            var send = _sendTask;
             if (send is not null)
             {
                 try
@@ -713,14 +772,35 @@ namespace VectorNNTPD.Common.Networking.Transport
                 {
                     await CompleteOutputReaderBestEffortAsync(exception).ConfigureAwait(false);
                 }
-            }
-            else
-            {
-                await CompleteOutputReaderBestEffortAsync(exception).ConfigureAwait(false);
+
+                return;
             }
 
-            WriteTransportIoDump();
-            await CloseTransportSocketAsync().ConfigureAwait(false);
+            await CompleteOutputReaderBestEffortAsync(exception).ConfigureAwait(false);
+        }
+
+        /// <summary>Awaits the receive pump or completes the input writer when no pump was started.</summary>
+        /// <param name="exception">Optional abortive cause forwarded to writer completion.</param>
+        private async Task AwaitReceivePumpBestEffortAsync(Exception? exception)
+        {
+            var receive = _receiveTask;
+            if (receive is not null)
+            {
+                try
+                {
+                    await receive.ConfigureAwait(false);
+                }
+                // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
+                catch (Exception ignored) when (!ExceptionHelpers.IsFatal(ignored))
+                {
+                    _ = ignored; // observed; intentionally ignored at this best-effort boundary
+                    // Observed via pump logging.
+                }
+
+                return;
+            }
+
+            await CompleteInputWriterAsync(exception).ConfigureAwait(false);
         }
 
         private void WriteTransportIoDump()
@@ -763,6 +843,63 @@ namespace VectorNNTPD.Common.Networking.Transport
             {
                 _ = ignored; // observed; intentionally ignored at this best-effort boundary
                 // Best-effort after a faulted send pump.
+            }
+        }
+
+        /// <summary>
+        /// Cancels the connection token and drops the socket/transport without awaiting pumps.
+        /// </summary>
+        /// <remarks>
+        /// Force-close uses this when a graceful <see cref="CompleteAsync"/> is already in flight and
+        /// may be stuck in <c>SslStream.WriteAsync</c> (which often ignores cancellation). Dropping the
+        /// socket unblocks pumps so the shared completion task can finish.
+        /// </remarks>
+        public void CancelAndDropTransportBestEffort()
+        {
+            try
+            {
+                _connectionCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            ConnectionByteTransport? transport;
+            Socket? socket;
+            lock (_completeGate)
+            {
+                transport = _transport;
+                _transport = null;
+                socket = _socket;
+                _socket = null;
+            }
+
+            if (transport is not null)
+            {
+                try
+                {
+                    // DisposeAsync is fire-and-forget at this abort boundary; pumps observe ObjectDisposed.
+                    _ = transport.DisposeAsync().AsTask().ContinueWith(
+                        static t => _ = t.Exception,
+                        CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default);
+                }
+                // codeql[cs/catch-of-all-exceptions] Abort must not throw into force-close.
+                catch (Exception)
+                {
+                }
+            }
+
+            if (socket is not null)
+            {
+                try
+                {
+                    socket.Dispose();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
             }
         }
 
@@ -975,6 +1112,8 @@ namespace VectorNNTPD.Common.Networking.Transport
                 }
 
                 var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                // Publish waiter before the re-check so SignalOutboundIdle cannot fire into a null slot
+                // between the first failed condition check and registration (lost-wake race).
                 Volatile.Write(ref _outboundIdleWaiter, waiter);
 
                 if (Volatile.Read(ref _sendPumpAwaitingOutput) == 1
