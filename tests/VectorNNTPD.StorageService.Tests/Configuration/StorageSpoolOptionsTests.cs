@@ -108,7 +108,8 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
         }
 
         /// <summary>
-        /// Rejects duplicate ROCache paths that normalize to the same location.
+        /// Rejects duplicate ROCache paths that differ only by a trailing separator
+        /// (<c>/</c> or <c>\</c>), including Windows-style examples on Linux.
         /// </summary>
         [Fact]
         public void Validate_RejectsDuplicateJbodPaths()
@@ -126,6 +127,44 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 });
             Assert.True(result.Failed);
             Assert.Contains(result.Failures, static f => f.Contains("duplicate", StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>
+        /// Rejects POSIX-style trailing-slash duplicates using the host temp directory
+        /// (rooted paths expanded via GetFullPath on every OS).
+        /// </summary>
+        [Fact]
+        public void Validate_RejectsDuplicateRoCachePaths_TrailingForwardSlash()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "vectornntp-ro-dup-" + Guid.NewGuid().ToString("N"));
+            var withSlash = root.TrimEnd('/', '\\') + "/";
+            var result = new StorageSpoolOptionsValidator().Validate(
+                null,
+                new StorageSpoolOptions
+                {
+                    RWCache = new StorageRWCacheOptions { Path = Path.Combine(Path.GetTempPath(), "hot"), MaxBytes = 1024 },
+                    ROCache =
+                    [
+                        new StorageROCacheOptions { Path = root },
+                        new StorageROCacheOptions { Path = withSlash },
+                    ],
+                });
+            Assert.True(result.Failed);
+            Assert.Contains(result.Failures, static f => f.Contains("duplicate", StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>
+        /// Comparison keys strip both trailing slash forms without requiring the path to exist.
+        /// </summary>
+        [Fact]
+        public void NormalizeForComparison_StripsTrailingSlashAndBackslash()
+        {
+            Assert.Equal(
+                StoragePathNormalization.NormalizeForComparison("/var/spool/data"),
+                StoragePathNormalization.NormalizeForComparison("/var/spool/data/"));
+            Assert.Equal(
+                StoragePathNormalization.NormalizeForComparison(@"E:\data"),
+                StoragePathNormalization.NormalizeForComparison(@"E:\data\"));
         }
 
         /// <summary>

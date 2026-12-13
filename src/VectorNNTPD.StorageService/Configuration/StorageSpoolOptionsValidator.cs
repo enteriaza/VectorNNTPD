@@ -42,7 +42,7 @@ namespace VectorNNTPD.StorageService.Configuration
             }
             else
             {
-                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var seen = new HashSet<string>(StoragePathNormalization.ComparisonComparer);
                 for (var i = 0; i < options.ROCache.Length; i++)
                 {
                     var entry = options.ROCache[i];
@@ -131,7 +131,7 @@ namespace VectorNNTPD.StorageService.Configuration
                     }
 
                     var roKey = StoragePathNormalization.NormalizeForComparison(entry.Path);
-                    if (string.Equals(rwKey, roKey, StringComparison.OrdinalIgnoreCase))
+                    if (StoragePathNormalization.ComparisonComparer.Equals(rwKey, roKey))
                     {
                         failures.Add(
                             $"{nameof(StorageSpoolOptions.RWCache)}.{nameof(StorageRWCacheOptions.Path)} must not match a {nameof(StorageSpoolOptions.ROCache)} path.");
@@ -172,10 +172,22 @@ namespace VectorNNTPD.StorageService.Configuration
     internal static class StoragePathNormalization
     {
         /// <summary>
+        /// Path equality for duplicate detection: case-insensitive on Windows (NTFS default),
+        /// ordinal on Unix so distinct case-sensitive paths are not collapsed.
+        /// </summary>
+        internal static StringComparer ComparisonComparer { get; } =
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+        /// <summary>
         /// Trims whitespace, expands rooted paths via
         /// <see cref="Path.GetFullPath(string)"/> when possible,
-        /// and strips trailing directory separators for case-insensitive comparison keys.
+        /// and strips trailing <c>/</c> and <c>\</c> separators for comparison keys.
         /// </summary>
+        /// <remarks>
+        /// Both slash forms are stripped on every OS so operator config that uses a trailing
+        /// backslash (common in Windows examples) still matches the same location on Linux,
+        /// where <see cref="Path.AltDirectorySeparatorChar"/> is not <c>\</c>.
+        /// </remarks>
         /// <param name="path">Non-empty candidate path.</param>
         /// <returns>Comparison key; keeps the trimmed form when the OS cannot expand the path.</returns>
         internal static string NormalizeForComparison(string path)
@@ -194,7 +206,8 @@ namespace VectorNNTPD.StorageService.Configuration
                 // Keep the trimmed form when the OS cannot expand the path.
             }
 
-            return trimmed.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            // Explicit '/' and '\\' — do not rely solely on Path.*SeparatorChar (Unix Alt is '/').
+            return trimmed.TrimEnd('/', '\\');
         }
     }
 }

@@ -239,6 +239,12 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// <summary>Gets whether a dump fault is latched (admits blocked until process restart).</summary>
         internal bool HasDumpFault => Volatile.Read(ref _dumpFault) is not null;
 
+        /// <summary>Test observation: current dump-slot semaphore count (1 = free, 0 = held).</summary>
+        internal int TestDumpSlotCurrentCount => _dumpSlot.CurrentCount;
+
+        /// <summary>Test observation: append-gate semaphore count (1 = free, 0 = held).</summary>
+        internal int TestAppendGateCurrentCount => _appendGate.CurrentCount;
+
         /// <summary>
         /// Point-in-time RAM-first durability exposure (sealed backlog, dump-in-progress, dump fault,
         /// opt-in OS force-flush completions). Does not claim hardware power-loss durability.
@@ -1572,23 +1578,36 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     cancellationToken.ThrowIfCancellationRequested();
                     ThrowIfDumpFaulted();
 
-                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     var slotWaitStart = Stopwatch.GetTimestamp();
-                    var dumpWaitTask = _dumpSlot.WaitAsync(linked.Token);
+                    // Never cancel SemaphoreSlim.WaitAsync for rotation completion: cancel-after-acquire
+                    // and abandoned pending waits permanently leak the single dump slot. Observe
+                    // completion / caller cancellation via WhenAny, and release or continue-with-release
+                    // any in-flight wait that is abandoned.
+                    var dumpWaitTask = _dumpSlot.WaitAsync(CancellationToken.None);
                     var doneTask = pending.Completion.Task;
-                    var finished = await Task.WhenAny(dumpWaitTask, doneTask).ConfigureAwait(false);
+                    Task finished;
+                    if (cancellationToken.CanBeCanceled)
+                    {
+                        var cancelTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                        using (cancellationToken.Register(static s => ((TaskCompletionSource)s!).TrySetResult(), cancelTcs))
+                        {
+                            finished = await Task.WhenAny(dumpWaitTask, doneTask, cancelTcs.Task)
+                                .ConfigureAwait(false);
+                            if (ReferenceEquals(finished, cancelTcs.Task))
+                            {
+                                ReleaseDumpSlotIfWaitAcquiredOrAbandon(dumpWaitTask);
+                                cancellationToken.ThrowIfCancellationRequested();
+                            }
+                        }
+                    }
+                    else
+                    {
+                        finished = await Task.WhenAny(dumpWaitTask, doneTask).ConfigureAwait(false);
+                    }
+
                     if (finished == doneTask)
                     {
-                        linked.Cancel();
-                        try
-                        {
-                            await dumpWaitTask.ConfigureAwait(false);
-                            _dumpSlot.Release();
-                        }
-                        catch (OperationCanceledException)
-                        {
-                        }
-
+                        ReleaseDumpSlotIfWaitAcquiredOrAbandon(dumpWaitTask);
                         await doneTask.ConfigureAwait(false);
                         return;
                     }
@@ -1602,45 +1621,66 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                         pending.Fill = pending.Fill with { DumpSlotWaitStopwatchTicks = slotWaitTicks };
                     }
 
-                    // Slot acquired — wait until the free buffer is reusable (owner release may
-                    // still be in flight on the dump worker after it released the dump slot).
-                    var free = GetFreeBuffer(pending.SealedBuffer);
-                    if (!free.CanReuse)
+                    // Slot acquired — must release on every non-handoff exit, including dump-fault throws
+                    // from TryCompleteRotationAsync. Leaking the slot permanently wedges rotation waiters.
+                    var slotHeld = true;
+                    try
                     {
-                        var readerStart = Stopwatch.GetTimestamp();
-                        try
+                        // Wait until the free buffer is reusable (owner release may still be in flight
+                        // on the dump worker after it released the dump slot).
+                        var free = GetFreeBuffer(pending.SealedBuffer);
+                        if (!free.CanReuse)
                         {
-                            using var reuseCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                            reuseCts.CancelAfter(TimeSpan.FromSeconds(30));
-                            ThrowIfDumpFaulted();
-                            await free.WaitUntilReusableAsync(reuseCts.Token, ThrowIfDumpFaulted)
-                                .ConfigureAwait(false);
+                            var readerStart = Stopwatch.GetTimestamp();
+                            try
+                            {
+                                using var reuseCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                                reuseCts.CancelAfter(TimeSpan.FromSeconds(30));
+                                ThrowIfDumpFaulted();
+                                // Also exit if another participant completed the rotation while we wait.
+                                var reuseWait = free.WaitUntilReusableAsync(reuseCts.Token, ThrowIfDumpFaulted).AsTask();
+                                var completed = await Task.WhenAny(reuseWait, pending.Completion.Task)
+                                    .ConfigureAwait(false);
+                                if (completed == pending.Completion.Task)
+                                {
+                                    await pending.Completion.Task.ConfigureAwait(false);
+                                    return;
+                                }
+
+                                await reuseWait.ConfigureAwait(false);
+                            }
+                            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                            {
+                                ThrowIfDumpFaulted();
+                                throw new InvalidOperationException(
+                                    "Free segment buffer is not reusable after dump-slot acquisition.");
+                            }
+
+                            var readerWait = Stopwatch.GetTimestamp() - readerStart;
+                            _metrics.AddReaderWaitOutsideGate(readerWait);
+                            _metrics.AddBufferReuseWait(readerWait);
                         }
-                        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+
+                        // True only when this participant published to the dump worker (slot ownership transferred).
+                        var handedOff = await TryCompleteRotationAsync(pending, cancellationToken).ConfigureAwait(false);
+                        if (handedOff)
                         {
-                            ThrowIfDumpFaulted();
+                            slotHeld = false;
+                            return;
+                        }
+
+                        if (pending.Completion.Task.IsCompleted)
+                        {
+                            await pending.Completion.Task.ConfigureAwait(false);
+                            return;
+                        }
+                    }
+                    finally
+                    {
+                        if (slotHeld)
+                        {
                             _dumpSlot.Release();
-                            throw new InvalidOperationException(
-                                "Free segment buffer is not reusable after dump-slot acquisition.");
                         }
-
-                        var readerWait = Stopwatch.GetTimestamp() - readerStart;
-                        _metrics.AddReaderWaitOutsideGate(readerWait);
-                        _metrics.AddBufferReuseWait(readerWait);
-                    }
-
-                    // True only when this participant published to the dump worker (slot ownership transferred).
-                    var handedOff = await TryCompleteRotationAsync(pending, cancellationToken).ConfigureAwait(false);
-                    if (handedOff)
-                    {
-                        return;
-                    }
-
-                    _dumpSlot.Release();
-                    if (pending.Completion.Task.IsCompleted)
-                    {
-                        await pending.Completion.Task.ConfigureAwait(false);
-                        return;
                     }
                 }
 
@@ -1787,14 +1827,52 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         }
 
         /// <summary>
-        /// Best-effort fault of the current pending rotation after a dump worker failure
-        /// (does not take the append gate; may race with completion).
+        /// When a rotation waiter loses a WhenAny race to completion while a dump-slot
+        /// wait is still in flight, either release immediately if the wait already acquired or attach
+        /// a continuation that releases on a late acquire so the slot cannot be abandoned.
         /// </summary>
+        /// <param name="dumpWaitTask">In-flight or completed dump-slot wait.</param>
+        private void ReleaseDumpSlotIfWaitAcquiredOrAbandon(Task dumpWaitTask)
+        {
+            if (dumpWaitTask.IsCompleted)
+            {
+                if (dumpWaitTask.Status == TaskStatus.RanToCompletion)
+                {
+                    _dumpSlot.Release();
+                }
+
+                return;
+            }
+
+            _ = dumpWaitTask.ContinueWith(
+                static (t, state) =>
+                {
+                    if (t.Status == TaskStatus.RanToCompletion)
+                    {
+                        ((SemaphoreSlim)state!).Release();
+                    }
+                },
+                _dumpSlot,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
+        /// <summary>
+        /// Best-effort fault of the pending rotation that sealed <paramref name="failedBuffer"/> after a
+        /// dump worker failure (does not take the append gate; may race with completion).
+        /// </summary>
+        /// <remarks>
+        /// Must not fault a newer pending rotation for a different sealed buffer. While dump N runs,
+        /// publishers may already have installed a pending rotation for buffer N+1; waking that TCS
+        /// with dump N's failure would complete the wrong waiters.
+        /// </remarks>
+        /// <param name="failedBuffer">Sealed buffer whose dump failed.</param>
         /// <param name="ex">Underlying dump failure.</param>
-        private void SignalPendingRotationFault(Exception ex)
+        private void SignalPendingRotationFault(MemorySegmentBuffer failedBuffer, Exception ex)
         {
             var pending = _pendingRotation;
-            if (pending is null)
+            if (pending is null || !ReferenceEquals(pending.SealedBuffer, failedBuffer))
             {
                 return;
             }
@@ -2059,7 +2137,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 Volatile.Write(ref _dumpFaultErrorType, ex.GetType().Name);
                 Volatile.Write(ref _dumpFault, ex);
                 // Keep sealedBuf in the undumped backlog (InProgress) — process-local durability exposure.
-                SignalPendingRotationFault(ex);
+                SignalPendingRotationFault(sealedBuf, ex);
                 MemoryDumpRetentionLogMessages.SegmentDumpFailed(
                     _logger,
                     ex,

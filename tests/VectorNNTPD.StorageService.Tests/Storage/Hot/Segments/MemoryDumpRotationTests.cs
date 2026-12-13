@@ -18,15 +18,22 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             var root = NewRoot("share-rot");
             try
             {
-                await using var store = await OpenAsync(root, capacity: 256 * 1024);
+                // Coordination-only: FlushBeforePublish holds the dump slot through OS force-flush and
+                // is covered by durability tests. Forced flush latency must not gate rotation waiters here.
+                await using var store = await OpenAsync(
+                    root,
+                    capacity: 256 * 1024,
+                    mode: MemoryDumpPersistenceMode.NoForcedFlush);
                 var dumpEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var allowDump = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var dumpEntries = 0;
+                var dumpResumed = 0;
                 store.TestDumpBeforeWriteAsync = async () =>
                 {
                     Interlocked.Increment(ref dumpEntries);
                     dumpEntered.TrySetResult();
-                    await allowDump.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                    await allowDump.Task.ConfigureAwait(false);
+                    Interlocked.Increment(ref dumpResumed);
                 };
 
                 var payload = new byte[24 * 1024];
@@ -42,9 +49,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 Assert.Equal(1, Volatile.Read(ref dumpEntries));
 
                 // Concurrent publishers need the next buffer while dump1 holds the slot.
+                var completedPubs = 0;
                 var publishers = Enumerable.Range(0, 16).Select(async i =>
                 {
                     await PublishAsync(store, $"<sr-b-{i}@example>", payload);
+                    Interlocked.Increment(ref completedPubs);
                 });
                 var batch = Task.WhenAll(publishers);
 
@@ -54,7 +63,42 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 Assert.True(store.Metrics.RotationJoins >= 1 || store.Metrics.RotationsCreated >= 1);
 
                 allowDump.TrySetResult();
-                await batch.WaitAsync(TimeSpan.FromSeconds(20));
+                try
+                {
+                    await batch.WaitAsync(TimeSpan.FromSeconds(20));
+                }
+                catch (TimeoutException ex)
+                {
+                    throw new TimeoutException(
+                        "publisher batch hung: dumpEntries="
+                        + Volatile.Read(ref dumpEntries).ToString()
+                        + " dumpResumed="
+                        + Volatile.Read(ref dumpResumed).ToString()
+                        + " completedPubs="
+                        + Volatile.Read(ref completedPubs).ToString()
+                        + " dumpSlot="
+                        + store.TestDumpSlotCurrentCount.ToString()
+                        + " appendGate="
+                        + store.TestAppendGateCurrentCount.ToString()
+                        + " dumpFault="
+                        + store.HasDumpFault.ToString()
+                        + " dumpFailures="
+                        + store.Metrics.DumpFailures.ToString()
+                        + " segmentsDumped="
+                        + store.Metrics.SegmentsDumped.ToString()
+                        + " rotationsCreated="
+                        + store.Metrics.RotationsCreated.ToString()
+                        + " rotationsCompleted="
+                        + store.Metrics.RotationsCompleted.ToString()
+                        + " rotationJoins="
+                        + store.Metrics.RotationJoins.ToString()
+                        + " sealedAwaiting="
+                        + store.Metrics.SealedAwaitingDumpCount.ToString()
+                        + " dumpInProgress="
+                        + store.Metrics.DumpInProgressCount.ToString(),
+                        ex);
+                }
+
                 await store.SealActiveAsync();
                 await store.WaitForIdleDumpAsync();
 
@@ -123,13 +167,16 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             var root = NewRoot("cancel-join");
             try
             {
-                await using var store = await OpenAsync(root, capacity: 256 * 1024);
+                await using var store = await OpenAsync(
+                    root,
+                    capacity: 256 * 1024,
+                    mode: MemoryDumpPersistenceMode.NoForcedFlush);
                 var dumpEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var allowDump = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 store.TestDumpBeforeWriteAsync = async () =>
                 {
                     dumpEntered.TrySetResult();
-                    await allowDump.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                    await allowDump.Task;
                 };
 
                 var payload = new byte[24 * 1024];
@@ -187,7 +234,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             var root = NewRoot("rot-fail");
             try
             {
-                await using var store = await OpenAsync(root, capacity: 256 * 1024);
+                await using var store = await OpenAsync(
+                    root,
+                    capacity: 256 * 1024,
+                    mode: MemoryDumpPersistenceMode.NoForcedFlush);
                 store.TestDumpBeforeWriteAsync = () => throw new IOException("injected");
 
                 var payload = new byte[24 * 1024];
@@ -207,6 +257,75 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
 
                 Assert.NotNull(seen);
                 Assert.True(store.Metrics.DumpFailures >= 1);
+            }
+            finally
+            {
+                TryDelete(root);
+            }
+        }
+
+        /// <summary>
+        /// Dump fault while concurrent rotation waiters are past dump-slot acquisition must release the
+        /// slot so every waiter fails promptly (no permanent wedge from a leaked semaphore).
+        /// </summary>
+        [Fact]
+        public async Task DumpFailure_ConcurrentRotationWaiters_AllFailPromptly_WithoutSlotWedge()
+        {
+            var root = NewRoot("rot-fail-slot");
+            try
+            {
+                await using var store = await OpenAsync(
+                    root,
+                    capacity: 256 * 1024,
+                    mode: MemoryDumpPersistenceMode.NoForcedFlush);
+                var dumpEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var releaseDump = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                store.TestDumpBeforeWriteAsync = async () =>
+                {
+                    dumpEntered.TrySetResult();
+                    await releaseDump.Task;
+                    throw new IOException("injected-slot-release");
+                };
+
+                var payload = new byte[24 * 1024];
+                for (var i = 0; i < 12; i++)
+                {
+                    await PublishAsync(store, $"<rfs-a-{i}@example>", payload);
+                }
+
+                await dumpEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                // Do not publish sequentially while dump1 holds the slot — a capacity-driven rotation
+                // would deadlock waiting for the same dump slot the test is holding. Concurrent
+                // publishers fill the active segment and join rotation without requiring a pre-fill.
+                var publishers = Enumerable.Range(0, 32).Select(async i =>
+                {
+                    try
+                    {
+                        await PublishAsync(store, $"<rfs-b-{i}@example>", payload);
+                        return false;
+                    }
+                    catch (InvalidOperationException ex) when (ex.Message.Contains(
+                        "Segment dump failed",
+                        StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+                });
+                var batch = Task.WhenAll(publishers);
+
+                await Task.Delay(50);
+                Assert.False(batch.IsCompleted);
+
+                releaseDump.TrySetResult();
+                var outcomes = await batch.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Contains(true, outcomes);
+                Assert.True(store.Metrics.DumpFailures >= 1);
+                Assert.True(store.HasDumpFault);
+                // Slot must not remain wedged: a follow-up publish observes the latched dump fault promptly.
+                var followUp = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                    await PublishAsync(store, "<rfs-follow@example>", payload));
+                Assert.Contains("Segment dump failed", followUp.Message, StringComparison.Ordinal);
             }
             finally
             {

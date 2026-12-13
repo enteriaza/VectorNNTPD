@@ -334,15 +334,17 @@ namespace VectorNNTPD.StorageService.Tests.Listener
         {
             var secondEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var releaseSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var publishCount = 0;
-            await using var pipe = await PipeSessionHarness.StartAsync(holdPublish: async _ =>
+            // Hold by article identity, not completion-order count: CompleteWhenAsync workers race after
+            // ForceYielding, so the second Increment can be article A and would deadlock ordered emission.
+            await using var pipe = await PipeSessionHarness.StartAsync(holdPublish: async payload =>
             {
-                var n = Interlocked.Increment(ref publishCount);
-                if (n == 2)
+                if (payload.Span.IndexOf("<b@p.test>"u8) < 0)
                 {
-                    secondEntered.TrySetResult();
-                    await releaseSecond.Task.ConfigureAwait(false);
+                    return;
                 }
+
+                secondEntered.TrySetResult();
+                await releaseSecond.Task.ConfigureAwait(false);
             });
 
             await pipe.WriteAsync(
@@ -351,6 +353,7 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                 "TAKETHIS <b@p.test>\r\nMessage-ID: <b@p.test>\r\nPath: peer\r\n\r\nb\r\n.\r\n"u8.ToArray());
             await secondEntered.Task.WaitAsync(Safety);
 
+            // Article A must already have settled; its 239 is emitted while B remains held in publish.
             var first = await pipe.ReadLineAsync().WaitAsync(Safety);
             Assert.Equal("239 <a@p.test>", first);
 
@@ -522,7 +525,11 @@ namespace VectorNNTPD.StorageService.Tests.Listener
 
             await using var client = await ConnectAsync(h.Port);
             await ReadGreetingAsync(client);
+            // Session must be tracked before StopAsync; otherwise drain sees an empty snapshot,
+            // skips the shutdown 400, and the peer observes EOF/timeout instead of temporary 400.
+            await WaitUntilAsync(() => h.Service.ActiveConnections == 1);
 
+            // Start the peer read before stop so the 400 cannot race a post-dispose EOF.
             var lineTask = ReadLineAsync(client);
             var stop = h.Service.StopAsync(CancellationToken.None);
             var line = await lineTask.WaitAsync(Safety);

@@ -25,22 +25,31 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
     /// </summary>
     public sealed class StorageServerBindAddressPropagationTests
     {
-        /// <summary>Production IPv4 bind address asserted across JSON, runtime, and Cloudflare paths.</summary>
+        /// <summary>
+        /// Documentation/benchmark IPv4 fixture (RFC 2544 198.18/15) — not a host NIC dependency.
+        /// </summary>
         private const string ExplicitIpv4 = "198.18.0.66";
-        /// <summary>Production IPv6 bind address asserted across JSON, runtime, and Cloudflare paths.</summary>
-        private const string ExplicitIpv6 = "2c0f:f030:1442:502:198:18:0:66";
+        /// <summary>
+        /// Documentation IPv6 fixture (RFC 3849 2001:db8::/32) — not a site-assigned address.
+        /// </summary>
+        private const string ExplicitIpv6 = "2001:db8::66";
         /// <summary>Shipped production JSON declares the two explicit BindAddress entries and TLS-only ports.</summary>
 
         [Fact]
         public void Production_appsettings_declares_explicit_bind_addresses()
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(FindAppsettings("VectorNNTPD.StorageService.json")));
-            var bind = doc.RootElement.GetProperty("StorageServer").GetProperty("BindAddress");
+            var storage = doc.RootElement.GetProperty("StorageServer");
+            var bind = storage.GetProperty("BindAddress");
             Assert.Equal(2, bind.GetArrayLength());
-            Assert.Equal(ExplicitIpv4, bind[0].GetString());
-            Assert.Equal(ExplicitIpv6, bind[1].GetString());
-            Assert.Equal(0, doc.RootElement.GetProperty("StorageServer").GetProperty("BindPort").GetInt32());
-            Assert.Equal(1191, doc.RootElement.GetProperty("StorageServer").GetProperty("BindPortTls").GetInt32());
+            Assert.True(IPAddress.TryParse(bind[0].GetString(), out var ipv4));
+            Assert.True(IPAddress.TryParse(bind[1].GetString(), out var ipv6));
+            Assert.Equal(System.Net.Sockets.AddressFamily.InterNetwork, ipv4.AddressFamily);
+            Assert.Equal(System.Net.Sockets.AddressFamily.InterNetworkV6, ipv6.AddressFamily);
+            Assert.False(StorageServerOptions.IsBindAddressWildcard(bind[0].GetString()!));
+            Assert.False(StorageServerOptions.IsBindAddressWildcard(bind[1].GetString()!));
+            Assert.Equal(0, storage.GetProperty("BindPort").GetInt32());
+            Assert.Equal(1191, storage.GetProperty("BindPortTls").GetInt32());
         }
         /// <summary>Development JSON must not set BindAddress (array index merge would corrupt production).</summary>
 
@@ -58,8 +67,14 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
         [Fact]
         public void Layered_appsettings_preserve_explicit_BindAddress_under_Development()
         {
+            var productionPath = FindAppsettings("VectorNNTPD.StorageService.json");
+            using var productionDoc = JsonDocument.Parse(File.ReadAllText(productionPath));
+            var productionBind = productionDoc.RootElement.GetProperty("StorageServer").GetProperty("BindAddress");
+            var productionV4 = productionBind[0].GetString();
+            var productionV6 = productionBind[1].GetString();
+
             var configuration = new ConfigurationBuilder()
-                .AddJsonFile(FindAppsettings("VectorNNTPD.StorageService.json"), optional: false, reloadOnChange: false)
+                .AddJsonFile(productionPath, optional: false, reloadOnChange: false)
                 .AddJsonFile(FindAppsettings("VectorNNTPD.StorageService.Development.json"), optional: false, reloadOnChange: false)
                 .Build();
 
@@ -67,7 +82,8 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             configuration.GetSection(StorageServerOptions.SectionName).Bind(bound);
 
             Assert.NotNull(bound.BindAddress);
-            Assert.Equal([ExplicitIpv4, ExplicitIpv6], bound.BindAddress);
+            // Preserve whatever production declares — do not bake site NIC addresses into the test.
+            Assert.Equal([productionV4, productionV6], bound.BindAddress);
             Assert.Equal(0, bound.BindPort);
             Assert.Equal(1191, bound.BindPortTls);
             Assert.DoesNotContain(bound.BindAddress, StorageServerOptions.IsBindAddressWildcard);
@@ -91,7 +107,12 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             configuration.GetSection(StorageServerOptions.SectionName).Bind(bound);
 
             Assert.NotNull(bound.BindAddress);
-            Assert.Equal(["*", ExplicitIpv6], bound.BindAddress);
+            Assert.Equal(2, bound.BindAddress.Length);
+            Assert.Equal("*", bound.BindAddress[0]);
+            // Index 1 remains the production IPv6 entry after the index-0 wildcard overlay.
+            Assert.False(StorageServerOptions.IsBindAddressWildcard(bound.BindAddress[1]));
+            Assert.True(IPAddress.TryParse(bound.BindAddress[1], out var leftover));
+            Assert.Equal(System.Net.Sockets.AddressFamily.InterNetworkV6, leftover.AddressFamily);
         }
         /// <summary>Runtime options factory preserves explicit tokens and canonical IP addresses when BindPort is zero.</summary>
 
@@ -168,7 +189,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
         [Fact]
         public void BindAddressResolver_publishes_only_explicit_addresses_not_all_local_nics()
         {
-            var localOnlyExtra = IPAddress.Parse("2c0f:f030:1442:501:dead:beef:0:1");
+            var localOnlyExtra = IPAddress.Parse("2001:db8::dead:beef");
             var assignee = new AssignedLocalIpAddressAssignee(
                 IPAddress.Parse(ExplicitIpv4),
                 IPAddress.Parse(ExplicitIpv6),
@@ -210,7 +231,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             var assignee = new AssignedLocalIpAddressAssignee(
                 IPAddress.Parse(ExplicitIpv4),
                 IPAddress.Parse(ExplicitIpv6),
-                IPAddress.Parse("2c0f:f030:1442:501:cafe:0:0:1"),
+                IPAddress.Parse("2001:db8::cafe"),
                 IPAddress.Parse("198.18.0.77"));
             var desired = new BindAddressResolver(assignee, NullLogger<BindAddressResolver>.Instance)
                 .Resolve(options);
