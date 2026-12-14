@@ -90,5 +90,23 @@ namespace VectorNNTPD.BackFillerService.Diagnostics
         /// Exclusive of gate wait. Multiple operations may hold this interval concurrently up to the gate capacity.
         /// </summary>
         ReplyPublishConfirm = 12,
+
+        /// <summary>
+        /// Exclusive <see cref="Nntp.NntpSessionLease"/> hold from issue through dispose.
+        /// Inclusive of busy wait, ARTICLE, payload, and return. Exclusive of pool acquire wait.
+        /// </summary>
+        SessionLeaseHeld = 13,
+
+        /// <summary>
+        /// Lease issue through ARTICLE command start (busy wait + command buffer prep).
+        /// Nested inside <see cref="SessionLeaseHeld"/>. Exclusive of status/payload.
+        /// </summary>
+        SessionLeaseToArticleCommand = 14,
+
+        /// <summary>
+        /// After <c>DownloadArticleAsync</c> returns until lease dispose returns the session.
+        /// Nested inside <see cref="SessionLeaseHeld"/>. Expected tiny outside of retire paths.
+        /// </summary>
+        SessionLeaseReleaseTail = 15,
     }
 }

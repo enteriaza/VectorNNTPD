@@ -83,6 +83,32 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
         /// <summary>Records session acquisition wait in seconds.</summary>
         void ObserveSessionAcquireSeconds(string backbone, double seconds);
 
+        /// <summary>
+        /// Records exclusive <c>NntpSessionLease</c> hold duration in seconds.
+        /// Call exactly once per successfully issued lease, on every dispose path
+        /// (success, provider rejection, transfer failure, cancellation).
+        /// Do not call when acquisition never succeeded.
+        /// </summary>
+        /// <param name="backbone">Canonical backbone label.</param>
+        /// <param name="seconds">Wall seconds from lease issue through dispose.</param>
+        void ObserveSessionLeaseSeconds(string backbone, double seconds);
+
+        /// <summary>
+        /// Records seconds from successful lease issue until the ARTICLE command buffer is prepared
+        /// (immediately before the wire write). Omits leases that never start an ARTICLE command.
+        /// </summary>
+        /// <param name="backbone">Canonical backbone label.</param>
+        /// <param name="seconds">Lease-acquired → ARTICLE-command-started seconds.</param>
+        void ObserveSessionLeaseToArticleCommandSeconds(string backbone, double seconds);
+
+        /// <summary>
+        /// Records seconds from ARTICLE download return until lease dispose begins returning the session.
+        /// Observed once per lease that completed <c>DownloadArticleAsync</c> (any retrieval kind).
+        /// </summary>
+        /// <param name="backbone">Canonical backbone label.</param>
+        /// <param name="seconds">Download-complete → lease-dispose seconds.</param>
+        void ObserveSessionLeaseReleaseTailSeconds(string backbone, double seconds);
+
         /// <summary>Increments session acquisition timeout count.</summary>
         void RecordSessionAcquireTimeout(string backbone);
 

@@ -59,6 +59,9 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
         private readonly Gauge _icmpRttMilliseconds;
         private readonly Gauge _icmpProbeSuccess;
         private readonly Histogram _sessionAcquire;
+        private readonly Histogram _sessionLease;
+        private readonly Histogram _sessionLeaseToArticleCommand;
+        private readonly Histogram _sessionLeaseReleaseTail;
         private readonly Counter _sessionAcquireTimeouts;
         private readonly Histogram _sessionConnect;
         private readonly Counter _sessionConnectFailures;
@@ -190,6 +193,18 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
             _sessionAcquire = factory.CreateHistogram(
                 "backfiller_nntp_session_acquire_seconds",
                 "Session lease acquisition wait.",
+                new HistogramConfiguration { LabelNames = ["instance", "backbone"], Buckets = LatencyBuckets });
+            _sessionLease = factory.CreateHistogram(
+                "backfiller_nntp_session_lease_seconds",
+                "Exclusive NNTP session lease hold duration (issue through dispose).",
+                new HistogramConfiguration { LabelNames = ["instance", "backbone"], Buckets = LatencyBuckets });
+            _sessionLeaseToArticleCommand = factory.CreateHistogram(
+                "backfiller_nntp_session_lease_to_article_command_seconds",
+                "Lease issue through ARTICLE command start.",
+                new HistogramConfiguration { LabelNames = ["instance", "backbone"], Buckets = LatencyBuckets });
+            _sessionLeaseReleaseTail = factory.CreateHistogram(
+                "backfiller_nntp_session_lease_release_tail_seconds",
+                "ARTICLE download return through lease dispose.",
                 new HistogramConfiguration { LabelNames = ["instance", "backbone"], Buckets = LatencyBuckets });
             _sessionAcquireTimeouts = factory.CreateCounter(
                 "backfiller_nntp_session_acquire_timeouts_total",
@@ -486,6 +501,18 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
             _sessionAcquire.WithLabels(_instance, Canon(backbone)).Observe(seconds);
 
         /// <inheritdoc />
+        public void ObserveSessionLeaseSeconds(string backbone, double seconds) =>
+            _sessionLease.WithLabels(_instance, Canon(backbone)).Observe(seconds);
+
+        /// <inheritdoc />
+        public void ObserveSessionLeaseToArticleCommandSeconds(string backbone, double seconds) =>
+            _sessionLeaseToArticleCommand.WithLabels(_instance, Canon(backbone)).Observe(seconds);
+
+        /// <inheritdoc />
+        public void ObserveSessionLeaseReleaseTailSeconds(string backbone, double seconds) =>
+            _sessionLeaseReleaseTail.WithLabels(_instance, Canon(backbone)).Observe(seconds);
+
+        /// <inheritdoc />
         public void RecordSessionAcquireTimeout(string backbone) =>
             _sessionAcquireTimeouts.WithLabels(_instance, Canon(backbone)).Inc();
 
@@ -709,6 +736,10 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
                 _ = _articleCommandToStatus.WithLabels(_instance, label);
                 _ = _articlePayloadReceive.WithLabels(_instance, label);
                 _ = _articlePayloadBytes.WithLabels(_instance, label);
+                _ = _sessionAcquire.WithLabels(_instance, label);
+                _ = _sessionLease.WithLabels(_instance, label);
+                _ = _sessionLeaseToArticleCommand.WithLabels(_instance, label);
+                _ = _sessionLeaseReleaseTail.WithLabels(_instance, label);
 
                 foreach (var outcome in CanonicalOutcomes)
                 {
@@ -865,6 +896,18 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
             }
 
             public void ObserveSessionAcquireSeconds(string backbone, double seconds)
+            {
+            }
+
+            public void ObserveSessionLeaseSeconds(string backbone, double seconds)
+            {
+            }
+
+            public void ObserveSessionLeaseToArticleCommandSeconds(string backbone, double seconds)
+            {
+            }
+
+            public void ObserveSessionLeaseReleaseTailSeconds(string backbone, double seconds)
             {
             }
 

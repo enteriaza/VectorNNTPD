@@ -1034,6 +1034,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// </remarks>
         internal async Task ReturnAsync(NntpProviderSession session, bool retire)
         {
+            session.ClearLeaseAcquired();
             try
             {
                 if (retire || Volatile.Read(ref _disposed) == 1 || _shutdown.IsCancellationRequested)
@@ -1501,7 +1502,12 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <summary>Returns a lease for a slot already reserved by <see cref="TryReserveIssueSlot"/>.</summary>
         /// <param name="session">Ready session the lease will own.</param>
         /// <returns>A lease whose disposal calls <see cref="ReturnAsync"/>.</returns>
-        private NntpSessionLease Issue(NntpProviderSession session) => new(this, session);
+        private NntpSessionLease Issue(NntpProviderSession session)
+        {
+            var lease = new NntpSessionLease(this, session, _provider.Backbone);
+            session.NoteLeaseAcquired(lease.AcquiredTimestamp);
+            return lease;
+        }
 
         /// <summary>
         /// Takes one immediately available permit. Does not wait and does not observe cancellation.

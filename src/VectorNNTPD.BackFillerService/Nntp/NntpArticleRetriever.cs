@@ -132,6 +132,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                             maxArticleBytes)
                         .ConfigureAwait(false);
                     ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.NntpDownload, downloadStarted);
+                    lease.MarkDownloadCompleted();
                     if (!result.SessionReusable)
                     {
                         lease.Retire();
@@ -141,6 +142,8 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 }
                 catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
                 {
+                    // Download returned via exception; release-tail still covers dispose after this point.
+                    lease.MarkDownloadCompleted();
                     RememberLeaseCorrelation(ex, lease.Session);
                     throw;
                 }
