@@ -110,6 +110,21 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
         private readonly Counter _prometheusPushFailures;
         private readonly Gauge _prometheusLastSuccessTimestamp;
         private readonly Gauge _prometheusExporterUp;
+        private readonly Gauge _startupConfigured;
+        private readonly Gauge _startupConnecting;
+        private readonly Gauge _startupInitializing;
+        private readonly Gauge _startupRabbitMqInitializing;
+        private readonly Gauge _startupReady;
+        private readonly Gauge _startupFailedAttempts;
+        private readonly Gauge _startupFirstUsableSession;
+        private readonly Gauge _startupFirstCompletedArticle;
+        private readonly Gauge _startupAllConnectionsInitialized;
+        private readonly Gauge _sessionConnecting;
+        private readonly Gauge _sessionFailed;
+        private readonly Gauge _consumerDesired;
+        private readonly Gauge _consumerStarting;
+        private readonly Gauge _consumerRunning;
+        private readonly Gauge _consumerFailed;
 
         private int _disposed;
 
@@ -245,6 +260,66 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
             _sessionIdle = factory.CreateGauge(
                 "backfiller_nntp_session_idle",
                 "Established sessions not currently leased.",
+                new GaugeConfiguration { LabelNames = ["instance", "backbone"] });
+            _startupConfigured = factory.CreateGauge(
+                "backfiller_startup_connections_configured",
+                "Configured upstream NNTP connections.",
+                new GaugeConfiguration { LabelNames = ["instance"] });
+            _startupConnecting = factory.CreateGauge(
+                "backfiller_startup_connections_connecting",
+                "Upstream NNTP connection attempts currently connecting.",
+                new GaugeConfiguration { LabelNames = ["instance"] });
+            _startupInitializing = factory.CreateGauge(
+                "backfiller_startup_connections_initializing",
+                "Reserved upstream NNTP attempts that have not finished initialization.",
+                new GaugeConfiguration { LabelNames = ["instance"] });
+            _startupRabbitMqInitializing = factory.CreateGauge(
+                "backfiller_startup_rabbitmq_initializing",
+                "Article Work consumer channels currently initializing.",
+                new GaugeConfiguration { LabelNames = ["instance"] });
+            _startupReady = factory.CreateGauge(
+                "backfiller_startup_connections_ready",
+                "Upstream NNTP sessions that became ready during startup.",
+                new GaugeConfiguration { LabelNames = ["instance"] });
+            _startupFailedAttempts = factory.CreateGauge(
+                "backfiller_startup_connection_failures",
+                "Failed upstream NNTP or Article Work consumer startup attempts.",
+                new GaugeConfiguration { LabelNames = ["instance"] });
+            _startupFirstUsableSession = factory.CreateGauge(
+                "backfiller_startup_first_usable_session_seconds",
+                "Seconds from startup until the first usable upstream NNTP session.",
+                new GaugeConfiguration { LabelNames = ["instance"] });
+            _startupFirstCompletedArticle = factory.CreateGauge(
+                "backfiller_startup_first_completed_article_seconds",
+                "Seconds from startup until the first completed article.",
+                new GaugeConfiguration { LabelNames = ["instance"] });
+            _startupAllConnectionsInitialized = factory.CreateGauge(
+                "backfiller_startup_all_connections_initialized_seconds",
+                "Seconds from startup until every scheduled startup fill finished.",
+                new GaugeConfiguration { LabelNames = ["instance"] });
+            _sessionConnecting = factory.CreateGauge(
+                "backfiller_nntp_session_connecting",
+                "Upstream NNTP establishment attempts currently connecting.",
+                new GaugeConfiguration { LabelNames = ["instance", "backbone"] });
+            _sessionFailed = factory.CreateGauge(
+                "backfiller_nntp_session_establishment_failures",
+                "Failed upstream NNTP establishment attempts.",
+                new GaugeConfiguration { LabelNames = ["instance", "backbone"] });
+            _consumerDesired = factory.CreateGauge(
+                "backfiller_article_work_consumers_desired",
+                "Desired Article Work consumer channels.",
+                new GaugeConfiguration { LabelNames = ["instance", "backbone"] });
+            _consumerStarting = factory.CreateGauge(
+                "backfiller_article_work_consumers_starting",
+                "Article Work consumer channels currently starting.",
+                new GaugeConfiguration { LabelNames = ["instance", "backbone"] });
+            _consumerRunning = factory.CreateGauge(
+                "backfiller_article_work_consumers_running",
+                "Running Article Work consumer channels.",
+                new GaugeConfiguration { LabelNames = ["instance", "backbone"] });
+            _consumerFailed = factory.CreateGauge(
+                "backfiller_article_work_consumers_failed",
+                "Failed Article Work consumer-channel starts.",
                 new GaugeConfiguration { LabelNames = ["instance", "backbone"] });
             _queueReady = factory.CreateGauge(
                 "backfiller_rabbitmq_messages_ready",
@@ -531,6 +606,52 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
         /// <inheritdoc />
         public void RecordSessionRetirement(string backbone) =>
             _sessionRetirements.WithLabels(_instance, Canon(backbone)).Inc();
+
+        /// <inheritdoc />
+        public void SetStartupProgress(
+            int configured,
+            int connecting,
+            int initializing,
+            int rabbitMqInitializing,
+            int ready,
+            int failedAttempts,
+            double firstUsableSessionSeconds,
+            double firstCompletedArticleSeconds,
+            double allConnectionsInitializedSeconds)
+        {
+            _startupConfigured.WithLabels(_instance).Set(configured);
+            _startupConnecting.WithLabels(_instance).Set(connecting);
+            _startupInitializing.WithLabels(_instance).Set(initializing);
+            _startupRabbitMqInitializing.WithLabels(_instance).Set(rabbitMqInitializing);
+            _startupReady.WithLabels(_instance).Set(ready);
+            _startupFailedAttempts.WithLabels(_instance).Set(failedAttempts);
+            _startupFirstUsableSession.WithLabels(_instance).Set(firstUsableSessionSeconds);
+            _startupFirstCompletedArticle.WithLabels(_instance).Set(firstCompletedArticleSeconds);
+            _startupAllConnectionsInitialized.WithLabels(_instance).Set(allConnectionsInitializedSeconds);
+        }
+
+        /// <inheritdoc />
+        public void SetSessionAccounting(string backbone, int connectingSessions, int failedSessions)
+        {
+            var label = Canon(backbone);
+            _sessionConnecting.WithLabels(_instance, label).Set(connectingSessions);
+            _sessionFailed.WithLabels(_instance, label).Set(failedSessions);
+        }
+
+        /// <inheritdoc />
+        public void SetConsumerAccounting(
+            string backbone,
+            int desiredConsumers,
+            int startingConsumers,
+            int runningConsumers,
+            int failedConsumers)
+        {
+            var label = Canon(backbone);
+            _consumerDesired.WithLabels(_instance, label).Set(desiredConsumers);
+            _consumerStarting.WithLabels(_instance, label).Set(startingConsumers);
+            _consumerRunning.WithLabels(_instance, label).Set(runningConsumers);
+            _consumerFailed.WithLabels(_instance, label).Set(failedConsumers);
+        }
 
         /// <inheritdoc />
         public void SetSessionCapacity(
@@ -1077,6 +1198,32 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
             }
 
             public void EnsureCanonicalBackboneSeries()
+            {
+            }
+
+            public void SetSessionAccounting(string backbone, int connectingSessions, int failedSessions)
+            {
+            }
+
+            public void SetConsumerAccounting(
+                string backbone,
+                int desiredConsumers,
+                int startingConsumers,
+                int runningConsumers,
+                int failedConsumers)
+            {
+            }
+
+            public void SetStartupProgress(
+                int configured,
+                int connecting,
+                int initializing,
+                int rabbitMqInitializing,
+                int ready,
+                int failedAttempts,
+                double firstUsableSessionSeconds,
+                double firstCompletedArticleSeconds,
+                double allConnectionsInitializedSeconds)
             {
             }
         }

@@ -41,6 +41,17 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         /// <summary>When set, each connect waits on this task until the test releases it.</summary>
         public TaskCompletionSource? BlockConnect { get; set; }
 
+        /// <summary>
+        /// When set, invoked with the one-based connect attempt before the scripted server is dequeued.
+        /// The callback may wait or throw to isolate one attempt.
+        /// </summary>
+        public Func<int, CancellationToken, Task>? ConnectAttemptGate { get; set; }
+
+        /// <summary>
+        /// When set, invoked with the provider backbone before the scripted server is dequeued.
+        /// </summary>
+        public Func<string, CancellationToken, Task>? ConnectBackboneGate { get; set; }
+
         /// <summary>Gets the highest concurrent <see cref="ConnectAsync"/> occupancy observed.</summary>
         internal int MaxObservedConcurrentConnects => Volatile.Read(ref _maxObservedConnects);
 
@@ -69,9 +80,11 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
             CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(provider);
+            int attempt;
             lock (_attemptsGate)
             {
                 ConnectAttempts.Add(provider);
+                attempt = ConnectAttempts.Count;
             }
             var current = Interlocked.Increment(ref _currentConnects);
             try
@@ -87,6 +100,16 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
                 }
 
                 ConnectStarted?.TrySetResult();
+                if (ConnectAttemptGate is { } attemptGate)
+                {
+                    await attemptGate(attempt, cancellationToken).ConfigureAwait(false);
+                }
+
+                if (ConnectBackboneGate is { } backboneGate)
+                {
+                    await backboneGate(provider.Backbone, cancellationToken).ConfigureAwait(false);
+                }
+
                 if (BlockConnect is not null)
                 {
                     await BlockConnect.Task.WaitAsync(cancellationToken).ConfigureAwait(false);

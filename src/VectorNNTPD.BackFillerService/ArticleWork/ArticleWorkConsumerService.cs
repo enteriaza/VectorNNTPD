@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using RabbitMQ.Client.Exceptions;
 using VectorNNTPD.BackFillerService.Configuration;
 using VectorNNTPD.BackFillerService.Diagnostics.Prometheus;
@@ -111,6 +112,12 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <summary>Tracked sessions keyed by <see cref="ArticleWorkConsumerSession.SessionKey"/> using ordinal comparison.</summary>
         private readonly Dictionary<string, ArticleWorkConsumerSession> _sessions = new(StringComparer.Ordinal);
 
+        /// <summary>Consumer channels currently starting, by backbone. Guarded by <see cref="_gate"/>.</summary>
+        private readonly Dictionary<string, int> _startingConsumers = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Failed consumer-channel starts, by backbone. Guarded by <see cref="_gate"/>.</summary>
+        private readonly Dictionary<string, int> _failedConsumers = new(StringComparer.OrdinalIgnoreCase);
+
         /// <summary>
         /// Last logged quorum-health kind per backbone. Suppresses repeated Warning/Information on unchanged membership.
         /// </summary>
@@ -124,9 +131,16 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         private readonly CancellationTokenSource _reconcileCts = new();
 
         /// <summary>
-        /// Wakes the coalescing worker. Capacity is at most one; extra Releases are ignored so notifications coalesce.
+        /// Wakes the coalescing worker. Capacity is one; a later write is dropped while a wake is already queued.
+        /// Dropping does not throw, so repeated capacity notifications coalesce without <see cref="SemaphoreFullException"/>.
         /// </summary>
-        private readonly SemaphoreSlim _coalesceSignal = new(0, 1);
+        private readonly Channel<byte> _coalesceSignal = Channel.CreateBounded<byte>(new BoundedChannelOptions(1)
+        {
+            FullMode = BoundedChannelFullMode.DropWrite,
+            SingleReader = true,
+            SingleWriter = false,
+            AllowSynchronousContinuations = false,
+        });
 
         /// <summary>Monotonically increasing reconcile request version. Advanced by capacity and fault notifications.</summary>
         private long _reconcileRequestVersion;
@@ -158,6 +172,12 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
 
         /// <summary>One after <see cref="StartAsync"/> has entered startup. Cleared when that attempt fails.</summary>
         private int _started;
+
+        /// <summary>Serializes publication of <see cref="_startTask"/>.</summary>
+        private readonly Lock _startGate = new();
+
+        /// <summary>In-flight or completed consumer-service start shared by early and hosted startup.</summary>
+        private Task? _startTask;
 
         /// <summary>One after <see cref="ShutdownAsync"/> has entered shutdown.</summary>
         private int _disposed;
@@ -342,7 +362,27 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// The loop is not started when reconcile throws. A broker that is not ready does not throw, so the loop still starts and applies backoff on its next pass.
         /// A later call can retry.
         /// </remarks>
-        public async Task StartAsync(CancellationToken cancellationToken)
+        public Task StartAsync(CancellationToken cancellationToken)
+        {
+            lock (_startGate)
+            {
+                if (_startTask is { IsCompleted: false })
+                {
+                    return _startTask.WaitAsync(cancellationToken);
+                }
+
+                if (_startTask is { IsCompletedSuccessfully: true } && Volatile.Read(ref _started) == 1)
+                {
+                    return _startTask;
+                }
+
+                _startTask = StartCoreAsync(cancellationToken);
+                return _startTask;
+            }
+        }
+
+        /// <summary>Starts consumer membership. Concurrent callers share one attempt through <see cref="StartAsync"/>.</summary>
+        private async Task StartCoreAsync(CancellationToken cancellationToken)
         {
             if (Interlocked.Exchange(ref _started, 1) == 1)
             {
@@ -394,18 +434,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             _connections.ConnectionReplaced -= OnConnectionReplaced;
             _capacity.SnapshotPublished -= OnCapacitySnapshotPublished;
             Interlocked.Exchange(ref _started, 0);
-            try
-            {
-                _coalesceSignal.Release();
-            }
-            catch (ObjectDisposedException)
-            {
-                // The resource is already disposed; teardown continues.
-            }
-            catch (SemaphoreFullException)
-            {
-                // The signal is already released; teardown continues.
-            }
+            SignalCoalescingWorker();
 
             var worker = Volatile.Read(ref _coalescingWorker);
             if (worker is not null)
@@ -664,18 +693,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             _capacity.SnapshotPublished -= OnCapacitySnapshotPublished;
             await _reconcileCts.CancelAsync().ConfigureAwait(false);
             // Unblock a worker parked on the coalesce signal so cancellation can complete.
-            try
-            {
-                _coalesceSignal.Release();
-            }
-            catch (ObjectDisposedException)
-            {
-                // The resource is already disposed; teardown continues.
-            }
-            catch (SemaphoreFullException)
-            {
-                // The signal is already released; teardown continues.
-            }
+            SignalCoalescingWorker();
 
             var loop = _reconcileLoop;
             if (loop is not null)
@@ -757,7 +775,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         private void DisposeShutdownHandles()
         {
             _replaceGate.Dispose();
-            _coalesceSignal.Dispose();
+            _coalesceSignal.Writer.TryComplete();
             _reconcileCts.Dispose();
             _replacementRetirementCts.Dispose();
         }
@@ -916,21 +934,15 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             }
 
             var version = Interlocked.Increment(ref _reconcileRequestVersion);
-            try
-            {
-                _coalesceSignal.Release();
-            }
-            catch (ObjectDisposedException)
-            {
-                // The resource is already disposed; teardown continues.
-            }
-            catch (SemaphoreFullException)
-            {
-                // Already signalled; the version bump is enough for the next drain loop.
-            }
-
+            SignalCoalescingWorker();
             return version;
         }
+
+        /// <summary>
+        /// Queues one coalescing wake. A wake that is already queued is left in place.
+        /// The request version, not the number of wakes, records how many notifications arrived.
+        /// </summary>
+        private void SignalCoalescingWorker() => _coalesceSignal.Writer.TryWrite(0);
 
         /// <summary>Whether capacity/fault notifications may advance the coalescing request version.</summary>
         private bool AcceptsCoalescingReconcileRequests()
@@ -972,7 +984,12 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
 
                     try
                     {
-                        await _coalesceSignal.WaitAsync(cancellationToken).ConfigureAwait(false);
+                        if (!await _coalesceSignal.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+                        {
+                            break;
+                        }
+
+                        _coalesceSignal.Reader.TryRead(out _);
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
@@ -1189,13 +1206,55 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 }
             }
 
-            try
+            var consumerFailures = 0;
+            var bound = Math.Max(1, _runtime.Nntp.MaxConcurrentSessionEstablishments);
+            using var consumerGate = new SemaphoreSlim(bound, bound);
+            var identities = InterleaveDesiredConsumers(desired.Values);
+            var starts = new Task[identities.Length];
+            for (var i = 0; i < identities.Length; i++)
             {
-                foreach (var identity in desired.Values.OrderBy(static item => item.Backbone, StringComparer.OrdinalIgnoreCase)
-                             .ThenBy(static item => item.ConnectionNumber))
+                starts[i] = StartDesiredConsumerAsync(identities[i]);
+            }
+
+            await Task.WhenAll(starts).ConfigureAwait(false);
+
+            lock (_gate)
+            {
+                if (_stopping)
+                {
+                    stale = [.. started];
+                    foreach (var session in stale)
+                    {
+                        if (_sessions.TryGetValue(session.SessionKey, out var tracked) && ReferenceEquals(tracked, session))
+                        {
+                            _sessions.Remove(session.SessionKey);
+                        }
+                    }
+                }
+                else
+                {
+                    stale = [];
+                }
+            }
+
+            foreach (var session in stale)
+            {
+                await session.DisposeAsync().ConfigureAwait(false);
+            }
+
+            if (consumerFailures > 0)
+            {
+                infrastructureUnavailable = true;
+            }
+
+            async Task StartDesiredConsumerAsync(DesiredConsumer identity)
+            {
+                await consumerGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                ArticleWorkConsumerSession? session = null;
+                try
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var session = new ArticleWorkConsumerSession(
+                    session = new ArticleWorkConsumerSession(
                         identity.Backbone,
                         prefetch,
                         pipeline,
@@ -1208,44 +1267,83 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                     {
                         UnexpectedChannelFault = OnSessionChannelFaulted,
                     };
-                    await session.StartAsync(cancellationToken).ConfigureAwait(false);
-                    started.Add(session);
+                    AdjustConsumerCount(_startingConsumers, identity.Backbone, 1);
+                    BackFillerStartupProgress.BeginRabbitMqInitialization();
+                    try
+                    {
+                        await session.StartAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        BackFillerStartupProgress.EndRabbitMqInitialization();
+                        AdjustConsumerCount(_startingConsumers, identity.Backbone, -1);
+                    }
+
+                    var publish = false;
+                    lock (_gate)
+                    {
+                        if (!_stopping)
+                        {
+                            _sessions[session.SessionKey] = session;
+                            started.Add(session);
+                            publish = true;
+                        }
+                    }
+
+                    if (!publish)
+                    {
+                        await session.DisposeAsync().ConfigureAwait(false);
+                        return;
+                    }
+
+                    BackFillerStartupProgress.NoteConsumerReady();
                     if (replacedBackbones.Contains(session.Backbone))
                     {
                         BackFillerPrometheusMetrics.Current.RecordRabbitMqChannelRecovery(session.Backbone);
                     }
                 }
-            }
-            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
-            {
-                foreach (var session in started)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
-                    await session.DisposeAsync().ConfigureAwait(false);
-                }
-
-                throw;
-            }
-
-            lock (_gate)
-            {
-                if (_stopping)
-                {
-                    stale = started;
-                }
-                else
-                {
-                    foreach (var session in started)
+                    if (session is not null)
                     {
-                        _sessions[session.SessionKey] = session;
+                        lock (_gate)
+                        {
+                            if (_sessions.TryGetValue(session.SessionKey, out var tracked) && ReferenceEquals(tracked, session))
+                            {
+                                _sessions.Remove(session.SessionKey);
+                                started.Remove(session);
+                            }
+                        }
+
+                        await session.DisposeAsync().ConfigureAwait(false);
                     }
 
-                    stale = [];
+                    throw;
                 }
-            }
+                catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                {
+                    Interlocked.Increment(ref consumerFailures);
+                    AdjustConsumerCount(_failedConsumers, identity.Backbone, 1);
+                    if (session is not null)
+                    {
+                        lock (_gate)
+                        {
+                            if (_sessions.TryGetValue(session.SessionKey, out var tracked) && ReferenceEquals(tracked, session))
+                            {
+                                _sessions.Remove(session.SessionKey);
+                                started.Remove(session);
+                            }
+                        }
 
-            foreach (var session in stale)
-            {
-                await session.DisposeAsync().ConfigureAwait(false);
+                        await session.DisposeAsync().ConfigureAwait(false);
+                    }
+
+                    ArticleWorkLogMessages.ConsumerReplaceFailed(_logger, ex.Message);
+                }
+                finally
+                {
+                    consumerGate.Release();
+                }
             }
 
             if (infrastructureUnavailable)
@@ -1255,8 +1353,130 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             }
 
             ObserveInfrastructureRecovered(desiredSlotCount);
-            ArticleWorkLogMessages.ConsumerReconcileCompleted(_logger, Sessions.Count);
+            var consumerAccounting = CaptureConsumerAccounting();
+            ArticleWorkLogMessages.ConsumerReconcileCompleted(
+                _logger,
+                consumerAccounting.Desired,
+                consumerAccounting.Starting,
+                consumerAccounting.Running,
+                consumerAccounting.Failed);
+            PublishConsumerAccounting();
             return ReconcilePass.Succeeded;
+        }
+
+        private void AdjustConsumerCount(Dictionary<string, int> counts, string backbone, int delta)
+        {
+            lock (_gate)
+            {
+                counts.TryGetValue(backbone, out var current);
+                counts[backbone] = Math.Max(0, current + delta);
+            }
+        }
+
+        /// <summary>Reads aggregate Article Work consumer-channel accounting.</summary>
+        internal ArticleWorkConsumerAccounting CaptureConsumerAccounting()
+        {
+            var desired = 0;
+            var starting = 0;
+            var running = 0;
+            var failed = 0;
+            foreach (var provider in _catalog.Providers)
+            {
+                var accounting = CaptureConsumerAccounting(provider.Backbone);
+                desired += accounting.Desired;
+                starting += accounting.Starting;
+                running += accounting.Running;
+                failed += accounting.Failed;
+            }
+
+            return new ArticleWorkConsumerAccounting(desired, starting, running, failed);
+        }
+
+        /// <summary>Reads Article Work consumer-channel accounting for <paramref name="backbone"/>.</summary>
+        internal ArticleWorkConsumerAccounting CaptureConsumerAccounting(string backbone)
+        {
+            var desired = 0;
+            foreach (var provider in _catalog.Providers)
+            {
+                if (provider.MaxSessions > 0
+                    && string.Equals(provider.Backbone, backbone, StringComparison.OrdinalIgnoreCase)
+                    && _capacity.HasUsableCapacityForBackbone(provider.Backbone))
+                {
+                    desired = provider.MaxSessions;
+                    break;
+                }
+            }
+
+            lock (_gate)
+            {
+                var running = 0;
+                foreach (var session in _sessions.Values)
+                {
+                    if (string.Equals(session.Backbone, backbone, StringComparison.OrdinalIgnoreCase)
+                        && session.State == ArticleWorkConsumerState.Running)
+                    {
+                        running++;
+                    }
+                }
+
+                _startingConsumers.TryGetValue(backbone, out var starting);
+                _failedConsumers.TryGetValue(backbone, out var failed);
+                return new ArticleWorkConsumerAccounting(desired, starting, running, failed);
+            }
+        }
+
+        private void PublishConsumerAccounting()
+        {
+            foreach (var provider in _catalog.Providers)
+            {
+                var accounting = CaptureConsumerAccounting(provider.Backbone);
+                ArticleWorkLogMessages.ConsumerAccounting(
+                    _logger,
+                    provider.Backbone,
+                    accounting.Desired,
+                    accounting.Starting,
+                    accounting.Running,
+                    accounting.Failed);
+                BackFillerPrometheusMetrics.Current.SetConsumerAccounting(
+                    provider.Backbone,
+                    accounting.Desired,
+                    accounting.Starting,
+                    accounting.Running,
+                    accounting.Failed);
+            }
+        }
+
+        /// <summary>
+        /// Orders desired consumer channels so successive starts rotate across backbones.
+        /// </summary>
+        private static DesiredConsumer[] InterleaveDesiredConsumers(IEnumerable<DesiredConsumer> desired)
+        {
+            var groups = desired
+                .GroupBy(static item => item.Backbone, StringComparer.OrdinalIgnoreCase)
+                .OrderBy(static group => group.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(static group => new Queue<DesiredConsumer>(group.OrderBy(static item => item.ConnectionNumber)))
+                .ToList();
+            var interleaved = new List<DesiredConsumer>();
+            while (groups.Count > 0)
+            {
+                for (var i = groups.Count - 1; i >= 0; i--)
+                {
+                    if (groups[i].Count == 0)
+                    {
+                        groups.RemoveAt(i);
+                    }
+                }
+
+                foreach (var group in groups)
+                {
+                    if (group.Count > 0)
+                    {
+                        interleaved.Add(group.Dequeue());
+                    }
+                }
+            }
+
+            return [.. interleaved];
         }
 
         /// <summary>Result of one membership pass for the periodic reconcile loop.</summary>

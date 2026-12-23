@@ -391,12 +391,20 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// Writes an Information event at the end of a reconciled pass, including a pass that starts no sessions because topology is not ready.
         /// </summary>
         /// <param name="logger">Logger that receives the event.</param>
-        /// <param name="sessionCount">Tracked consume sessions after the pass. This is not the count started by that pass.</param>
+        /// <param name="DesiredConsumers">Desired Article Work consumer channels.</param>
+        /// <param name="StartingConsumers">Article Work consumer channels currently starting.</param>
+        /// <param name="RunningConsumers">Running Article Work consumer channels.</param>
+        /// <param name="FailedConsumers">Failed Article Work consumer-channel starts.</param>
         [LoggerMessage(
             EventId = 5318,
             Level = LogLevel.Information,
-            Message = "Article Work consumer reconcile completed sessions={SessionCount}")]
-        internal static partial void ConsumerReconcileCompleted(ILogger logger, int sessionCount);
+            Message = "Article Work consumer reconcile completed desiredConsumers={DesiredConsumers} startingConsumers={StartingConsumers} runningConsumers={RunningConsumers} failedConsumers={FailedConsumers}")]
+        internal static partial void ConsumerReconcileCompleted(
+            ILogger logger,
+            int DesiredConsumers,
+            int StartingConsumers,
+            int RunningConsumers,
+            int FailedConsumers);
 
         /// <summary>
         /// Writes an Information event after one backbone's provider exchange, queue, and binding are declared.
@@ -627,32 +635,32 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// Fail-closed policy is unchanged; the reconcile loop continues with backoff.
         /// </summary>
         /// <param name="logger">Logger that receives the event.</param>
-        /// <param name="desiredSlots">Consume slots desired at the start of the pass.</param>
-        /// <param name="healthySessions">Tracked sessions that still have an open consume channel.</param>
+        /// <param name="desiredConsumers">Article Work consumer channels desired at the start of the pass.</param>
+        /// <param name="healthyConsumers">Tracked Article Work consumer channels that are still open.</param>
         /// <param name="consecutiveUnavailablePasses">How many consecutive infrastructure-unavailable passes have occurred.</param>
         [LoggerMessage(
             EventId = 5329,
             Level = LogLevel.Warning,
-            Message = "Article Work infrastructure unavailable desiredSlots={DesiredSlots} healthySessions={HealthySessions} consecutiveUnavailablePasses={ConsecutiveUnavailablePasses}")]
+            Message = "Article Work infrastructure unavailable desiredConsumers={DesiredConsumers} healthyConsumers={HealthyConsumers} consecutiveUnavailablePasses={ConsecutiveUnavailablePasses}")]
         internal static partial void ConsumerInfrastructureUnavailable(
             ILogger logger,
-            int desiredSlots,
-            int healthySessions,
+            int desiredConsumers,
+            int healthyConsumers,
             int consecutiveUnavailablePasses);
 
         /// <summary>
         /// Writes an Information event when membership reconcile succeeds after one or more infrastructure-unavailable passes.
         /// </summary>
         /// <param name="logger">Logger that receives the event.</param>
-        /// <param name="desiredSlots">Consume slots desired at the start of the recovering pass.</param>
+        /// <param name="desiredConsumers">Article Work consumer channels desired at the start of the recovering pass.</param>
         /// <param name="previousUnavailablePasses">Consecutive unavailable passes cleared by this success.</param>
         [LoggerMessage(
             EventId = 5330,
             Level = LogLevel.Information,
-            Message = "Article Work infrastructure recovered desiredSlots={DesiredSlots} previousUnavailablePasses={PreviousUnavailablePasses}")]
+            Message = "Article Work infrastructure recovered desiredConsumers={DesiredConsumers} previousUnavailablePasses={PreviousUnavailablePasses}")]
         internal static partial void ConsumerInfrastructureRecovered(
             ILogger logger,
-            int desiredSlots,
+            int desiredConsumers,
             int previousUnavailablePasses);
 
         /// <summary>
@@ -754,5 +762,26 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             string backbone,
             string queue,
             int configuredHostCount);
+
+        /// <summary>
+        /// Writes per-backbone Article Work consumer-channel counts.
+        /// </summary>
+        /// <param name="logger">Logger that receives the event.</param>
+        /// <param name="backbone">Backbone whose consumer channels are counted.</param>
+        /// <param name="desiredConsumers">Desired Article Work consumer channels for the backbone.</param>
+        /// <param name="startingConsumers">Article Work consumer channels currently starting for the backbone.</param>
+        /// <param name="runningConsumers">Running Article Work consumer channels for the backbone.</param>
+        /// <param name="failedConsumers">Failed Article Work consumer-channel starts for the backbone.</param>
+        [LoggerMessage(
+            EventId = 5342,
+            Level = LogLevel.Information,
+            Message = "Article Work consumer accounting backbone={Backbone} desiredConsumers={DesiredConsumers} startingConsumers={StartingConsumers} runningConsumers={RunningConsumers} failedConsumers={FailedConsumers}")]
+        internal static partial void ConsumerAccounting(
+            ILogger logger,
+            string backbone,
+            int desiredConsumers,
+            int startingConsumers,
+            int runningConsumers,
+            int failedConsumers);
     }
 }

@@ -85,6 +85,12 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <summary>One after <see cref="StartAsync"/> has entered startup. Reset to zero when that attempt fails.</summary>
         private int _started;
 
+        /// <summary>Serializes publication of <see cref="_startTask"/>.</summary>
+        private readonly Lock _startGate = new();
+
+        /// <summary>In-flight or completed publisher start shared by early and hosted startup.</summary>
+        private Task? _startTask;
+
         /// <summary>
         /// Count of <see cref="PublishAsync"/> calls that passed admission and have not yet finished their cleanup
         /// (including those still waiting for <see cref="_publishGate"/>). Mutations under <see cref="_gate"/>.
@@ -205,7 +211,27 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
         /// <see cref="ArticleWorkResponsePublisherState.Stopped"/>, the start flag is cleared so a later call can retry, and the exception propagates.
         /// Other exceptions from channel creation propagate after that clean-up.
         /// </remarks>
-        public async Task StartAsync(CancellationToken cancellationToken)
+        public Task StartAsync(CancellationToken cancellationToken)
+        {
+            lock (_startGate)
+            {
+                if (_startTask is { IsCompleted: false })
+                {
+                    return _startTask.WaitAsync(cancellationToken);
+                }
+
+                if (_startTask is { IsCompletedSuccessfully: true } && Volatile.Read(ref _started) == 1)
+                {
+                    return _startTask;
+                }
+
+                _startTask = StartCoreAsync(cancellationToken);
+                return _startTask;
+            }
+        }
+
+        /// <summary>Starts the publisher channel. Concurrent callers share one attempt through <see cref="StartAsync"/>.</summary>
+        private async Task StartCoreAsync(CancellationToken cancellationToken)
         {
             if (Interlocked.Exchange(ref _started, 1) == 1)
             {
@@ -433,110 +459,110 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                     linked.CancelAfter(TimeSpan.FromSeconds(_runtime.RabbitMq.PublishConfirmTimeoutSeconds));
                     try
                     {
-                    var gateWaitStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
-                    await _publishGate.WaitAsync(linked.Token).ConfigureAwait(false);
-                    ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ReplyPublishGateWait, gateWaitStarted);
+                        var gateWaitStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
+                        await _publishGate.WaitAsync(linked.Token).ConfigureAwait(false);
+                        ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ReplyPublishGateWait, gateWaitStarted);
 
-                    var generation = 0L;
-                    var confirmStarted = Stopwatch.GetTimestamp();
-                    try
-                    {
-                        ThrowIfNotRunning();
-                        await EnsureOpenPublishChannelAsync(linked.Token).ConfigureAwait(false);
-                        var channel = CurrentOpenChannelOrThrow();
-                        generation = channel.Generation;
-                        if (!IsPublisherGenerationCurrent(generation))
+                        var generation = 0L;
+                        var confirmStarted = Stopwatch.GetTimestamp();
+                        try
                         {
-                            throw new InvalidOperationException("RabbitMQ publish generation is no longer current.");
+                            ThrowIfNotRunning();
+                            await EnsureOpenPublishChannelAsync(linked.Token).ConfigureAwait(false);
+                            var channel = CurrentOpenChannelOrThrow();
+                            generation = channel.Generation;
+                            if (!IsPublisherGenerationCurrent(generation))
+                            {
+                                throw new InvalidOperationException("RabbitMQ publish generation is no longer current.");
+                            }
+
+                            var publication = new BackFillerRabbitMqPublication(
+                                intent.ReplyTo,
+                                intent.CorrelationId,
+                                ArticleWorkResponseWireProtocol.JsonContentType,
+                                Guid.NewGuid().ToString("D"),
+                                intent.RequestId?.ToString("D"),
+                                ArticleWorkResponseWireProtocol.ExpirationMilliseconds,
+                                body);
+
+                            // RabbitMQ.Client 7.x with publisherConfirmationTrackingEnabled: BasicPublishAsync
+                            // completes only after broker confirm (or return). Confirm wait is not separable.
+                            await channel.PublishConfirmedAsync(
+                                    new RabbitMqConfirmedPublication(
+                                        Exchange: string.Empty,
+                                        RoutingKey: publication.ReplyTo,
+                                        MessageId: publication.MessageId,
+                                        AppId: null,
+                                        CorrelationId: publication.CorrelationId,
+                                        ContentType: publication.ContentType,
+                                        RequestIdHeader: publication.RequestIdHeader,
+                                        ExpirationMilliseconds: publication.ExpirationMilliseconds,
+                                        Persistent: false,
+                                        Mandatory: true,
+                                        Body: publication.Body),
+                                    linked.Token)
+                                .ConfigureAwait(false);
+
+                            if (!IsPublisherGenerationCurrent(generation) || !channel.IsOpen || !ReferenceEquals(Channel, channel))
+                            {
+                                throw new InvalidOperationException(
+                                    "RabbitMQ publish generation became invalid during confirmation.");
+                            }
+
+                            var backbone = string.IsNullOrWhiteSpace(intent.Backbone) ? "unknown" : intent.Backbone;
+                            var metrics = BackFillerPrometheusMetrics.Current;
+                            metrics.RecordReplyPublished(backbone);
+                            metrics.ObserveReplyConfirmSeconds(
+                                backbone,
+                                Stopwatch.GetElapsedTime(confirmStarted).TotalSeconds);
+
+                            if (_logger.IsEnabled(LogLevel.Debug))
+                            {
+                                var requestId = intent.RequestId?.ToString("D") ?? "(none)";
+                                var outcome = ArticleWorkResponseWireProtocol.OutcomeName(intent.Outcome);
+                                ArticleWorkLogMessages.PublicationConfirmed(
+                                    _logger,
+                                    generation,
+                                    requestId,
+                                    intent.CorrelationId,
+                                    outcome);
+                            }
                         }
-
-                        var publication = new BackFillerRabbitMqPublication(
-                            intent.ReplyTo,
-                            intent.CorrelationId,
-                            ArticleWorkResponseWireProtocol.JsonContentType,
-                            Guid.NewGuid().ToString("D"),
-                            intent.RequestId?.ToString("D"),
-                            ArticleWorkResponseWireProtocol.ExpirationMilliseconds,
-                            body);
-
-                        // RabbitMQ.Client 7.x with publisherConfirmationTrackingEnabled: BasicPublishAsync
-                        // completes only after broker confirm (or return). Confirm wait is not separable.
-                        await channel.PublishConfirmedAsync(
-                                new RabbitMqConfirmedPublication(
-                                    Exchange: string.Empty,
-                                    RoutingKey: publication.ReplyTo,
-                                    MessageId: publication.MessageId,
-                                    AppId: null,
-                                    CorrelationId: publication.CorrelationId,
-                                    ContentType: publication.ContentType,
-                                    RequestIdHeader: publication.RequestIdHeader,
-                                    ExpirationMilliseconds: publication.ExpirationMilliseconds,
-                                    Persistent: false,
-                                    Mandatory: true,
-                                    Body: publication.Body),
-                                linked.Token)
-                            .ConfigureAwait(false);
-
-                        if (!IsPublisherGenerationCurrent(generation) || !channel.IsOpen || !ReferenceEquals(Channel, channel))
+                        catch (RabbitMqPublicationUnroutableException ex)
                         {
-                            throw new InvalidOperationException(
-                                "RabbitMQ publish generation became invalid during confirmation.");
-                        }
-
-                        var backbone = string.IsNullOrWhiteSpace(intent.Backbone) ? "unknown" : intent.Backbone;
-                        var metrics = BackFillerPrometheusMetrics.Current;
-                        metrics.RecordReplyPublished(backbone);
-                        metrics.ObserveReplyConfirmSeconds(
-                            backbone,
-                            Stopwatch.GetElapsedTime(confirmStarted).TotalSeconds);
-
-                        if (_logger.IsEnabled(LogLevel.Debug))
-                        {
-                            var requestId = intent.RequestId?.ToString("D") ?? "(none)";
-                            var outcome = ArticleWorkResponseWireProtocol.OutcomeName(intent.Outcome);
-                            ArticleWorkLogMessages.PublicationConfirmed(
+                            // Permanent missing ReplyTo: article may already be retrieved; RPC delivery failed.
+                            // NACK without requeue discards the work message (no DLX). Log identity fields for recovery.
+                            BackFillerPrometheusMetrics.Current.RecordReplyPublishFailure(
+                                string.IsNullOrWhiteSpace(intent.Backbone) ? "unknown" : intent.Backbone);
+                            ArticleWorkLogMessages.ReplyUnroutableTerminal(
                                 _logger,
                                 generation,
-                                requestId,
+                                intent.RequestId?.ToString("D") ?? "(none)",
+                                string.IsNullOrWhiteSpace(intent.MessageId) ? "(none)" : intent.MessageId,
+                                string.IsNullOrWhiteSpace(intent.Backbone) ? "(none)" : intent.Backbone,
                                 intent.CorrelationId,
-                                outcome);
+                                intent.ReplyTo,
+                                intent.Outcome.ToString(),
+                                ex.Message);
+                            throw;
                         }
-                    }
-                    catch (RabbitMqPublicationUnroutableException ex)
-                    {
-                        // Permanent missing ReplyTo: article may already be retrieved; RPC delivery failed.
-                        // NACK without requeue discards the work message (no DLX). Log identity fields for recovery.
-                        BackFillerPrometheusMetrics.Current.RecordReplyPublishFailure(
-                            string.IsNullOrWhiteSpace(intent.Backbone) ? "unknown" : intent.Backbone);
-                        ArticleWorkLogMessages.ReplyUnroutableTerminal(
-                            _logger,
-                            generation,
-                            intent.RequestId?.ToString("D") ?? "(none)",
-                            string.IsNullOrWhiteSpace(intent.MessageId) ? "(none)" : intent.MessageId,
-                            string.IsNullOrWhiteSpace(intent.Backbone) ? "(none)" : intent.Backbone,
-                            intent.CorrelationId,
-                            intent.ReplyTo,
-                            intent.Outcome.ToString(),
-                            ex.Message);
-                        throw;
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        BackFillerPrometheusMetrics.Current.RecordReplyPublishFailure(
-                            string.IsNullOrWhiteSpace(intent.Backbone) ? "unknown" : intent.Backbone);
-                        ArticleWorkLogMessages.PublicationFailed(
-                            _logger,
-                            generation,
-                            intent.RequestId?.ToString("D") ?? "(none)",
-                            intent.Outcome.ToString(),
-                            ex.Message);
-                        throw;
-                    }
-                    finally
-                    {
-                        ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ReplyPublishConfirm, confirmStarted);
-                        _publishGate.Release();
-                    }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            BackFillerPrometheusMetrics.Current.RecordReplyPublishFailure(
+                                string.IsNullOrWhiteSpace(intent.Backbone) ? "unknown" : intent.Backbone);
+                            ArticleWorkLogMessages.PublicationFailed(
+                                _logger,
+                                generation,
+                                intent.RequestId?.ToString("D") ?? "(none)",
+                                intent.Outcome.ToString(),
+                                ex.Message);
+                            throw;
+                        }
+                        finally
+                        {
+                            ArticleWorkStageProfiler.Installed?.Record(ArticleWorkStageId.ReplyPublishConfirm, confirmStarted);
+                            _publishGate.Release();
+                        }
                     }
                     finally
                     {

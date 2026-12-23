@@ -247,6 +247,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
             {
                 await AccountService.StartAsync(CancellationToken.None).ConfigureAwait(false);
                 _accountsStarted = true;
+                await AwaitStartupFillsAsync().ConfigureAwait(false);
                 // Warm-fill runs before any scripted peer is queued; those scaffolding dials arm connect
                 // backoff and must not block the first real EnqueueArticle/Acquire under test.
                 ClearConnectBackoff();
@@ -254,7 +255,20 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
             }
 
             Assert.True(await AccountService.RefreshOnceAsync(CancellationToken.None).ConfigureAwait(false));
+            await AwaitStartupFillsAsync().ConfigureAwait(false);
             ClearConnectBackoff();
+        }
+
+        /// <summary>Waits until background startup fills scheduled by the registry have finished.</summary>
+        private async Task AwaitStartupFillsAsync()
+        {
+            foreach (var provider in Catalog.Providers)
+            {
+                if (Registry.TryGetPool(provider.Backbone, out var pool))
+                {
+                    await pool.StartupFill.ConfigureAwait(false);
+                }
+            }
         }
 
         /// <summary>

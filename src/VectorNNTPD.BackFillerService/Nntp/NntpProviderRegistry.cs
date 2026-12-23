@@ -3,6 +3,7 @@ using System.Runtime.ExceptionServices;
 using VectorNNTPD.BackFillerService.Accounts;
 using VectorNNTPD.BackFillerService.ArticleWork;
 using VectorNNTPD.BackFillerService.Configuration;
+using VectorNNTPD.BackFillerService.Diagnostics.Prometheus;
 using VectorNNTPD.Common.Core;
 
 namespace VectorNNTPD.BackFillerService.Nntp
@@ -50,6 +51,21 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <summary>Host provider used to resolve consumers after construction. Null when tests pass <see cref="_consumers"/> directly.</summary>
         private readonly IServiceProvider? _services;
 
+        /// <summary>Serializes early Article Work startup ownership.</summary>
+        private readonly Lock _earlyArticleWorkGate = new();
+
+        /// <summary>Background early Article Work startup. Null when this registry did not start it.</summary>
+        private Task? _earlyArticleWork;
+
+        /// <summary>Cancels early Article Work startup when the registry shuts down.</summary>
+        private CancellationTokenSource? _earlyArticleWorkCts;
+
+        /// <summary>Publisher started early by this registry.</summary>
+        private ArticleWorkResponsePublisher? _earlyPublisher;
+
+        /// <summary>Consumers started early by this registry.</summary>
+        private ArticleWorkConsumerService? _earlyConsumers;
+
         /// <summary>Live pools keyed by backbone, ordinal ignore-case.</summary>
         private readonly ConcurrentDictionary<string, NntpSessionPool> _pools = new(StringComparer.OrdinalIgnoreCase);
 
@@ -77,6 +93,9 @@ namespace VectorNNTPD.BackFillerService.Nntp
 
         /// <summary>Zero while the registry accepts work. Set to 1 by the first <see cref="DisposeCoreAsync"/>.</summary>
         private int _disposed;
+
+        /// <summary>One after host startup enables background NNTP session establishment.</summary>
+        private int _progressiveStartup;
 
         /// <summary>
         /// Initializes the registry with <see cref="NntpSessionOptions.Default"/> and <see cref="BackFillerShutdownRuntimeOptions.GracePeriod"/>.
@@ -411,17 +430,31 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     await pool.ShrinkToBoundAsync(cancellationToken).ConfigureAwait(false);
                 }
 
+                if (Volatile.Read(ref _progressiveStartup) == 1)
+                {
+                    foreach (var pool in growing)
+                    {
+                        pool.GrowToBound();
+                        pool.AnnounceEstablishmentDemand();
+                    }
+
+                    foreach (var pool in warming)
+                    {
+                        pool.AnnounceEstablishmentDemand();
+                    }
+                }
+
                 foreach (var pool in growing)
                 {
                     pool.GrowToBound();
-                    await pool.EnsureDesiredSessionsAsync(cancellationToken).ConfigureAwait(false);
+                    await FillPoolAsync(pool, cancellationToken).ConfigureAwait(false);
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
 
                 foreach (var pool in warming)
                 {
-                    await pool.EnsureDesiredSessionsAsync(cancellationToken).ConfigureAwait(false);
+                    await FillPoolAsync(pool, cancellationToken).ConfigureAwait(false);
                 }
 
                 // EnsureDesiredSessionsAsync contains connect failures/cancels; surface reload cancellation here
@@ -440,6 +473,25 @@ namespace VectorNNTPD.BackFillerService.Nntp
             }
             finally
             {
+                if (primaryFailure is not null)
+                {
+                    foreach (var pool in growing)
+                    {
+                        if (pool.StartupFill.IsCompleted)
+                        {
+                            pool.ForgetEstablishmentDemand();
+                        }
+                    }
+
+                    foreach (var pool in warming)
+                    {
+                        if (pool.StartupFill.IsCompleted)
+                        {
+                            pool.ForgetEstablishmentDemand();
+                        }
+                    }
+                }
+
                 Exception? cleanupFailure = null;
                 try
                 {
@@ -479,26 +531,181 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// </remarks>
         public async Task StartAsync(CancellationToken cancellationToken)
         {
-            NntpLogMessages.UpstreamSocketOptions(
-                _logger,
-                _options.TcpSendBufferBytes,
-                _options.TcpReceiveBufferBytes);
-            foreach (var provider in _catalog.Providers)
+            EnableProgressiveStartup();
+            try
             {
-                if (provider.MaxSessions <= 0)
+                NntpLogMessages.UpstreamSocketOptions(
+                    _logger,
+                    _options.TcpSendBufferBytes,
+                    _options.TcpReceiveBufferBytes);
+                foreach (var provider in _catalog.Providers)
                 {
-                    continue;
+                    if (provider.MaxSessions <= 0 || !TryGetPool(provider.Backbone, out var pending))
+                    {
+                        continue;
+                    }
+
+                    pending.AnnounceEstablishmentDemand();
                 }
 
-                if (!TryGetPool(provider.Backbone, out var pool))
+                foreach (var provider in _catalog.Providers)
                 {
-                    continue;
+                    if (provider.MaxSessions <= 0)
+                    {
+                        continue;
+                    }
+
+                    if (!TryGetPool(provider.Backbone, out var pool))
+                    {
+                        continue;
+                    }
+
+                    await FillPoolAsync(pool, cancellationToken).ConfigureAwait(false);
                 }
 
-                await pool.EnsureDesiredSessionsAsync(cancellationToken).ConfigureAwait(false);
+                PublishCapacity();
+            }
+            finally
+            {
+                DisableProgressiveStartup();
+                foreach (var provider in _catalog.Providers)
+                {
+                    if (TryGetPool(provider.Backbone, out var pool) && pool.StartupFill.IsCompleted)
+                    {
+                        pool.ForgetEstablishmentDemand();
+                    }
+                }
             }
 
-            PublishCapacity();
+            BeginEarlyArticleWorkStartup();
+        }
+
+        /// <summary>
+        /// Starts the Article Work response publisher and consumers without waiting for ACME or the cache listener.
+        /// </summary>
+        /// <remarks>
+        /// Hosted-service registration order is unchanged, so shutdown still stops consumers before this registry.
+        /// This background start lets a ready NNTP session consume work while later hosted services are still starting.
+        /// </remarks>
+        private void BeginEarlyArticleWorkStartup()
+        {
+            if (_services is null || Volatile.Read(ref _disposed) == 1)
+            {
+                return;
+            }
+
+            lock (_earlyArticleWorkGate)
+            {
+                if (_earlyArticleWork is not null || Volatile.Read(ref _disposed) == 1)
+                {
+                    return;
+                }
+
+                _earlyArticleWorkCts = new CancellationTokenSource();
+                _earlyArticleWork = RunEarlyArticleWorkStartupAsync(_earlyArticleWorkCts.Token);
+            }
+        }
+
+        /// <summary>Starts publisher and consumers resolved from the host container.</summary>
+        private async Task RunEarlyArticleWorkStartupAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                var publisher = _services?.GetService<ArticleWorkResponsePublisher>();
+                var consumers = _services?.GetService<ArticleWorkConsumerService>();
+                if (publisher is null || consumers is null)
+                {
+                    return;
+                }
+
+                _earlyPublisher = publisher;
+                _earlyConsumers = consumers;
+                await publisher.StartAsync(cancellationToken).ConfigureAwait(false);
+                await consumers.StartAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Registry shutdown cancelled early Article Work startup.
+            }
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                NntpLogMessages.EarlyArticleWorkStartupFailed(_logger, ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// Cancels and awaits early Article Work startup, then stops the publisher and consumers it started.
+        /// </summary>
+        private async Task StopEarlyArticleWorkAsync(CancellationToken cancellationToken)
+        {
+            Task? early;
+            CancellationTokenSource? cts;
+            lock (_earlyArticleWorkGate)
+            {
+                early = _earlyArticleWork;
+                cts = _earlyArticleWorkCts;
+            }
+
+            if (cts is not null)
+            {
+                await cts.CancelAsync().ConfigureAwait(false);
+            }
+
+            if (early is not null)
+            {
+                try
+                {
+                    await early.ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                {
+                    NntpLogMessages.EarlyArticleWorkStartupFailed(_logger, ex.Message);
+                }
+            }
+
+            var consumers = _earlyConsumers;
+            if (consumers is not null)
+            {
+                await consumers.StopAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            var publisher = _earlyPublisher;
+            if (publisher is not null)
+            {
+                await publisher.StopAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            cts?.Dispose();
+        }
+
+        /// <summary>
+        /// Lets later fills establish sessions in the background so host startup does not wait for every NNTP session.
+        /// </summary>
+        internal void EnableProgressiveStartup()
+        {
+            Interlocked.Exchange(ref _progressiveStartup, 1);
+            BackFillerStartupProgress.MarkStartupStarted();
+        }
+
+        /// <summary>
+        /// Restores awaited fills so later configuration refreshes still observe their caller's cancellation.
+        /// </summary>
+        internal void DisableProgressiveStartup() => Interlocked.Exchange(ref _progressiveStartup, 0);
+
+        /// <summary>
+        /// Fills <paramref name="pool"/>. During progressive startup the fill is scheduled and this method returns
+        /// without waiting for those attempts.
+        /// </summary>
+        private Task FillPoolAsync(NntpSessionPool pool, CancellationToken cancellationToken)
+        {
+            if (Volatile.Read(ref _progressiveStartup) == 1)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                pool.BeginDesiredSessions();
+                return Task.CompletedTask;
+            }
+
+            return pool.EnsureDesiredSessionsAsync(cancellationToken);
         }
 
         /// <summary>Drains and disposes every pool under one shared grace budget.</summary>
@@ -592,7 +799,106 @@ namespace VectorNNTPD.BackFillerService.Nntp
             }
 
             _capacity.PublishSnapshot(snapshot);
-            NntpLogMessages.UsableCapacityPublished(_logger, snapshot.Count(static pair => pair.Value > 0));
+            var global = CaptureAccounting(providers);
+            BackFillerStartupProgress.SetConfigured(global.Desired);
+            BackFillerStartupProgress.SetReady(global.Ready);
+            NntpLogMessages.UsableCapacityPublished(
+                _logger,
+                snapshot.Count(static pair => pair.Value > 0),
+                global.Desired,
+                global.Connecting,
+                global.Ready,
+                global.Idle,
+                global.Busy,
+                global.Failed,
+                global.Remaining);
+            foreach (var provider in providers)
+            {
+                var accounting = CaptureAccounting(provider.Backbone);
+                NntpLogMessages.SessionAccounting(
+                    _logger,
+                    provider.Backbone,
+                    accounting.Desired,
+                    accounting.Connecting,
+                    accounting.Ready,
+                    accounting.Idle,
+                    accounting.Busy,
+                    accounting.Failed,
+                    accounting.Remaining);
+                BackFillerPrometheusMetrics.Current.SetSessionAccounting(
+                    provider.Backbone,
+                    accounting.Connecting,
+                    accounting.Failed);
+            }
+        }
+
+        /// <summary>Reads global NNTP session accounting from the live pools.</summary>
+        internal NntpSessionAccounting CaptureAccounting()
+        {
+            IReadOnlyList<BackFillerProviderDefinition> providers;
+            lock (_gate)
+            {
+                providers = _catalog.Providers;
+            }
+
+            return CaptureAccounting(providers);
+        }
+
+        /// <summary>Reads NNTP session accounting for <paramref name="backbone"/> from its pool.</summary>
+        internal NntpSessionAccounting CaptureAccounting(string backbone)
+        {
+            NntpSessionPool? pool = null;
+            var desired = 0;
+            lock (_gate)
+            {
+                foreach (var provider in _catalog.Providers)
+                {
+                    if (string.Equals(provider.Backbone, backbone, StringComparison.OrdinalIgnoreCase))
+                    {
+                        desired = Math.Max(0, provider.MaxSessions);
+                        break;
+                    }
+                }
+
+                _pools.TryGetValue(backbone, out pool);
+            }
+
+            if (pool is null)
+            {
+                return new NntpSessionAccounting(desired, 0, 0, 0, 0, 0, desired);
+            }
+
+            var accounting = pool.CaptureAccounting();
+            return accounting with { Desired = desired, Remaining = Math.Max(0, desired - accounting.Ready) };
+        }
+
+        private NntpSessionAccounting CaptureAccounting(IReadOnlyList<BackFillerProviderDefinition> providers)
+        {
+            var desired = 0;
+            var connecting = 0;
+            var ready = 0;
+            var idle = 0;
+            var busy = 0;
+            var failed = 0;
+            foreach (var provider in providers)
+            {
+                var accounting = CaptureAccounting(provider.Backbone);
+                desired += accounting.Desired;
+                connecting += accounting.Connecting;
+                ready += accounting.Ready;
+                idle += accounting.Idle;
+                busy += accounting.Busy;
+                failed += accounting.Failed;
+            }
+
+            return new NntpSessionAccounting(
+                desired,
+                connecting,
+                ready,
+                idle,
+                busy,
+                failed,
+                Math.Max(0, desired - ready));
         }
 
         /// <summary>
@@ -636,6 +942,8 @@ namespace VectorNNTPD.BackFillerService.Nntp
 
                 return;
             }
+
+            await StopEarlyArticleWorkAsync(cancellationToken).ConfigureAwait(false);
 
             List<Task> disposals;
             lock (_gate)

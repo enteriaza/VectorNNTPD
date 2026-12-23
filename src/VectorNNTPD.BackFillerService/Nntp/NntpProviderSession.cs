@@ -795,6 +795,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     AssignState(NntpSessionState.Ready);
                     BackFillerPrometheusMetrics.Current.RecordNntpArticleNotFound(_provider.Backbone);
                     BackFillerPrometheusMetrics.Current.RecordNntpArticleCompleted(_provider.Backbone);
+                    BackFillerStartupProgress.NoteArticleCompleted();
                     return WithCommandTimestamp(ArticleRetrievalResult.Failed(
                         ArticleRetrievalKind.ArticleNotFound,
                         code,
@@ -813,6 +814,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                         _provider.Backbone,
                         BackFillerPrometheusErrorCategories.Protocol);
                     BackFillerPrometheusMetrics.Current.RecordNntpArticleCompleted(_provider.Backbone);
+                    BackFillerStartupProgress.NoteArticleCompleted();
                     return WithCommandTimestamp(ArticleRetrievalResult.Failed(
                         ArticleRetrievalKind.ArticleNotFound,
                         code,
@@ -1995,6 +1997,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
             _ = commandStarted;
             var metrics = BackFillerPrometheusMetrics.Current;
             metrics.RecordNntpArticleCompleted(_provider.Backbone);
+            BackFillerStartupProgress.NoteArticleCompleted();
             if (payloadBytes > 0)
             {
                 metrics.ObserveArticlePayloadBytes(_provider.Backbone, payloadBytes);
