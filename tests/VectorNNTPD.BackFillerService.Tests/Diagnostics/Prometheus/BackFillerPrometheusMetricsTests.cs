@@ -63,11 +63,17 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
             metrics.ObserveArticleCommandToStatusSeconds("Giganews", 0.12);
             metrics.ObserveArticleDownloadSeconds("Giganews", 0.45);
             metrics.ObserveArticlePayloadBytes("Giganews", 64 * 1024);
+            metrics.ObserveSessionLeaseSeconds("Giganews", 0.55);
+            metrics.ObserveSessionLeaseToArticleCommandSeconds("Giganews", 0.01);
+            metrics.ObserveSessionLeaseReleaseTailSeconds("Giganews", 0.001);
 
             var text = await CollectAsync(metrics.Registry);
             Assert.Contains("backfiller_nntp_article_command_to_status_seconds_count", text, StringComparison.Ordinal);
             Assert.Contains("backfiller_nntp_article_download_seconds_count", text, StringComparison.Ordinal);
             Assert.Contains("backfiller_nntp_article_payload_bytes_count", text, StringComparison.Ordinal);
+            Assert.Contains("backfiller_nntp_session_lease_seconds_count", text, StringComparison.Ordinal);
+            Assert.Contains("backfiller_nntp_session_lease_to_article_command_seconds_count", text, StringComparison.Ordinal);
+            Assert.Contains("backfiller_nntp_session_lease_release_tail_seconds_count", text, StringComparison.Ordinal);
         }
 
         private static async Task<string> CollectAsync(CollectorRegistry registry)

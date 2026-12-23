@@ -129,6 +129,12 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// </summary>
         internal long ArticleCommandStartedTimestamp { get; private set; }
 
+        /// <summary>
+        /// <see cref="Stopwatch.GetTimestamp"/> from the owning <see cref="NntpSessionLease"/> issue,
+        /// or 0 when this session is not currently leased (tests that call download without a pool lease).
+        /// </summary>
+        private long _leaseAcquiredTimestamp;
+
         /// <summary>Initializes a session that is not yet connected.</summary>
         /// <param name="provider">Upstream provider identity and capacity.</param>
         /// <param name="options">Session I/O timeouts and article limits.</param>
@@ -195,6 +201,16 @@ namespace VectorNNTPD.BackFillerService.Nntp
 
         /// <summary>Gets the MySQL <c>keepalive</c> interval this session was constructed with.</summary>
         internal byte KeepAliveSeconds => _provider.KeepAliveSeconds;
+
+        /// <summary>
+        /// Records the issuing lease's acquire timestamp so ARTICLE can observe lease→command latency.
+        /// </summary>
+        /// <param name="acquiredTimestamp"><see cref="Stopwatch.GetTimestamp"/> from <see cref="NntpSessionLease"/> construction.</param>
+        internal void NoteLeaseAcquired(long acquiredTimestamp) =>
+            _leaseAcquiredTimestamp = acquiredTimestamp;
+
+        /// <summary>Clears the lease-acquire anchor after the session returns to the pool or is retired.</summary>
+        internal void ClearLeaseAcquired() => _leaseAcquiredTimestamp = 0;
 
         /// <summary>
         /// Pauses ARTICLE after the pre-lock readiness check and before <see cref="DownloadArticleAsync(ReadOnlyMemory{byte}, CancellationToken, Func{ReadOnlyMemory{byte}, ArticleRecordCreateResult}?, int)"/> waits for <see cref="_busy"/>.
@@ -529,6 +545,8 @@ namespace VectorNNTPD.BackFillerService.Nntp
             var previous = State;
             ExceptionDispatchInfo? consumerError = null;
             var articleTxnOpen = false;
+            // Non-zero only after the ARTICLE command buffer is prepared; finally observes download once.
+            long commandStarted = 0;
             try
             {
                 if (!IsReusable)
@@ -549,13 +567,14 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 using var articleDeadline = new NntpIoDeadline(cancellationToken);
                 var commandLength = NntpProtocolIo.ArticlePrefix.Length + messageIdOctets.Length + NntpProtocolIo.Crlf.Length;
                 var command = ArrayPool<byte>.Shared.Rent(commandLength);
-                var commandStarted = Stopwatch.GetTimestamp();
+                commandStarted = Stopwatch.GetTimestamp();
                 try
                 {
                     NntpProtocolIo.ArticlePrefix.CopyTo(command.AsSpan());
                     messageIdOctets.Span.CopyTo(command.AsSpan(NntpProtocolIo.ArticlePrefix.Length));
                     NntpProtocolIo.Crlf.CopyTo(command.AsSpan(NntpProtocolIo.ArticlePrefix.Length + messageIdOctets.Length));
-                    ArticleCommandStartedTimestamp = Stopwatch.GetTimestamp();
+                    ArticleCommandStartedTimestamp = commandStarted;
+                    ObserveLeaseToArticleCommandIfBound(commandStarted);
                     var wireCommand = FormatArticleDebugCommand(_logger, messageIdOctets.Span);
                     articleDeadline.BeginPhase(_options.CommandTimeout);
                     await WriteCommandAsync(
@@ -601,7 +620,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     if (consumePayload is null)
                     {
                         byte[] payload;
-                        var payloadStarted = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
+                        var payloadStarted = Stopwatch.GetTimestamp();
                         try
                         {
                             articleDeadline.BeginPhase(_options.ReceiveTimeout);
@@ -669,7 +688,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     }
 
                     var accepted = false;
-                    var payloadStartedWithConsumer = ArticleWorkStageProfiler.IsEnabled ? Stopwatch.GetTimestamp() : 0;
+                    var payloadStartedWithConsumer = Stopwatch.GetTimestamp();
                     try
                     {
                         articleDeadline.BeginPhase(_options.ReceiveTimeout);
@@ -772,11 +791,10 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 if (code is NntpStatusCode.NoArticleWithMessageId)
                 {
                     // RFC 3977 ARTICLE by Message-ID miss. Metrics not-found is 430-only.
+                    // Download histogram is observed once in finally (commandStarted != 0).
                     AssignState(NntpSessionState.Ready);
                     BackFillerPrometheusMetrics.Current.RecordNntpArticleNotFound(_provider.Backbone);
-                    BackFillerPrometheusMetrics.Current.ObserveArticleDownloadSeconds(
-                        _provider.Backbone,
-                        Stopwatch.GetElapsedTime(commandStarted).TotalSeconds);
+                    BackFillerPrometheusMetrics.Current.RecordNntpArticleCompleted(_provider.Backbone);
                     return WithCommandTimestamp(ArticleRetrievalResult.Failed(
                         ArticleRetrievalKind.ArticleNotFound,
                         code,
@@ -789,13 +807,12 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     // Provider 451: local processing abort / unavailable, not an RFC miss.
                     // Article Work still settles as ArticleNotFound for lookup-terminal ACK semantics;
                     // Prometheus treats 451 as protocol error + status_class=other (not not_found).
+                    // Download histogram is observed once in finally (commandStarted != 0).
                     AssignState(NntpSessionState.Ready);
                     BackFillerPrometheusMetrics.Current.RecordNntpError(
                         _provider.Backbone,
                         BackFillerPrometheusErrorCategories.Protocol);
-                    BackFillerPrometheusMetrics.Current.ObserveArticleDownloadSeconds(
-                        _provider.Backbone,
-                        Stopwatch.GetElapsedTime(commandStarted).TotalSeconds);
+                    BackFillerPrometheusMetrics.Current.RecordNntpArticleCompleted(_provider.Backbone);
                     return WithCommandTimestamp(ArticleRetrievalResult.Failed(
                         ArticleRetrievalKind.ArticleNotFound,
                         code,
@@ -852,6 +869,14 @@ namespace VectorNNTPD.BackFillerService.Nntp
             }
             finally
             {
+                // Exactly one download observation for every ARTICLE that prepared a command buffer.
+                if (commandStarted != 0)
+                {
+                    BackFillerPrometheusMetrics.Current.ObserveArticleDownloadSeconds(
+                        _provider.Backbone,
+                        Stopwatch.GetElapsedTime(commandStarted).TotalSeconds);
+                }
+
                 if (articleTxnOpen)
                 {
                     ArticleWorkStageProfiler.Installed?.EndArticle();
@@ -1349,7 +1374,12 @@ namespace VectorNNTPD.BackFillerService.Nntp
 
                 if (_stream is not null)
                 {
-                    stream = _stream;
+                    // Detach byte-counting wrapper so SslStream wraps cleartext once; re-wrap after TLS.
+                    stream = _stream is NntpByteCountingStream counted
+                        ? counted.DetachInner()
+                        : _stream;
+                    _stream = null;
+                    DetachReader();
                     _upgradeOwnsTransport = 1;
                 }
             }
@@ -1506,8 +1536,9 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     return false;
                 }
 
-                _stream = connected;
-                PublishReader(new NntpStreamReader(connected, _options.ReceiveBufferBytes));
+                var counted = NntpByteCountingStream.Wrap(connected, _provider.Backbone);
+                _stream = counted;
+                PublishReader(new NntpStreamReader(counted, _options.ReceiveBufferBytes));
                 State = NntpSessionState.Connected;
                 return true;
             }
@@ -1553,8 +1584,9 @@ namespace VectorNNTPD.BackFillerService.Nntp
                     return false;
                 }
 
-                _stream = ssl;
-                PublishReader(new NntpStreamReader(ssl, _options.ReceiveBufferBytes));
+                var counted = NntpByteCountingStream.Wrap(ssl, _provider.Backbone);
+                _stream = counted;
+                PublishReader(new NntpStreamReader(counted, _options.ReceiveBufferBytes));
                 return true;
             }
         }
@@ -1902,6 +1934,27 @@ namespace VectorNNTPD.BackFillerService.Nntp
         }
 
         /// <summary>
+        /// Observes lease-issue → ARTICLE-command-start when a pool lease bound this session.
+        /// </summary>
+        /// <param name="commandStarted"><see cref="Stopwatch.GetTimestamp"/> at ARTICLE command prep.</param>
+        private void ObserveLeaseToArticleCommandIfBound(long commandStarted)
+        {
+            var leaseAcquired = _leaseAcquiredTimestamp;
+            if (leaseAcquired == 0 || commandStarted < leaseAcquired)
+            {
+                return;
+            }
+
+            var seconds = (commandStarted - leaseAcquired) / (double)Stopwatch.Frequency;
+            BackFillerPrometheusMetrics.Current.ObserveSessionLeaseToArticleCommandSeconds(
+                _provider.Backbone,
+                seconds);
+            ArticleWorkStageProfiler.Installed?.Record(
+                ArticleWorkStageId.SessionLeaseToArticleCommand,
+                leaseAcquired);
+        }
+
+        /// <summary>
         /// Copies <see cref="ArticleCommandStartedTimestamp"/> and <see cref="ConnectionId"/> onto <paramref name="result"/>.
         /// Zero command timestamp means ARTICLE was not sent.
         /// </summary>
@@ -1933,16 +1986,16 @@ namespace VectorNNTPD.BackFillerService.Nntp
         }
 
         /// <summary>
-        /// Records Prometheus download duration and optional payload size for a completed ARTICLE.
+        /// Records the completion counter and payload size for a successful ARTICLE.
+        /// Download duration is observed once in <c>DownloadArticleAsync</c> finally and is not repeated here.
         /// </summary>
-        /// <param name="commandStarted"><see cref="Stopwatch.GetTimestamp"/> at ARTICLE command start.</param>
+        /// <param name="commandStarted">Unused; retained for call-site compatibility.</param>
         /// <param name="payloadBytes">Payload size when known; zero when the consumer path retained bytes elsewhere.</param>
         private void ObserveArticleSuccessMetrics(long commandStarted, long payloadBytes)
         {
+            _ = commandStarted;
             var metrics = BackFillerPrometheusMetrics.Current;
-            metrics.ObserveArticleDownloadSeconds(
-                _provider.Backbone,
-                Stopwatch.GetElapsedTime(commandStarted).TotalSeconds);
+            metrics.RecordNntpArticleCompleted(_provider.Backbone);
             if (payloadBytes > 0)
             {
                 metrics.ObserveArticlePayloadBytes(_provider.Backbone, payloadBytes);

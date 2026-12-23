@@ -374,6 +374,102 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             await connections.DisposeAsync();
         }
 
+        /// <summary>
+        /// Cancelling the stop token after registrations are disposed must not call Cancel on a disposed source.
+        /// A concurrent stop observes the same completion.
+        /// </summary>
+        [Fact]
+        public async Task Stop_cancel_after_registration_disposal_does_not_fault_and_concurrent_stop_joins()
+        {
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var factory = new FakeBackFillerRabbitMqConnectionFactory();
+            var connections = RabbitMqServiceTests.CreateService(factory);
+            await connections.StartAsync(CancellationToken.None);
+            var capacity = new BackboneUsableCapacityState();
+            capacity.PublishSnapshot(new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Giganews"] = 1,
+            });
+            var consumer = new ArticleWorkConsumerService(
+                connections,
+                RabbitMqServiceTests.CreateFastRuntime(),
+                new ControllableArticleWorkHandler { Outcome = ArticleWorkOutcome.ArticleNotFound },
+                new RecordingArticleWorkResponsePublisher(),
+                NullLogger<ArticleWorkConsumerService>.Instance,
+                new StaticBackFillerProviderCatalog([Provider("Giganews")]),
+                capacity)
+            {
+                ShutdownRegistrationDisposedEntered = entered,
+                ShutdownRegistrationDisposedHold = hold,
+            };
+            await consumer.StartAsync(CancellationToken.None);
+
+            using var stop = new CancellationTokenSource();
+            using var other = new CancellationTokenSource();
+            var stopping = consumer.StopAsync(stop.Token);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            var joined = consumer.StopAsync(other.Token);
+            await stop.CancelAsync();
+            hold.TrySetResult();
+            await stopping.WaitAsync(TimeSpan.FromSeconds(2));
+            await joined.WaitAsync(TimeSpan.FromSeconds(2));
+            await stop.CancelAsync();
+            await consumer.StopAsync(CancellationToken.None);
+            await consumer.DisposeAsync();
+            Assert.Empty(consumer.Sessions);
+            await connections.DisposeAsync();
+        }
+
+        /// <summary>
+        /// A second stop token, cancelled while retirement is in progress, still escalates that retirement.
+        /// </summary>
+        [Fact]
+        public async Task Concurrent_stop_cancellation_escalates_in_flight_retirement()
+        {
+            var handler = new ControllableArticleWorkHandler
+            {
+                Outcome = ArticleWorkOutcome.ArticleNotFound,
+                Error = "held",
+                Started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+                Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            };
+            var factory = new FakeBackFillerRabbitMqConnectionFactory();
+            var connections = RabbitMqServiceTests.CreateService(factory);
+            await connections.StartAsync(CancellationToken.None);
+            var capacity = new BackboneUsableCapacityState();
+            capacity.PublishSnapshot(new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Giganews"] = 1,
+            });
+            var consumer = new ArticleWorkConsumerService(
+                connections,
+                RabbitMqServiceTests.CreateFastRuntime(),
+                handler,
+                new RecordingArticleWorkResponsePublisher(),
+                NullLogger<ArticleWorkConsumerService>.Instance,
+                new StaticBackFillerProviderCatalog([Provider("Giganews")]),
+                capacity);
+            await consumer.StartAsync(CancellationToken.None);
+            var session = Assert.Single(consumer.Sessions);
+            var channel = Assert.IsType<FakeBackFillerRabbitMqChannel>(session.Channel);
+            var processing = channel.DeliverAsync(ArticleWorkTestDeliveries.Canonical());
+            await handler.Started!.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+            using var first = new CancellationTokenSource();
+            using var second = new CancellationTokenSource();
+            var stopping = consumer.StopAsync(first.Token);
+            await WaitUntilAsync(() => session.State == ArticleWorkConsumerState.Retiring);
+            var joined = consumer.StopAsync(second.Token);
+            await second.CancelAsync();
+            await stopping.WaitAsync(TimeSpan.FromSeconds(2));
+            await joined.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(ArticleWorkConsumerState.Stopped, session.State);
+            await processing.WaitAsync(TimeSpan.FromSeconds(2));
+            await consumer.DisposeAsync();
+            await connections.DisposeAsync();
+        }
+
         private static BackFillerProviderDefinition Provider(string backbone) =>
             new(backbone, "127.0.0.1", 119, false, "nntp-user", "p", 0, 1);
 

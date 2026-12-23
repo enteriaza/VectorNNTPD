@@ -20,9 +20,12 @@ Sequence:
    it is not inside the listener's idle command-read window.
 2. Connect with TLS 1.2 or newer and require the exact greeting.
 3. After the greeting, register the reply consumer and then publish once.
-   The one-second AMQP expiration starts at publish, so the consumer is
-   subscribed first. The publish is mandatory: a missing binding fails the
-   publish instead of waiting out ``--rpc-timeout``.
+   The reply queue name is an Article Work ``nntpd.{serverId}.{instance}.rpc``
+   name (not ``amq.gen-*``); BackFiller rejects any other ReplyTo as
+   InvalidRequest without a response. Work requests omit AMQP expiration so
+   the broker may buffer ready work; response publishes still use 1000 ms.
+   The publish is mandatory: a missing binding fails the publish instead of
+   waiting out ``--rpc-timeout``.
 4. Wait for the response whose AMQP correlation id matches. Mismatched
    correlation ids are counted and ignored.
 5. Send ``ARTICLE`` on that NNTP connection, destuff the multiline body, and
@@ -74,9 +77,11 @@ from dataclasses import dataclass
 # and is the only value used to match the RPC response.
 PROTOCOL_VERSION = 1
 JSON_CONTENT_TYPE = "application/json"
-# AMQP expiration is a string millisecond count. Both the request and the
-# accepted response use this value. It is not the RPC wait.
-REQUEST_EXPIRATION_MILLISECONDS = "1000"
+# AMQP expiration on accepted Article Work *responses* (milliseconds).
+# Work *requests* omit Expiration (Reader/Transit / stress-client contract).
+RESPONSE_EXPIRATION_MILLISECONDS = "1000"
+# Backward-compatible alias used by response validation and the self-test fixture.
+REQUEST_EXPIRATION_MILLISECONDS = RESPONSE_EXPIRATION_MILLISECONDS
 # Local reject threshold. Matches the repository default of
 # RabbitMQ:WorkRequestMaxPayloadBytes. Oversized bodies are not published.
 WORK_REQUEST_MAX_PAYLOAD_BYTES = 1024
@@ -960,12 +965,25 @@ def _best_effort_close(connection: object) -> None:
             closer()
 
 
+def create_article_work_reply_queue_name(server_id: int = 1) -> str:
+    """Return an Article Work ReplyTo name: ``nntpd.{serverId:00|000}.{guid:N}.rpc``.
+
+    Matches ``VectorNNTPD.Common.Messaging.RabbitMq.ArticleWorkReplyQueueName``.
+    ``server_id`` must be 1–255. Instance id is a fresh GUID with 32 lowercase
+    hex digits. Broker-generated ``amq.gen-*`` names are rejected by BackFiller.
+    """
+    if server_id < 1 or server_id > 255:
+        raise ConfigError("Article Work reply queue server_id must be 1–255.")
+    width = 2 if server_id < 100 else 3
+    return f"nntpd.{server_id:0{width}d}.{uuid.uuid4().hex}.rpc"
+
+
 class RabbitSession:
     """One AMQP connection and the exclusive reply queue for this test.
 
-    ``reply_to`` is the broker-generated queue name from an empty queue
-    argument. The queue is exclusive, auto-delete, and not durable. Closing
-    the session closes the connection and therefore the queue.
+    ``reply_to`` is an Article Work ``nntpd.*.rpc`` queue name declared by this
+    process (exclusive, auto-delete, not durable). Closing the session closes
+    the connection and therefore the queue.
     """
 
     def __init__(self, connection: object, channel: object, reply_to: str) -> None:
@@ -986,9 +1004,10 @@ class RabbitSession:
 def connect_rabbit(config: Config) -> RabbitSession:
     """Open a blocking AMQP connection, confirm mode, and the exclusive reply queue.
 
-    Publisher confirms are enabled before the queue is declared. No exchange
-    or backbone queue is declared. A failure closes the connection when one
-    exists and becomes ``RabbitMQ RPC failure or timeout``.
+    Publisher confirms are enabled before the queue is declared. The queue name
+    is an Article Work ``nntpd.{serverId}.{instance}.rpc`` name so BackFiller
+    accepts ReplyTo. No exchange or backbone queue is declared. A failure closes
+    the connection when one exists and becomes ``RabbitMQ RPC failure or timeout``.
     """
     pika = import_pika()
     connection = None
@@ -997,8 +1016,8 @@ def connect_rabbit(config: Config) -> RabbitSession:
         connection = pika.BlockingConnection(params)
         channel = connection.channel()
         channel.confirm_delivery()
-        declared = channel.queue_declare(queue="", exclusive=True, auto_delete=True, durable=False)
-        reply_to = declared.method.queue
+        reply_to = create_article_work_reply_queue_name()
+        channel.queue_declare(queue=reply_to, exclusive=True, auto_delete=True, durable=False)
         return RabbitSession(connection, channel, reply_to)
     except Exception as exc:
         if connection is not None:
@@ -1072,7 +1091,6 @@ def publish_and_wait(rabbit: RabbitSession, config: Config) -> tuple[RpcSuccess,
         content_type=JSON_CONTENT_TYPE,
         correlation_id=correlation_id,
         reply_to=rabbit.reply_to,
-        expiration=REQUEST_EXPIRATION_MILLISECONDS,
         delivery_mode=1,
         headers={"RequestId": request_id},
     )
@@ -1127,7 +1145,7 @@ def publish_and_wait(rabbit: RabbitSession, config: Config) -> tuple[RpcSuccess,
             "RabbitMQ RPC failure or timeout",
             "No matching RPC response arrived before the timeout. "
             "ProviderFailure, Cancelled, UnexpectedFailure, and RetentionRejected are not published. "
-            "The request expiration is 1000 ms, so a consumer that does not admit it in that window drops it.",
+            "InvalidRequest with a non-Article-Work ReplyTo also yields no response.",
             rpc_elapsed=elapsed,
         )
     print("[PASS] Matching RPC response received")

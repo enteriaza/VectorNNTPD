@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Net;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using VectorNNTPD.BackFillerService.Accounts;
@@ -19,6 +21,20 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
         public void DefaultPushInterval_is_five_seconds()
         {
             Assert.Equal(TimeSpan.FromSeconds(5), PrometheusPushExporterHostedService.DefaultPushInterval);
+        }
+
+        [Fact]
+        public void Default_push_handler_retires_idle_connections_after_ten_seconds()
+        {
+            using var handler = PrometheusPushExporterHostedService.CreateDefaultPushHttpHandler();
+            Assert.Equal(
+                PrometheusPushExporterHostedService.DefaultPooledConnectionIdleTimeout,
+                handler.PooledConnectionIdleTimeout);
+            Assert.Equal(TimeSpan.FromSeconds(10), handler.PooledConnectionIdleTimeout);
+            Assert.Equal(Timeout.InfiniteTimeSpan, handler.PooledConnectionLifetime);
+            Assert.Equal(Timeout.InfiniteTimeSpan, handler.ConnectTimeout);
+            Assert.False(handler.AllowAutoRedirect);
+            Assert.Null(handler.SslOptions.RemoteCertificateValidationCallback);
         }
 
         [Fact]
@@ -341,6 +357,160 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
         }
 
         [Fact]
+        public async Task Http_status_failure_logs_status_code_elapsed_and_http_status_kind()
+        {
+            using var handler = new SignalingHandler(HttpStatusCode.BadGateway);
+            var logger = new CollectingLogger<PrometheusPushExporterHostedService>();
+            await using var context = await CreateContextAsync(
+                prometheusUrl: "http://pushgateway.test:9091/metrics",
+                httpHandler: handler,
+                logger: logger);
+
+            context.Exporter.ReconcileExporter();
+            await context.Exporter.PushOnceForTestsAsync();
+
+            var text = await CollectRegistryAsync(context.Metrics.Registry);
+            Assert.Equal(1, GaugeValue(text, "backfiller_prometheus_push_failures_total"));
+            Assert.Equal(0, GaugeValue(text, "backfiller_prometheus_push_successes_total"));
+            Assert.Equal(0, GaugeValue(text, "backfiller_prometheus_exporter_up"));
+
+            var failed = AssertPushFailed(logger);
+            Assert.Equal("HttpRequestException", StructuredString(failed, "ErrorType"));
+            Assert.Equal("Unknown", StructuredString(failed, "HttpRequestError"));
+            Assert.Equal("502", StructuredString(failed, "StatusCode"));
+            Assert.Equal("http_status", StructuredString(failed, "FailureKind"));
+            Assert.Equal("True", StructuredBool(failed, "ResponseReceived"));
+            Assert.Equal("False", StructuredBool(failed, "CancellationRequested"));
+            Assert.True(StructuredDouble(failed, "ElapsedMs") >= 0d);
+            Assert.Contains("Pushgateway returned 502", failed.Exception!.Message, StringComparison.Ordinal);
+            Assert.Equal(HttpStatusCode.BadGateway, Assert.IsType<HttpRequestException>(failed.Exception).StatusCode);
+            Assert.DoesNotContain("Authorization", failed.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("password", failed.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Fact]
+        public async Task Transport_HttpRequestException_preserves_inner_exception_and_request_error()
+        {
+            var inner = new IOException("Unable to read data from the transport connection: Connection reset.");
+            using var handler = new ThrowingHandler(_ =>
+                new HttpRequestException(
+                    HttpRequestError.ConnectionError,
+                    "An error occurred while sending the request.",
+                    inner));
+            var logger = new CollectingLogger<PrometheusPushExporterHostedService>();
+            await using var context = await CreateContextAsync(
+                prometheusUrl: "http://pushgateway.test:9091/metrics",
+                httpHandler: handler,
+                logger: logger);
+
+            context.Exporter.ReconcileExporter();
+            await context.Exporter.PushOnceForTestsAsync();
+
+            var failed = AssertPushFailed(logger);
+            Assert.Equal("HttpRequestException", StructuredString(failed, "ErrorType"));
+            Assert.Equal("ConnectionError", StructuredString(failed, "HttpRequestError"));
+            Assert.Equal("-", StructuredString(failed, "StatusCode"));
+            Assert.Equal("IOException", StructuredString(failed, "InnerType"));
+            Assert.Contains("Connection reset", StructuredString(failed, "InnerMessage"), StringComparison.Ordinal);
+            Assert.Equal("transport", StructuredString(failed, "FailureKind"));
+            Assert.Equal("False", StructuredBool(failed, "ResponseReceived"));
+            Assert.Same(inner, failed.Exception!.InnerException);
+            Assert.True(StructuredDouble(failed, "ElapsedMs") >= 0d);
+        }
+
+        [Fact]
+        public async Task Timeout_cancellation_is_logged_as_timeout_not_transport()
+        {
+            using var handler = new ThrowingHandler(_ =>
+                new TaskCanceledException(
+                    "The request was canceled due to the configured HttpClient.Timeout.",
+                    new TimeoutException("The operation was canceled.")));
+            var logger = new CollectingLogger<PrometheusPushExporterHostedService>();
+            await using var context = await CreateContextAsync(
+                prometheusUrl: "http://pushgateway.test:9091/metrics",
+                httpHandler: handler,
+                logger: logger);
+
+            context.Exporter.ReconcileExporter();
+            await context.Exporter.PushOnceForTestsAsync();
+
+            var failed = AssertPushFailed(logger);
+            Assert.Equal("TaskCanceledException", StructuredString(failed, "ErrorType"));
+            Assert.Equal("timeout", StructuredString(failed, "FailureKind"));
+            Assert.Equal("TimeoutException", StructuredString(failed, "InnerType"));
+            Assert.Equal("False", StructuredBool(failed, "CancellationRequested"));
+            Assert.Equal("False", StructuredBool(failed, "ResponseReceived"));
+            Assert.Equal("-", StructuredString(failed, "HttpRequestError"));
+        }
+
+        [Fact]
+        public async Task Host_shutdown_cancellation_does_not_record_push_failure()
+        {
+            using var handler = new BlockingHandler(HttpStatusCode.OK);
+            var logger = new CollectingLogger<PrometheusPushExporterHostedService>();
+            await using var context = await CreateContextAsync(
+                prometheusUrl: "http://pushgateway.test:9091/metrics",
+                httpHandler: handler,
+                logger: logger);
+
+            context.Exporter.ReconcileExporter();
+            using var cts = new CancellationTokenSource();
+            var pushing = context.Exporter.PushOnceForTestsAsync(cts.Token);
+            await handler.Entered.WaitAsync(TimeSpan.FromSeconds(5));
+            await cts.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pushing.WaitAsync(TimeSpan.FromSeconds(5)));
+            handler.Release();
+
+            var text = await CollectRegistryAsync(context.Metrics.Registry);
+            Assert.Equal(0, GaugeValue(text, "backfiller_prometheus_push_failures_total"));
+            Assert.DoesNotContain(logger.Entries, static e => e.EventId.Id == 9602);
+        }
+
+        [Fact]
+        public async Task Successful_push_after_failure_logs_recovery_and_keeps_failure_counter()
+        {
+            using var handler = new SignalingHandler(HttpStatusCode.OK);
+            var logger = new CollectingLogger<PrometheusPushExporterHostedService>();
+            await using var context = await CreateContextAsync(
+                prometheusUrl: "http://pushgateway.test:9091/metrics",
+                httpHandler: handler,
+                logger: logger);
+
+            context.Exporter.ReconcileExporter();
+            await context.Exporter.PushOnceForTestsAsync();
+            handler.SetStatus(HttpStatusCode.BadGateway);
+            await context.Exporter.PushOnceForTestsAsync();
+            handler.SetStatus(HttpStatusCode.OK);
+            await context.Exporter.PushOnceForTestsAsync();
+
+            var text = await CollectRegistryAsync(context.Metrics.Registry);
+            Assert.Equal(1, GaugeValue(text, "backfiller_prometheus_push_failures_total"));
+            Assert.Equal(2, GaugeValue(text, "backfiller_prometheus_push_successes_total"));
+            Assert.Equal(1, GaugeValue(text, "backfiller_prometheus_exporter_up"));
+            Assert.Contains(logger.Entries, static e => e.EventId.Id == 9603 && e.State is not null);
+            Assert.Contains(logger.Entries, static e => e.EventId.Id == 9607 && e.State is not null);
+        }
+
+        [Fact]
+        public void ClassifyPushFailure_distinguishes_timeout_canceled_transport_and_other()
+        {
+            Assert.Equal(
+                "timeout",
+                PrometheusPushExporterHostedService.ClassifyPushFailure(
+                    new TaskCanceledException("timeout", new TimeoutException())));
+            Assert.Equal(
+                "canceled",
+                PrometheusPushExporterHostedService.ClassifyPushFailure(new OperationCanceledException()));
+            Assert.Equal(
+                "transport",
+                PrometheusPushExporterHostedService.ClassifyPushFailure(
+                    new HttpRequestException(HttpRequestError.ResponseEnded, "ended", inner: null)));
+            Assert.Equal(
+                "other",
+                PrometheusPushExporterHostedService.ClassifyPushFailure(new InvalidOperationException("x")));
+        }
+
+        [Fact]
         public async Task Stale_last_push_age_is_observable_after_publishing_stops()
         {
             var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-13T12:00:00Z"));
@@ -440,11 +610,61 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
             }
         }
 
+        private static CollectedLog AssertPushFailed(CollectingLogger<PrometheusPushExporterHostedService> logger)
+        {
+            var failed = Assert.Single(logger.Entries, static e => e.EventId.Id == 9602 && e.State is not null);
+            Assert.Equal(LogLevel.Warning, failed.Level);
+            Assert.NotNull(failed.Exception);
+            return failed;
+        }
+
+        private static string StructuredString(CollectedLog entry, string name)
+        {
+            foreach (var item in Assert.IsAssignableFrom<System.Collections.IEnumerable>(entry.State))
+            {
+                if (item is KeyValuePair<string, object?> nullable && nullable.Key == name)
+                {
+                    return Convert.ToString(nullable.Value, CultureInfo.InvariantCulture)
+                        ?? throw new Xunit.Sdk.XunitException($"Property {name} was null.");
+                }
+
+                if (item is KeyValuePair<string, object> pair && pair.Key == name)
+                {
+                    return Convert.ToString(pair.Value, CultureInfo.InvariantCulture)
+                        ?? throw new Xunit.Sdk.XunitException($"Property {name} was null.");
+                }
+            }
+
+            throw new Xunit.Sdk.XunitException($"Logger state has no {name} property.");
+        }
+
+        private static string StructuredBool(CollectedLog entry, string name) =>
+            StructuredString(entry, name);
+
+        private static double StructuredDouble(CollectedLog entry, string name)
+        {
+            foreach (var item in Assert.IsAssignableFrom<System.Collections.IEnumerable>(entry.State))
+            {
+                if (item is KeyValuePair<string, object?> nullable && nullable.Key == name)
+                {
+                    return Convert.ToDouble(nullable.Value, CultureInfo.InvariantCulture);
+                }
+
+                if (item is KeyValuePair<string, object> pair && pair.Key == name)
+                {
+                    return Convert.ToDouble(pair.Value, CultureInfo.InvariantCulture);
+                }
+            }
+
+            throw new Xunit.Sdk.XunitException($"Logger state has no numeric {name} property.");
+        }
+
         private static async Task<ExporterContext> CreateContextAsync(
             string? prometheusUrl,
             HttpMessageHandler? httpHandler = null,
             TimeSpan? pushInterval = null,
-            TimeProvider? time = null)
+            TimeProvider? time = null,
+            ILogger<PrometheusPushExporterHostedService>? logger = null)
         {
             var runtime = BackFillerRuntimeOptionsFactory.Create(
                 BackFillerTestOptions.CreateValid(),
@@ -478,7 +698,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
                 registry,
                 catalog,
                 capacity,
-                NullLogger<PrometheusPushExporterHostedService>.Instance,
+                logger ?? NullLogger<PrometheusPushExporterHostedService>.Instance,
                 clock,
                 pushInterval: pushInterval ?? TimeSpan.FromHours(1),
                 httpHandler: httpHandler,
@@ -596,6 +816,22 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
                         return;
                     }
                 }
+            }
+        }
+
+        /// <summary>Throws a caller-supplied exception from <see cref="HttpMessageHandler.SendAsync"/>.</summary>
+        private sealed class ThrowingHandler : HttpMessageHandler
+        {
+            private readonly Func<CancellationToken, Exception> _create;
+
+            public ThrowingHandler(Func<CancellationToken, Exception> create) => _create = create;
+
+            protected override Task<HttpResponseMessage> SendAsync(
+                HttpRequestMessage request,
+                CancellationToken cancellationToken)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                throw _create(cancellationToken);
             }
         }
 

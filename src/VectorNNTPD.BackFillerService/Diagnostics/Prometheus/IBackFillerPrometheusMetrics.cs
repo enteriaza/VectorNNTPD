@@ -45,17 +45,69 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
         /// <summary>Records ARTICLE payload receive latency in seconds.</summary>
         void ObserveArticlePayloadReceiveSeconds(string backbone, double seconds);
 
-        /// <summary>Records total NNTP download latency in seconds (command through payload complete).</summary>
+        /// <summary>
+        /// Records one ARTICLE duration sample in seconds. Call exactly once per ARTICLE command that was started.
+        /// Does not increment <c>backfiller_nntp_article_completed_total</c>.
+        /// </summary>
         void ObserveArticleDownloadSeconds(string backbone, double seconds);
+
+        /// <summary>
+        /// Increments <c>backfiller_nntp_article_completed_total</c> for a classified terminal ARTICLE:
+        /// successful 220 retrieve, RFC 430, or provider 451. Timeouts, connection loss, and other failures are excluded.
+        /// </summary>
+        /// <param name="backbone">Canonical backbone label.</param>
+        void RecordNntpArticleCompleted(string backbone);
 
         /// <summary>Records payload size in bytes for a completed ARTICLE retrieve.</summary>
         void ObserveArticlePayloadBytes(string backbone, long bytes);
+
+        /// <summary>
+        /// Increments NNTP application-stream TX bytes (commands, framing, payload writes after TLS).
+        /// Not Ethernet/IP or TLS-record wire bytes.
+        /// </summary>
+        /// <param name="backbone">Canonical backbone label.</param>
+        /// <param name="bytes">Successfully written byte count; non-positive values are ignored.</param>
+        void RecordNntpTxBytes(string backbone, long bytes);
+
+        /// <summary>
+        /// Increments NNTP application-stream RX bytes (status lines, framing, payload reads after TLS).
+        /// Not Ethernet/IP or TLS-record wire bytes.
+        /// </summary>
+        /// <param name="backbone">Canonical backbone label.</param>
+        /// <param name="bytes">Successfully read byte count; non-positive values are ignored.</param>
+        void RecordNntpRxBytes(string backbone, long bytes);
 
         /// <summary>Increments a bounded NNTP error category counter.</summary>
         void RecordNntpError(string backbone, string errorCategory);
 
         /// <summary>Records session acquisition wait in seconds.</summary>
         void ObserveSessionAcquireSeconds(string backbone, double seconds);
+
+        /// <summary>
+        /// Records exclusive <c>NntpSessionLease</c> hold duration in seconds.
+        /// Call exactly once per successfully issued lease, on every dispose path
+        /// (success, provider rejection, transfer failure, cancellation).
+        /// Do not call when acquisition never succeeded.
+        /// </summary>
+        /// <param name="backbone">Canonical backbone label.</param>
+        /// <param name="seconds">Wall seconds from lease issue through dispose.</param>
+        void ObserveSessionLeaseSeconds(string backbone, double seconds);
+
+        /// <summary>
+        /// Records seconds from successful lease issue until the ARTICLE command buffer is prepared
+        /// (immediately before the wire write). Omits leases that never start an ARTICLE command.
+        /// </summary>
+        /// <param name="backbone">Canonical backbone label.</param>
+        /// <param name="seconds">Lease-acquired → ARTICLE-command-started seconds.</param>
+        void ObserveSessionLeaseToArticleCommandSeconds(string backbone, double seconds);
+
+        /// <summary>
+        /// Records seconds from ARTICLE download return until lease dispose begins returning the session.
+        /// Observed once per lease that completed <c>DownloadArticleAsync</c> (any retrieval kind).
+        /// </summary>
+        /// <param name="backbone">Canonical backbone label.</param>
+        /// <param name="seconds">Download-complete → lease-dispose seconds.</param>
+        void ObserveSessionLeaseReleaseTailSeconds(string backbone, double seconds);
 
         /// <summary>Increments session acquisition timeout count.</summary>
         void RecordSessionAcquireTimeout(string backbone);
@@ -199,5 +251,25 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
         /// </remarks>
         /// <param name="up"><see langword="true"/> when the exporter reports healthy operation.</param>
         void SetPrometheusExporterUp(bool up);
+
+        /// <summary>
+        /// Sets ICMP probe RTT in milliseconds for one backbone.
+        /// Only call after a successful probe; failed probes must leave RTT unchanged and set success to 0.
+        /// </summary>
+        /// <param name="backbone">Canonical backbone label.</param>
+        /// <param name="rttMilliseconds">Round-trip time in milliseconds.</param>
+        void SetIcmpRttMilliseconds(string backbone, double rttMilliseconds);
+
+        /// <summary>Sets ICMP probe success gauge (1 = last probe succeeded, 0 = failed or never succeeded).</summary>
+        /// <param name="backbone">Canonical backbone label.</param>
+        /// <param name="success"><see langword="true"/> when the latest probe succeeded.</param>
+        void SetIcmpProbeSuccess(string backbone, bool success);
+
+        /// <summary>
+        /// Ensures labelled children exist for every <see cref="RabbitMq.BackFillerRabbitMqTopology.ProviderBackbones"/>
+        /// entry so Pushgateway export includes zero-valued series for unused backbones.
+        /// ICMP RTT is not primed: that series appears only after a successful probe.
+        /// </summary>
+        void EnsureCanonicalBackboneSeries();
     }
 }

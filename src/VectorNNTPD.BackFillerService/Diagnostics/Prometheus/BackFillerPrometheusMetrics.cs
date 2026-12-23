@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Prometheus;
+using VectorNNTPD.BackFillerService.RabbitMq;
 
 namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
 {
@@ -52,8 +53,15 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
         private readonly Histogram _articleDownload;
         private readonly Histogram _articlePayloadBytes;
         private readonly Counter _articleBytesTotal;
+        private readonly Counter _nntpTxBytes;
+        private readonly Counter _nntpRxBytes;
         private readonly Counter _nntpErrors;
+        private readonly Gauge _icmpRttMilliseconds;
+        private readonly Gauge _icmpProbeSuccess;
         private readonly Histogram _sessionAcquire;
+        private readonly Histogram _sessionLease;
+        private readonly Histogram _sessionLeaseToArticleCommand;
+        private readonly Histogram _sessionLeaseReleaseTail;
         private readonly Counter _sessionAcquireTimeouts;
         private readonly Histogram _sessionConnect;
         private readonly Counter _sessionConnectFailures;
@@ -140,7 +148,7 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
                 new GaugeConfiguration { LabelNames = ["instance", "backbone"] });
             _articleCompleted = factory.CreateCounter(
                 "backfiller_nntp_article_completed_total",
-                "Completed upstream ARTICLE transactions (any terminal status).",
+                "Classified terminal ARTICLE transactions (successful 220, RFC 430, or provider 451). Excludes timeouts, connection loss, and other failures.",
                 new CounterConfiguration { LabelNames = ["instance", "backbone"] });
             _articleCommandToStatus = factory.CreateHistogram(
                 "backfiller_nntp_article_command_to_status_seconds",
@@ -162,13 +170,41 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
                 "backfiller_nntp_article_bytes_total",
                 "Cumulative ARTICLE payload bytes received.",
                 new CounterConfiguration { LabelNames = ["instance", "backbone"] });
+            _nntpTxBytes = factory.CreateCounter(
+                "backfiller_nntp_tx_bytes_total",
+                "Cumulative NNTP application-stream TX bytes (after TLS). Not Ethernet/IP or TLS-record wire bytes.",
+                new CounterConfiguration { LabelNames = ["instance", "backbone"] });
+            _nntpRxBytes = factory.CreateCounter(
+                "backfiller_nntp_rx_bytes_total",
+                "Cumulative NNTP application-stream RX bytes (after TLS). Not Ethernet/IP or TLS-record wire bytes.",
+                new CounterConfiguration { LabelNames = ["instance", "backbone"] });
             _nntpErrors = factory.CreateCounter(
                 "backfiller_nntp_errors_total",
                 "NNTP errors by bounded category.",
                 new CounterConfiguration { LabelNames = ["instance", "backbone", "error_category"] });
+            _icmpRttMilliseconds = factory.CreateGauge(
+                "backfiller_icmp_rtt_milliseconds",
+                "Mean RTT in milliseconds of successful ICMP echoes. Published only after a successful burst; never primed to 0. Unchanged when probe_success becomes 0.",
+                new GaugeConfiguration { LabelNames = ["instance", "backbone"] });
+            _icmpProbeSuccess = factory.CreateGauge(
+                "backfiller_icmp_probe_success",
+                "1 when the latest ICMP probe burst for the backbone had at least one successful echo; 0 when every echo failed, the host is empty, or the backbone has no catalog provider.",
+                new GaugeConfiguration { LabelNames = ["instance", "backbone"] });
             _sessionAcquire = factory.CreateHistogram(
                 "backfiller_nntp_session_acquire_seconds",
                 "Session lease acquisition wait.",
+                new HistogramConfiguration { LabelNames = ["instance", "backbone"], Buckets = LatencyBuckets });
+            _sessionLease = factory.CreateHistogram(
+                "backfiller_nntp_session_lease_seconds",
+                "Exclusive NNTP session lease hold duration (issue through dispose).",
+                new HistogramConfiguration { LabelNames = ["instance", "backbone"], Buckets = LatencyBuckets });
+            _sessionLeaseToArticleCommand = factory.CreateHistogram(
+                "backfiller_nntp_session_lease_to_article_command_seconds",
+                "Lease issue through ARTICLE command start.",
+                new HistogramConfiguration { LabelNames = ["instance", "backbone"], Buckets = LatencyBuckets });
+            _sessionLeaseReleaseTail = factory.CreateHistogram(
+                "backfiller_nntp_session_lease_release_tail_seconds",
+                "ARTICLE download return through lease dispose.",
                 new HistogramConfiguration { LabelNames = ["instance", "backbone"], Buckets = LatencyBuckets });
             _sessionAcquireTimeouts = factory.CreateCounter(
                 "backfiller_nntp_session_acquire_timeouts_total",
@@ -364,6 +400,8 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
                 "1 when Pushgateway export is armed and the latest push succeeded (or has not failed since arming); 0 when disabled or after push failure. Not proof of current liveness — use backfiller_last_push_timestamp_seconds.",
                 new GaugeConfiguration { LabelNames = ["instance"] });
             _prometheusExporterUp.WithLabels(_instance).Set(0);
+
+            EnsureCanonicalBackboneSeries();
         }
 
         /// <inheritdoc />
@@ -418,12 +456,12 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
             _articlePayloadReceive.WithLabels(_instance, Canon(backbone)).Observe(seconds);
 
         /// <inheritdoc />
-        public void ObserveArticleDownloadSeconds(string backbone, double seconds)
-        {
-            var label = Canon(backbone);
-            _articleDownload.WithLabels(_instance, label).Observe(seconds);
-            _articleCompleted.WithLabels(_instance, label).Inc();
-        }
+        public void ObserveArticleDownloadSeconds(string backbone, double seconds) =>
+            _articleDownload.WithLabels(_instance, Canon(backbone)).Observe(seconds);
+
+        /// <inheritdoc />
+        public void RecordNntpArticleCompleted(string backbone) =>
+            _articleCompleted.WithLabels(_instance, Canon(backbone)).Inc();
 
         /// <inheritdoc />
         public void ObserveArticlePayloadBytes(string backbone, long bytes)
@@ -437,12 +475,42 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
         }
 
         /// <inheritdoc />
+        public void RecordNntpTxBytes(string backbone, long bytes)
+        {
+            if (bytes > 0)
+            {
+                _nntpTxBytes.WithLabels(_instance, Canon(backbone)).Inc(bytes);
+            }
+        }
+
+        /// <inheritdoc />
+        public void RecordNntpRxBytes(string backbone, long bytes)
+        {
+            if (bytes > 0)
+            {
+                _nntpRxBytes.WithLabels(_instance, Canon(backbone)).Inc(bytes);
+            }
+        }
+
+        /// <inheritdoc />
         public void RecordNntpError(string backbone, string errorCategory) =>
             _nntpErrors.WithLabels(_instance, Canon(backbone), errorCategory).Inc();
 
         /// <inheritdoc />
         public void ObserveSessionAcquireSeconds(string backbone, double seconds) =>
             _sessionAcquire.WithLabels(_instance, Canon(backbone)).Observe(seconds);
+
+        /// <inheritdoc />
+        public void ObserveSessionLeaseSeconds(string backbone, double seconds) =>
+            _sessionLease.WithLabels(_instance, Canon(backbone)).Observe(seconds);
+
+        /// <inheritdoc />
+        public void ObserveSessionLeaseToArticleCommandSeconds(string backbone, double seconds) =>
+            _sessionLeaseToArticleCommand.WithLabels(_instance, Canon(backbone)).Observe(seconds);
+
+        /// <inheritdoc />
+        public void ObserveSessionLeaseReleaseTailSeconds(string backbone, double seconds) =>
+            _sessionLeaseReleaseTail.WithLabels(_instance, Canon(backbone)).Observe(seconds);
 
         /// <inheritdoc />
         public void RecordSessionAcquireTimeout(string backbone) =>
@@ -637,6 +705,89 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
             _prometheusExporterUp.WithLabels(_instance).Set(up ? 1 : 0);
 
         /// <inheritdoc />
+        public void SetIcmpRttMilliseconds(string backbone, double rttMilliseconds) =>
+            _icmpRttMilliseconds.WithLabels(_instance, Canon(backbone)).Set(rttMilliseconds);
+
+        /// <inheritdoc />
+        public void SetIcmpProbeSuccess(string backbone, bool success) =>
+            _icmpProbeSuccess.WithLabels(_instance, Canon(backbone)).Set(success ? 1 : 0);
+
+        /// <inheritdoc />
+        public void EnsureCanonicalBackboneSeries()
+        {
+            foreach (var backbone in BackFillerRabbitMqTopology.ProviderBackbones)
+            {
+                var label = Canon(backbone);
+                SetSessionCapacity(backbone, maxSessions: 0, established: 0, usable: 0, busy: 0, idle: 0);
+                // Success is primed to 0 for every backbone. RTT is not primed: a zero RTT would be
+                // indistinguishable from a real measurement and would drag Grafana averages down.
+                SetIcmpProbeSuccess(backbone, success: false);
+
+                // Touch counter/histogram children so zero-valued series appear in text export.
+                _ = _articleWorkReceived.WithLabels(_instance, label);
+                _ = _articleCompleted.WithLabels(_instance, label);
+                _ = _articleBytesTotal.WithLabels(_instance, label);
+                _ = _nntpTxBytes.WithLabels(_instance, label);
+                _ = _nntpRxBytes.WithLabels(_instance, label);
+                _ = _nntpArticleNotFound.WithLabels(_instance, label);
+                _ = _nntpArticleTimeouts.WithLabels(_instance, label);
+                _ = _articleWorkProcessingFailures.WithLabels(_instance, label);
+                _ = _articleDownload.WithLabels(_instance, label);
+                _ = _articleCommandToStatus.WithLabels(_instance, label);
+                _ = _articlePayloadReceive.WithLabels(_instance, label);
+                _ = _articlePayloadBytes.WithLabels(_instance, label);
+                _ = _sessionAcquire.WithLabels(_instance, label);
+                _ = _sessionLease.WithLabels(_instance, label);
+                _ = _sessionLeaseToArticleCommand.WithLabels(_instance, label);
+                _ = _sessionLeaseReleaseTail.WithLabels(_instance, label);
+
+                foreach (var outcome in CanonicalOutcomes)
+                {
+                    _ = _articleWorkOutcomes.WithLabels(_instance, label, outcome);
+                }
+
+                foreach (var errorCategory in CanonicalErrorCategories)
+                {
+                    _ = _nntpErrors.WithLabels(_instance, label, errorCategory);
+                }
+
+                foreach (var statusClass in CanonicalStatusClasses)
+                {
+                    _ = _nntpArticleStatus.WithLabels(_instance, label, statusClass);
+                }
+            }
+        }
+
+        private static readonly string[] CanonicalOutcomes =
+        [
+            BackFillerPrometheusOutcomes.Found,
+            BackFillerPrometheusOutcomes.NotFound,
+            BackFillerPrometheusOutcomes.Failed,
+            BackFillerPrometheusOutcomes.ValidationFailed,
+            BackFillerPrometheusOutcomes.Cancelled,
+            BackFillerPrometheusOutcomes.Other,
+        ];
+
+        private static readonly string[] CanonicalErrorCategories =
+        [
+            BackFillerPrometheusErrorCategories.Timeout,
+            BackFillerPrometheusErrorCategories.Connection,
+            BackFillerPrometheusErrorCategories.Protocol,
+            BackFillerPrometheusErrorCategories.Transport,
+            BackFillerPrometheusErrorCategories.Validation,
+            BackFillerPrometheusErrorCategories.RabbitMq,
+            BackFillerPrometheusErrorCategories.Disconnect,
+            BackFillerPrometheusErrorCategories.Other,
+        ];
+
+        private static readonly string[] CanonicalStatusClasses =
+        [
+            BackFillerPrometheusArticleStatusClasses.Follows,
+            BackFillerPrometheusArticleStatusClasses.NotFound,
+            BackFillerPrometheusArticleStatusClasses.Other,
+        ];
+
+        /// <inheritdoc />
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -650,7 +801,10 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
             }
         }
 
-        /// <summary>Returns a stable backbone label string without allocating when already cached.</summary>
+        /// <summary>
+        /// Returns a stable backbone label string without allocating when already cached.
+        /// Known providers map to <see cref="BackFillerRabbitMqTopology.ProviderBackbones"/> spelling.
+        /// </summary>
         private string Canon(string backbone)
         {
             if (string.IsNullOrWhiteSpace(backbone))
@@ -658,7 +812,20 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
                 return "unknown";
             }
 
-            return _backboneCanon.GetOrAdd(backbone.Trim(), static key => key);
+            return _backboneCanon.GetOrAdd(
+                backbone.Trim(),
+                static key =>
+                {
+                    foreach (var canonical in BackFillerRabbitMqTopology.ProviderBackbones)
+                    {
+                        if (string.Equals(canonical, key, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return canonical;
+                        }
+                    }
+
+                    return key;
+                });
         }
 
         private static void AdjustGauge(Gauge.Child gauge, int delta)
@@ -708,7 +875,19 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
             {
             }
 
+            public void RecordNntpArticleCompleted(string backbone)
+            {
+            }
+
             public void ObserveArticlePayloadBytes(string backbone, long bytes)
+            {
+            }
+
+            public void RecordNntpTxBytes(string backbone, long bytes)
+            {
+            }
+
+            public void RecordNntpRxBytes(string backbone, long bytes)
             {
             }
 
@@ -717,6 +896,18 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
             }
 
             public void ObserveSessionAcquireSeconds(string backbone, double seconds)
+            {
+            }
+
+            public void ObserveSessionLeaseSeconds(string backbone, double seconds)
+            {
+            }
+
+            public void ObserveSessionLeaseToArticleCommandSeconds(string backbone, double seconds)
+            {
+            }
+
+            public void ObserveSessionLeaseReleaseTailSeconds(string backbone, double seconds)
             {
             }
 
@@ -867,6 +1058,18 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
             }
 
             public void SetPrometheusExporterUp(bool up)
+            {
+            }
+
+            public void SetIcmpRttMilliseconds(string backbone, double rttMilliseconds)
+            {
+            }
+
+            public void SetIcmpProbeSuccess(string backbone, bool success)
+            {
+            }
+
+            public void EnsureCanonicalBackboneSeries()
             {
             }
         }

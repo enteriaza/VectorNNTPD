@@ -40,8 +40,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting
     public sealed class BackFillerHostCompositionTests
     {
         /// <summary>
-        /// Hosted service order (fifteen BackFiller-hosted services ending with
-        /// <see cref="PrometheusPushExporterHostedService"/> after <see cref="SilentConsumerMonitorHostedService"/>),
+        /// Hosted service order (sixteen BackFiller-hosted services ending with
+        /// <see cref="BackFillerIcmpProbeHostedService"/> after <see cref="PrometheusPushExporterHostedService"/>),
         /// application-service triple (DNS, ACME, listener), and key singleton aliases match the current composition contract.
         /// </summary>
         [Fact]
@@ -53,7 +53,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting
             var hosted = host.Services.GetServices<IHostedService>()
                 .Where(static service => service.GetType().Assembly == typeof(BackFillerServiceCollectionExtensions).Assembly)
                 .ToArray();
-            Assert.Equal(15, hosted.Length);
+            Assert.Equal(16, hosted.Length);
             Assert.IsType<SystemdLifecycleNotifier>(hosted[0]);
             Assert.IsType<SystemdWatchdogService>(hosted[1]);
             Assert.IsType<NntpDbServiceHostedAdapter>(hosted[2]);
@@ -72,6 +72,10 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting
             Assert.Same(host.Services.GetRequiredService<ArticleWorkConsumerService>(), hosted[12]);
             Assert.IsType<SilentConsumerMonitorHostedService>(hosted[13]);
             Assert.Same(host.Services.GetRequiredService<PrometheusPushExporterHostedService>(), hosted[14]);
+            Assert.IsType<BackFillerIcmpProbeHostedService>(hosted[15]);
+            var icmp = host.Services.GetRequiredService<IOptions<BackFillerIcmpProbeOptions>>().Value;
+            Assert.Equal(BackFillerIcmpProbeOptions.DefaultIntervalSeconds, icmp.IntervalSeconds);
+            Assert.Equal(BackFillerIcmpProbeOptions.DefaultTimeoutMilliseconds, icmp.TimeoutMilliseconds);
             Assert.Same(
                 host.Services.GetRequiredService<BackFillerApplicationHealth>(),
                 host.Services.GetRequiredService<IApplicationHealth>());

@@ -1,9 +1,11 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text;
 using VectorNNTPD.BackFillerService.Accounts;
 using VectorNNTPD.BackFillerService.Configuration;
 using VectorNNTPD.BackFillerService.Nntp;
+using VectorNNTPD.BackFillerService.RabbitMq;
 using VectorNNTPD.BackFillerService.Retention;
 using VectorNNTPD.Common.Core;
 using VectorNNTPD.Common.NntpDb;
@@ -35,6 +37,14 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
 
         /// <summary>Default push interval.</summary>
         internal static readonly TimeSpan DefaultPushInterval = TimeSpan.FromSeconds(5);
+
+        /// <summary>
+        /// Idle lifetime of a pooled Pushgateway connection.
+        /// Shorter than the Apache frontend <c>KeepAliveTimeout</c> of 30 seconds so the client
+        /// retires an idle socket before the reverse proxy closes it. Five-second pushes still reuse
+        /// the connection because that gap is below this idle timeout.
+        /// </summary>
+        internal static readonly TimeSpan DefaultPooledConnectionIdleTimeout = TimeSpan.FromSeconds(10);
 
         /// <summary>Bounded budget for Pushgateway grouping DELETE during shutdown.</summary>
         internal static readonly TimeSpan ShutdownDeleteBudget = TimeSpan.FromSeconds(2);
@@ -124,18 +134,22 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
         /// <summary>
         /// Creates the production Pushgateway HTTP handler: platform TLS certificate validation
         /// (OS trusted CAs), no custom trust callbacks, and no automatic redirects
-        /// (blocks HTTPS→HTTP downgrade).
+        /// (blocks HTTPS→HTTP downgrade). Idle pooled connections are retired after
+        /// <see cref="DefaultPooledConnectionIdleTimeout"/> so they are not reused after the
+        /// reverse proxy has closed them.
         /// </summary>
         /// <returns>Caller-owned <see cref="SocketsHttpHandler"/>.</returns>
         /// <remarks>
         /// <see cref="System.Net.Security.SslClientAuthenticationOptions.RemoteCertificateValidationCallback"/>
         /// is left unset so .NET validates the chain, expiry, EKU, and hostname against the
-        /// operating system's normal trust infrastructure.
+        /// operating system's normal trust infrastructure. <see cref="SocketsHttpHandler.PooledConnectionLifetime"/>,
+        /// <see cref="SocketsHttpHandler.ConnectTimeout"/>, and HTTP version policy remain BCL defaults.
         /// </remarks>
         internal static SocketsHttpHandler CreateDefaultPushHttpHandler() =>
             new()
             {
                 AllowAutoRedirect = false,
+                PooledConnectionIdleTimeout = DefaultPooledConnectionIdleTimeout,
             };
 
         /// <summary>Currently active push endpoint, or null when disabled. Test observation only.</summary>
@@ -371,6 +385,7 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
 
             var previousTimestamp = _publishedLastPushTimestamp;
             var pushTimestamp = _time.GetUtcNow().ToUnixTimeSeconds();
+            var started = Stopwatch.GetTimestamp();
             try
             {
                 // Stamp the heartbeat before collect so the Pushgateway payload carries this cycle's time.
@@ -402,8 +417,15 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
                 }
 
                 _metrics.SetLastPushTimestampSeconds(previousTimestamp);
-                OnPushFailure(new HttpRequestException(
-                    $"Pushgateway returned {(int)response.StatusCode} {response.ReasonPhrase}."));
+                OnPushFailure(
+                    new HttpRequestException(
+                        $"Pushgateway returned {(int)response.StatusCode} {response.ReasonPhrase}.",
+                        inner: null,
+                        statusCode: response.StatusCode),
+                    Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    cancellationToken.IsCancellationRequested,
+                    responseReceived: true,
+                    failureKind: "http_status");
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -413,7 +435,12 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
             catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
             {
                 _metrics.SetLastPushTimestampSeconds(previousTimestamp);
-                OnPushFailure(ex);
+                OnPushFailure(
+                    ex,
+                    Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    cancellationToken.IsCancellationRequested,
+                    responseReceived: false,
+                    failureKind: null);
             }
         }
 
@@ -445,7 +472,20 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
             }
         }
 
-        private void OnPushFailure(Exception ex)
+        /// <summary>
+        /// Records a push failure counter and, subject to the one-per-minute warning budget, logs diagnostics.
+        /// </summary>
+        /// <param name="ex">Failure thrown by HTTP or constructed from a non-success status.</param>
+        /// <param name="elapsedMs">Wall-clock duration of this push attempt.</param>
+        /// <param name="cancellationRequested">Whether the exporter loop token was cancelled.</param>
+        /// <param name="responseReceived">True when an HTTP status was received before classifying failure.</param>
+        /// <param name="failureKind">Override for HTTP-status failures; otherwise derived from <paramref name="ex"/>.</param>
+        private void OnPushFailure(
+            Exception ex,
+            double elapsedMs,
+            bool cancellationRequested,
+            bool responseReceived,
+            string? failureKind)
         {
             _metrics.RecordPrometheusPushFailure();
             _metrics.SetPrometheusExporterUp(false);
@@ -457,11 +497,71 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
                 || _time.GetElapsedTime(last) >= PushFailureLogInterval)
             {
                 Interlocked.Exchange(ref _lastPushFailureLogTimestamp, now);
+                var http = ex as HttpRequestException;
                 PrometheusExporterLogMessages.PushFailed(
                     _logger,
+                    ex,
                     PrometheusUrlInterpreter.RedactForLog(ActiveEndpoint),
-                    ex.GetType().Name);
+                    ex.GetType().Name,
+                    http is null ? "-" : http.HttpRequestError.ToString(),
+                    http?.StatusCode is { } status
+                        ? ((int)status).ToString(CultureInfo.InvariantCulture)
+                        : "-",
+                    ex.InnerException?.GetType().Name ?? "-",
+                    BoundLogText(ex.InnerException?.Message),
+                    failureKind ?? ClassifyPushFailure(ex),
+                    elapsedMs,
+                    cancellationRequested,
+                    responseReceived);
             }
+        }
+
+        /// <summary>
+        /// Classifies a thrown push failure that did not produce an HTTP status response.
+        /// </summary>
+        /// <param name="ex">Exception from <c>HttpClient</c> or collect.</param>
+        /// <returns>
+        /// <c>timeout</c> when the inner exception is <see cref="TimeoutException"/>;
+        /// <c>canceled</c> for other <see cref="OperationCanceledException"/>;
+        /// <c>transport</c> for <see cref="HttpRequestException"/>; otherwise <c>other</c>.
+        /// </returns>
+        internal static string ClassifyPushFailure(Exception ex)
+        {
+            if (ex is OperationCanceledException)
+            {
+                if (ex.InnerException is TimeoutException)
+                {
+                    return "timeout";
+                }
+
+                return "canceled";
+            }
+
+            if (ex is HttpRequestException)
+            {
+                return "transport";
+            }
+
+            return "other";
+        }
+
+        /// <summary>Bounds exception text for structured logs; never used for payloads or headers.</summary>
+        private static string BoundLogText(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return "-";
+            }
+
+            var trimmed = value.Trim();
+            var newline = trimmed.IndexOfAny(['\r', '\n']);
+            if (newline >= 0)
+            {
+                trimmed = trimmed[..newline];
+            }
+
+            const int maxLength = 256;
+            return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength];
         }
 
         /// <summary>
@@ -527,7 +627,10 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
         /// <summary>
         /// Samples process retention, memory, and per-backbone session capacity outside the ARTICLE hot path.
         /// </summary>
-        private void SampleLocalState()
+        /// <remarks>
+        /// Internal for tests that assert zero series for canonical backbones absent from the catalog.
+        /// </remarks>
+        internal void SampleLocalState()
         {
             _metrics.SetRetentionGauges(
                 _retention.RetainedCount,
@@ -543,6 +646,19 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
                 GC.CollectionCount(0),
                 GC.CollectionCount(1),
                 GC.CollectionCount(2));
+
+            // Reset all canonical backbones to zero, then overlay catalog providers so absent
+            // backbones still export established/idle/busy = 0.
+            foreach (var backbone in BackFillerRabbitMqTopology.ProviderBackbones)
+            {
+                _metrics.SetSessionCapacity(
+                    backbone,
+                    maxSessions: 0,
+                    established: 0,
+                    usable: 0,
+                    busy: 0,
+                    idle: 0);
+            }
 
             foreach (var provider in _catalog.Providers)
             {

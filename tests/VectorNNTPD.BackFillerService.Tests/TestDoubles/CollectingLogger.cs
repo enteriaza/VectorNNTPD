@@ -7,7 +7,13 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
     /// <param name="EventId">Event id passed to the log call.</param>
     /// <param name="Message">Formatted message; a second entry may be added for <see cref="Exception.Message"/>.</param>
     /// <param name="State">Logger state passed to <see cref="ILogger.Log{TState}"/>. Null on the extra exception-message entry.</param>
-    internal readonly record struct CollectedLog(LogLevel Level, EventId EventId, string Message, object? State = null);
+    /// <param name="Exception">Exception passed to the log call, when present.</param>
+    internal readonly record struct CollectedLog(
+        LogLevel Level,
+        EventId EventId,
+        string Message,
+        object? State = null,
+        Exception? Exception = null);
 
     /// <summary>
     /// <see cref="ILogger{T}"/> double that records formatted messages (and exception messages) for assertions.
@@ -61,10 +67,10 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
             var message = formatter(state, exception);
             lock (_entries)
             {
-                _entries.Add(new CollectedLog(logLevel, eventId, message, state));
+                _entries.Add(new CollectedLog(logLevel, eventId, message, state, exception));
                 if (exception is not null)
                 {
-                    _entries.Add(new CollectedLog(logLevel, eventId, exception.Message));
+                    _entries.Add(new CollectedLog(logLevel, eventId, exception.Message, State: null, Exception: exception));
                 }
             }
         }
