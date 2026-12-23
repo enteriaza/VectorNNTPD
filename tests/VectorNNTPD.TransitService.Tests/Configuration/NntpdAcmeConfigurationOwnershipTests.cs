@@ -268,9 +268,7 @@ public sealed class NntpdAcmeConfigurationOwnershipTests
         return new Dictionary<string, string?>
         {
             [$"{NntpdOptions.SectionName}:ServerId"] = "1",
-            [$"{NntpdOptions.SectionName}:{NntpdOptions.XTraceKeyConfigurationKey}"] =
-                TestHostFactory.TestXTraceKey,
-            [$"{NntpdOptions.SectionName}:LogDir"] = TestHostFactory.NewTestLogDir(),
+                        [$"{NntpdOptions.SectionName}:LogDir"] = TestHostFactory.NewTestLogDir(),
             [$"{NntpdOptions.SectionName}:AcmeDirectoryUrl"] = NntpdDirectoryUrl,
             [$"{NntpdOptions.SectionName}:AcmeEmail"] = "nntpd-section-must-not-bind@example.test",
             [$"{NntpdOptions.SectionName}:AcmeRenewalThresholdDays"] = "14",

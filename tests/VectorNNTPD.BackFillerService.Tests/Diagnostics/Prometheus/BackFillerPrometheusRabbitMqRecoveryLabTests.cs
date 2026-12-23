@@ -63,7 +63,6 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
                 var first = await SilentConsumerLabHarness.WaitForRunningSessionAsync(
                     consumer,
                     TimeSpan.FromSeconds(60));
-                var firstGeneration = first.Generation;
                 var beforeText = await CollectAsync(metrics.Registry);
                 Assert.Equal(0, CounterValue(beforeText, "backfiller_rabbitmq_channel_recoveries_total", "Giganews"));
                 Assert.Equal(0, ProcessCounterValue(beforeText, "backfiller_rabbitmq_connection_recoveries_total"));
@@ -403,7 +402,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
                     () =>
                     {
                         afterText = CollectAsync(metrics.Registry).GetAwaiter().GetResult();
-                        return CounterValue(afterText, "backfiller_rabbitmq_redeliveries_total", "Giganews") == 1;
+                        return Math.Abs(CounterValue(afterText, "backfiller_rabbitmq_redeliveries_total", "Giganews") - 1) < 0.5;
                     },
                     TimeSpan.FromSeconds(30));
                 Assert.Equal(1, CounterValue(afterText, "backfiller_rabbitmq_redeliveries_total", "Giganews"));

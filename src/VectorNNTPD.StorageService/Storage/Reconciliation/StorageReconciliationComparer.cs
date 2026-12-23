@@ -286,8 +286,22 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                     continue;
                 }
 
-                var full = Path.GetFullPath(
-                    Path.Combine(volumeRoot, row.RelativePath.Replace('/', Path.DirectorySeparatorChar)));
+                if (!StorageRelativePath.TryResolveContainedRelative(volumeRoot, row.RelativePath, out var full))
+                {
+                    snapshot.CorruptOrIncomplete++;
+                    Report(
+                        onDiscrepancy,
+                        snapshot,
+                        new StorageReconciliationDiscrepancy(
+                            StorageReconciliationDiscrepancyKind.CorruptOrIncompleteSegment,
+                            volumeId,
+                            durableVolumeKey,
+                            row.SegmentId,
+                            row.RelativePath,
+                            "relative-path-escapes-root"));
+                    continue;
+                }
+
                 if (!volumeReadable)
                 {
                     Report(

@@ -160,10 +160,61 @@ Edit JSON as root after install, or supply overrides in the role environment fil
 | Dependency | Where configured | Notes |
 |------------|------------------|-------|
 | MySQL (`ConnectionStrings:NntpDB`) | **Mandatory** in `/etc/vectornntp/<role>.env` as `ConnectionStrings__NntpDB` | Placeholder in the example fails at NntpDB startup check; a missing key fails validation earlier. |
-| `NNTPD__XTRACEKEY` | **Mandatory** in the role environment file | 32-byte key as 64 hex or Base64. Never commit the real value. |
-| Redis (`Redis` section) | Host JSON / site overrides | Session state, transit peer state, PostFilter quotas/history as enabled for the role. |
+| POST `X-Trace` key | MySQL `nntpsharedconfig.xtracekey` only | Central 32-byte AES-256 key as 64 hex characters or Base64. Loaded through `NntpDb` at startup and refreshed with the shared-configuration snapshot. Never log the value. |
+| Redis (`Redis` section) | Host JSON / site overrides | Session state, transit peer state, PostFilter quotas/history as enabled for the role. Reader also stores a 10-second account-record cache here. |
+| Redis account-cache encryption key | MySQL `nntpsharedconfig.accountcacheencryptionkey` only | Central 32-byte AES-256-GCM key for Redis account-cache values, as 64 hex characters or Base64. Loaded through `NntpDb` at startup and refreshed with the shared-configuration snapshot. Never log the value. |
 | RabbitMQ | MySQL `nntpsharedconfig` only (connectivity + workload columns) | Apply connectivity + exclusive DDL before deploy. Do not put broker passwords in Git. |
 | Cloudflare / ACME | Site policy via shared config / JSON | Certificate issuance and DNS publication when enabled. |
+
+#### Redis account-cache encryption
+
+Reader caches `nntpusers` account records in Redis for 10 seconds so a burst of logins for one account does not repeatedly query MySQL. The Redis key is `nntpd:account:` followed by the SHA-256 hex digest of the account name. The value is an AES-256-GCM envelope:
+
+| Offset | Length | Content |
+|--------|--------|---------|
+| 0 | 1 | Envelope version `3` |
+| 1 | 12 | Random nonce |
+| 13 | 16 | Authentication tag |
+| 29 | remainder | Ciphertext of the existing account-cache codec payload |
+
+The envelope version and the Redis key are authenticated associated data. A new nonce is generated for every write. A missing, truncated, plaintext, or tampered value is a cache miss and Reader reloads the account from MySQL. Reader never writes a plaintext account-cache value.
+
+The account-cache key is `nntpsharedconfig.accountcacheencryptionkey`. Reader and Transit load it through `NntpDb` during startup, before listeners accept connections. Startup fails when the column is missing or is not a 32-byte key. The same row is refreshed by the existing 60-second shared-configuration refresh. There is no environment-variable or host-JSON source for this key. Do not configure it independently on individual servers.
+
+Rolling deployment: an upgraded Reader treats a legacy plaintext cache value as a miss and replaces it with an encrypted envelope. An older Reader does not understand envelope version 3 and treats that value as a miss. Authentication continues through MySQL. After every Reader is upgraded, any remaining plaintext entries expire within the unchanged 10-second lifetime. Rotating the key likewise turns existing envelopes into misses for at most 10 seconds.
+
+#### Central X-Trace and account-cache keys
+
+Both cryptographic keys live in the single `nntpsharedconfig` row:
+
+| Column | Purpose | Validation |
+|--------|---------|------------|
+| `xtracekey` | POST `X-Trace` AES-256-GCM key | Required. Exactly 32 bytes, encoded as 64 hex characters or Base64. |
+| `accountcacheencryptionkey` | Redis account-cache AES-256-GCM key | Required. Exactly 32 bytes, encoded as 64 hex characters or Base64. |
+
+`docs/schema/nntpsharedconfig-crypto-keys.sql` adds both columns and fills an empty column with `LOWER(HEX(RANDOM_BYTES(32)))`. MySQL generates the two keys independently. Re-running the script does not replace a key that is already present. Apply that script before deploying hosts that select these columns.
+
+Reader, Transit, Storage, and BackFiller read both columns through `NntpDb`. Reader and Transit validate both values during startup and publish them to the X-Trace protector and the account-cache cipher before listeners accept connections. A missing, malformed, or wrong-length value fails startup. The former environment variables for these keys are not read. All Reader and Transit instances that use the same database therefore share the same key material.
+
+The existing shared-configuration refresh reloads both columns every 60 seconds. A valid snapshot replaces the active keys. A failed refresh keeps the last known-good snapshot, including both keys. Each consumer swaps its own key reference in one write, so one encrypt or decrypt operation uses one complete key.
+
+To rotate either key deliberately, update only that column with a newly generated 32-byte value:
+
+```sql
+UPDATE nntpsharedconfig
+   SET xtracekey = LOWER(HEX(RANDOM_BYTES(32)));
+
+UPDATE nntpsharedconfig
+   SET accountcacheencryptionkey = LOWER(HEX(RANDOM_BYTES(32)));
+```
+
+Rotate one column at a time. Do not copy one key into the other column.
+
+After an X-Trace rotation, a running Reader keeps the previously observed X-Trace key for decryption only, so a token produced before that instance observed the new key can still be read. New tokens use the new key. A Reader that starts after the rotation knows only the current central key.
+
+After an account-cache rotation, entries encrypted with the previous key cannot be decrypted. Those entries are cache misses, and authentication falls back to MySQL. The next write stores a new AES-256-GCM envelope under the new key. Instances that have not yet refreshed still use the previous key for at most one refresh interval, so a value written by a lagging instance is a miss for an instance that has already rotated. That remains a cache miss, not a plaintext fallback, and the 10-second cache lifetime is unchanged.
+
+The MySQL `nntpusers.account_pass` storage format is unchanged. Its password encryption key is derived from a hash of the account name. That is an accepted architectural limitation and is independent of the Redis account-cache key. Changing it requires a separate coordinated database migration.
 
 ### 6. Schema preparation
 
@@ -171,7 +222,8 @@ Before enabling PostFilter or account art-type features that depend on the check
 
 1. Apply `docs/schema/postfilter.sql` on the site database when PostFilter tables are required.
 2. Apply `docs/schema/nntpusers-account-art-type.sql` when that column/feature is required.
-3. Confirm `nntpsharedconfig` and other existing operational tables match the site’s current VectorNNTPD expectations.
+3. Apply `docs/schema/nntpsharedconfig-crypto-keys.sql` so `nntpsharedconfig.xtracekey` and `nntpsharedconfig.accountcacheencryptionkey` exist and are populated.
+4. Confirm `nntpsharedconfig` and other existing operational tables match the site’s current VectorNNTPD expectations.
 
 ### 7. Service startup and health verification
 

@@ -14,6 +14,37 @@ namespace VectorNNTPD.ReaderService.Tests.Session;
 public sealed class NntpStartTlsTests
 {
     [Fact]
+    public async Task StartTls_StalledHandshake_ClosesTheSession()
+    {
+        var previous = VectorNNTPD.ReaderService.Networking.Listeners.NntpTlsListenerService.TlsHandshakeDeadline;
+        VectorNNTPD.ReaderService.Networking.Listeners.NntpTlsListenerService.TlsHandshakeDeadline = TimeSpan.FromMilliseconds(200);
+        try
+        {
+            var pfx = TransportTestShared.CreatePfx("nntpd01.usenet.ninja");
+            await using var host = await TransportTestHost.StartPlainWithCertificateAsync(pfx);
+            using var clientSocket = await host.ConnectPlainClientAsync();
+            await using var server = await host.AcceptAsync();
+
+            var sessionTask = new NntpSession(
+                    server,
+                    NullLogger<NntpSession>.Instance,
+                    certificateProvider: host.CertificateProvider)
+                .RunAsync();
+
+            Assert.StartsWith("201 ", await ReadPlainLineAsync(clientSocket), StringComparison.Ordinal);
+            await clientSocket.SendAsync("STARTTLS\r\n"u8.ToArray());
+            Assert.StartsWith("382 ", await ReadPlainLineAsync(clientSocket), StringComparison.Ordinal);
+
+            await sessionTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(server.IsCompleted);
+        }
+        finally
+        {
+            VectorNNTPD.ReaderService.Networking.Listeners.NntpTlsListenerService.TlsHandshakeDeadline = previous;
+        }
+    }
+
+    [Fact]
     public async Task StartTls_Success_Stress_NoUnconsumedPlaintextFalsePositive()
     {
         // Expose the historical ClientHello→Input race under normal AuthenticateAsClient timing.

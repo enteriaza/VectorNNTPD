@@ -158,7 +158,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     snap);
             }
 
-            var maxCold = ColdJbodCapacityPolicy.MaximumColdBytes(probe.TotalBytes);
+            long maxCold;
             var usage = _store.MeasureColdUsage(volumeId, jbodPath);
             var accounted = usage.ColdSegmentBytes + usage.TemporaryMigrationBytes + gate.ReservedBytes;
             var evicted = 0;

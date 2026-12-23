@@ -260,7 +260,8 @@ namespace VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor
             baseUrl = baseCandidate;
             username = rabbit.Username;
             password = rabbit.Password;
-            requestTimeoutSeconds = rabbit.Management?.RequestTimeoutSeconds
+            // BaseUrl was non-whitespace above, so Management is present.
+            requestTimeoutSeconds = rabbit.Management!.RequestTimeoutSeconds
                 ?? SilentConsumerMonitorDefaults.ManagementHttpTimeoutSeconds;
             failure = string.Empty;
             return true;

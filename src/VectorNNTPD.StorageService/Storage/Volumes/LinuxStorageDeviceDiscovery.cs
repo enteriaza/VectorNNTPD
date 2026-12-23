@@ -141,11 +141,14 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                         string target;
                         try
                         {
-                            target = Path.GetFullPath(Path.Combine(_byIdDir, Path.GetFileName(link)));
+                            target = Path.GetFullPath(StorageRelativePath.CombineUnderCheckedSegment(_byIdDir, Path.GetFileName(link)));
                             if (File.Exists(link) || Directory.Exists(link))
                             {
-                                target = Path.GetFullPath(
-                                    Path.Combine(_byIdDir, NativeReadLink(link) ?? Path.GetFileName(link)));
+                                // by-id links may name an absolute device node or a relative ../ target.
+                                var linkTarget = NativeReadLink(link) ?? Path.GetFileName(link);
+                                target = Path.IsPathRooted(linkTarget)
+                                    ? Path.GetFullPath(linkTarget)
+                                    : Path.GetFullPath(Path.Join(_byIdDir, linkTarget));
                             }
                         }
                         catch (Exception)
@@ -185,8 +188,8 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                 var block = ResolveBlockName(sourceDevice);
                 if (!string.IsNullOrWhiteSpace(block))
                 {
-                    model = ReadSysfs(Path.Combine(_sysBlockDir, block, "device", "model"));
-                    serial ??= ReadSysfs(Path.Combine(_sysBlockDir, block, "device", "serial"));
+                    model = ReadSysfs(StorageRelativePath.CombineUnderCheckedSegment(_sysBlockDir, block, "device", "model"));
+                    serial ??= ReadSysfs(StorageRelativePath.CombineUnderCheckedSegment(_sysBlockDir, block, "device", "serial"));
                     controllerId = ResolveControllerId(block);
                 }
             }
@@ -216,14 +219,14 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
         {
             try
             {
-                var deviceLink = Path.Combine(_sysBlockDir, blockName, "device");
+                var deviceLink = StorageRelativePath.CombineUnderCheckedSegment(_sysBlockDir, blockName, "device");
                 if (!Directory.Exists(deviceLink) && !File.Exists(deviceLink))
                 {
                     return null;
                 }
 
                 // Walk to a host adapter directory name when present.
-                var current = new DirectoryInfo(Path.Combine(_sysBlockDir, blockName));
+                var current = new DirectoryInfo(StorageRelativePath.CombineUnderCheckedSegment(_sysBlockDir, blockName));
                 for (var i = 0; i < 8 && current.Parent is not null; i++)
                 {
                     current = current.Parent;

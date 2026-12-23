@@ -116,9 +116,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
         [Fact]
         public void DetachInner_releases_cleartext_without_disposing_it()
         {
-            var inner = new MemoryStream();
+            using var inner = new MemoryStream();
             var counted = (NntpByteCountingStream)NntpByteCountingStream.Wrap(inner, "Giganews");
-            var detached = counted.DetachInner();
+            using var detached = counted.DetachInner();
             Assert.Same(inner, detached);
             Assert.Throws<ObjectDisposedException>(() => counted.Flush());
             detached.WriteByte(1);

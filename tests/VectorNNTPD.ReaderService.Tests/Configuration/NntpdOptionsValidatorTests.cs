@@ -322,11 +322,10 @@ public sealed class NntpdOptionsValidatorTests
     }
 
     [Fact]
-    public void Validate_Succeeds_ForDefaultXTraceKeyWhenConfigured()
+    public void Validate_Succeeds_WithoutLocalXTraceKey()
     {
         var options = TestHostFactory.CreateValidOptions();
-        Assert.Equal(TestHostFactory.TestXTraceKey, options.XTraceKey);
-        Assert.True(XTraceKeyParser.TryDecode(options.XTraceKey, out var key));
+        Assert.True(XTraceKeyParser.TryDecode(TestHostFactory.TestXTraceKey, out var key));
         Assert.Equal(32, key!.Length);
         Assert.True(CreateValidator().Validate(null, options).Succeeded);
     }
@@ -336,29 +335,42 @@ public sealed class NntpdOptionsValidatorTests
     [InlineData("   ")]
     [InlineData("not-a-key")]
     [InlineData("0123456789abcdef")]
-    public void Validate_Fails_ForInvalidXTraceKey(string value)
+    public void CentralXTraceKey_RejectsInvalidValue(string value)
     {
-        var options = TestHostFactory.CreateValidOptions();
-        options.XTraceKey = value;
-        var result = CreateValidator().Validate(null, options);
-        Assert.True(result.Failed);
-        Assert.Contains(result.Failures!, static f => f.Contains(NntpdOptions.XTraceKeyConfigurationKey, StringComparison.Ordinal));
-        var joined = NntpdOptionsValidator.JoinFailures(result);
+        var candidate = new VectorNNTPD.Common.NntpDb.NntpSharedConfigurationCandidate(
+            1024,
+            "news.example",
+            null,
+            "https://acme-v02.api.letsencrypt.org/directory",
+            14,
+            "5811a29d39a0732afb5f160c9b137c3d",
+            "usenet.ninja",
+            XTraceKey: value,
+            AccountCacheEncryptionKey: TestHostFactory.TestAccountCacheEncryptionKey);
+        var failure = Assert.Throws<InvalidOperationException>(() => VectorNNTPD.Common.NntpDb.NntpSharedConfigurationReader.Validate([candidate]));
+        Assert.Contains("nntpsharedconfig.xtracekey", failure.Message, StringComparison.Ordinal);
         if (!string.IsNullOrWhiteSpace(value))
         {
-            Assert.DoesNotContain(value.Trim(), joined, StringComparison.Ordinal);
+            Assert.DoesNotContain(value.Trim(), failure.Message, StringComparison.Ordinal);
         }
     }
 
     [Fact]
-    public void Validate_Fails_ForInvalidXTracePreviousKey()
+    public void CentralXTraceKey_RejectsInvalidLength()
     {
-        var options = TestHostFactory.CreateValidOptions();
-        options.XTracePreviousKey = "short";
-        var result = CreateValidator().Validate(null, options);
-        Assert.True(result.Failed);
-        Assert.Contains(result.Failures!, static f => f.Contains(NntpdOptions.XTracePreviousKeyConfigurationKey, StringComparison.Ordinal));
-        Assert.DoesNotContain("short", NntpdOptionsValidator.JoinFailures(result), StringComparison.Ordinal);
+        var candidate = new VectorNNTPD.Common.NntpDb.NntpSharedConfigurationCandidate(
+            1024,
+            "news.example",
+            null,
+            "https://acme-v02.api.letsencrypt.org/directory",
+            14,
+            "5811a29d39a0732afb5f160c9b137c3d",
+            "usenet.ninja",
+            XTraceKey: "short",
+            AccountCacheEncryptionKey: TestHostFactory.TestAccountCacheEncryptionKey);
+        var failure = Assert.Throws<InvalidOperationException>(() => VectorNNTPD.Common.NntpDb.NntpSharedConfigurationReader.Validate([candidate]));
+        Assert.Contains("nntpsharedconfig.xtracekey", failure.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("short", failure.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -393,17 +405,19 @@ public sealed class NntpdOptionsValidatorTests
     }
 
     [Fact]
-    public void BindConfiguration_HonoursXTraceKey()
+    public void BindConfiguration_DoesNotHonourXTraceKey()
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Nntpd:XTraceKey"] = TestHostFactory.TestXTraceKey,
+                ["Nntpd:XTracePreviousKey"] = TestHostFactory.TestXTraceKey,
             })
             .Build();
         var options = new NntpdOptions();
         configuration.GetSection("Nntpd").Bind(options);
-        Assert.Equal(TestHostFactory.TestXTraceKey, options.XTraceKey);
+        Assert.Null(typeof(NntpdOptions).GetProperty("XTraceKey"));
+        Assert.Null(typeof(NntpdOptions).GetProperty("XTracePreviousKey"));
     }
 
     [Fact]
@@ -1106,8 +1120,7 @@ public sealed class NntpdConfigurationTests
                        "ServerId": 7,
                        "DnsSuffix": "example.test",
                        "CloudFlareApiKey": "unit-test-cloudflare-api-key",
-                       "CloudFlareZoneId": "5811a29d39a0732afb5f160c9b137c3d",
-                       "XTraceKey": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                       "CloudFlareZoneId": "5811a29d39a0732afb5f160c9b137c3d"
                      }
                    }
                    """;
@@ -1162,9 +1175,7 @@ public sealed class NntpdConfigurationTests
                     new Dictionary<string, string?>
                     {
                         [$"{NntpdOptions.SectionName}:ServerId"] = "1",
-                        [$"{NntpdOptions.SectionName}:{NntpdOptions.XTraceKeyConfigurationKey}"] =
-                            TestHostFactory.TestXTraceKey,
-                        [$"{NntpdOptions.SectionName}:BindAddress:0"] = "*",
+                                                [$"{NntpdOptions.SectionName}:BindAddress:0"] = "*",
                         [$"{NntpdOptions.SectionName}:CloudFlareApiKey"] = "from-json-should-be-overridden",
                         [$"{NntpdOptions.SectionName}:CloudFlareZoneId"] = "5811a29d39a0732afb5f160c9b137c3d",
                     })
@@ -1261,7 +1272,9 @@ public sealed class NntpdConfigurationTests
                 "https://acme.example.test/directory",
                 14,
                 zoneId,
-                "usenet.ninja"),
+                "usenet.ninja",
+                XTraceKey: TestHostFactory.TestXTraceKey,
+                AccountCacheEncryptionKey: TestHostFactory.TestAccountCacheEncryptionKey),
         ]));
         Assert.Contains("cloudflarezoneid", ex.Message, StringComparison.Ordinal);
     }
@@ -1298,7 +1311,9 @@ public sealed class NntpdConfigurationTests
                 "https://acme.example.test/directory",
                 14,
                 string.Empty,
-                "usenet.ninja"),
+                "usenet.ninja",
+                XTraceKey: TestHostFactory.TestXTraceKey,
+                AccountCacheEncryptionKey: TestHostFactory.TestAccountCacheEncryptionKey),
         ]));
         Assert.Contains("cloudflarezoneid", ex.Message, StringComparison.Ordinal);
     }
@@ -1311,8 +1326,7 @@ public sealed class NntpdConfigurationTests
                      "Nntpd": {
                        "CloudFlareApiKey": "unit-test-cloudflare-api-key",
                        "CloudFlareZoneId": "5811a29d39a0732afb5f160c9b137c3d",
-                       "ServerId": 1,
-                       "XTraceKey": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                       "ServerId": 1
                      }
                    }
                    """;
@@ -1664,7 +1678,9 @@ public sealed class NntpdConfigurationTests
                 "https://acme.example.test/directory",
                 14,
                 "0123456789abcdef0123456789abcdef",
-                suffix),
+                suffix,
+                XTraceKey: TestHostFactory.TestXTraceKey,
+                AccountCacheEncryptionKey: TestHostFactory.TestAccountCacheEncryptionKey),
         ]));
         Assert.Contains("dnssuffix", ex.Message, StringComparison.Ordinal);
     }
@@ -1845,12 +1861,10 @@ public sealed class NntpdConfigurationTests
         Assert.Equal("VECTOR__CLOUDFLAREAPIKEY", NntpdOptions.CloudFlareApiKeyEnvironmentVariable);
         Assert.Equal("VECTOR__CLOUDFLAREZONEID", NntpdOptions.CloudFlareZoneIdEnvironmentVariable);
         Assert.Equal("NNTPD__SERVERID", NntpdOptions.ServerIdEnvironmentVariable);
-        Assert.Equal("NNTPD__XTRACEKEY", NntpdOptions.XTraceKeyEnvironmentVariable);
-        Assert.Equal("NNTPD__XTRACEPREVIOUSKEY", NntpdOptions.XTracePreviousKeyEnvironmentVariable);
         Assert.Equal("NNTPD__NEWSMASTERUSER", NntpdOptions.NewsmasterUserEnvironmentVariable);
         Assert.Equal("NNTPD__NEWSMASTERPASSWORD", NntpdOptions.NewsmasterPasswordEnvironmentVariable);
         Assert.False(VectorEnvironment.IsCanonicalName(NntpdOptions.ServerIdEnvironmentVariable));
-        Assert.False(VectorEnvironment.IsCanonicalName(NntpdOptions.XTraceKeyEnvironmentVariable));
+        Assert.Null(typeof(NntpdOptions).GetProperty("XTraceKey"));
         Assert.False(VectorEnvironment.IsCanonicalName(NntpdOptions.NewsmasterPasswordEnvironmentVariable));
     }
 
@@ -1874,7 +1888,7 @@ public sealed class NntpdConfigurationTests
         AcmeCloudflareOptions.OverlaySharedFromRoot(options, configuration);
 
         Assert.Equal(12, options.ServerId);
-        Assert.Equal(TestHostFactory.TestXTraceKey, options.XTraceKey);
+        Assert.Null(typeof(NntpdOptions).GetProperty("XTraceKey"));
         Assert.True(string.IsNullOrEmpty(options.NewsmasterPassword));
     }
 
@@ -1893,9 +1907,7 @@ public sealed class NntpdConfigurationTests
             new Dictionary<string, string?>
             {
                 [$"{NntpdOptions.SectionName}:LogDir"] = TestHostFactory.NewTestLogDir(),
-                [$"{NntpdOptions.SectionName}:{NntpdOptions.XTraceKeyConfigurationKey}"] =
-                    TestHostFactory.TestXTraceKey,
-            });
+                            });
         builder.Services.AddSingleton<ILocalIpAddressAssignee>(new FakeLocalIpAddressAssignee(assignAll: true));
         builder.Services.AddSingleton<ICloudflareDnsClient>(new FakeCloudflareDnsClient());
         builder.Services.AddSingleton<IRedisConnectionFactory, FakeRedisConnectionFactory>();
@@ -1913,7 +1925,7 @@ public sealed class NntpdConfigurationTests
             new Dictionary<string, string?>
             {
                 ["Redis:Host:0"] = "127.0.0.1",
-                ["RabbitMQ:Hosts:0"] = "127.0.0.1",
+                                ["RabbitMQ:Hosts:0"] = "127.0.0.1",
                 ["RabbitMQ:Username"] = "guest",
                 ["RabbitMQ:Password"] = "guest",
                 ["RabbitMQ:Management:BaseUrl"] = "http://127.0.0.1:15672",
@@ -1941,7 +1953,7 @@ public sealed class NntpdConfigurationTests
                 [$"{NntpdOptions.SectionName}:BindAddress:1"] = null,
                 [$"{NntpdOptions.SectionName}:LogDir"] = TestHostFactory.NewTestLogDir(),
                 ["Redis:Host:0"] = "127.0.0.1",
-                ["RabbitMQ:Hosts:0"] = "127.0.0.1",
+                                ["RabbitMQ:Hosts:0"] = "127.0.0.1",
                 ["RabbitMQ:Username"] = "guest",
                 ["RabbitMQ:Password"] = "guest",
                 ["RabbitMQ:Management:BaseUrl"] = "http://127.0.0.1:15672",

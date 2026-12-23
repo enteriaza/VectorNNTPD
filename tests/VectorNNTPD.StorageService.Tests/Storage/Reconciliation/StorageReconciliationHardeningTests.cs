@@ -827,7 +827,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
             var jbod = NewDir("rec-h-reapp-jbod");
             var indexDir = NewDir("rec-h-reapp-idx");
             var progressDir = NewDir("rec-h-reapp-prog");
-            var missing = Path.Combine(Path.GetTempPath(), "rec-h-reapp-missing-" + Guid.NewGuid().ToString("N"));
+            var missing = Path.Join(Path.GetTempPath(), "rec-h-reapp-missing-" + Guid.NewGuid().ToString("N"));
             try
             {
                 SegmentPathLayout.EnsureColdShardDirectories(jbod);
@@ -944,7 +944,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
         /// <param name="directory">Directory that holds the temporary index or inventory.</param>
         /// <returns>Result used by the surrounding StorageService test.</returns>
         private static StorageSqliteIndex CreateIndex(string directory, string fileName = "ArticlesDB.sqlite") =>
-            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(directory, fileName));
+            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Join(directory, fileName));
 
         /// <summary>
         /// Polls the predicate until true or the timeout elapses.
@@ -973,7 +973,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
         /// <returns>Path or text produced for the scenario.</returns>
         private static string NewDir(string prefix)
         {
-            var path = Path.Combine(Path.GetTempPath(), prefix + "-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Join(Path.GetTempPath(), prefix + "-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(path);
             return path;
         }

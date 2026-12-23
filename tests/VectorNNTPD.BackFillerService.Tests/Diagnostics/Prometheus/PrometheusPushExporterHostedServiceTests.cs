@@ -893,7 +893,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
                     AcmeDirectoryUrl: "https://acme.example/directory",
                     AcmeRenewalThresholdDays: 30,
                     CloudFlareZoneId: "zone",
-                    DnsSuffix: "example.test");
+                    DnsSuffix: "example.test",
+                    XTraceKey: SuccessfulNntpDbConnectionFactory.TestXTraceKey,
+                    AccountCacheEncryptionKey: SuccessfulNntpDbConnectionFactory.TestAccountCacheEncryptionKey);
         }
     }
 }

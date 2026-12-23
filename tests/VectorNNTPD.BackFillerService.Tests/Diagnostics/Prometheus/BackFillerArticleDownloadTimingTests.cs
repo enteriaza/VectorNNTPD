@@ -158,7 +158,6 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
             BackFillerPrometheusMetrics.Install(metrics);
             try
             {
-                var factory = new ScriptedNntpTransportFactory();
                 var session = new NntpProviderSession(
                     new BackFillerProviderDefinition("Giganews", "127.0.0.1", 119, false, null, null, 0, 1),
                     NntpSessionOptions.Default with

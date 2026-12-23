@@ -42,11 +42,28 @@ namespace VectorNNTPD.Common.Configuration
         /// <summary>Gets <c>{entry assembly name}.{environment}.json</c>.</summary>
         /// <param name="environmentName">Host environment name, for example <c>Development</c>.</param>
         /// <returns>The environment-specific JSON configuration filename.</returns>
-        /// <exception cref="ArgumentException"><paramref name="environmentName"/> is empty.</exception>
+        /// <exception cref="ArgumentException">
+        /// <paramref name="environmentName"/> is empty, or the resulting name is not a single file name.
+        /// </exception>
+        /// <remarks>
+        /// The environment name is embedded in one file name. Directory separators, a rooted name, and
+        /// <c>.</c> or <c>..</c> are rejected so the overlay cannot be resolved outside the content root.
+        /// </remarks>
         internal static string EnvironmentJsonFileName(string environmentName)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(environmentName);
-            return EntryAssemblyName + "." + environmentName + ".json";
+            var fileName = EntryAssemblyName + "." + environmentName + ".json";
+            if (environmentName.IndexOfAny(['/', '\\', '\0']) >= 0
+                || Path.IsPathRooted(environmentName)
+                || environmentName is "." or ".."
+                || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            {
+                throw new ArgumentException(
+                    "Environment name must be a single file-name component.",
+                    nameof(environmentName));
+            }
+
+            return fileName;
         }
 
         /// <summary>

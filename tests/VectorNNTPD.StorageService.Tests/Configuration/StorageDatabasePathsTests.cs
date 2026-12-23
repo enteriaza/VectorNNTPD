@@ -10,7 +10,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
         public void Default_DbDir_resolves_under_application_base()
         {
             var resolved = StorageDatabasePaths.ResolveDbDir(StorageServerOptions.DefaultDbDir);
-            var expected = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "Db"));
+            var expected = Path.GetFullPath(Path.Join(AppContext.BaseDirectory, "Db"));
             Assert.Equal(expected, resolved);
         }
 
@@ -19,14 +19,14 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
         public void Relative_DbDir_resolves_against_application_base()
         {
             var previous = Environment.CurrentDirectory;
-            var other = Path.Combine(Path.GetTempPath(), "vectornntp-cwd-" + Guid.NewGuid().ToString("N"));
+            var other = Path.Join(Path.GetTempPath(), "vectornntp-cwd-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(other);
             try
             {
                 Environment.CurrentDirectory = other;
                 var resolved = StorageDatabasePaths.ResolveDbDir("relative-db");
                 Assert.Equal(
-                    Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "relative-db")),
+                    Path.GetFullPath(Path.Join(AppContext.BaseDirectory, "relative-db")),
                     resolved);
                 Assert.DoesNotContain(
                     Path.GetFullPath(other),
@@ -50,7 +50,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
         [Fact]
         public void Absolute_DbDir_is_preserved()
         {
-            var absolute = Path.Combine(Path.GetTempPath(), "vectornntp-abs-db-" + Guid.NewGuid().ToString("N"));
+            var absolute = Path.Join(Path.GetTempPath(), "vectornntp-abs-db-" + Guid.NewGuid().ToString("N"));
             var resolved = StorageDatabasePaths.ResolveDbDir(absolute);
             Assert.Equal(Path.GetFullPath(absolute), resolved);
         }

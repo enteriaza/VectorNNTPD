@@ -82,4 +82,10 @@ public sealed class RedisOptionsTests
         Assert.True(result.Succeeded);
     }
 
+    [Fact]
+    public void RedisOptions_DoesNotExposeAccountCacheEncryptionKey()
+    {
+        Assert.Null(typeof(RedisOptions).GetProperty("AccountCacheEncryptionKey"));
+    }
+
 }

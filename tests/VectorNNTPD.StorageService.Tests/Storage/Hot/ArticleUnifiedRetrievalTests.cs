@@ -132,7 +132,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             Assert.True(h.Store.TryClaimOldestHotSegmentForMigration(out var victim));
             Assert.Equal(ParseSegmentId(hotFile), victim.SegmentId);
 
-            var jbod = Path.Combine(h.TempRoot, "jbod");
+            var jbod = Path.Join(h.TempRoot, "jbod");
             var coldFinal = SegmentPathLayout.GetColdSegmentPath(jbod, victim.SegmentId);
             Directory.CreateDirectory(Path.GetDirectoryName(coldFinal)!);
             File.Copy(hotFile, coldFinal);
@@ -518,8 +518,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             /// <returns>Async result for the helper.</returns>
             public static async Task<StoreHarness> CreateAsync(int capacityBytes = 4 * 1024 * 1024)
             {
-                var temp = Path.Combine(Path.GetTempPath(), "article-unified-" + Guid.NewGuid().ToString("N"));
-                var root = Path.Combine(temp, "hot");
+                var temp = Path.Join(Path.GetTempPath(), "article-unified-" + Guid.NewGuid().ToString("N"));
+                var root = Path.Join(temp, "hot");
                 Directory.CreateDirectory(root);
                 var store = new MemoryDumpSegmentStore(new MemoryDumpSegmentOptions
                 {

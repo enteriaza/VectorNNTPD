@@ -14,7 +14,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         [Fact]
         public async Task Restart_RebuildsIndex_AndReadsPayload()
         {
-            var root = Path.Combine(Path.GetTempPath(), "seg-rec-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "seg-rec-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try
             {
@@ -60,7 +60,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         [Fact]
         public async Task IncompleteTrailingRecord_IsIgnored_NotFatal()
         {
-            var root = Path.Combine(Path.GetTempPath(), "seg-trunc-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "seg-trunc-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try
             {
@@ -107,7 +107,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         [Fact]
         public async Task MidFileCrcCorruption_IsReported_AndDoesNotDeleteData()
         {
-            var root = Path.Combine(Path.GetTempPath(), "seg-crc-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "seg-crc-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try
             {
@@ -151,7 +151,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         [Fact]
         public async Task DuplicateRecordsAcrossRestart_FirstWins()
         {
-            var root = Path.Combine(Path.GetTempPath(), "seg-fw-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "seg-fw-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try
             {

@@ -313,7 +313,7 @@ namespace VectorNNTPD.StorageService.Tests.Logging
         /// <returns>Absolute directory path.</returns>
         private static string CreateTempLogDir()
         {
-            var path = Path.Combine(Path.GetTempPath(), "vectornntpd-storage-logging-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Join(Path.GetTempPath(), "vectornntpd-storage-logging-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(path);
             return path;
         }
@@ -345,7 +345,7 @@ namespace VectorNNTPD.StorageService.Tests.Logging
         {
             for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
             {
-                var candidate = Path.Combine(dir.FullName, "src", "VectorNNTPD.StorageService", "VectorNNTPD.StorageService.json");
+                var candidate = Path.Join(dir.FullName, "src", "VectorNNTPD.StorageService", "VectorNNTPD.StorageService.json");
                 if (File.Exists(candidate))
                 {
                     return candidate;

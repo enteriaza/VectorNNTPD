@@ -35,7 +35,7 @@ public sealed class PostArticleValidationTests
             SyntaxOnlyNewsgroupPostingPolicy.Instance,
             out _));
         var protector = AesGcmPostingTraceProtector.Create(
-            new NntpdOptions { XTraceKey = TestHostFactory.TestXTraceKey });
+            TestHostFactory.TestXTraceKey);
         var normalized = PostHeaderNormalizer.Normalize(
             parsed,
             Now,
@@ -336,7 +336,7 @@ public sealed class PostArticleValidationTests
             SyntaxOnlyNewsgroupPostingPolicy.Instance,
             out _));
         var protector = AesGcmPostingTraceProtector.Create(
-            new NntpdOptions { XTraceKey = TestHostFactory.TestXTraceKey });
+            TestHostFactory.TestXTraceKey);
         var peer = IPAddress.Parse("192.0.2.10");
         var normalized = PostHeaderNormalizer.Normalize(
             parsed,
@@ -394,7 +394,7 @@ public sealed class PostArticleValidationTests
             out _,
             controlCancelPermitted: true));
         var protector = AesGcmPostingTraceProtector.Create(
-            new NntpdOptions { XTraceKey = TestHostFactory.TestXTraceKey });
+            TestHostFactory.TestXTraceKey);
         var normalized = PostHeaderNormalizer.Normalize(
             parsed,
             Now,

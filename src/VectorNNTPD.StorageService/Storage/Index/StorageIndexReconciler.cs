@@ -117,7 +117,15 @@ namespace VectorNNTPD.StorageService.Storage.Index
                     continue;
                 }
 
-                var full = Path.GetFullPath(Path.Combine(root, row.RelativePath.Replace('/', Path.DirectorySeparatorChar)));
+                if (!StorageRelativePath.TryResolveContainedRelative(root, row.RelativePath, out var full))
+                {
+                    index.MarkSegmentMissing(row.SegmentId, utcNow);
+                    memoryIndex.RemoveAllForSegment(row.SegmentId, out _);
+                    missing++;
+                    notes.Add("Segment " + row.SegmentId + " relative path escapes its volume root; marked Missing.");
+                    continue;
+                }
+
                 if (!File.Exists(full))
                 {
                     index.MarkSegmentMissing(row.SegmentId, utcNow);

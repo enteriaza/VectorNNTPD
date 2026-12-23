@@ -266,14 +266,14 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             var projectDir = LocateStorageServiceProjectDirectory();
             Assert.True(Directory.Exists(projectDir), projectDir);
 
-            var baseJson = File.ReadAllText(Path.Combine(projectDir, "VectorNNTPD.StorageService.json"));
+            var baseJson = File.ReadAllText(Path.Join(projectDir, "VectorNNTPD.StorageService.json"));
             Assert.DoesNotContain("StorageSpool", baseJson, StringComparison.Ordinal);
             Assert.Contains("\"ArticleDB\"", baseJson, StringComparison.Ordinal);
             Assert.Contains("\"MetadataDb\"", baseJson, StringComparison.Ordinal);
             Assert.DoesNotContain("\"StorageIndex\"", baseJson, StringComparison.Ordinal);
             Assert.DoesNotContain("\"StorageSmart\"", baseJson, StringComparison.Ordinal);
 
-            var development = File.ReadAllText(Path.Combine(projectDir, "VectorNNTPD.StorageService.Development.json"));
+            var development = File.ReadAllText(Path.Join(projectDir, "VectorNNTPD.StorageService.Development.json"));
             Assert.Contains("\"StorageSpool\"", development, StringComparison.Ordinal);
             Assert.Contains("\"RWCache\"", development, StringComparison.Ordinal);
             Assert.Contains("\"ROCache\"", development, StringComparison.Ordinal);
@@ -289,7 +289,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.DoesNotContain("\"StorageIndex\"", development, StringComparison.Ordinal);
             Assert.DoesNotContain("\"StorageSmart\"", development, StringComparison.Ordinal);
 
-            var production = File.ReadAllText(Path.Combine(projectDir, "VectorNNTPD.StorageService.Production.json"));
+            var production = File.ReadAllText(Path.Join(projectDir, "VectorNNTPD.StorageService.Production.json"));
             Assert.Contains("\"StorageSpool\"", production, StringComparison.Ordinal);
             Assert.Contains("\"RWCache\"", production, StringComparison.Ordinal);
             Assert.Contains("\"ROCache\"", production, StringComparison.Ordinal);
@@ -304,7 +304,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.DoesNotContain("\"StorageIndex\"", production, StringComparison.Ordinal);
             Assert.DoesNotContain("\"StorageSmart\"", production, StringComparison.Ordinal);
 
-            var csproj = File.ReadAllText(Path.Combine(projectDir, "VectorNNTPD.StorageService.csproj"));
+            var csproj = File.ReadAllText(Path.Join(projectDir, "VectorNNTPD.StorageService.csproj"));
             Assert.Contains("VectorNNTPD.StorageService.Development.json", csproj, StringComparison.Ordinal);
             Assert.Contains("CopyToPublishDirectory>Never", csproj, StringComparison.Ordinal);
             Assert.Contains("VectorNNTPD.StorageService.Production.json", csproj, StringComparison.Ordinal);
@@ -318,8 +318,8 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
             while (dir is not null)
             {
-                var candidate = Path.Combine(dir.FullName, "src", "VectorNNTPD.StorageService");
-                if (File.Exists(Path.Combine(candidate, "VectorNNTPD.StorageService.csproj")))
+                var candidate = Path.Join(dir.FullName, "src", "VectorNNTPD.StorageService");
+                if (File.Exists(Path.Join(candidate, "VectorNNTPD.StorageService.csproj")))
                 {
                     return candidate;
                 }
@@ -362,7 +362,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             /// <summary>Creates a unique temporary content-root directory.</summary>
             public TempConfigDirectory()
             {
-                Path = System.IO.Path.Combine(
+                Path = System.IO.Path.Join(
                     System.IO.Path.GetTempPath(),
                     "vectornntp-storage-config-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(Path);
@@ -375,7 +375,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             /// <param name="fileName">Relative file name.</param>
             /// <param name="contents">JSON text.</param>
             public void WriteJson(string fileName, string contents) =>
-                File.WriteAllText(System.IO.Path.Combine(Path, fileName), contents);
+                File.WriteAllText(System.IO.Path.Join(Path, fileName), contents);
 
             /// <summary>Deletes the temporary directory, ignoring in-use IO failures.</summary>
             public void Dispose()

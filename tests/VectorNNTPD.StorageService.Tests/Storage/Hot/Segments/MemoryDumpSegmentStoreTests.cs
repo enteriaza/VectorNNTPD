@@ -85,7 +85,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         [Fact]
         public async Task SealAndDump_ThenReadFromDisk_AndSurviveRestart()
         {
-            var root = Path.Combine(Path.GetTempPath(), "memdump-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "memdump-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try
             {
@@ -169,7 +169,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         [Fact]
         public async Task PayloadLargerThanReusableSegment_IsPublishedViaSoloSegment()
         {
-            var root = Path.Combine(Path.GetTempPath(), "memdump-huge-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "memdump-huge-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try
             {
@@ -302,7 +302,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         [Fact]
         public async Task TempDumpFiles_AreNotRecoveredAsCompleted()
         {
-            var root = Path.Combine(Path.GetTempPath(), "memdump-tmp-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "memdump-tmp-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try
             {
@@ -376,7 +376,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         /// <returns>Async result for the helper.</returns>
         private static async Task<Harness> CreateAsync(int capacity)
         {
-            var root = Path.Combine(Path.GetTempPath(), "memdump-h-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "memdump-h-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             var store = new MemoryDumpSegmentStore(new MemoryDumpSegmentOptions
             {
@@ -397,7 +397,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         [InlineData(MemoryDumpPersistenceMode.DeferredFlush)]
         public async Task SealAndDump_WithoutForcedFlush_PublishesAndReads(MemoryDumpPersistenceMode mode)
         {
-            var root = Path.Combine(Path.GetTempPath(), "memdump-nf-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "memdump-nf-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try
             {
@@ -463,7 +463,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         [Fact]
         public async Task DumpMetrics_RecordPhaseTimings_WhenForcedFlush()
         {
-            var root = Path.Combine(Path.GetTempPath(), "memdump-ph-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "memdump-ph-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try
             {
@@ -553,7 +553,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         [Fact]
         public async Task DumpMetrics_SegmentSamples_OmitFlushTimestamps_WhenNoForcedFlush()
         {
-            var root = Path.Combine(Path.GetTempPath(), "memdump-ph-nf-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "memdump-ph-nf-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try
             {

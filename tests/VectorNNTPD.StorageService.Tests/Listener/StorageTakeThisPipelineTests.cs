@@ -19,6 +19,21 @@ namespace VectorNNTPD.StorageService.Tests.Listener
         /// <summary>Per-await safety bound for held publishes and session teardown.</summary>
         private static readonly TimeSpan Safety = TimeSpan.FromSeconds(20);
 
+        /// <summary>Waits until <paramref name="condition"/> is true.</summary>
+        private static async Task WaitUntilAsync(Func<bool> condition)
+        {
+            var deadline = DateTime.UtcNow + Safety;
+            while (!condition())
+            {
+                if (DateTime.UtcNow >= deadline)
+                {
+                    Assert.Fail("Condition was not reached before the safety bound.");
+                }
+
+                await Task.Delay(10);
+            }
+        }
+
         /// <summary>Counts non-overlapping occurrences of <paramref name="needle"/> in <paramref name="haystack"/>.</summary>
         /// <param name="haystack">Stored Path text under assertion.</param>
         /// <param name="needle">Substring expected once (FQDN hop).</param>
@@ -39,6 +54,249 @@ namespace VectorNNTPD.StorageService.Tests.Listener
         public void PipelineDepth_IsSixteen()
         {
             Assert.Equal(16, StorageTakeThisPipeline.Depth);
+        }
+
+        /// <summary>Builds a stuffed article of <paramref name="destuffedBytes"/> destuffed octets.</summary>
+        private static byte[] StuffedArticle(int destuffedBytes)
+        {
+            var body = new byte[destuffedBytes + 3];
+            for (var i = 0; i < destuffedBytes; i++)
+            {
+                body[i] = (byte)'a';
+            }
+
+            for (var lineEnd = 62; lineEnd + 1 < destuffedBytes; lineEnd += 64)
+            {
+                body[lineEnd] = (byte)'\r';
+                body[lineEnd + 1] = (byte)'\n';
+            }
+
+            body[destuffedBytes - 2] = (byte)'\r';
+            body[destuffedBytes - 1] = (byte)'\n';
+            body[destuffedBytes] = (byte)'.';
+            body[destuffedBytes + 1] = (byte)'\r';
+            body[destuffedBytes + 2] = (byte)'\n';
+            return body;
+        }
+
+        /// <summary>An article at the absolute 10 MiB destuffed ceiling is accepted.</summary>
+        [Fact]
+        public async Task Takethis_at_the_absolute_maximum_article_size_is_accepted()
+        {
+            var budget = new StorageIngestMemoryBudget(StorageIngestMemoryBudget.DefaultLimitBytes);
+            await using var harness = await PipelineHarness.StartAsync(ingestBudget: budget, maxArticleBytes: 10 * 1024 * 1024);
+            await harness.WriteAsync("TAKETHIS <max@p.test>\r\n"u8.ToArray());
+            await harness.WriteAsync(StuffedArticle(10 * 1024 * 1024));
+            Assert.Equal("239 <max@p.test>", await harness.ReadLineAsync());
+        }
+
+        /// <summary>An article one byte over the absolute 10 MiB destuffed ceiling is rejected.</summary>
+        [Fact]
+        public async Task Takethis_over_the_absolute_maximum_article_size_is_rejected()
+        {
+            var budget = new StorageIngestMemoryBudget(StorageIngestMemoryBudget.DefaultLimitBytes);
+            await using var harness = await PipelineHarness.StartAsync(ingestBudget: budget, maxArticleBytes: 10 * 1024 * 1024);
+            await harness.WriteAsync("TAKETHIS <over@p.test>\r\n"u8.ToArray());
+            await harness.WriteAsync(StuffedArticle((10 * 1024 * 1024) + 1));
+            Assert.Equal("439 <over@p.test>", await harness.ReadLineAsync());
+            Assert.Equal(0, budget.Used);
+        }
+
+        /// <summary>An article one byte over the configured 5 MiB destuffed maximum is rejected.</summary>
+        [Fact]
+        public async Task Takethis_over_the_configured_maximum_article_size_is_rejected()
+        {
+            await using var harness = await PipelineHarness.StartAsync(maxArticleBytes: 5 * 1024 * 1024);
+            await harness.WriteAsync("TAKETHIS <cfg@p.test>\r\n"u8.ToArray());
+            await harness.WriteAsync(StuffedArticle((5 * 1024 * 1024) + 1));
+            Assert.Equal("439 <cfg@p.test>", await harness.ReadLineAsync());
+        }
+
+        /// <summary>Stalled incomplete receives from several connections cannot exceed the shared budget.</summary>
+        [Fact]
+        public async Task Stalled_receives_from_additional_connections_cannot_bypass_the_budget()
+        {
+            var budget = new StorageIngestMemoryBudget(StorageIngestMemoryBudget.DefaultLimitBytes);
+            var harnesses = new List<PipelineHarness>();
+            try
+            {
+                for (var i = 0; i < StorageIngestMemoryBudget.ConcurrentBufferCount; i++)
+                {
+                    var harness = await PipelineHarness.StartAsync(ingestBudget: budget);
+                    harnesses.Add(harness);
+                    await harness.WriteAsync(Encoding.ASCII.GetBytes($"TAKETHIS <stall{i}@p.test>\r\npartial"));
+                }
+
+                await WaitUntilAsync(() => budget.Used == StorageIngestMemoryBudget.DefaultLimitBytes);
+                var extra = await PipelineHarness.StartAsync(ingestBudget: budget);
+                harnesses.Add(extra);
+                await extra.WriteAsync("TAKETHIS <extra@p.test>\r\npartial"u8.ToArray());
+                await Task.Delay(200);
+                Assert.Equal(StorageIngestMemoryBudget.DefaultLimitBytes, budget.Used);
+
+                await harnesses[0].CompleteClientAsync();
+                await WaitUntilAsync(() => budget.Used <= StorageIngestMemoryBudget.DefaultLimitBytes);
+                Assert.True(budget.Used <= StorageIngestMemoryBudget.DefaultLimitBytes);
+            }
+            finally
+            {
+                foreach (var harness in harnesses)
+                {
+                    await harness.DisposeAsync();
+                }
+            }
+
+            Assert.Equal(0, budget.Used);
+        }
+
+        /// <summary>Cancelling a session after its incomplete receive reserved capacity releases that reservation.</summary>
+        [Fact]
+        public async Task Cancellation_after_receive_budget_reservation_releases_capacity()
+        {
+            var budget = new StorageIngestMemoryBudget(StorageIngestMemoryBudget.DefaultLimitBytes);
+            var harness = await PipelineHarness.StartAsync(ingestBudget: budget);
+            await harness.WriteAsync("TAKETHIS <cancel@p.test>\r\npartial"u8.ToArray());
+            await WaitUntilAsync(() => budget.Used == StorageIngestMemoryBudget.MaxReservedBufferBytes);
+            await harness.CancelSessionAsync();
+            await harness.DisposeAsync();
+            Assert.Equal(0, budget.Used);
+        }
+
+        /// <summary>Cancelling a session that is waiting for shared capacity does not consume capacity.</summary>
+        [Fact]
+        public async Task Cancellation_while_waiting_for_receive_budget_does_not_consume_capacity()
+        {
+            var budget = new StorageIngestMemoryBudget(StorageIngestMemoryBudget.MaxReservedBufferBytes);
+            var holder = budget.CreateLease();
+            await holder.ReserveAsync(StorageIngestMemoryBudget.MaxReservedBufferBytes, CancellationToken.None);
+            var harness = await PipelineHarness.StartAsync(ingestBudget: budget);
+            await harness.WriteAsync("TAKETHIS <wait@p.test>\r\npartial"u8.ToArray());
+            await Task.Delay(150);
+            Assert.Equal(StorageIngestMemoryBudget.MaxReservedBufferBytes, budget.Used);
+            await harness.CancelSessionAsync();
+            await harness.DisposeAsync();
+            Assert.Equal(StorageIngestMemoryBudget.MaxReservedBufferBytes, budget.Used);
+            holder.Release(StorageIngestMemoryBudget.MaxReservedBufferBytes);
+            Assert.Equal(0, budget.Used);
+        }
+
+        /// <summary>Disconnecting an incomplete receive releases its shared reservation.</summary>
+        [Fact]
+        public async Task Connection_failure_during_incomplete_receive_releases_budget()
+        {
+            var budget = new StorageIngestMemoryBudget(StorageIngestMemoryBudget.DefaultLimitBytes);
+            await using var harness = await PipelineHarness.StartAsync(ingestBudget: budget);
+            await harness.WriteAsync("TAKETHIS <drop@p.test>\r\npartial"u8.ToArray());
+            await WaitUntilAsync(() => budget.Used == StorageIngestMemoryBudget.MaxReservedBufferBytes);
+            await harness.CompleteClientAsync();
+            await WaitUntilAsync(() => budget.Used == 0);
+            Assert.Equal(0, budget.Used);
+        }
+
+        /// <summary>Repeated reservation and release cycles leave the shared budget empty.</summary>
+        [Fact]
+        public async Task Receive_budget_repeated_cycles_return_to_zero()
+        {
+            var budget = new StorageIngestMemoryBudget(StorageIngestMemoryBudget.DefaultLimitBytes);
+            for (var i = 0; i < 50; i++)
+            {
+                var lease = budget.CreateLease();
+                await lease.ReserveAsync(StorageIngestMemoryBudget.MaxReservedBufferBytes, CancellationToken.None);
+                Assert.Equal(StorageIngestMemoryBudget.MaxReservedBufferBytes, budget.Used);
+                lease.EndReceive();
+                lease.Release(StorageIngestMemoryBudget.MaxReservedBufferBytes);
+                Assert.Equal(0, budget.Used);
+            }
+        }
+
+        /// <summary>A completed TAKETHIS returns its shared receive-buffer reservation after settlement.</summary>
+        [Fact]
+        public async Task Settled_takethis_releases_shared_receive_budget()
+        {
+            var budget = new StorageIngestMemoryBudget(StorageIngestMemoryBudget.DefaultLimitBytes);
+            await using var harness = await PipelineHarness.StartAsync(ingestBudget: budget);
+            await harness.WriteAsync("TAKETHIS <budget@p.test>\r\n"u8.ToArray());
+            await harness.WriteAsync("body\r\n.\r\n"u8.ToArray());
+            Assert.Equal("239 <budget@p.test>", await harness.ReadLineAsync());
+            var deadline = DateTime.UtcNow + Safety;
+            while (budget.Used != 0 && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(10);
+            }
+
+            Assert.Equal(0, budget.Used);
+        }
+
+        /// <summary>A receive that cannot obtain shared capacity waits until a retained reservation is released.</summary>
+        [Fact]
+        public async Task Receive_budget_blocks_until_retained_capacity_is_released()
+        {
+            var budget = new StorageIngestMemoryBudget(64 * 1024);
+            var held = budget.CreateLease();
+            await held.ReserveAsync(64 * 1024, CancellationToken.None);
+            held.EndReceive();
+
+            var waiting = budget.CreateLease();
+            var pending = waiting.ReserveAsync(1024, CancellationToken.None).AsTask();
+            Assert.False(pending.IsCompleted);
+
+            held.Release(64 * 1024);
+            await pending.WaitAsync(Safety);
+            Assert.Equal(1024, budget.Used);
+            waiting.Release(1024);
+            waiting.EndReceive();
+            Assert.Equal(0, budget.Used);
+        }
+
+        /// <summary>Two incomplete receives that each need more capacity cannot deadlock one another.</summary>
+        [Fact]
+        public async Task Receive_budget_does_not_exceed_the_limit_when_all_receives_are_blocked()
+        {
+            var budget = new StorageIngestMemoryBudget(128 * 1024);
+            var first = budget.CreateLease();
+            var second = budget.CreateLease();
+            await first.ReserveAsync(64 * 1024, CancellationToken.None);
+            await second.ReserveAsync(64 * 1024, CancellationToken.None);
+
+            var firstGrowth = first.ReserveAsync(64 * 1024, CancellationToken.None).AsTask();
+            var secondGrowth = second.ReserveAsync(64 * 1024, CancellationToken.None).AsTask();
+            Assert.False(firstGrowth.IsCompleted);
+            Assert.False(secondGrowth.IsCompleted);
+            Assert.Equal(128 * 1024, budget.Used);
+
+            first.Release(64 * 1024);
+            await firstGrowth.WaitAsync(Safety);
+            Assert.False(secondGrowth.IsCompleted);
+            Assert.Equal(128 * 1024, budget.Used);
+
+            second.Release(64 * 1024);
+            await secondGrowth.WaitAsync(Safety);
+            first.EndReceive();
+            second.EndReceive();
+            first.Release(64 * 1024);
+            second.Release(64 * 1024);
+            Assert.Equal(0, budget.Used);
+        }
+
+        /// <summary>Cancelling a blocked receive-buffer wait does not retain the requested capacity.</summary>
+        [Fact]
+        public async Task Receive_budget_wait_honors_cancellation()
+        {
+            var budget = new StorageIngestMemoryBudget(64 * 1024);
+            var held = budget.CreateLease();
+            await held.ReserveAsync(64 * 1024, CancellationToken.None);
+            held.EndReceive();
+
+            var waiting = budget.CreateLease();
+            using var cts = new CancellationTokenSource();
+            var pending = waiting.ReserveAsync(1024, cts.Token).AsTask();
+            Assert.False(pending.IsCompleted);
+            await cts.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+            waiting.EndReceive();
+            Assert.Equal(64 * 1024, budget.Used);
+            held.Release(64 * 1024);
+            Assert.Equal(0, budget.Used);
         }
 
         /// <summary>
@@ -816,9 +1074,11 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             /// <returns>Harness ready for client TAKETHIS writes.</returns>
             public static async Task<PipelineHarness> StartAsync(
                 Action<StorageTakeThisPipeline>? configure = null,
-                Action<ControllablePublishHotArticleStore>? configureStore = null)
+                Action<ControllablePublishHotArticleStore>? configureStore = null,
+                StorageIngestMemoryBudget? ingestBudget = null,
+                int maxArticleBytes = 5 * 1024 * 1024)
             {
-                var root = Path.Combine(Path.GetTempPath(), "pipe-takethis-" + Guid.NewGuid().ToString("N"));
+                var root = Path.Join(Path.GetTempPath(), "pipe-takethis-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(root);
                 var store = new MemoryDumpSegmentStore(new MemoryDumpSegmentOptions
                 {
@@ -840,10 +1100,12 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                         TimeSpan.FromSeconds(30),
                         TimeSpan.FromSeconds(30),
                         8,
-                        TimeSpan.FromSeconds(300)),
+                        TimeSpan.FromSeconds(300),
+                        maxArticleBytes),
                     publishStore,
                     NullLogger.Instance,
                     "cache01.test");
+                session.IngestBudgetOverride = ingestBudget;
 
                 var harness = new PipelineHarness(transport, session, store, publishStore, root);
                 var greeting = await harness.ReadLineAsync().WaitAsync(Safety);

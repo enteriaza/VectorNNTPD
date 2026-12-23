@@ -75,8 +75,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         [Fact]
         public async Task Store_LoadsCompleteIndexFromSqlite_WithoutPartialVisibility()
         {
-            var root = Path.Combine(Path.GetTempPath(), "full-load-" + Guid.NewGuid().ToString("N"));
-            var indexDir = Path.Combine(Path.GetTempPath(), "full-load-idx-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "full-load-" + Guid.NewGuid().ToString("N"));
+            var indexDir = Path.Join(Path.GetTempPath(), "full-load-idx-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             Directory.CreateDirectory(indexDir);
             try
@@ -145,9 +145,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         [Fact]
         public async Task MultiVolume_HotAndCold_LoadIntoMemory()
         {
-            var root = Path.Combine(Path.GetTempPath(), "mv-hot-" + Guid.NewGuid().ToString("N"));
-            var jbod = Path.Combine(Path.GetTempPath(), "mv-jbod-" + Guid.NewGuid().ToString("N"));
-            var indexDir = Path.Combine(Path.GetTempPath(), "mv-idx-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "mv-hot-" + Guid.NewGuid().ToString("N"));
+            var jbod = Path.Join(Path.GetTempPath(), "mv-jbod-" + Guid.NewGuid().ToString("N"));
+            var indexDir = Path.Join(Path.GetTempPath(), "mv-idx-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             Directory.CreateDirectory(jbod);
             Directory.CreateDirectory(indexDir);
@@ -278,7 +278,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         /// <param name="directory">Directory that holds the temporary index or inventory.</param>
         /// <returns>Result used by the surrounding StorageService test.</returns>
         private static StorageSqliteIndex CreateSqlite(string directory) =>
-            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(directory, "ArticlesDB.sqlite"));
+            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Join(directory, "ArticlesDB.sqlite"));
 
         /// <summary>
         /// Best-effort recursive delete that swallows cleanup failures.

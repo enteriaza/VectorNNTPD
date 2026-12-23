@@ -368,8 +368,8 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
         [Fact]
         public void Dispose_clears_only_its_own_ambient_install()
         {
-            var stale = new StoragePrometheusMetrics("cache01.stale.example");
-            var owner = new StoragePrometheusMetrics("cache02.owner.example");
+            using var stale = new StoragePrometheusMetrics("cache01.stale.example");
+            using var owner = new StoragePrometheusMetrics("cache02.owner.example");
             try
             {
                 StoragePrometheusMetrics.Install(owner);

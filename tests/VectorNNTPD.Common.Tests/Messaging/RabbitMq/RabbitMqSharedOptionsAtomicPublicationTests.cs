@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Microsoft.Extensions.Options;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 using VectorNNTPD.Common.NntpDb;
+using VectorNNTPD.Common.Tests.NntpDb;
 
 namespace VectorNNTPD.Common.Tests.Messaging.RabbitMq
 {
@@ -229,7 +230,9 @@ namespace VectorNNTPD.Common.Tests.Messaging.RabbitMq
                     ArticleWorkDeliveryLimit = 9,
                     WorkRequestMaxPayloadBytes = 2048,
                     ConsumerPrefetchCount = 17,
-                });
+                },
+                XTraceKey: TestSharedCryptoKeys.XTraceKey,
+                AccountCacheEncryptionKey: TestSharedCryptoKeys.AccountCacheEncryptionKey);
 
         private static NntpSharedConfiguration CreateGenerationB() =>
             new(
@@ -259,7 +262,9 @@ namespace VectorNNTPD.Common.Tests.Messaging.RabbitMq
                     ArticleWorkDeliveryLimit = 11,
                     WorkRequestMaxPayloadBytes = 4096,
                     ConsumerPrefetchCount = 3,
-                });
+                },
+                XTraceKey: TestSharedCryptoKeys.XTraceKey,
+                AccountCacheEncryptionKey: TestSharedCryptoKeys.AccountCacheEncryptionKey);
 
         private sealed class ConcurrentBagBlocker
         {

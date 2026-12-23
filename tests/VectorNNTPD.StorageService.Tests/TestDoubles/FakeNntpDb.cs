@@ -15,6 +15,12 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         internal const string ConnectionString =
             "Server=127.0.0.1;Database=nntp;User ID=nntparticles;Password=db-secret-xyz";
 
+        /// <summary>Explicit test <c>nntpsharedconfig.xtracekey</c> stored by this fake database.</summary>
+        internal const string TestXTraceKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+        /// <summary>Explicit test <c>nntpsharedconfig.accountcacheencryptionkey</c> stored by this fake database.</summary>
+        internal const string TestAccountCacheEncryptionKey = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
         /// <summary>
         /// Creates a FakeNntpDbConnectionFactory instance for the surrounding test scenario.
         /// </summary>
@@ -65,7 +71,7 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
             string? rabbitMqUsername = null,
             string? rabbitMqPassword = null) =>
             new(
-                MaxArticleBytes: 0,
+                MaxArticleBytes: 5 * 1024 * 1024,
                 SiteName: null,
                 PrometheusUrl: "http://unused.example/metrics",
                 AcmeDirectoryUrl: directoryUrl,
@@ -78,7 +84,9 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
                 RabbitMqPassword: rabbitMqPassword ?? NntpSharedConfigurationColumns.PlaceholderRabbitMqPassword,
                 RabbitMqUsername: rabbitMqUsername ?? NntpSharedConfigurationColumns.PlaceholderRabbitMqUsername,
                 RabbitMqConnectivity: rabbitMqConnectivity,
-                RabbitMqWorkload: rabbitMqWorkload);
+                RabbitMqWorkload: rabbitMqWorkload,
+                XTraceKey: TestXTraceKey,
+                AccountCacheEncryptionKey: TestAccountCacheEncryptionKey);
     }
 
     /// <summary>

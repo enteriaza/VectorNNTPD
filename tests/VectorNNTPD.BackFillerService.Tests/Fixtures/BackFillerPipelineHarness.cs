@@ -393,7 +393,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
                 "https://acme-v02.api.letsencrypt.org/directory",
                 14,
                 "0123456789abcdef0123456789abcdef",
-                "usenet.ninja"));
+                "usenet.ninja",
+                XTraceKey: SuccessfulNntpDbConnectionFactory.TestXTraceKey,
+                AccountCacheEncryptionKey: SuccessfulNntpDbConnectionFactory.TestAccountCacheEncryptionKey));
         }
     }
 }

@@ -1171,7 +1171,7 @@ public sealed class PostCommandTests
                 ConnectionClientIdentity.Direct(new IPEndPoint(_address, 119)));
             var protector = includeTraceProtector
                 ? postingTraceProtector ?? AesGcmPostingTraceProtector.Create(
-                    new NntpdOptions { XTraceKey = TestHostFactory.TestXTraceKey })
+                    TestHostFactory.TestXTraceKey)
                 : null;
             var session = new NntpSession(
                 connection,

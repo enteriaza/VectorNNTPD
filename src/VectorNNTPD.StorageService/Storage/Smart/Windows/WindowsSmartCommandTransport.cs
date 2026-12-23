@@ -34,7 +34,7 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Windows
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var (status, detail, payload, cylLow, cylHigh) = AtaCommandCore(
+            var (status, detail, _, cylLow, cylHigh) = AtaCommandCore(
                 devicePath,
                 WindowsSmartNative.SmartReturnStatus,
                 withData: false,

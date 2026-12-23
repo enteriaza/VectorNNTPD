@@ -198,8 +198,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         [Fact]
         public async Task Rebuilder_skips_corrupt_incomplete_and_temp_files_without_deleting_them()
         {
-            var hotRoot = Path.Combine(Path.GetTempPath(), "orphan-bad-" + Guid.NewGuid().ToString("N"));
-            var indexDir = Path.Combine(Path.GetTempPath(), "orphan-bad-idx-" + Guid.NewGuid().ToString("N"));
+            var hotRoot = Path.Join(Path.GetTempPath(), "orphan-bad-" + Guid.NewGuid().ToString("N"));
+            var indexDir = Path.Join(Path.GetTempPath(), "orphan-bad-idx-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(hotRoot);
             Directory.CreateDirectory(indexDir);
             SegmentPathLayout.EnsureHotDirectory(hotRoot);
@@ -363,7 +363,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         /// <param name="directory">SQLite index directory.</param>
         /// <returns>Opened or constructed index.</returns>
         private static StorageSqliteIndex CreateIndex(string directory, string fileName = "ArticlesDB.sqlite") =>
-            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(directory, fileName));
+            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Join(directory, fileName));
 
         /// <summary>
         /// Best-effort recursive delete of a temporary directory.
@@ -452,8 +452,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             /// <returns>Async result for the helper.</returns>
             public static async Task<Fixture> CreateAsync()
             {
-                var hotRoot = Path.Combine(Path.GetTempPath(), "orphan-hot-" + Guid.NewGuid().ToString("N"));
-                var indexDir = Path.Combine(Path.GetTempPath(), "orphan-idx-" + Guid.NewGuid().ToString("N"));
+                var hotRoot = Path.Join(Path.GetTempPath(), "orphan-hot-" + Guid.NewGuid().ToString("N"));
+                var indexDir = Path.Join(Path.GetTempPath(), "orphan-idx-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(hotRoot);
                 Directory.CreateDirectory(indexDir);
                 var index = CreateIndex(indexDir);

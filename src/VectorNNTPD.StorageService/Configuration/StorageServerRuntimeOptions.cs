@@ -50,10 +50,12 @@ namespace VectorNNTPD.StorageService.Configuration
     /// <param name="IoProgressTimeout">Per-operation no-progress I/O timeout (suspended during queue backpressure waits).</param>
     /// <param name="MaxActiveConnections">Maximum concurrently active accepted connections.</param>
     /// <param name="ArticleReceiveTimeout">Overall deadline to receive one TAKETHIS article through the multiline terminator.</param>
+    /// <param name="MaxArticleBytes">Configured <c>nntpsharedconfig.maxartsize</c> destuffed article ceiling.</param>
     public sealed record StorageServerListenerRuntimeOptions(
         int ParserAccumulationMaxBytes,
         TimeSpan TlsHandshakeTimeout,
         TimeSpan IoProgressTimeout,
         int MaxActiveConnections,
-        TimeSpan ArticleReceiveTimeout);
+        TimeSpan ArticleReceiveTimeout,
+        int MaxArticleBytes = VectorNNTPD.Common.Articles.ArticleResourceLimits.MaxArticleBytes);
 }

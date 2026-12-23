@@ -881,7 +881,6 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 {
                     ArticleWorkStageProfiler.Installed?.EndArticle();
                     BackFillerPrometheusMetrics.Current.AdjustActiveArticles(_provider.Backbone, -1);
-                    articleTxnOpen = false;
                 }
 
                 if (State == NntpSessionState.Busy)

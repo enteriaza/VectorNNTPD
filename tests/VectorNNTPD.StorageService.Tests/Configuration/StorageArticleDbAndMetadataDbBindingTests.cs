@@ -27,7 +27,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
         public void Base_json_binds_ArticleDB_and_MetadataDb_settings()
         {
             var root = FindRepoRoot();
-            var basePath = Path.Combine(root, "src", "VectorNNTPD.StorageService", "VectorNNTPD.StorageService.json");
+            var basePath = Path.Join(root, "src", "VectorNNTPD.StorageService", "VectorNNTPD.StorageService.json");
             var configuration = new ConfigurationBuilder()
                 .AddJsonFile(basePath, optional: false, reloadOnChange: false)
                 .Build();

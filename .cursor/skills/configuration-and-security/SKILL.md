@@ -35,7 +35,7 @@ Registration is in each host's service-collection extension (`BackFillerServiceC
 
 ## Shared naming (verify in repo)
 
-- PascalCase keys. Do not hardcode obsolete snake_case keys, `nntpd__`, or `backfiller__` names; `VectorEnvironment` does not register those prefixes as aliases. (Reader/Transit `NNTPD__XTRACEKEY` binds through the ordinary double-underscore mapping of section `Nntpd`; it is not a prefix alias.)
+- PascalCase keys. Do not hardcode obsolete snake_case keys, `nntpd__`, or `backfiller__` names; `VectorEnvironment` does not register those prefixes as aliases.
 - JSON is `{entry assembly name}.json` loaded from `AppContext.BaseDirectory`. There is no RabbitMQ JSON file.
 - All RabbitMQ settings (connectivity, Management, workload, credentials) come exclusively from MySQL `nntpsharedconfig` via `AddMysqlExclusiveRabbitMqOptions`. JSON/env/CLI cannot bind or override them.
 - Storage additionally takes `DnsSuffix`, `CloudFlareZoneId`, and ACME settings from `nntpsharedconfig` and does not trust them from JSON after projection.
@@ -52,7 +52,7 @@ VECTOR__ACMECERTIFICATEPASSWORD
 Without the `VECTOR__` prefix:
 
 - `ConnectionStrings__NntpDB` (every service; normally in `/etc/vectornntp/<role>.env`).
-- `NNTPD__XTRACEKEY` (Reader and Transit; 32-byte key as 64 hex or Base64; mandatory).
+- POST `X-Trace` and Redis account-cache keys are MySQL `nntpsharedconfig.xtracekey` and `nntpsharedconfig.accountcacheencryptionkey`. They are not environment variables.
 
 ## Component-specific notes
 

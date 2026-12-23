@@ -250,7 +250,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             await h.Store.WaitForIdleDumpAsync();
 
             Assert.True(h.Store.TryClaimOldestHotSegmentForMigration(out var victim));
-            var jbod = Path.Combine(h.TempRoot, volumeId);
+            var jbod = Path.Join(h.TempRoot, volumeId);
             var coldFinal = SegmentPathLayout.GetColdSegmentPath(jbod, victim.SegmentId);
             Directory.CreateDirectory(Path.GetDirectoryName(coldFinal)!);
             File.Copy(victim.Path, coldFinal);
@@ -308,8 +308,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             /// <summary>Opens a store without SQLite.</summary>
             public static async Task<StoreHarness> CreateAsync(int capacityBytes = 4 * 1024 * 1024)
             {
-                var temp = Path.Combine(Path.GetTempPath(), "h3-presence-" + Guid.NewGuid().ToString("N"));
-                var root = Path.Combine(temp, "hot");
+                var temp = Path.Join(Path.GetTempPath(), "h3-presence-" + Guid.NewGuid().ToString("N"));
+                var root = Path.Join(temp, "hot");
                 Directory.CreateDirectory(root);
                 var store = new MemoryDumpSegmentStore(new MemoryDumpSegmentOptions
                 {
@@ -325,12 +325,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             /// <summary>Opens a SQLite-backed store for Missing-state assertions.</summary>
             public static async Task<StoreHarness> CreateWithSqliteAsync(int capacityBytes = 4 * 1024 * 1024)
             {
-                var temp = Path.Combine(Path.GetTempPath(), "h3-presence-sqlite-" + Guid.NewGuid().ToString("N"));
-                var root = Path.Combine(temp, "hot");
-                var indexDir = Path.Combine(temp, "index");
+                var temp = Path.Join(Path.GetTempPath(), "h3-presence-sqlite-" + Guid.NewGuid().ToString("N"));
+                var root = Path.Join(temp, "hot");
+                var indexDir = Path.Join(temp, "index");
                 Directory.CreateDirectory(root);
                 Directory.CreateDirectory(indexDir);
-                var index = new StorageSqliteIndex(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(indexDir, "ArticlesDB.sqlite"));
+                var index = new StorageSqliteIndex(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Join(indexDir, "ArticlesDB.sqlite"));
                 await index.OpenAsync();
                 var store = new MemoryDumpSegmentStore(
                     new MemoryDumpSegmentOptions

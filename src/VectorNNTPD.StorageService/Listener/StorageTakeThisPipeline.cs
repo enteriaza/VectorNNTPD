@@ -62,10 +62,17 @@ namespace VectorNNTPD.StorageService.Listener
         /// </summary>
         public const long MaxInFlightPayloadBytes = MemoryDumpSegmentOptions.DefaultSegmentCapacityBytes;
 
+        /// <summary>Absolute destuffed article ceiling accepted by Storage TAKETHIS.</summary>
+        public const int AbsoluteMaxArticleBytes = 10 * 1024 * 1024;
+
         /// <summary>
-        /// Safety ceiling for a single owned stuffed article buffer (not an NNTP article-size policy).
+        /// Safety ceiling for a single owned stuffed article buffer: the 10 MiB destuffed ceiling plus
+        /// worst-case dot-stuffing, kept below the owned-buffer capacity so a Path hop still fits.
         /// </summary>
-        public const int MaxStuffedArticleBytes = 512 * 1024 * 1024;
+        public const int MaxStuffedArticleBytes = StorageIngestMemoryBudget.MaxReservedBufferBytes - PathHopAllowanceBytes;
+
+        /// <summary>Headroom reserved for a Storage Path hop after framing.</summary>
+        private const int PathHopAllowanceBytes = 2048;
 
         /// <summary>Pre-encoded <c>239 </c> status prefix for accepted TAKETHIS settlement.</summary>
         private static readonly byte[] TakeThisAcceptedPrefix = "239 "u8.ToArray();
@@ -148,6 +155,12 @@ namespace VectorNNTPD.StorageService.Listener
         /// <summary>Signalled whenever slot occupancy, readiness, or cancellation progresses.</summary>
         private TaskCompletionSource _progress = NewProgress();
 
+        /// <summary>Shared receive-buffer budget, with this session's read-progress timer suspended while waiting.</summary>
+        private readonly PipelineIngestBudget _ingestBudget;
+
+        /// <summary>Configured destuffed article ceiling for this pipeline.</summary>
+        private readonly int _maxArticleBytes;
+
         /// <summary>
         /// Initializes the per-session TAKETHIS pipeline.
         /// </summary>
@@ -157,13 +170,15 @@ namespace VectorNNTPD.StorageService.Listener
         /// <param name="listener">Article-receive timeout configuration.</param>
         /// <param name="logger">Pipeline logger.</param>
         /// <param name="pathIdentity">StorageService FQDN used for the ingress Path hop.</param>
+        /// <param name="ingestBudget">Optional receive-buffer budget. Defaults to the process-wide budget.</param>
         public StorageTakeThisPipeline(
             IStorageListenerTransport transport,
             StorageNntpResponseWriter response,
             IHotArticleStore hotStore,
             StorageServerListenerRuntimeOptions listener,
             ILogger logger,
-            string pathIdentity)
+            string pathIdentity,
+            StorageIngestMemoryBudget? ingestBudget = null)
         {
             ArgumentNullException.ThrowIfNull(transport);
             ArgumentNullException.ThrowIfNull(response);
@@ -177,6 +192,8 @@ namespace VectorNNTPD.StorageService.Listener
             _listener = listener;
             _logger = logger;
             _pathIdentity = Encoding.ASCII.GetBytes(pathIdentity.Trim());
+            _ingestBudget = new PipelineIngestBudget(this, ingestBudget ?? StorageIngestMemoryBudget.Shared);
+            _maxArticleBytes = Math.Clamp(listener.MaxArticleBytes, 1, AbsoluteMaxArticleBytes);
         }
 
         /// <summary>Gets the number of occupied slots.</summary>
@@ -276,6 +293,62 @@ namespace VectorNNTPD.StorageService.Listener
             TestMaxInFlightPayloadBytesOverride > 0
                 ? TestMaxInFlightPayloadBytesOverride
                 : MaxInFlightPayloadBytes;
+
+        /// <summary>
+        /// Forwards receive-buffer admission to the shared budget and suspends read-progress timing while waiting.
+        /// </summary>
+        private sealed class PipelineIngestBudget : INntpArticleBufferReservation
+        {
+            private readonly StorageTakeThisPipeline _pipeline;
+            private readonly StorageIngestMemoryBudget _budget;
+
+            internal PipelineIngestBudget(StorageTakeThisPipeline pipeline, StorageIngestMemoryBudget budget)
+            {
+                _pipeline = pipeline;
+                _budget = budget;
+            }
+
+            public INntpArticleBufferLease CreateLease() => new PipelineLease(_pipeline, _budget.CreateLease());
+        }
+
+        /// <summary>Per-receive lease that treats budget waits as backpressure rather than peer inactivity.</summary>
+        private sealed class PipelineLease : INntpArticleBufferLease
+        {
+            private readonly StorageTakeThisPipeline _pipeline;
+            private readonly INntpArticleBufferLease _lease;
+
+            internal PipelineLease(StorageTakeThisPipeline pipeline, INntpArticleBufferLease lease)
+            {
+                _pipeline = pipeline;
+                _lease = lease;
+            }
+
+            public async ValueTask ReserveAsync(int bytes, CancellationToken cancellationToken)
+            {
+                var pending = _lease.ReserveAsync(bytes, cancellationToken);
+                if (pending.IsCompletedSuccessfully)
+                {
+                    return;
+                }
+
+                var waitStart = Stopwatch.GetTimestamp();
+                _pipeline._transport.SetReadProgressSuspended(true);
+                try
+                {
+                    await pending.ConfigureAwait(false);
+                }
+                finally
+                {
+                    _pipeline._transport.SetReadProgressSuspended(false);
+                    Interlocked.Add(ref _pipeline._backpressureWaitTicks, Stopwatch.GetTimestamp() - waitStart);
+                }
+            }
+
+            public void EndReceive() => _lease.EndReceive();
+
+            public void Release(int bytes) => _lease.Release(bytes);
+
+        }
 
         /// <summary>
         /// Waits until a slot is free and aggregate in-flight bytes leave headroom for another transfer.
@@ -383,8 +456,20 @@ namespace VectorNNTPD.StorageService.Listener
                 try
                 {
                     read = await NntpStuffedArticleOwnedPipeReader
-                        .ReadAsync(_transport.Input, MaxStuffedArticleBytes, articleCts.Token)
+                        .ReadAsync(_transport.Input, MaxStuffedArticleBytes, _maxArticleBytes, _ingestBudget, articleCts.Token)
                         .ConfigureAwait(false);
+                    lock (_gate)
+                    {
+                        if (IsPresentNoLock(slot))
+                        {
+                            slot.ReservedBytes = read.ReservedBytes;
+                            slot.BudgetLease = read.Lease;
+                        }
+                        else if (read.Lease is not null)
+                        {
+                            read.Lease.Release(read.ReservedBytes);
+                        }
+                    }
                 }
                 catch (OperationCanceledException) when (
                     articleCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested
@@ -791,7 +876,8 @@ namespace VectorNNTPD.StorageService.Listener
                         return false;
                     }
 
-                    _inFlightBytes += rewritten.LongLength - slot.Payload.Length;
+                    var delta = rewritten.LongLength - slot.Payload.Length;
+                    _inFlightBytes += delta;
                     if (_inFlightBytes > _peakInFlightBytes)
                     {
                         _peakInFlightBytes = _inFlightBytes;
@@ -963,9 +1049,9 @@ namespace VectorNNTPD.StorageService.Listener
                     }
 
                     // Re-check after probe awaits: shutdown may have abandoned this slot.
-                    if (slot.Cancelled)
+                    lock (_gate)
                     {
-                        lock (_gate)
+                        if (slot.Cancelled)
                         {
                             ReleaseCancelledPrefixNoLock();
                             SignalProgressNoLock();
@@ -973,9 +1059,9 @@ namespace VectorNNTPD.StorageService.Listener
                             {
                                 return;
                             }
-                        }
 
-                        continue;
+                            continue;
+                        }
                     }
 
                     var prefix = slot.Accepted ? TakeThisAcceptedPrefix : TakeThisRejectedPrefix;
@@ -1149,6 +1235,13 @@ namespace VectorNNTPD.StorageService.Listener
                 _inFlightBytes = 0;
             }
 
+            if (slot.ReservedBytes > 0)
+            {
+                slot.BudgetLease?.Release(slot.ReservedBytes);
+                slot.ReservedBytes = 0;
+                slot.BudgetLease = null;
+            }
+
             slot.Payload = ReadOnlyMemory<byte>.Empty;
             _slots[_head] = null;
             _head = (_head + 1) % Depth;
@@ -1308,6 +1401,12 @@ namespace VectorNNTPD.StorageService.Listener
             /// possibly rewritten by the Path hop; empty when rejected without publish.
             /// </summary>
             public ReadOnlyMemory<byte> Payload { get; set; }
+
+            /// <summary>Process-wide receive-buffer octets reserved for this slot.</summary>
+            public int ReservedBytes { get; set; }
+
+            /// <summary>Lease that owns <see cref="ReservedBytes"/>.</summary>
+            public INntpArticleBufferLease? BudgetLease { get; set; }
 
             /// <summary>Whether framing finished and the payload (or reject-without-publish) is attached.</summary>
             public bool ArticleReady { get; set; }

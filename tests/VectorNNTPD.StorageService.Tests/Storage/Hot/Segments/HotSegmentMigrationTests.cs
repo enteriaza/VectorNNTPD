@@ -86,13 +86,13 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         [Fact]
         public void ColdSegmentPath_IsUnderJbodShard_NoIntermediateHierarchy()
         {
-            var jbod = Path.Combine(Path.GetTempPath(), "cold-path-" + Guid.NewGuid().ToString("N"));
+            var jbod = Path.Join(Path.GetTempPath(), "cold-path-" + Guid.NewGuid().ToString("N"));
             const uint segmentId = 266; // 0x10A → shard 0a; file name uses decimal padding
             var path = SegmentPathLayout.GetColdSegmentPath(jbod, segmentId);
             var temp = SegmentPathLayout.GetColdSegmentMigrationTempPath(jbod, segmentId);
             var shardDir = SegmentPathLayout.GetColdShardDirectory(jbod, segmentId);
             Assert.Equal("0a", SegmentPathLayout.FormatColdShardName(SegmentPathLayout.GetColdShard(segmentId)));
-            Assert.Equal(Path.Combine(shardDir, "seg-00000266.hsg"), path);
+            Assert.Equal(Path.Join(shardDir, "seg-00000266.hsg"), path);
             Assert.Equal(path + ".mig.tmp", temp);
             Assert.Equal(Path.GetDirectoryName(path), Path.GetDirectoryName(temp));
             Assert.DoesNotContain("vectornntp-cold", path, StringComparison.OrdinalIgnoreCase);
@@ -102,7 +102,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("part00", path, StringComparison.OrdinalIgnoreCase);
 
-            var otherJbod = Path.Combine(Path.GetTempPath(), "cold-path-b-" + Guid.NewGuid().ToString("N"));
+            var otherJbod = Path.Join(Path.GetTempPath(), "cold-path-b-" + Guid.NewGuid().ToString("N"));
             Assert.NotEqual(
                 SegmentPathLayout.GetColdSegmentPath(jbod, segmentId),
                 SegmentPathLayout.GetColdSegmentPath(otherJbod, segmentId));
@@ -114,7 +114,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         [Fact]
         public void EnsureColdShardDirectories_CreatesOnlyHexShards()
         {
-            var jbod = Path.Combine(Path.GetTempPath(), "cold-prep-" + Guid.NewGuid().ToString("N"));
+            var jbod = Path.Join(Path.GetTempPath(), "cold-prep-" + Guid.NewGuid().ToString("N"));
             try
             {
                 SegmentPathLayout.EnsureColdShardDirectories(jbod);
@@ -238,7 +238,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.True(h.Store.TryClaimOldestHotSegmentForMigration(out var victim));
             Assert.Equal(ParseId(hotFile), victim.SegmentId);
 
-            var jbod = Path.Combine(h.TempRoot, "jbod-cold");
+            var jbod = Path.Join(h.TempRoot, "jbod-cold");
             var coldFinal = SegmentPathLayout.GetColdSegmentPath(jbod, victim.SegmentId);
             Directory.CreateDirectory(Path.GetDirectoryName(coldFinal)!);
             await File.WriteAllBytesAsync(coldFinal, expected);
@@ -294,7 +294,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             Assert.NotNull(open.Stream);
 
             Assert.True(h.Store.TryClaimOldestHotSegmentForMigration(out var victim));
-            var jbod = Path.Combine(h.TempRoot, "jbod-lease");
+            var jbod = Path.Join(h.TempRoot, "jbod-lease");
             var coldFinal = SegmentPathLayout.GetColdSegmentPath(jbod, victim.SegmentId);
             Directory.CreateDirectory(Path.GetDirectoryName(coldFinal)!);
             File.Copy(victim.Path, coldFinal);
@@ -330,7 +330,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         {
             await using var h = await CreateStoreHarnessAsync();
             Assert.True(h.Store.TryClaimOldestHotSegmentForMigration(out var victim));
-            var jbod = Path.Combine(h.TempRoot, "jbod-rec");
+            var jbod = Path.Join(h.TempRoot, "jbod-rec");
             var coldFinal = SegmentPathLayout.GetColdSegmentPath(jbod, victim.SegmentId);
             var coldTemp = SegmentPathLayout.GetColdSegmentMigrationTempPath(jbod, victim.SegmentId);
             Directory.CreateDirectory(Path.GetDirectoryName(coldFinal)!);
@@ -352,7 +352,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         {
             await using var h = await CreateStoreHarnessAsync();
             Assert.True(h.Store.TryClaimOldestHotSegmentForMigration(out var victim));
-            var jbod = Path.Combine(h.TempRoot, "jbod-orphan-cold");
+            var jbod = Path.Join(h.TempRoot, "jbod-orphan-cold");
             var coldFinal = SegmentPathLayout.GetColdSegmentPath(jbod, victim.SegmentId);
             Directory.CreateDirectory(Path.GetDirectoryName(coldFinal)!);
             File.Copy(victim.Path, coldFinal);
@@ -375,7 +375,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         {
             await using var h = await CreateStoreHarnessAsync();
             Assert.True(h.Store.TryClaimOldestHotSegmentForMigration(out var victim));
-            var jbod = Path.Combine(h.TempRoot, "jbod-shard-published");
+            var jbod = Path.Join(h.TempRoot, "jbod-shard-published");
             var coldFinal = SegmentPathLayout.GetColdSegmentPath(jbod, victim.SegmentId);
             Directory.CreateDirectory(Path.GetDirectoryName(coldFinal)!);
             File.Copy(victim.Path, coldFinal);
@@ -401,7 +401,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task MigrationService_AlwaysStartsOneWorkerPerJbod_WithoutEnabledFlag()
         {
             await using var h = await CreateStoreHarnessAsync();
-            var jbod = Path.Combine(h.TempRoot, "jbod-mandatory");
+            var jbod = Path.Join(h.TempRoot, "jbod-mandatory");
             Directory.CreateDirectory(jbod);
             var resolver = new FakeDiskResolver(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
@@ -449,7 +449,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task MigrationService_PublishesAndReadsUsingShardedColdPath()
         {
             await using var h = await CreateStoreHarnessAsync();
-            var jbod = Path.Combine(h.TempRoot, "jbod-derived");
+            var jbod = Path.Join(h.TempRoot, "jbod-derived");
             Directory.CreateDirectory(jbod);
             var resolver = new FakeDiskResolver(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
@@ -515,8 +515,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task MigrationService_DuplicatePhysicalDisk_FailsStartup()
         {
             await using var h = await CreateStoreHarnessAsync();
-            var jbod0 = Path.Combine(h.TempRoot, "dup0");
-            var jbod1 = Path.Combine(h.TempRoot, "dup1");
+            var jbod0 = Path.Join(h.TempRoot, "dup0");
+            var jbod1 = Path.Join(h.TempRoot, "dup1");
             Directory.CreateDirectory(jbod0);
             Directory.CreateDirectory(jbod1);
             var resolver = new FakeDiskResolver(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -544,7 +544,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task MigrationService_UnresolvablePhysicalIdentity_FailsStartup()
         {
             await using var h = await CreateStoreHarnessAsync();
-            var jbod = Path.Combine(h.TempRoot, "unres");
+            var jbod = Path.Join(h.TempRoot, "unres");
             Directory.CreateDirectory(jbod);
             var resolver = new FakeDiskResolver(new Dictionary<string, string>(), failPath: jbod);
             await using var svc = CreateService(
@@ -565,9 +565,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         {
             await using var h = await CreateStoreHarnessAsync();
             // Parent is a file → CreateDirectory for JBOD/cold must fail.
-            var blocker = Path.Combine(h.TempRoot, "not-a-dir");
+            var blocker = Path.Join(h.TempRoot, "not-a-dir");
             await File.WriteAllTextAsync(blocker, "x");
-            var jbod = Path.Combine(blocker, "child-jbod");
+            var jbod = Path.Join(blocker, "child-jbod");
             var resolver = new FakeDiskResolver(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
                 [Path.GetFullPath(jbod)] = "disk:blocked",
@@ -591,7 +591,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         {
             await using var h = await CreateStoreHarnessAsync();
             Assert.True(h.Store.TryClaimOldestHotSegmentForMigration(out var victim));
-            var jbod = Path.Combine(h.TempRoot, "jbod-rec-order");
+            var jbod = Path.Join(h.TempRoot, "jbod-rec-order");
             var coldFinal = SegmentPathLayout.GetColdSegmentPath(jbod, victim.SegmentId);
             var coldTemp = SegmentPathLayout.GetColdSegmentMigrationTempPath(jbod, victim.SegmentId);
             Directory.CreateDirectory(Path.GetDirectoryName(coldFinal)!);
@@ -629,8 +629,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task MigrationService_TwoJbod_TwoWorkers_MigrateDistinctSegments()
         {
             await using var h = await CreateStoreHarnessAsync(fullSegments: 2, capacityBytes: 2 * 1024 * 1024);
-            var jbod0 = Path.Combine(h.TempRoot, "jbod0");
-            var jbod1 = Path.Combine(h.TempRoot, "jbod1");
+            var jbod0 = Path.Join(h.TempRoot, "jbod0");
+            var jbod1 = Path.Join(h.TempRoot, "jbod1");
             Directory.CreateDirectory(jbod0);
             Directory.CreateDirectory(jbod1);
             var resolver = new FakeDiskResolver(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -724,8 +724,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             int fullSegments = 1,
             int capacityBytes = 4 * 1024 * 1024)
         {
-            var temp = Path.Combine(Path.GetTempPath(), "hot-mig-" + Guid.NewGuid().ToString("N"));
-            var root = Path.Combine(temp, "hot");
+            var temp = Path.Join(Path.GetTempPath(), "hot-mig-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(temp, "hot");
             Directory.CreateDirectory(root);
             var payload = new byte[96 * 1024];
             Random.Shared.NextBytes(payload);

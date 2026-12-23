@@ -218,7 +218,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Accounts
                 "https://acme-v02.api.letsencrypt.org/directory",
                 14,
                 "0123456789abcdef0123456789abcdef",
-                dnsSuffix);
+                dnsSuffix,
+                XTraceKey: SuccessfulNntpDbConnectionFactory.TestXTraceKey,
+                AccountCacheEncryptionKey: SuccessfulNntpDbConnectionFactory.TestAccountCacheEncryptionKey);
 
         private sealed class ServiceHarness : IAsyncDisposable
         {

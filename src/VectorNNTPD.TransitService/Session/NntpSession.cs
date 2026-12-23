@@ -585,6 +585,24 @@ namespace VectorNNTPD.TransitService.Session
             }
         }
 
+        /// <summary>Failed authentication attempts allowed on one connection before the session is closed.</summary>
+        internal const int MaxFailedAuthenticationAttempts = 5;
+
+        private int _failedAuthenticationAttempts;
+
+        /// <summary>Gets whether this connection has exhausted its failed-authentication allowance.</summary>
+        internal bool FailedAuthenticationLimitReached =>
+            _failedAuthenticationAttempts >= MaxFailedAuthenticationAttempts;
+
+        /// <summary>Withdraws the most recent failed-authentication count after a transient backend failure.</summary>
+        internal void ForgetFailedAuthenticationAttempt()
+        {
+            if (_failedAuthenticationAttempts > 0)
+            {
+                _failedAuthenticationAttempts--;
+            }
+        }
+
         /// <summary>
         /// Records a failed authentication attempt: session remains unauthenticated.
         /// Connection-time peer privileges (if any) are restored; pending USER is retained so the
@@ -592,6 +610,7 @@ namespace VectorNNTPD.TransitService.Session
         /// </summary>
         public void ApplyFailedAuthentication()
         {
+            _failedAuthenticationAttempts++;
             _authentication = NntpAuthenticationState.Unauthenticated;
             _authorization = _connectionAuthorization;
             _accountPolicy = null;

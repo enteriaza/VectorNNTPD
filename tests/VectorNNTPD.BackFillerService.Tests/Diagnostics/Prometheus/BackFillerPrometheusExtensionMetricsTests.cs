@@ -819,7 +819,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
                     "https://acme.example.test/directory",
                     14,
                     "zone",
-                    "example.test");
+                    "example.test",
+                    XTraceKey: SuccessfulNntpDbConnectionFactory.TestXTraceKey,
+                    AccountCacheEncryptionKey: SuccessfulNntpDbConnectionFactory.TestAccountCacheEncryptionKey);
             }
         }
 

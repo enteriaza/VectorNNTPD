@@ -16,17 +16,17 @@ namespace VectorNNTPD.Common.Tests.Configuration
             var repoRoot = FindRepositoryRoot();
             string[] relativePaths =
             [
-                Path.Combine("src", "VectorNNTPD.Common", "VectorNNTPD.RabbitMQ.json"),
-                Path.Combine("src", "VectorNNTPD.BackFillerService", "VectorNNTPD.RabbitMQ.json"),
-                Path.Combine("src", "VectorNNTPD.ReaderService", "VectorNNTPD.RabbitMQ.json"),
-                Path.Combine("src", "VectorNNTPD.TransitService", "VectorNNTPD.RabbitMQ.json"),
-                Path.Combine("src", "VectorNNTPD.StorageService", "VectorNNTPD.RabbitMQ.json"),
+                Path.Join("src", "VectorNNTPD.Common", "VectorNNTPD.RabbitMQ.json"),
+                Path.Join("src", "VectorNNTPD.BackFillerService", "VectorNNTPD.RabbitMQ.json"),
+                Path.Join("src", "VectorNNTPD.ReaderService", "VectorNNTPD.RabbitMQ.json"),
+                Path.Join("src", "VectorNNTPD.TransitService", "VectorNNTPD.RabbitMQ.json"),
+                Path.Join("src", "VectorNNTPD.StorageService", "VectorNNTPD.RabbitMQ.json"),
             ];
 
             foreach (var relative in relativePaths)
             {
                 Assert.False(
-                    File.Exists(Path.Combine(repoRoot, relative)),
+                    File.Exists(Path.Join(repoRoot, relative)),
                     $"Unexpected RabbitMQ JSON at {relative}");
             }
         }
@@ -38,15 +38,15 @@ namespace VectorNNTPD.Common.Tests.Configuration
             var repoRoot = FindRepositoryRoot();
             string[] hosts =
             [
-                Path.Combine("src", "VectorNNTPD.BackFillerService", "VectorNNTPD.BackFillerService.json"),
-                Path.Combine("src", "VectorNNTPD.ReaderService", "VectorNNTPD.ReaderService.json"),
-                Path.Combine("src", "VectorNNTPD.TransitService", "VectorNNTPD.TransitService.json"),
-                Path.Combine("src", "VectorNNTPD.StorageService", "VectorNNTPD.StorageService.json"),
+                Path.Join("src", "VectorNNTPD.BackFillerService", "VectorNNTPD.BackFillerService.json"),
+                Path.Join("src", "VectorNNTPD.ReaderService", "VectorNNTPD.ReaderService.json"),
+                Path.Join("src", "VectorNNTPD.TransitService", "VectorNNTPD.TransitService.json"),
+                Path.Join("src", "VectorNNTPD.StorageService", "VectorNNTPD.StorageService.json"),
             ];
 
             foreach (var relative in hosts)
             {
-                var json = File.ReadAllText(Path.Combine(repoRoot, relative));
+                var json = File.ReadAllText(Path.Join(repoRoot, relative));
                 using var document = System.Text.Json.JsonDocument.Parse(json);
                 Assert.False(
                     document.RootElement.TryGetProperty(RabbitMqOptions.SectionName, out _),
@@ -71,7 +71,7 @@ namespace VectorNNTPD.Common.Tests.Configuration
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
             while (dir is not null)
             {
-                if (File.Exists(Path.Combine(dir.FullName, "VectorNNTPD.slnx")))
+                if (File.Exists(Path.Join(dir.FullName, "VectorNNTPD.slnx")))
                 {
                     return dir.FullName;
                 }

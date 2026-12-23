@@ -99,7 +99,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
         {
             var clock = new ManualTimeProvider(Start);
             var logger = new CollectingLogger<CacheListenerService>();
-            var limiter = new CacheListenerConnectionWarningLimiter(logger, clock);
+            using var limiter = new CacheListenerConnectionWarningLimiter(logger, clock);
             limiter.Start();
             Assert.True(limiter.TryEnter(CacheListenerConnectionWarning.ConnectionFailed, out _));
             Assert.False(limiter.TryEnter(CacheListenerConnectionWarning.ConnectionFailed, out _));
@@ -125,7 +125,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
             const int perThread = 2_000;
             var clock = new ManualTimeProvider(Start);
             var logger = new CollectingLogger<CacheListenerService>();
-            var limiter = new CacheListenerConnectionWarningLimiter(logger, clock, TimeSpan.FromSeconds(10));
+            using var limiter = new CacheListenerConnectionWarningLimiter(logger, clock, TimeSpan.FromSeconds(10));
             using var barrier = new Barrier(threads + 1);
             var allowed = 0;
             var carried = 0L;

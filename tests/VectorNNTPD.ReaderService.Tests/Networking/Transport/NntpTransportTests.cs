@@ -336,8 +336,47 @@ public sealed class NntpPlainTransportTests
     }
 }
 
+[Collection(nameof(TransportTestHostCollection))]
 public sealed class NntpTlsTransportTests
 {
+    [Fact]
+    public async Task TlsListener_StalledHandshake_ReleasesTheAcceptedSocket()
+    {
+        var previous = NntpTlsListenerService.TlsHandshakeDeadline;
+        NntpTlsListenerService.TlsHandshakeDeadline = TimeSpan.FromMilliseconds(200);
+        var provider = new TlsCertificateContextProvider(NullLogger<TlsCertificateContextProvider>.Instance);
+        provider.PublishFromPfx(TransportTestShared.CreatePfx("nntpd01.usenet.ninja"), AcmeConfigurationTests.TestPfxPassword);
+        var options = TestHostFactory.CreateValidOptions();
+        options.BindAddress = ["127.0.0.1"];
+        options.BindPort = 0;
+        options.BindPortTls = TestHostFactory.GetFreeTcpPort();
+        await using var service = new NntpTlsListenerService(
+            Options.Create(options),
+            provider,
+            new TrustedProxyHosts(Options.Create(options)),
+            DenyAllNntpAuthenticationProvider.Instance,
+            DisabledArticleIngestionQueue.Instance,
+            TransitPeerAuthorization.Disabled,
+            NullLoggerFactory.Instance,
+            NullLogger<NntpTlsListenerService>.Instance);
+        try
+        {
+            await service.StartAsync(CancellationToken.None);
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, service.LocalEndPoints[0].Port);
+            var buffer = new byte[1];
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var read = await client.GetStream().ReadAsync(buffer, cts.Token);
+            Assert.Equal(0, read);
+        }
+        finally
+        {
+            NntpTlsListenerService.TlsHandshakeDeadline = previous;
+            await service.StopAsync(CancellationToken.None);
+            await provider.DisposeAsync();
+        }
+    }
+
     [Fact]
     public async Task TlsDisabled_DoesNotBind()
     {

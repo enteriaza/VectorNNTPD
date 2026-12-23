@@ -127,7 +127,7 @@ public sealed class TransitPeerStateLifecycleTests
         var membership = new InMemoryTransitPeerStateStore();
         var node = TransitPeerStateTestFactory.CreateTracker(membership);
         var admitted = await node.TryAdmitAsync(TransitTestPeers.DefaultPeerName, 2);
-        var lease = new TransitInboundConnectionLease(ct => node.ReleaseAsync(TransitTestPeers.DefaultPeerName, admitted.Generation, ct));
+        await using var lease = new TransitInboundConnectionLease(ct => node.ReleaseAsync(TransitTestPeers.DefaultPeerName, admitted.Generation, ct));
         await lease.DisposeAsync();
         await lease.DisposeAsync();
         // codeql[cs/dispose-not-called-on-throw] Intentional multi-dispose contract exercise for TransitInboundConnectionLease.

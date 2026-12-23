@@ -185,7 +185,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         [Fact]
         public async Task Reconciler_ImportsMissingFile_AndMarksAbsentRowsMissing()
         {
-            var root = Path.Combine(Path.GetTempPath(), "sqlite-reconcile-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "sqlite-reconcile-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try
             {
@@ -268,8 +268,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         [Fact]
         public async Task Store_PublishDump_Reopen_ResolvesFromSqlite()
         {
-            var root = Path.Combine(Path.GetTempPath(), "sqlite-store-" + Guid.NewGuid().ToString("N"));
-            var indexDir = Path.Combine(Path.GetTempPath(), "sqlite-store-idx-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "sqlite-store-" + Guid.NewGuid().ToString("N"));
+            var indexDir = Path.Join(Path.GetTempPath(), "sqlite-store-idx-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             Directory.CreateDirectory(indexDir);
             var id = HashedMessageId.FromMessageId("<persist@example>"u8);
@@ -350,9 +350,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         [Fact]
         public async Task Store_ColdPublish_UpdatesSqliteLocation()
         {
-            var root = Path.Combine(Path.GetTempPath(), "sqlite-cold-" + Guid.NewGuid().ToString("N"));
-            var jbod = Path.Combine(Path.GetTempPath(), "sqlite-jbod-" + Guid.NewGuid().ToString("N"));
-            var indexDir = Path.Combine(Path.GetTempPath(), "sqlite-cold-idx-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "sqlite-cold-" + Guid.NewGuid().ToString("N"));
+            var jbod = Path.Join(Path.GetTempPath(), "sqlite-jbod-" + Guid.NewGuid().ToString("N"));
+            var indexDir = Path.Join(Path.GetTempPath(), "sqlite-cold-idx-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             Directory.CreateDirectory(jbod);
             Directory.CreateDirectory(indexDir);
@@ -416,8 +416,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         [Fact]
         public async Task Store_HotEviction_CascadesSqliteAfterDelete()
         {
-            var root = Path.Combine(Path.GetTempPath(), "sqlite-evict-" + Guid.NewGuid().ToString("N"));
-            var indexDir = Path.Combine(Path.GetTempPath(), "sqlite-evict-idx-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "sqlite-evict-" + Guid.NewGuid().ToString("N"));
+            var indexDir = Path.Join(Path.GetTempPath(), "sqlite-evict-idx-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             Directory.CreateDirectory(indexDir);
             try
@@ -465,7 +465,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
                         continue;
                     }
 
-                    var path = Path.Combine(root, s.RelativePath.Replace('/', Path.DirectorySeparatorChar));
+                    var path = Path.Join(root, s.RelativePath.Replace('/', Path.DirectorySeparatorChar));
                     Assert.True(File.Exists(path), "Published hot segment missing file: " + path);
                 }
 
@@ -497,7 +497,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         /// <param name="db">The db argument.</param>
         /// <returns>Result used by the surrounding StorageService test.</returns>
         private static StorageSqliteIndex CreateIndex(string directory, string fileName = "ArticlesDB.sqlite") =>
-            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(directory, fileName));
+            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Join(directory, fileName));
 
         /// <summary>
         /// Creates and opens a temporary SQLite index harness.
@@ -505,7 +505,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         /// <returns>Completed task producing the helper result for the scenario.</returns>
         private static async Task<TempDb> OpenTempAsync()
         {
-            var dir = Path.Combine(Path.GetTempPath(), "sqlite-idx-" + Guid.NewGuid().ToString("N"));
+            var dir = Path.Join(Path.GetTempPath(), "sqlite-idx-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
             var index = CreateIndex(dir);
             await index.OpenAsync();

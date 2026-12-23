@@ -253,8 +253,8 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
         private static string LocateSource(string fileName)
         {
             // bin/x64/<Configuration>/net10.0 → six levels to repo root.
-            var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", ".."));
-            return Path.Combine(
+            var root = Path.GetFullPath(Path.Join(AppContext.BaseDirectory, "..", "..", "..", "..", "..", ".."));
+            return Path.Join(
                 root,
                 "tests",
                 "VectorNNTPD.StorageService.Tests",
@@ -369,7 +369,9 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
                     AcmeDirectoryUrl: "https://acme.example/directory",
                     AcmeRenewalThresholdDays: 30,
                     CloudFlareZoneId: "zone",
-                    DnsSuffix: "example.test");
+                    DnsSuffix: "example.test",
+                    XTraceKey: FakeNntpDbConnectionFactory.TestXTraceKey,
+                    AccountCacheEncryptionKey: FakeNntpDbConnectionFactory.TestAccountCacheEncryptionKey);
         }
 
         private sealed class LoopbackHttpPushgateway : IAsyncDisposable
@@ -403,7 +405,7 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
 
             private static int GetFreePort()
             {
-                var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+                using var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
                 probe.Start();
                 var port = ((IPEndPoint)probe.LocalEndpoint).Port;
                 probe.Stop();

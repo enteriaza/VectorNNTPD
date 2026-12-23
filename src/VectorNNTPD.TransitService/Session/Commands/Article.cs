@@ -143,6 +143,17 @@ namespace VectorNNTPD.TransitService.Session.Commands
                 record = entered;
             }
 
+            if (!VectorNNTPD.TransitService.Authentication.ArticleTypeAccessPolicy.CanReadArticleType(context.Session, record.ArtType))
+            {
+                await NntpCommandReply.WriteAsync(
+                    context,
+                    Logger,
+                    NntpResponses.NoArticleWithMessageId,
+                    NntpResponseStatus.NoArticleWithMessageId,
+                    cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
             var messageIdText = Encoding.ASCII.GetString(record.MessageId);
             switch (kind)
             {

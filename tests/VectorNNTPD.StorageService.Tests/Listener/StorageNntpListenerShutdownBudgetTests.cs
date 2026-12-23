@@ -614,17 +614,33 @@ namespace VectorNNTPD.StorageService.Tests.Listener
         private static async Task<SslStream> ConnectAsync(int port)
         {
             var tcp = new TcpClient();
-            await tcp.ConnectAsync(IPAddress.Loopback, port);
-            var ssl = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false);
-            await ssl.AuthenticateAsClientAsync(
-                new SslClientAuthenticationOptions
+            try
+            {
+                await tcp.ConnectAsync(IPAddress.Loopback, port);
+                var ssl = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false);
+                try
                 {
-                    TargetHost = "localhost",
-                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-                    RemoteCertificateValidationCallback = static (_, _, _, _) => true,
-                },
-                CancellationToken.None);
-            return ssl;
+                    await ssl.AuthenticateAsClientAsync(
+                        new SslClientAuthenticationOptions
+                        {
+                            TargetHost = "localhost",
+                            EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                            RemoteCertificateValidationCallback = static (_, _, _, _) => true,
+                        },
+                        CancellationToken.None);
+                    return ssl;
+                }
+                catch
+                {
+                    await ssl.DisposeAsync();
+                    throw;
+                }
+            }
+            catch
+            {
+                tcp.Dispose();
+                throw;
+            }
         }
 
         private static async Task ReadGreetingAsync(SslStream ssl)
@@ -734,7 +750,7 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             public static async Task<PipeSessionHarness> StartAsync(
                 Func<ReadOnlyMemory<byte>, Task>? holdPublish = null)
             {
-                var root = Path.Combine(Path.GetTempPath(), "shut-notify-" + Guid.NewGuid().ToString("N"));
+                var root = Path.Join(Path.GetTempPath(), "shut-notify-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(root);
                 var store = new MemoryDumpSegmentStore(new MemoryDumpSegmentOptions
                 {

@@ -22,10 +22,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             await using var h = await SqliteHarness.CreateAsync(fullSegments: 2, logicalMaxBytes: 1L << 40);
             Assert.True(h.Store.TryClaimOldestHotSegmentForMigration(out var victim));
 
-            var jbod = Path.Combine(h.TempRoot, "jbod");
+            var jbod = Path.Join(h.TempRoot, "jbod");
             var coldFinal = await PublishColdCopyAsync(h.Store, victim, jbod, "jbod-0000");
 
-            await using (var open = await OpenLeaseAsync(h.Store, h.FirstId))
+            await using (await OpenLeaseAsync(h.Store, h.FirstId))
             {
                 var ex = await Assert.ThrowsAsync<TimeoutException>(() =>
                     h.Store.CompleteHotSourceDeletionAfterMigrationAsync(
@@ -57,7 +57,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         {
             await using var h = await SqliteHarness.CreateAsync(fullSegments: 2, logicalMaxBytes: 1L << 40);
             Assert.True(h.Store.TryClaimOldestHotSegmentForMigration(out var victim));
-            var jbod = Path.Combine(h.TempRoot, "jbod-io");
+            var jbod = Path.Join(h.TempRoot, "jbod-io");
             var coldFinal = await PublishColdCopyAsync(h.Store, victim, jbod, "jbod-0000");
 
             h.Store.HotSourceDeleteOverrideForTests = static path =>
@@ -86,7 +86,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         {
             await using var h = await SqliteHarness.CreateAsync(fullSegments: 2, logicalMaxBytes: 1L << 40);
             Assert.True(h.Store.TryClaimOldestHotSegmentForMigration(out var victim));
-            var jbod = Path.Combine(h.TempRoot, "jbod-ret");
+            var jbod = Path.Join(h.TempRoot, "jbod-ret");
             var coldFinal = await PublishColdCopyAsync(h.Store, victim, jbod, "jbod-0000");
 
             h.Store.ReleaseHotMigrationClaim(victim.SegmentId);
@@ -115,10 +115,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         {
             await using var h = await SqliteHarness.CreateAsync(fullSegments: 1, logicalMaxBytes: 1L << 40);
             Assert.True(h.Store.TryClaimOldestHotSegmentForMigration(out var victim));
-            var jbod = Path.Combine(h.TempRoot, "jbod-retry");
+            var jbod = Path.Join(h.TempRoot, "jbod-retry");
             var coldFinal = await PublishColdCopyAsync(h.Store, victim, jbod, "jbod-0000");
 
-            await using (var open = await OpenLeaseAsync(h.Store, h.FirstId))
+            await using (await OpenLeaseAsync(h.Store, h.FirstId))
             {
                 await Assert.ThrowsAsync<TimeoutException>(() =>
                     h.Store.CompleteHotSourceDeletionAfterMigrationAsync(
@@ -160,10 +160,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 var segmentId = victim.SegmentId;
                 var hotPath = victim.Path;
                 var firstId = h.FirstId;
-                var jbod = Path.Combine(h.TempRoot, "jbod-restart");
+                var jbod = Path.Join(h.TempRoot, "jbod-restart");
                 var coldFinal = await PublishColdCopyAsync(h.Store, victim, jbod, "jbod-0000");
 
-                await using (var open = await OpenLeaseAsync(h.Store, firstId))
+                await using (await OpenLeaseAsync(h.Store, firstId))
                 {
                     await Assert.ThrowsAsync<TimeoutException>(() =>
                         h.Store.CompleteHotSourceDeletionAfterMigrationAsync(
@@ -238,10 +238,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         [Fact]
         public async Task SqliteCommitFailure_DoesNotMutateInMemoryColdMaps()
         {
-            var temp = Path.Combine(Path.GetTempPath(), "c1-sqlite-fail-" + Guid.NewGuid().ToString("N"));
-            var hotRoot = Path.Combine(temp, "hot");
-            var indexDir = Path.Combine(temp, "index");
-            var jbod = Path.Combine(temp, "jbod");
+            var temp = Path.Join(Path.GetTempPath(), "c1-sqlite-fail-" + Guid.NewGuid().ToString("N"));
+            var hotRoot = Path.Join(temp, "hot");
+            var indexDir = Path.Join(temp, "index");
+            var jbod = Path.Join(temp, "jbod");
             Directory.CreateDirectory(hotRoot);
             Directory.CreateDirectory(indexDir);
             const int capacity = 4 * 1024 * 1024;
@@ -374,7 +374,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
 
         /// <summary>Creates a StorageSqliteIndex bound to <paramref name="directory"/>.</summary>
         private static StorageSqliteIndex CreateIndex(string directory, string fileName = "ArticlesDB.sqlite") =>
-            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(directory, fileName));
+            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Join(directory, fileName));
 
         /// <summary>
         /// Delegates to an inner index but fails <see cref="IStorageSqliteIndex.CommitColdSegmentLocation"/>.
@@ -514,9 +514,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             /// </summary>
             public static async Task<SqliteHarness> CreateAsync(int fullSegments, long logicalMaxBytes)
             {
-                var temp = Path.Combine(Path.GetTempPath(), "c1-mig-" + Guid.NewGuid().ToString("N"));
-                var hotRoot = Path.Combine(temp, "hot");
-                var indexDir = Path.Combine(temp, "index");
+                var temp = Path.Join(Path.GetTempPath(), "c1-mig-" + Guid.NewGuid().ToString("N"));
+                var hotRoot = Path.Join(temp, "hot");
+                var indexDir = Path.Join(temp, "index");
                 Directory.CreateDirectory(hotRoot);
                 Directory.CreateDirectory(indexDir);
 

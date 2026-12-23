@@ -23,6 +23,8 @@ namespace VectorNNTPD.Common.NntpDb
     /// <param name="RabbitMqUsername">Trimmed <c>rabbitmqusername</c>.</param>
     /// <param name="RabbitMqConnectivity">Shared AMQP and Management connectivity columns.</param>
     /// <param name="RabbitMqWorkload">Shared RabbitMQ workload / reserved columns (not Serilog sink targets).</param>
+    /// <param name="XTraceKey"><c>xtracekey</c>. Secret. Never log.</param>
+    /// <param name="AccountCacheEncryptionKey"><c>accountcacheencryptionkey</c>. Secret. Never log.</param>
     /// <remarks>
     /// NNTPD and BackFiller publish <paramref name="AcmeAccount"/>, <paramref name="AcmeCertificatePassword"/>,
     /// <paramref name="CloudFlareApiKey"/>, <paramref name="RabbitMqUsername"/>, and <paramref name="RabbitMqPassword"/>
@@ -42,7 +44,9 @@ namespace VectorNNTPD.Common.NntpDb
         string RabbitMqPassword = NntpSharedConfigurationColumns.PlaceholderRabbitMqPassword,
         string RabbitMqUsername = NntpSharedConfigurationColumns.PlaceholderRabbitMqUsername,
         NntpSharedRabbitMqConnectivity RabbitMqConnectivity = default,
-        NntpSharedRabbitMqWorkload RabbitMqWorkload = default)
+        NntpSharedRabbitMqWorkload RabbitMqWorkload = default,
+        string? XTraceKey = null,
+        string? AccountCacheEncryptionKey = null)
     {
         /// <summary>
         /// Copies the ACME directory, renewal threshold, account email, certificate password,
@@ -188,7 +192,9 @@ namespace VectorNNTPD.Common.NntpDb
                 .Append(", RabbitMqPassword = ").AppendSecret(RabbitMqPassword)
                 .Append(", RabbitMqUsername = ").AppendSecret(RabbitMqUsername)
                 .Append(", RabbitMqConnectivity = ").Append(RabbitMqConnectivity)
-                .Append(", RabbitMqWorkload = ").Append(RabbitMqWorkload);
+                .Append(", RabbitMqWorkload = ").Append(RabbitMqWorkload)
+                .Append(", XTraceKey = ").AppendSecret(XTraceKey)
+                .Append(", AccountCacheEncryptionKey = ").AppendSecret(AccountCacheEncryptionKey);
             return true;
         }
     }
@@ -208,6 +214,8 @@ namespace VectorNNTPD.Common.NntpDb
     /// <param name="RabbitMqUsername">Raw <c>rabbitmqusername</c>, or <see langword="null"/> when the column is null.</param>
     /// <param name="RabbitMqConnectivity">Raw shared AMQP/Management connectivity, or <see langword="null"/> when omitted by a test row source.</param>
     /// <param name="RabbitMqWorkload">Raw shared RabbitMQ workload columns, or <see langword="null"/> when omitted by a test row source.</param>
+    /// <param name="XTraceKey">Raw <c>xtracekey</c>, or <see langword="null"/> when the column is null. Secret.</param>
+    /// <param name="AccountCacheEncryptionKey">Raw <c>accountcacheencryptionkey</c>, or <see langword="null"/> when the column is null. Secret.</param>
     internal readonly record struct NntpSharedConfigurationCandidate(
         long MaxArticleBytes,
         string? SiteName,
@@ -222,7 +230,9 @@ namespace VectorNNTPD.Common.NntpDb
         string? RabbitMqPassword = NntpSharedConfigurationColumns.PlaceholderRabbitMqPassword,
         string? RabbitMqUsername = NntpSharedConfigurationColumns.PlaceholderRabbitMqUsername,
         NntpSharedRabbitMqConnectivity? RabbitMqConnectivity = null,
-        NntpSharedRabbitMqWorkload? RabbitMqWorkload = null)
+        NntpSharedRabbitMqWorkload? RabbitMqWorkload = null,
+        string? XTraceKey = null,
+        string? AccountCacheEncryptionKey = null)
     {
         /// <summary>
         /// Writes the generated record members with the five do-not-log values replaced by <see cref="SecretRedaction.Marker"/>.
@@ -244,7 +254,9 @@ namespace VectorNNTPD.Common.NntpDb
                 .Append(", RabbitMqPassword = ").AppendSecret(RabbitMqPassword)
                 .Append(", RabbitMqUsername = ").AppendSecret(RabbitMqUsername)
                 .Append(", RabbitMqConnectivity = ").Append(RabbitMqConnectivity)
-                .Append(", RabbitMqWorkload = ").Append(RabbitMqWorkload);
+                .Append(", RabbitMqWorkload = ").Append(RabbitMqWorkload)
+                .Append(", XTraceKey = ").AppendSecret(XTraceKey)
+                .Append(", AccountCacheEncryptionKey = ").AppendSecret(AccountCacheEncryptionKey);
             return true;
         }
     }
@@ -291,6 +303,7 @@ namespace VectorNNTPD.Common.NntpDb
 
         /// <summary>Non-secret stand-in used when a candidate omits <c>rabbitmqusername</c>.</summary>
         internal const string PlaceholderRabbitMqUsername = "rmq-user";
+
     }
 
     /// <summary>

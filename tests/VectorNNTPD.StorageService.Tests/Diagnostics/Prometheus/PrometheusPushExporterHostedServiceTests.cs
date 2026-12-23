@@ -728,7 +728,9 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
                     AcmeDirectoryUrl: "https://acme.example/directory",
                     AcmeRenewalThresholdDays: 30,
                     CloudFlareZoneId: "zone",
-                    DnsSuffix: "example.test");
+                    DnsSuffix: "example.test",
+                    XTraceKey: FakeNntpDbConnectionFactory.TestXTraceKey,
+                    AccountCacheEncryptionKey: FakeNntpDbConnectionFactory.TestAccountCacheEncryptionKey);
         }
 
         /// <summary>Records each request and replies with a fixed status; never touches the network.</summary>

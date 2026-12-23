@@ -6,6 +6,7 @@ using VectorNNTPD.Common.Acme;
 using VectorNNTPD.Common.Core;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 using VectorNNTPD.Common.NntpDb;
+using VectorNNTPD.Common.Tests.NntpDb;
 
 namespace VectorNNTPD.Common.Tests.Core
 {
@@ -135,7 +136,9 @@ namespace VectorNNTPD.Common.Tests.Core
                 PfxPassword,
                 CloudFlareApiKey,
                 RabbitMqPassword,
-                RabbitMqUsername);
+                RabbitMqUsername,
+                XTraceKey: TestSharedCryptoKeys.XTraceKey,
+                AccountCacheEncryptionKey: TestSharedCryptoKeys.AccountCacheEncryptionKey);
 
             var text = candidate.ToString();
             var nulls = (candidate with { RabbitMqPassword = null, CloudFlareApiKey = null }).ToString();
@@ -286,6 +289,8 @@ namespace VectorNNTPD.Common.Tests.Core
                 PfxPassword,
                 CloudFlareApiKey,
                 RabbitMqPassword,
-                RabbitMqUsername);
+                RabbitMqUsername,
+                XTraceKey: TestSharedCryptoKeys.XTraceKey,
+                AccountCacheEncryptionKey: TestSharedCryptoKeys.AccountCacheEncryptionKey);
     }
 }

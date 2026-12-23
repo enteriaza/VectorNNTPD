@@ -81,11 +81,11 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics
         [Fact]
         public async Task Export_writes_json_when_directory_configured()
         {
-            var dir = Path.Combine(Path.GetTempPath(), "vnntpd-fc-" + Guid.NewGuid().ToString("N"));
+            var dir = Path.Join(Path.GetTempPath(), "vnntpd-fc-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
             try
             {
-                var metrics = new FirstChanceExceptionMetrics(
+                using var metrics = new FirstChanceExceptionMetrics(
                     Options.Create(new FirstChanceExceptionOptions
                     {
                         Enabled = true,

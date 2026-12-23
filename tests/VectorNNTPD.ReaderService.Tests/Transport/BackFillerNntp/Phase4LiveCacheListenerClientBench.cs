@@ -34,7 +34,7 @@ public sealed class Phase4LiveCacheListenerClientBench
             ?? throw new InvalidOperationException("PHASE4_RETAIN_TICKET_PATH is required.");
         var reportDir = Environment.GetEnvironmentVariable("PHASE4_REPORT_DIR")
             ?? Environment.GetEnvironmentVariable("VECTORNNTPD_PHASE4_OUTPUT")
-            ?? Path.Combine(
+            ?? Path.Join(
                 FindRepoRoot(),
                 ".artifacts",
                 "reports",
@@ -162,7 +162,7 @@ public sealed class Phase4LiveCacheListenerClientBench
         };
 
         await File.WriteAllTextAsync(
-            Path.Combine(reportDir, "05-live-reader-cache-listener.json"),
+            Path.Join(reportDir, "05-live-reader-cache-listener.json"),
             JsonSerializer.Serialize(report, JsonOptions));
     }
 
@@ -170,7 +170,7 @@ public sealed class Phase4LiveCacheListenerClientBench
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            if (File.Exists(Path.Combine(dir.FullName, "VectorNNTPD.slnx")))
+            if (File.Exists(Path.Join(dir.FullName, "VectorNNTPD.slnx")))
             {
                 return dir.FullName;
             }

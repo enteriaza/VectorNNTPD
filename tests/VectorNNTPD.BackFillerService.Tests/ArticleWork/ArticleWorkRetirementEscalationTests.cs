@@ -98,7 +98,8 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             var channel = Assert.IsType<FakeBackFillerRabbitMqChannel>(context.Session.Channel);
 
             var first = context.Session.RetireAsync(CancellationToken.None);
-            var second = context.Session.RetireAsync(new CancellationTokenSource().Token);
+            using var secondCts = new CancellationTokenSource();
+            var second = context.Session.RetireAsync(secondCts.Token);
             Assert.Same(first, second);
             await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(2));
 

@@ -102,11 +102,16 @@ namespace VectorNNTPD.TransitService.Hosting
                 // Newsmaster (when configured) then MySQL nntpusers. Reader-authority only.
                 // Transit AUTHINFO is MODE STREAM / Transit authority and never enters this provider.
                 services.TryAddSingleton<MySqlUserRecordStore>();
+                services.TryAddSingleton(static _ => NntpAccountCacheCipher.CreateUnbound());
+                services.TryAddEnumerable(
+                    ServiceDescriptor.Singleton<INntpCentralKeyConsumer, NntpAccountCacheCipher>(static sp =>
+                        sp.GetRequiredService<NntpAccountCacheCipher>()));
                 services.TryAddSingleton<INntpUserRecordStore>(static sp =>
                     new CachedNntpUserRecordStore(
                         sp.GetRequiredService<MySqlUserRecordStore>(),
                         sp.GetRequiredService<IRedisService>(),
-                        sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<CachedNntpUserRecordStore>>()));
+                        sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<CachedNntpUserRecordStore>>(),
+                        sp.GetRequiredService<NntpAccountCacheCipher>()));
                 services.TryAddSingleton<MySqlNntpCredentialValidator>();
                 services.TryAddSingleton<ISessionStateStore, RedisSessionStateStore>();
                 services.TryAddSingleton<DistributedSessionStateTracker>(static sp =>
@@ -484,8 +489,12 @@ namespace VectorNNTPD.TransitService.Hosting
                 services.TryAddEnumerable(
                     ServiceDescriptor.Singleton<IApplicationService, PostFilterRejectionEvidenceService>(static sp =>
                         sp.GetRequiredService<PostFilterRejectionEvidenceService>()));
+                services.TryAddSingleton(static _ => AesGcmPostingTraceProtector.CreateUnbound());
                 services.TryAddSingleton<IPostingTraceProtector>(static sp =>
-                    AesGcmPostingTraceProtector.Create(sp.GetRequiredService<IOptions<NntpdOptions>>()));
+                    sp.GetRequiredService<AesGcmPostingTraceProtector>());
+                services.TryAddEnumerable(
+                    ServiceDescriptor.Singleton<INntpCentralKeyConsumer, AesGcmPostingTraceProtector>(static sp =>
+                        sp.GetRequiredService<AesGcmPostingTraceProtector>()));
             }
 
             services.TryAddSingleton<HistoryDb>();

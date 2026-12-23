@@ -274,7 +274,11 @@ namespace VectorNNTPD.StorageService.NntpDb
 
             if (publishRuntime)
             {
-                _runtime.Publish(StorageServerRuntimeOptionsFactory.Create(options, acme, AppContext.BaseDirectory));
+                var runtime = StorageServerRuntimeOptionsFactory.Create(options, acme, AppContext.BaseDirectory);
+                _runtime.Publish(runtime with
+                {
+                    Listener = runtime.Listener with { MaxArticleBytes = snapshot.MaxArticleBytes },
+                });
             }
 
             StorageServerSharedConfigurationLogMessages.SnapshotPublished(_logger, fqdn);

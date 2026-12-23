@@ -60,6 +60,8 @@ namespace VectorNNTPD.ReaderService.Authentication
                 if (record is null
                     || !record.IsEnabled
                     || !record.AllowAuthPlain
+                    || record.AccountPassword.Length == 0
+                    || password.Length == 0
                     || !NntpPasswordComparer.EqualsAscii(record.AccountPassword, password))
                 {
                     AuthenticationLogMessages.InvalidCredentials(_logger, mechanism, username, ip);

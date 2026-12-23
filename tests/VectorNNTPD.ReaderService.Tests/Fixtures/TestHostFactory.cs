@@ -24,8 +24,11 @@ internal static class TestHostFactory
 
     public const string TestCloudFlareApiKey = "unit-test-cloudflare-api-key";
 
-    /// <summary>64-hex AES-256 test key for POST <c>X-Trace</c> (not a production secret).</summary>
+    /// <summary>Explicit 64-hex AES-256 test key stored as the fake <c>nntpsharedconfig.xtracekey</c> column (not a production secret).</summary>
     public const string TestXTraceKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// <summary>Explicit 64-hex AES-256 test key stored as the fake <c>nntpsharedconfig.accountcacheencryptionkey</c> column (not a production secret).</summary>
+    public const string TestAccountCacheEncryptionKey = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
     /// <summary>Offline placeholder for <c>ConnectionStrings:NntpDB</c> (not a live server).</summary>
     public const string TestNntpDbConnectionString = "Server=127.0.0.1;Database=nntpdb;User ID=test;Pooling=true;MinimumPoolSize=2;MaximumPoolSize=32;ConnectionIdleTimeout=300;";
@@ -80,7 +83,6 @@ internal static class TestHostFactory
             BindPortTls = 0,
             CloudFlareApiKey = TestCloudFlareApiKey,
             CloudFlareZoneId = "5811a29d39a0732afb5f160c9b137c3d",
-            XTraceKey = TestXTraceKey,
             DnsSuffix = "usenet.ninja",
             ServerId = 1,
         };
@@ -128,8 +130,6 @@ internal static class TestHostFactory
             {
                 [NntpdOptions.CloudFlareApiKeyConfigurationKey] = TestCloudFlareApiKey,
                 [$"{NntpdOptions.SectionName}:{nameof(NntpdOptions.ServerId)}"] = "1",
-                [$"{NntpdOptions.SectionName}:{NntpdOptions.XTraceKeyConfigurationKey}"] = TestXTraceKey,
-                [NntpdOptions.XTraceKeyConfigurationKey] = TestXTraceKey,
                 // Replace appsettings BindAddress entirely (in-memory must clear leftover indices).
                 [$"{NntpdOptions.SectionName}:BindAddress:0"] = "*",
                 [$"{NntpdOptions.SectionName}:BindAddress:1"] = null,

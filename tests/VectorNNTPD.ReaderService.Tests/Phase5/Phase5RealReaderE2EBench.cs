@@ -36,7 +36,7 @@ public sealed class Phase5RealReaderE2EBench
 
         var stage = Environment.GetEnvironmentVariable(StageEnvironmentVariable) ?? "A";
         var outDir = Environment.GetEnvironmentVariable(OutputEnvironmentVariable)
-            ?? Path.Combine(
+            ?? Path.Join(
                 FindRepoRoot(),
                 ".artifacts",
                 "reports",
@@ -50,7 +50,7 @@ public sealed class Phase5RealReaderE2EBench
         await using var host = await Phase5RealReaderHost.StartAsync(CancellationToken.None);
         _output.WriteLine($"Reader host listening {host.Host}:{host.Port} rpcStarted=true");
 
-        var endpointFile = Path.Combine(outDir, "reader-endpoint.txt");
+        var endpointFile = Path.Join(outDir, "reader-endpoint.txt");
         await File.WriteAllTextAsync(endpointFile, $"{host.Host}:{host.Port}");
 
         object result = stage.ToUpperInvariant() switch
@@ -64,7 +64,7 @@ public sealed class Phase5RealReaderE2EBench
             _ => throw new InvalidOperationException("Unknown VECTORNNTPD_PHASE5_STAGE: " + stage),
         };
 
-        var path = Path.Combine(outDir, $"stage-{stage.ToLowerInvariant()}-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.json");
+        var path = Path.Join(outDir, $"stage-{stage.ToLowerInvariant()}-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.json");
         await File.WriteAllTextAsync(path, JsonSerializer.Serialize(result, JsonOptions));
         _output.WriteLine("Wrote " + path);
     }
@@ -194,7 +194,7 @@ public sealed class Phase5RealReaderE2EBench
             RttClass = "lab/loopback — not WAN RTT validation",
         };
 
-        var interim = Path.Combine(outDir, $"stage-c-isolated-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.json");
+        var interim = Path.Join(outDir, $"stage-c-isolated-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.json");
         await File.WriteAllTextAsync(interim, JsonSerializer.Serialize(result, JsonOptions), ct);
         _output.WriteLine(
             $"StageC below ok={below.Ok} temp={below.Temporary}; burst ok={burst.Ok} temp={burst.Temporary} nf={burst.NotFound} satΔ={saturatedDelta}; recover ok={recover.Ok}");
@@ -221,7 +221,7 @@ public sealed class Phase5RealReaderE2EBench
         var ids = LoadMessageIds(Math.Max(2000, active * 20));
         var clients = new NntpScaleClient?[sessions];
         var connectFailures = 0;
-        var seriesPath = Path.Combine(outDir, $"soak-{sessions}-series.csv");
+        var seriesPath = Path.Join(outDir, $"soak-{sessions}-series.csv");
         await File.WriteAllTextAsync(
             seriesPath,
             "utc,elapsedSec,sessions,active,ok,temp,nf,deadline,wsMb,privateMb,heapMb,poolConn,poolPending\n",
@@ -569,7 +569,7 @@ public sealed class Phase5RealReaderE2EBench
             throw new InvalidOperationException("Refuse publish: local peer 127.0.0.1:11119 unreachable.", ex);
         }
 
-        var snapshotPath = Path.Combine(FindRepoRoot(), ".artifacts", "phase5-harness", "upstream-snapshot.json");
+        var snapshotPath = Path.Join(FindRepoRoot(), ".artifacts", "phase5-harness", "upstream-snapshot.json");
         if (File.Exists(snapshotPath))
         {
             using var snap = JsonDocument.Parse(await File.ReadAllTextAsync(snapshotPath));
@@ -583,7 +583,7 @@ public sealed class Phase5RealReaderE2EBench
     private static IReadOnlyList<string> LoadMessageIds(int count)
     {
         var workload = Environment.GetEnvironmentVariable("VECTORNNTPD_PHASE5_WORKLOAD")
-            ?? Path.Combine(FindRepoRoot(), ".artifacts", "phase4-harness", "workload", "main-message-ids.txt");
+            ?? Path.Join(FindRepoRoot(), ".artifacts", "phase4-harness", "workload", "main-message-ids.txt");
         var lines = File.ReadAllLines(workload)
             .Where(static l => !string.IsNullOrWhiteSpace(l))
             .ToList();
@@ -605,7 +605,7 @@ public sealed class Phase5RealReaderE2EBench
     private static string ResolveCorpusRoot()
     {
         return Environment.GetEnvironmentVariable("VECTORNNTPD_PHASE5_CORPUS")
-            ?? Path.Combine(
+            ?? Path.Join(
                 FindRepoRoot(),
                 ".artifacts",
                 "incident",
@@ -663,7 +663,7 @@ public sealed class Phase5RealReaderE2EBench
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            if (File.Exists(Path.Combine(dir.FullName, "VectorNNTPD.slnx")))
+            if (File.Exists(Path.Join(dir.FullName, "VectorNNTPD.slnx")))
             {
                 return dir.FullName;
             }

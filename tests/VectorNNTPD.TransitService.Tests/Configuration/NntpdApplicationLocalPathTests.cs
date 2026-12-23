@@ -209,9 +209,7 @@ public sealed class NntpdApplicationLocalPathTests
         var pairs = new Dictionary<string, string?>
         {
             [$"{NntpdOptions.SectionName}:ServerId"] = "1",
-            [$"{NntpdOptions.SectionName}:{NntpdOptions.XTraceKeyConfigurationKey}"] =
-                TestHostFactory.TestXTraceKey,
-            [$"{NntpdOptions.SectionName}:LogDir"] = TestHostFactory.NewTestLogDir(),
+                        [$"{NntpdOptions.SectionName}:LogDir"] = TestHostFactory.NewTestLogDir(),
             [$"{NntpdOptions.SectionName}:AcmeStateDir"] = "certs/",
             [$"{NntpdOptions.SectionName}:BindAddress:0"] = "*",
             [$"{NntpdOptions.SectionName}:BindPortTls"] = "0",

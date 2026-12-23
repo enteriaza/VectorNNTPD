@@ -423,7 +423,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         /// <param name="label">Short scenario tag.</param>
         /// <returns>Computed string.</returns>
         private static string NewRoot(string label) =>
-            Path.Combine(Path.GetTempPath(), "memdump-hf-" + label + "-" + Guid.NewGuid().ToString("N"));
+            Path.Join(Path.GetTempPath(), "memdump-hf-" + label + "-" + Guid.NewGuid().ToString("N"));
 
         /// <summary>
         /// Best-effort recursive delete of a temporary directory.

@@ -43,7 +43,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Phase4
             await StressWorkloadGuard.RequireProvenancedWorkloadAsync(options, CancellationToken.None);
 
             var outDir = Environment.GetEnvironmentVariable(OutputEnvironmentVariable)
-                ?? Path.Combine(Path.GetTempPath(), "phase4-success-reply");
+                ?? Path.Join(Path.GetTempPath(), "phase4-success-reply");
             Directory.CreateDirectory(outDir);
 
             // Wire Expiration is the AMQP string "1000"; compare numeric milliseconds.
@@ -104,7 +104,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Phase4
                     $"c={concurrency}: reply p100={reply.Max}ms must stay under Expiration={replyExpirationMs}ms");
             }
 
-            var path = Path.Combine(outDir, $"phase4-success-reply-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.json");
+            var path = Path.Join(outDir, $"phase4-success-reply-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.json");
             await File.WriteAllTextAsync(
                 path,
                 JsonSerializer.Serialize(

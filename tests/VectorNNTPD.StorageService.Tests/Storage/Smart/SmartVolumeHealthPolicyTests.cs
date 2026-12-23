@@ -288,20 +288,20 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
         [Fact]
         public void SiblingHealthyVolume_RemainsAdvertised_WhenPeerFails()
         {
-            var inventory = Path.Combine(Path.GetTempPath(), "smart-sib-" + Guid.NewGuid().ToString("N"));
+            var inventory = Path.Join(Path.GetTempPath(), "smart-sib-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(inventory);
             try
             {
                 var spool = Options.Create(new StorageSpoolOptions
                 {
-                    RWCache = new StorageRWCacheOptions { Path = Path.Combine(inventory, "hot"), MaxBytes = 100 },
+                    RWCache = new StorageRWCacheOptions { Path = Path.Join(inventory, "hot"), MaxBytes = 100 },
                     ROCache =
                     [
                         new StorageROCacheOptions { Path = @"Z:\a", VolumeId = "jbod-1008" },
                         new StorageROCacheOptions { Path = @"Z:\b", VolumeId = "jbod-1009" },
                     ],
                                     });
-                var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Combine(inventory, "StorageMetadataDB.sqlite")));
+                var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Join(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);
                 BringToHealthy(registry, new StorageVolumeId("jbod-1008"));
                 BringToHealthy(registry, new StorageVolumeId("jbod-1009"));
@@ -435,14 +435,14 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
             /// <param name="volumeIdText">The volumeIdText argument.</param>
             public static VolumeHarness Create(string volumeIdText)
             {
-                var inventory = Path.Combine(Path.GetTempPath(), "smart-pol-" + Guid.NewGuid().ToString("N"));
+                var inventory = Path.Join(Path.GetTempPath(), "smart-pol-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(inventory);
                 var spool = Options.Create(new StorageSpoolOptions
                 {
-                    RWCache = new StorageRWCacheOptions { Path = Path.Combine(inventory, "hot"), MaxBytes = 100 },
+                    RWCache = new StorageRWCacheOptions { Path = Path.Join(inventory, "hot"), MaxBytes = 100 },
                     ROCache = [new StorageROCacheOptions { Path = @"Z:\", VolumeId = volumeIdText }],
                                     });
-                var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Combine(inventory, "StorageMetadataDB.sqlite")));
+                var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Join(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);
                 var volumeId = new StorageVolumeId(volumeIdText);
                 BringToHealthy(registry, volumeId);

@@ -406,7 +406,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     return 0;
                 }
 
-                return DumpTotalTicks * 1000.0 / (System.Diagnostics.Stopwatch.Frequency * n);
+                return DumpTotalTicks * 1000.0 / ((double)System.Diagnostics.Stopwatch.Frequency * n);
             }
         }
 

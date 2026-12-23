@@ -40,7 +40,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Phase3
             }
 
             var outDir = Environment.GetEnvironmentVariable(OutputEnvironmentVariable)
-                ?? Path.Combine(Path.GetTempPath(), "phase3-cache");
+                ?? Path.Join(Path.GetTempPath(), "phase3-cache");
             Directory.CreateDirectory(outDir);
 
             var results = new Dictionary<string, object?>
@@ -55,7 +55,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Phase3
             results["L4_retention_expiry_430"] = await RunRetentionExpiryAsync();
             results["L5_contention_403"] = await RunContentionAsync();
 
-            var path = Path.Combine(outDir, $"phase3-cache-listener-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.json");
+            var path = Path.Join(outDir, $"phase3-cache-listener-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.json");
             await File.WriteAllTextAsync(
                 path,
                 JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }),
@@ -224,7 +224,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Phase3
         private static async Task<string> ReadLineAsync(SslStream stream)
         {
             var buffer = new byte[1];
-            var line = new MemoryStream();
+            using var line = new MemoryStream();
             while (true)
             {
                 var n = await stream.ReadAsync(buffer);

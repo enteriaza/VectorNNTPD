@@ -386,7 +386,9 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
                 directory ?? "https://acme.example.test/directory",
                 14,
                 "zone",
-                dnsSuffix);
+                dnsSuffix,
+                XTraceKey: SuccessfulNntpDbConnectionFactory.TestXTraceKey,
+                AccountCacheEncryptionKey: SuccessfulNntpDbConnectionFactory.TestAccountCacheEncryptionKey);
 
         /// <summary>Application FQDN the handler builds for <paramref name="serverId"/> and <paramref name="dnsSuffix"/>.</summary>
         private static string ExpectedFqdn(int serverId, string dnsSuffix) =>

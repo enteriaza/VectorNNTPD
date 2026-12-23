@@ -27,8 +27,15 @@ namespace VectorNNTPD.Common.NntpDb
             + "rabbitmqconnectionscaledownidleseconds, rabbitmqscaledowncooldownseconds, rabbitmqminimumconnectionlifetimeseconds, "
             + "rabbitmqpublishconfirmtimeoutseconds, rabbitmqmaximumshutdowndraintimeoutseconds, rabbitmqdegradedthreshold, rabbitmqunhealthythreshold, "
             + "rabbitmqworkrequestmaxpayloadbytes, rabbitmqarticleworkdeliverylimit, rabbitmqarticleworkqueuemaxlength, rabbitmqarticleworkqueuemessagettlmilliseconds, "
-            + "rabbitmqconsumerprefetchcount, rabbitmqdiagnosticpayloadcorrelationid "
+            + "rabbitmqconsumerprefetchcount, rabbitmqdiagnosticpayloadcorrelationid, "
+            + "xtracekey, accountcacheencryptionkey "
             + "FROM nntpsharedconfig LIMIT 2";
+
+        /// <summary>Ordinal of <c>xtracekey</c> in <see cref="SelectSql"/>.</summary>
+        private const int XTraceKeyOrdinal = 44;
+
+        /// <summary>Ordinal of <c>accountcacheencryptionkey</c> in <see cref="SelectSql"/>.</summary>
+        private const int AccountCacheEncryptionKeyOrdinal = 45;
 
         /// <summary>Reads <c>nntpsharedconfig</c> from <paramref name="session"/> and validates the row.</summary>
         /// <param name="session">Open logical session.</param>
@@ -101,7 +108,9 @@ namespace VectorNNTPD.Common.NntpDb
                     rabbitMqPassword,
                     rabbitMqUsername,
                     rabbitMqConnectivity,
-                    rabbitMqWorkload));
+                    rabbitMqWorkload,
+                    reader.IsDBNull(XTraceKeyOrdinal) ? null : reader.GetString(XTraceKeyOrdinal),
+                    reader.IsDBNull(AccountCacheEncryptionKeyOrdinal) ? null : reader.GetString(AccountCacheEncryptionKeyOrdinal)));
                 if (rows.Count > 1)
                 {
                     break;
@@ -213,6 +222,9 @@ namespace VectorNNTPD.Common.NntpDb
                     "nntpsharedconfig.rabbitmqchannelleasetimeoutseconds must be >= rabbitmqrpctimeoutseconds.");
             }
 
+            var xtraceKey = NntpSharedKeyEncoding.Require(row.XTraceKey, "xtracekey");
+            var accountCacheEncryptionKey = NntpSharedKeyEncoding.Require(row.AccountCacheEncryptionKey, "accountcacheencryptionkey");
+
             return new NntpSharedConfiguration(
                 (int)row.MaxArticleBytes,
                 row.SiteName!,
@@ -227,7 +239,9 @@ namespace VectorNNTPD.Common.NntpDb
                 rabbitMqPassword,
                 rabbitMqUsername,
                 rabbitMqConnectivity,
-                rabbitMqWorkload);
+                rabbitMqWorkload,
+                xtraceKey,
+                accountCacheEncryptionKey);
         }
 
         /// <summary>Reads shared RabbitMQ connectivity columns starting at <paramref name="startingOrdinal"/>.</summary>

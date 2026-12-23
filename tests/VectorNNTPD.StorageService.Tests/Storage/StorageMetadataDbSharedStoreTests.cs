@@ -134,9 +134,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage
 
         private static string TempMetadataPath()
         {
-            var dir = Path.Combine(Path.GetTempPath(), "metadata-db-" + Guid.NewGuid().ToString("N"));
+            var dir = Path.Join(Path.GetTempPath(), "metadata-db-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
-            return Path.Combine(dir, "StorageMetadataDB.sqlite");
+            return Path.Join(dir, "StorageMetadataDB.sqlite");
         }
 
         private static void TryDeleteParent(string dbPath)

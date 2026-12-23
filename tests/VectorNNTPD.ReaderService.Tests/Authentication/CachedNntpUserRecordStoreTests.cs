@@ -18,6 +18,138 @@ public sealed class CachedNntpUserRecordStoreTests
     private static readonly byte[] ScramSalt = [1, 2, 3, 4, 5, 6, 7, 8];
     private static readonly byte[] ScramStoredKey = [9, 10, 11, 12, 13, 14, 15, 16];
     private static readonly byte[] ScramServerKey = [17, 18, 19, 20, 21, 22, 23, 24];
+    private static readonly NntpAccountCacheCipher CacheCipher = new(Enumerable.Range(1, 32).Select(static i => (byte)i).ToArray());
+
+    private static CachedNntpUserRecordStore CreateCache(INntpUserRecordStore inner, IRedisService redis, ILogger<CachedNntpUserRecordStore> logger) =>
+        new(inner, redis, logger, CacheCipher);
+
+    private static byte[] Encrypted(string accountName, NntpUserRecord record) =>
+        CacheCipher.Encrypt(AccountCacheKeys.Create(accountName), NntpAccountCacheCodec.Encode(record));
+
+    private static bool TryDecryptCached(byte[] payload, string accountName, out NntpUserRecord? record)
+    {
+        record = null;
+        return CacheCipher.TryDecrypt(AccountCacheKeys.Create(accountName), payload, out var plaintext)
+            && plaintext is not null
+            && NntpAccountCacheCodec.TryDecode(plaintext, accountName, out record);
+    }
+
+    [Fact]
+    public async Task LegacyPlaintextCacheEntry_IsAMiss_AndIsReplacedWithCiphertext()
+    {
+        var inner = new RecordingUserRecordStore();
+        var record = CreateRecord("alice");
+        inner.Add(record);
+        var redis = new FakeRedisService();
+        redis.Database.Seed(AccountCacheKeys.Create("alice"), NntpAccountCacheCodec.Encode(record));
+        var cache = CreateCache(inner, redis, NullLogger<CachedNntpUserRecordStore>.Instance);
+
+        var loaded = await cache.TryGetUserAsync("alice");
+
+        AssertEqualRecord(record, loaded);
+        Assert.Equal(1, inner.LookupsFor("alice"));
+        Assert.True(redis.Database.TryGetStored(AccountCacheKeys.Create("alice"), out var payload, out _));
+        Assert.Equal(NntpAccountCacheCipher.EnvelopeVersion, payload[0]);
+        Assert.False(NntpAccountCacheCodec.TryDecode(payload, "alice", out _));
+        Assert.True(TryDecryptCached(payload, "alice", out var decoded));
+        AssertEqualRecord(record, decoded);
+    }
+
+    [Fact]
+    public async Task TamperedCacheEntry_IsAMiss()
+    {
+        var inner = new RecordingUserRecordStore();
+        var record = CreateRecord("alice");
+        inner.Add(record);
+        var redis = new FakeRedisService();
+        var tampered = Encrypted("alice", record);
+        tampered[^1] ^= 0x01;
+        redis.Database.Seed(AccountCacheKeys.Create("alice"), tampered);
+        var cache = CreateCache(inner, redis, NullLogger<CachedNntpUserRecordStore>.Instance);
+
+        var loaded = await cache.TryGetUserAsync("alice");
+
+        AssertEqualRecord(record, loaded);
+        Assert.Equal(1, inner.LookupsFor("alice"));
+    }
+
+    [Fact]
+    public async Task SecondInstanceWithTheSameKey_ReadsTheCachedRecord()
+    {
+        var inner = new RecordingUserRecordStore();
+        var record = CreateRecord("alice");
+        inner.Add(record);
+        var redis = new FakeRedisService();
+        var writer = CreateCache(inner, redis, NullLogger<CachedNntpUserRecordStore>.Instance);
+        await writer.TryGetUserAsync("alice");
+        Assert.Equal(1, inner.LookupsFor("alice"));
+
+        var otherInner = new RecordingUserRecordStore();
+        var other = new CachedNntpUserRecordStore(
+            otherInner,
+            redis,
+            NullLogger<CachedNntpUserRecordStore>.Instance,
+            new NntpAccountCacheCipher(Enumerable.Range(1, 32).Select(static i => (byte)i).ToArray()));
+        var loaded = await other.TryGetUserAsync("alice");
+
+        AssertEqualRecord(record, loaded);
+        Assert.Equal(0, otherInner.LookupCount);
+    }
+
+    [Fact]
+    public async Task RotatedCentralCacheKey_MakesOldEntriesAMiss_AndWritesWithTheNewKey()
+    {
+        const string original = "0101010101010101010101010101010101010101010101010101010101010101";
+        const string rotated = "0202020202020202020202020202020202020202020202020202020202020202";
+        var cipher = NntpAccountCacheCipher.CreateUnbound();
+        Assert.Throws<InvalidOperationException>(() => cipher.Encrypt(AccountCacheKeys.Create("alice"), [1, 2, 3]));
+        cipher.ApplyCentralKey(original);
+
+        var inner = new RecordingUserRecordStore();
+        var record = CreateRecord("alice");
+        inner.Add(record);
+        var redis = new FakeRedisService();
+        var logger = new CollectingLogger<CachedNntpUserRecordStore>();
+        var cache = new CachedNntpUserRecordStore(inner, redis, logger, cipher);
+        await cache.TryGetUserAsync("alice");
+        Assert.True(redis.Database.TryGetStored(AccountCacheKeys.Create("alice"), out var oldPayload, out _));
+        Assert.Equal(1, inner.LookupsFor("alice"));
+
+        var peer = NntpAccountCacheCipher.FromConfiguration(original);
+        ((INntpCentralKeyConsumer)cipher).ApplyCentralKeys(original, rotated);
+        Assert.False(cipher.TryDecrypt(AccountCacheKeys.Create("alice"), oldPayload, out _));
+        Assert.True(peer.TryDecrypt(AccountCacheKeys.Create("alice"), oldPayload, out _));
+
+        var loaded = await cache.TryGetUserAsync("alice");
+        AssertEqualRecord(record, loaded);
+        Assert.Equal(2, inner.LookupsFor("alice"));
+        Assert.True(redis.Database.TryGetStored(AccountCacheKeys.Create("alice"), out var newPayload, out var expiry));
+        Assert.Equal(NntpAccountCacheCipher.EnvelopeVersion, newPayload[0]);
+        Assert.True(cipher.TryDecrypt(AccountCacheKeys.Create("alice"), newPayload, out _));
+        Assert.False(peer.TryDecrypt(AccountCacheKeys.Create("alice"), newPayload, out _));
+        Assert.Equal(TimeSpan.FromSeconds(10), redis.Database.LastSetExpiry);
+        Assert.True(expiry > DateTimeOffset.UtcNow.AddSeconds(8));
+
+        peer.ApplyCentralKey(rotated);
+        Assert.True(peer.TryDecrypt(AccountCacheKeys.Create("alice"), newPayload, out _));
+        var text = string.Join('\n', logger.Messages);
+        Assert.DoesNotContain(original, text, StringComparison.Ordinal);
+        Assert.DoesNotContain(rotated, text, StringComparison.Ordinal);
+        AssertNoSecrets(logger);
+    }
+
+    [Fact]
+    public void CacheCipher_UsesAUniqueNonce_AndRejectsAMissingKey()
+    {
+        var plaintext = NntpAccountCacheCodec.Encode(CreateRecord("alice"));
+        var key = AccountCacheKeys.Create("alice");
+        var first = CacheCipher.Encrypt(key, plaintext);
+        var second = CacheCipher.Encrypt(key, plaintext);
+        Assert.False(first.AsSpan(1, NntpAccountCacheCipher.NonceLength).SequenceEqual(second.AsSpan(1, NntpAccountCacheCipher.NonceLength)));
+        Assert.False(first.AsSpan().SequenceEqual(plaintext));
+        Assert.Throws<InvalidOperationException>(() => NntpAccountCacheCipher.FromConfiguration(null));
+        Assert.Throws<InvalidOperationException>(() => NntpAccountCacheCipher.FromConfiguration("abcd"));
+    }
 
     [Fact]
     public async Task CacheMiss_SelectsMySql_AndPopulatesRedisWithTenSecondTtl()
@@ -27,7 +159,7 @@ public sealed class CachedNntpUserRecordStoreTests
         inner.Add(record);
         var redis = new FakeRedisService();
         var logger = new CollectingLogger<CachedNntpUserRecordStore>();
-        var cache = new CachedNntpUserRecordStore(inner, redis, logger);
+        var cache = CreateCache(inner, redis, logger);
 
         var loaded = await cache.TryGetUserAsync("alice");
 
@@ -36,7 +168,9 @@ public sealed class CachedNntpUserRecordStoreTests
         Assert.Equal(1, redis.Database.SetCount);
         Assert.Equal(TimeSpan.FromSeconds(10), redis.Database.LastSetExpiry);
         Assert.True(redis.Database.TryGetStored(AccountCacheKeys.Create("alice"), out var payload, out var expiry));
-        Assert.True(NntpAccountCacheCodec.TryDecode(payload, "alice", out var decoded));
+        Assert.Equal(NntpAccountCacheCipher.EnvelopeVersion, payload[0]);
+        Assert.False(NntpAccountCacheCodec.TryDecode(payload, "alice", out _));
+        Assert.True(TryDecryptCached(payload, "alice", out var decoded));
         AssertEqualRecord(record, decoded);
         Assert.True(expiry > DateTimeOffset.UtcNow.AddSeconds(8));
         Assert.True(expiry <= DateTimeOffset.UtcNow.AddSeconds(11));
@@ -50,8 +184,8 @@ public sealed class CachedNntpUserRecordStoreTests
         inner.Add(CreateRecord("alice"));
         var redis = new FakeRedisService();
         var logger = new CollectingLogger<CachedNntpUserRecordStore>();
-        redis.Database.Seed(AccountCacheKeys.Create("alice"), NntpAccountCacheCodec.Encode(CreateRecord("alice")));
-        var cache = new CachedNntpUserRecordStore(inner, redis, logger);
+        redis.Database.Seed(AccountCacheKeys.Create("alice"), Encrypted("alice", CreateRecord("alice")));
+        var cache = CreateCache(inner, redis, logger);
 
         var loaded = await cache.TryGetUserAsync("alice");
 
@@ -71,7 +205,7 @@ public sealed class CachedNntpUserRecordStoreTests
         inner.Block = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var redis = new FakeRedisService();
         var logger = new CollectingLogger<CachedNntpUserRecordStore>();
-        var cache = new CachedNntpUserRecordStore(inner, redis, logger);
+        var cache = CreateCache(inner, redis, logger);
 
         var lookups = new Task<NntpUserRecord?>[40];
         for (var i = 0; i < lookups.Length; i++)
@@ -105,10 +239,7 @@ public sealed class CachedNntpUserRecordStoreTests
         inner.Add(CreateRecord("bob", rateLimitBps: 240, byteLimit: 99));
         inner.Block = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var redis = new FakeRedisService();
-        var cache = new CachedNntpUserRecordStore(
-            inner,
-            redis,
-            NullLogger<CachedNntpUserRecordStore>.Instance);
+        var cache = CreateCache(inner, redis, NullLogger<CachedNntpUserRecordStore>.Instance);
 
         var alice = new Task<NntpUserRecord?>[20];
         var bob = new Task<NntpUserRecord?>[20];
@@ -142,16 +273,27 @@ public sealed class CachedNntpUserRecordStoreTests
     }
 
     [Fact]
+    public async Task ValidatePassword_EmptyStoredPassword_IsRejected()
+    {
+        var inner = new RecordingUserRecordStore();
+        inner.Add(MemoryNntpUserRecordStore.Create("alice", string.Empty));
+        var validator = new MySqlNntpCredentialValidator(inner, NullLogger<MySqlNntpCredentialValidator>.Instance);
+
+        var empty = await validator.ValidatePasswordAsync("AUTHINFO PASS", "alice", string.Empty, IPAddress.Loopback);
+        Assert.False(empty.Succeeded);
+
+        var guessed = await validator.ValidatePasswordAsync("AUTHINFO PASS", "alice", "anything", IPAddress.Loopback);
+        Assert.False(guessed.Succeeded);
+    }
+
+    [Fact]
     public async Task RedisGetFailure_FallsBackToMySql_AndDoesNotTransientFailAuth()
     {
         var inner = new RecordingUserRecordStore();
         inner.Add(CreateRecord("alice"));
         var redis = new FakeRedisService();
         redis.Database.GetException = new RedisUnavailableException("get down");
-        var cache = new CachedNntpUserRecordStore(
-            inner,
-            redis,
-            NullLogger<CachedNntpUserRecordStore>.Instance);
+        var cache = CreateCache(inner, redis, NullLogger<CachedNntpUserRecordStore>.Instance);
         var validator = new MySqlNntpCredentialValidator(cache, NullLogger<MySqlNntpCredentialValidator>.Instance);
 
         var result = await validator.ValidatePasswordAsync(
@@ -173,10 +315,7 @@ public sealed class CachedNntpUserRecordStoreTests
         inner.Add(CreateRecord("alice"));
         var redis = new FakeRedisService();
         redis.Database.SetException = new RedisUnavailableException("set down");
-        var cache = new CachedNntpUserRecordStore(
-            inner,
-            redis,
-            NullLogger<CachedNntpUserRecordStore>.Instance);
+        var cache = CreateCache(inner, redis, NullLogger<CachedNntpUserRecordStore>.Instance);
         var validator = new MySqlNntpCredentialValidator(cache, NullLogger<MySqlNntpCredentialValidator>.Instance);
 
         var result = await validator.ValidatePasswordAsync(
@@ -197,10 +336,7 @@ public sealed class CachedNntpUserRecordStoreTests
         var inner = new RecordingUserRecordStore();
         inner.Add(CreateRecord("alice"));
         var redis = new FakeRedisService { IsUnavailable = true };
-        var cache = new CachedNntpUserRecordStore(
-            inner,
-            redis,
-            NullLogger<CachedNntpUserRecordStore>.Instance);
+        var cache = CreateCache(inner, redis, NullLogger<CachedNntpUserRecordStore>.Instance);
 
         var loaded = await cache.TryGetUserAsync("alice");
 
@@ -218,10 +354,7 @@ public sealed class CachedNntpUserRecordStoreTests
             Exception = new NntpDbUnavailableException("nntpusers down"),
         };
         var redis = new FakeRedisService();
-        var cache = new CachedNntpUserRecordStore(
-            inner,
-            redis,
-            NullLogger<CachedNntpUserRecordStore>.Instance);
+        var cache = CreateCache(inner, redis, NullLogger<CachedNntpUserRecordStore>.Instance);
         var validator = new MySqlNntpCredentialValidator(cache, NullLogger<MySqlNntpCredentialValidator>.Instance);
 
         await Assert.ThrowsAsync<NntpDbUnavailableException>(() => cache.TryGetUserAsync("alice").AsTask());
@@ -296,10 +429,7 @@ public sealed class CachedNntpUserRecordStoreTests
         var inner = new RecordingUserRecordStore();
         inner.Add(CreateRecord("alice"));
         var redis = new FakeRedisService();
-        var cache = new CachedNntpUserRecordStore(
-            inner,
-            redis,
-            NullLogger<CachedNntpUserRecordStore>.Instance);
+        var cache = CreateCache(inner, redis, NullLogger<CachedNntpUserRecordStore>.Instance);
 
         AssertEqualRecord(CreateRecord("alice"), await cache.TryGetUserAsync("alice"));
         Assert.True(redis.Database.TryGetStored(AccountCacheKeys.Create("alice"), out _, out var expiryAfterSet));
@@ -320,10 +450,7 @@ public sealed class CachedNntpUserRecordStoreTests
         var inner = new RecordingUserRecordStore();
         inner.Add(CreateRecord("alice"));
         var redis = new FakeRedisService();
-        var store = new CachedNntpUserRecordStore(
-            inner,
-            redis,
-            NullLogger<CachedNntpUserRecordStore>.Instance);
+        var store = CreateCache(inner, redis, NullLogger<CachedNntpUserRecordStore>.Instance);
         var validator = new MySqlNntpCredentialValidator(store, NullLogger<MySqlNntpCredentialValidator>.Instance);
 
         for (var i = 0; i < 5; i++)
@@ -356,10 +483,7 @@ public sealed class CachedNntpUserRecordStoreTests
         var inner = new RecordingUserRecordStore();
         inner.Add(CreateRecord("alice"));
         var redis = new FakeRedisService();
-        var store = new CachedNntpUserRecordStore(
-            inner,
-            redis,
-            NullLogger<CachedNntpUserRecordStore>.Instance);
+        var store = CreateCache(inner, redis, NullLogger<CachedNntpUserRecordStore>.Instance);
         var validator = new MySqlNntpCredentialValidator(store, NullLogger<MySqlNntpCredentialValidator>.Instance);
 
         Assert.True((await validator.ValidatePasswordAsync(
@@ -390,10 +514,7 @@ public sealed class CachedNntpUserRecordStoreTests
         var record = CreateRecord("alice", rateLimitBps: 0, byteLimit: 0);
         inner.Add(record);
         var redis = new FakeRedisService();
-        var cache = new CachedNntpUserRecordStore(
-            inner,
-            redis,
-            NullLogger<CachedNntpUserRecordStore>.Instance);
+        var cache = CreateCache(inner, redis, NullLogger<CachedNntpUserRecordStore>.Instance);
         var validator = new MySqlNntpCredentialValidator(cache, NullLogger<MySqlNntpCredentialValidator>.Instance);
 
         var result = await validator.ValidatePasswordAsync(
@@ -406,9 +527,9 @@ public sealed class CachedNntpUserRecordStoreTests
         Assert.Equal(0, result.Policy!.ByteLimit);
         Assert.Equal(0, result.Policy.RateLimitBps);
         Assert.True(redis.Database.TryGetStored(AccountCacheKeys.Create("alice"), out var payload, out _));
-        Assert.True(NntpAccountCacheCodec.TryDecode(payload, "alice", out var cached));
+        Assert.True(TryDecryptCached(payload, "alice", out var cached));
         Assert.Equal(0, cached!.ByteLimit);
-        Assert.True(payload.AsSpan().SequenceEqual(NntpAccountCacheCodec.Encode(record)));
+        Assert.False(payload.AsSpan().SequenceEqual(NntpAccountCacheCodec.Encode(record)));
     }
 
     [Fact]
@@ -419,10 +540,7 @@ public sealed class CachedNntpUserRecordStoreTests
         inner.Add(record);
         inner.Block = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var redis = new FakeRedisService();
-        var cache = new CachedNntpUserRecordStore(
-            inner,
-            redis,
-            NullLogger<CachedNntpUserRecordStore>.Instance);
+        var cache = CreateCache(inner, redis, NullLogger<CachedNntpUserRecordStore>.Instance);
 
         var winner = cache.TryGetUserAsync("alice").AsTask();
         using var safety = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -453,10 +571,7 @@ public sealed class CachedNntpUserRecordStoreTests
             Block = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
         };
         var redis = new FakeRedisService();
-        var cache = new CachedNntpUserRecordStore(
-            inner,
-            redis,
-            NullLogger<CachedNntpUserRecordStore>.Instance);
+        var cache = CreateCache(inner, redis, NullLogger<CachedNntpUserRecordStore>.Instance);
 
         var first = cache.TryGetUserAsync("alice").AsTask();
         using var safety = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -478,11 +593,8 @@ public sealed class CachedNntpUserRecordStoreTests
         var inner = new RecordingUserRecordStore();
         inner.Add(CreateRecord("alice"));
         var redis = new FakeRedisService();
-        redis.Database.Seed(AccountCacheKeys.Create("alice"), NntpAccountCacheCodec.Encode(CreateRecord("alice")));
-        var cache = new CachedNntpUserRecordStore(
-            inner,
-            redis,
-            NullLogger<CachedNntpUserRecordStore>.Instance);
+        redis.Database.Seed(AccountCacheKeys.Create("alice"), Encrypted("alice", CreateRecord("alice")));
+        var cache = CreateCache(inner, redis, NullLogger<CachedNntpUserRecordStore>.Instance);
         var validator = new MySqlNntpCredentialValidator(cache, NullLogger<MySqlNntpCredentialValidator>.Instance);
 
         var result = await validator.ValidatePasswordAsync(
@@ -501,10 +613,7 @@ public sealed class CachedNntpUserRecordStoreTests
     {
         var inner = new RecordingUserRecordStore();
         var redis = new FakeRedisService();
-        var cache = new CachedNntpUserRecordStore(
-            inner,
-            redis,
-            NullLogger<CachedNntpUserRecordStore>.Instance);
+        var cache = CreateCache(inner, redis, NullLogger<CachedNntpUserRecordStore>.Instance);
 
         Assert.Null(await cache.TryGetUserAsync("missing"));
         Assert.Null(await cache.TryGetUserAsync("missing"));
@@ -519,10 +628,7 @@ public sealed class CachedNntpUserRecordStoreTests
         var inner = new RecordingUserRecordStore();
         inner.Add(CreateRecord("alice"));
         var redis = new FakeRedisService();
-        var cache = new CachedNntpUserRecordStore(
-            inner,
-            redis,
-            NullLogger<CachedNntpUserRecordStore>.Instance);
+        var cache = CreateCache(inner, redis, NullLogger<CachedNntpUserRecordStore>.Instance);
 
         AssertEqualRecord(CreateRecord("alice"), await cache.TryGetUserAsync("alice"));
         Assert.Equal(1, inner.LookupsFor("alice"));
@@ -540,10 +646,7 @@ public sealed class CachedNntpUserRecordStoreTests
         inner.Add(CreateRecord("alice"));
         var redis = new FakeRedisService();
         redis.Database.Seed(AccountCacheKeys.Create("alice"), "not-a-cache-record"u8.ToArray());
-        var cache = new CachedNntpUserRecordStore(
-            inner,
-            redis,
-            NullLogger<CachedNntpUserRecordStore>.Instance);
+        var cache = CreateCache(inner, redis, NullLogger<CachedNntpUserRecordStore>.Instance);
 
         AssertEqualRecord(CreateRecord("alice"), await cache.TryGetUserAsync("alice"));
         Assert.Equal(1, inner.LookupsFor("alice"));

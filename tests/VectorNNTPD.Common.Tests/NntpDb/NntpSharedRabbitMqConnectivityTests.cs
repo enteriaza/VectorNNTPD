@@ -32,7 +32,9 @@ namespace VectorNNTPD.Common.Tests.NntpDb
                         EnableSsl = true,
                         VirtualHost = "/nntp",
                         ManagementBaseUrl = "https://mgmt.example:15671",
-                    }),
+                    },
+                    XTraceKey: TestSharedCryptoKeys.XTraceKey,
+                    AccountCacheEncryptionKey: TestSharedCryptoKeys.AccountCacheEncryptionKey),
             ]);
 
             var options = new RabbitMqOptions
@@ -97,7 +99,9 @@ namespace VectorNNTPD.Common.Tests.NntpDb
                 AcmeCertificatePassword: "pfx",
                 CloudFlareApiKey: "cf",
                 RabbitMqPassword: "secret",
-                RabbitMqUsername: "user").CopyRabbitMqCredentialsTo(options);
+                RabbitMqUsername: "user",
+                XTraceKey: TestSharedCryptoKeys.XTraceKey,
+                AccountCacheEncryptionKey: TestSharedCryptoKeys.AccountCacheEncryptionKey).CopyRabbitMqCredentialsTo(options);
 
             Assert.Equal("user", options.Username);
             Assert.Equal("secret", options.Password);
@@ -139,7 +143,9 @@ namespace VectorNNTPD.Common.Tests.NntpDb
                     AcmeRenewalThresholdDays: 30,
                     CloudFlareZoneId: "zone",
                     DnsSuffix: "example.net",
-                    RabbitMqConnectivity: NntpSharedRabbitMqConnectivity.Placeholder with { HostsCsv = "  " }),
+                    RabbitMqConnectivity: NntpSharedRabbitMqConnectivity.Placeholder with { HostsCsv = "  " },
+                    XTraceKey: TestSharedCryptoKeys.XTraceKey,
+                    AccountCacheEncryptionKey: TestSharedCryptoKeys.AccountCacheEncryptionKey),
             ]));
 
             Assert.Contains("rabbitmqhosts", ex.Message, StringComparison.Ordinal);
@@ -171,7 +177,9 @@ namespace VectorNNTPD.Common.Tests.NntpDb
                     CloudFlareApiKey: "cf",
                     RabbitMqPassword: password,
                     RabbitMqUsername: "rmq-user",
-                    RabbitMqConnectivity: NntpSharedRabbitMqConnectivity.Placeholder),
+                    RabbitMqConnectivity: NntpSharedRabbitMqConnectivity.Placeholder,
+                    XTraceKey: TestSharedCryptoKeys.XTraceKey,
+                    AccountCacheEncryptionKey: TestSharedCryptoKeys.AccountCacheEncryptionKey),
             ]);
     }
 }

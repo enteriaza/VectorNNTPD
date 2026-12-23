@@ -6,7 +6,22 @@ Applications bind these options. The library validates them and does not read a 
 
 `VectorEnvironment` loads variables with the prefix `VECTOR__` for non-RabbitMQ host settings. RabbitMQ settings are never bound from `VECTOR__RABBITMQ__USERNAME`, `VECTOR__RABBITMQ__*`, `RabbitMQ__*`, JSON, or command-line arguments.
 
-NNTPD, BackFiller, and StorageServer publish the ACME account email, ACME certificate password, Cloudflare API key, and every RabbitMQ setting (including username and password) from the single `nntpsharedconfig` row. Those values are not read from `VECTOR__ACMEACCOUNT`, `VECTOR__ACMECERTIFICATEPASSWORD`, `VECTOR__CLOUDFLAREAPIKEY`, or `VECTOR__RABBITMQ__USERNAME`. NNTPD-specific settings stay under the `Nntpd` section and use `NNTPD__SERVERID` and `NNTPD__XTRACEKEY`. The NNTPD Cloudflare zone id is `Nntpd:CloudFlareZoneId`. BackFiller owns `BackFiller:CloudFlareZoneId` and `BackFiller:ServerId` under the `BackFiller` section. There is no `nntpd__` or `backfiller__` alias for those shared secrets.
+NNTPD, BackFiller, and StorageServer publish the ACME account email, ACME certificate password, Cloudflare API key, and every RabbitMQ setting (including username and password) from the single `nntpsharedconfig` row. Those values are not read from `VECTOR__ACMEACCOUNT`, `VECTOR__ACMECERTIFICATEPASSWORD`, `VECTOR__CLOUDFLAREAPIKEY`, or `VECTOR__RABBITMQ__USERNAME`. NNTPD-specific settings stay under the `Nntpd` section and use `NNTPD__SERVERID`. The NNTPD Cloudflare zone id is `Nntpd:CloudFlareZoneId`. BackFiller owns `BackFiller:CloudFlareZoneId` and `BackFiller:ServerId` under the `BackFiller` section. There is no `nntpd__` or `backfiller__` alias for those shared secrets.
+
+## Central X-Trace and Redis account-cache keys
+
+The POST `X-Trace` key and the Redis account-cache encryption key are stored only in the single MySQL `nntpsharedconfig` row:
+
+| Column | Storage | Accepted encoding |
+|--------|---------|-------------------|
+| `xtracekey` | `VARCHAR(64) NOT NULL` | 64 hex characters, or Base64 of exactly 32 bytes |
+| `accountcacheencryptionkey` | `VARCHAR(64) NOT NULL` | 64 hex characters, or Base64 of exactly 32 bytes |
+
+Both values are independent 32-byte AES-256 keys. `docs/schema/nntpsharedconfig-crypto-keys.sql` adds the columns and generates each missing key with MySQL `RANDOM_BYTES(32)`. The script does not replace a key that is already populated. Do not configure either key on an individual server. The application has no default, placeholder, or fallback value for either key. If either column is absent, null, empty, or invalid, startup fails.
+
+Every host that reads `nntpsharedconfig` through `NntpDb` selects and validates both columns. Reader and Transit load them during startup and refuse to start when either value is missing, malformed, or not 32 bytes. The existing shared-configuration refresh reloads both values periodically. A failed refresh retains the last known-good snapshot. Logs name the column and do not include key material.
+
+To rotate a key, replace that one column in MySQL with a new independently generated 32-byte key. Running Reader and Transit instances pick up the new value on their next shared-configuration refresh. Rotating `accountcacheencryptionkey` makes existing Redis account-cache entries undecryptable; those entries are treated as cache misses and authentication falls back to MySQL. Rotating `xtracekey` changes the key used for new POST `X-Trace` tokens. A process that observed the previous X-Trace key can still decrypt one previous generation.
 
 ## JSON files
 
@@ -111,6 +126,8 @@ Use it for host options such as `AcmeStateDir` and `LogDir` when the operator su
 `VectorNNTPD.StorageService.Storage.StorageRelativePath` joins **validated leaf segments** under a base the caller already chose (spool directory, log directory, sysfs node, and so on). Each segment must be a single relative name: no roots, no directory separators, and no `.` / `..`. After `Path.Join`, the fully qualified result must stay under the base. `CombineUnderCheckedSegment` additionally allows characters illegal as Win32 file names (Linux `major:minor` device ids) after the caller has constrained the alphabet.
 
 Use it when building `base/leaf` paths for article-index files, write probes, and Linux sysfs nodes. Do not use it to resolve operator-configured paths against the binary directory.
+
+`TryResolveContainedRelative` resolves a persisted multi-segment relative path, such as an indexed segment `RelativePath`, beneath a volume root. It rejects rooted values, `.`, `..`, and empty segments, and it accepts only a result that stays strictly beneath that root.
 
 ### Why they stay separate
 

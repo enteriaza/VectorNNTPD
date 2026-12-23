@@ -14,7 +14,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         {
             var options = new MemoryDumpSegmentOptions
             {
-                RootDirectory = Path.Combine(Path.GetTempPath(), "unused-" + Guid.NewGuid().ToString("N")),
+                RootDirectory = Path.Join(Path.GetTempPath(), "unused-" + Guid.NewGuid().ToString("N")),
             };
             Assert.Equal(4 * 1024 * 1024, options.DumpWriteChunkBytes);
             Assert.Equal(4 * 1024 * 1024, options.DumpBufferBytes);
@@ -30,7 +30,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         [InlineData(4 * 1024 * 1024)]
         public async Task ChunkedAndSingleWrite_PublishDumpAndRead(int chunkBytes)
         {
-            var root = Path.Combine(Path.GetTempPath(), "memdump-chunk-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "memdump-chunk-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try
             {

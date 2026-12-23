@@ -151,7 +151,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
         /// <param name="hotPath">Resolved hot directory that must already exist.</param>
         private static void EnsureWritable(string hotPath)
         {
-            var probeFile = Path.Combine(hotPath, ".write-probe");
+            var probeFile = StorageRelativePath.CombineUnder(hotPath, ".write-probe");
             File.WriteAllBytes(probeFile, [0x01]);
             File.Delete(probeFile);
         }

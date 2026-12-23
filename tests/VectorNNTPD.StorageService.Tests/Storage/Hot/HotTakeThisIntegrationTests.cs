@@ -402,7 +402,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
             /// <returns>Async result for the helper.</returns>
             public static async Task<StoreHarness> CreateAsync()
             {
-                var root = Path.Combine(Path.GetTempPath(), "hot-takethis-" + Guid.NewGuid().ToString("N"));
+                var root = Path.Join(Path.GetTempPath(), "hot-takethis-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(root);
                 var store = new MemoryDumpSegmentStore(new MemoryDumpSegmentOptions
                 {

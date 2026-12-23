@@ -92,7 +92,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Logging
                         HostsCsv = "198.18.0.3",
                         ManagementBaseUrl = "http://198.18.0.3:15672",
                     },
-                    RabbitMqWorkload: NntpSharedRabbitMqWorkload.Placeholder),
+                    RabbitMqWorkload: NntpSharedRabbitMqWorkload.Placeholder,
+                    XTraceKey: SuccessfulNntpDbConnectionFactory.TestXTraceKey,
+                    AccountCacheEncryptionKey: SuccessfulNntpDbConnectionFactory.TestAccountCacheEncryptionKey),
             ]);
 
             shared.CopyRabbitMqCredentialsTo(rabbit);

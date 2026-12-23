@@ -105,6 +105,9 @@ namespace VectorNNTPD.StorageService.Listener
         /// </summary>
         private readonly string _pathIdentity;
 
+        /// <summary>Optional receive-buffer budget override for TAKETHIS framing.</summary>
+        internal StorageIngestMemoryBudget? IngestBudgetOverride { get; set; }
+
         /// <summary>Live response writer for the current <see cref="RunAsync"/> lifetime; null outside it.</summary>
         private StorageNntpResponseWriter? _response;
 
@@ -398,7 +401,8 @@ namespace VectorNNTPD.StorageService.Listener
                 _hotStore,
                 _listener,
                 _logger,
-                _pathIdentity);
+                _pathIdentity,
+                IngestBudgetOverride);
             _response = response;
             _takeThis = takeThis;
 
