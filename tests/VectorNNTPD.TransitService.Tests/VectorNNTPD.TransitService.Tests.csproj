@@ -33,7 +33,7 @@
     <PackageReference Include="Microsoft.Extensions.Logging" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />
     <PackageReference Include="MySqlConnector" Version="3.0.0" />
-    <PackageReference Include="Blake3" Version="3.0.2" />
+    <PackageReference Include="Blake3" Version="3.1.0" />
     <PackageReference Include="System.IO.Hashing" Version="11.0.1" />
   </ItemGroup>
 
