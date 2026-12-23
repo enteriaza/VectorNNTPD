@@ -39,11 +39,11 @@ public sealed class CloudflareDnsDeadlineTests
         var handler = new ScriptedHttpMessageHandler();
         handler.Enqueue(
             // codeql[cs/local-not-disposed] Ownership transfers to the scripted handler queue / HTTP pipeline for the caller to dispose.
-            new HttpResponseMessage((HttpStatusCode)429)
+            VectorNNTPD.Common.Core.DisposalHelpers.Transfer(new HttpResponseMessage((HttpStatusCode)429)
             {
                 Headers = { RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(30)) },
                 Content = new StringContent("""{"success":false,"errors":[{"code":1,"message":"rate"}]}""", Encoding.UTF8, "application/json"),
-            });
+            }));
         handler.EnqueueJson(HttpStatusCode.OK, EmptyListJson());
 
         var client = CreateClient(handler);
@@ -305,10 +305,10 @@ public sealed class CloudflareDnsDeadlineTests
 
         public void EnqueueJson(HttpStatusCode statusCode, string json) =>
             // codeql[cs/local-not-disposed] Ownership transfers to the scripted handler queue / HTTP pipeline for the caller to dispose.
-            Enqueue(new HttpResponseMessage(statusCode)
+            Enqueue(VectorNNTPD.Common.Core.DisposalHelpers.Transfer(new HttpResponseMessage(statusCode)
             {
                 Content = new StringContent(json, Encoding.UTF8, "application/json"),
-            });
+            }));
 
         public void Enqueue(HttpResponseMessage response) => _responses.Enqueue(response);
 

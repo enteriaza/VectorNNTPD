@@ -104,8 +104,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
                         corrupt.Add(segmentId);
                         notes.Add(
-                            "Corrupt record magic/header at offset " + cursor.ToString()
-                            + " in segment " + segmentId.ToString() + ".");
+                            "Corrupt record magic/header at offset " + cursor
+                            + " in segment " + segmentId + ".");
                         break;
                     }
 
@@ -123,9 +123,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     {
                         corrupt.Add(segmentId);
                         notes.Add(
-                            "Record payload length " + payloadLength.ToString()
-                            + " exceeds allocatable array length at offset " + cursor.ToString()
-                            + " in segment " + segmentId.ToString() + ".");
+                            "Record payload length " + payloadLength
+                            + " exceeds allocatable array length at offset " + cursor
+                            + " in segment " + segmentId + ".");
                         break;
                     }
 
@@ -161,8 +161,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
                         corrupt.Add(segmentId);
                         notes.Add(
-                            "CRC mismatch at offset " + cursor.ToString()
-                            + " in segment " + segmentId.ToString() + ".");
+                            "CRC mismatch at offset " + cursor
+                            + " in segment " + segmentId + ".");
                         break;
                     }
 

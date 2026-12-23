@@ -149,7 +149,7 @@ namespace VectorNNTPD.ReaderService.Logging
                                 completedFileHandler.OnCompletedFile(path);
                             }
                             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                            catch (Exception ex)
+                            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                             {
                                 PathSurveyLogMessages.CompletedFileHandlerFailed(hookLogger, ex, path);
                             }

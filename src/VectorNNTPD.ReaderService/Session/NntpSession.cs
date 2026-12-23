@@ -558,7 +558,7 @@ namespace VectorNNTPD.ReaderService.Session
                 throw;
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 remaining = null;
             }
@@ -768,7 +768,7 @@ namespace VectorNNTPD.ReaderService.Session
                 await pending.ConfigureAwait(false);
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 SessionStateLogMessages.SessionStateReleaseFailed(
                     _logger,
@@ -1001,7 +1001,7 @@ namespace VectorNNTPD.ReaderService.Session
                 SessionLogMessages.SessionEndedByPeerDisconnect(_logger, ex, ClientAddress);
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 SessionLogMessages.SessionEndedWithError(_logger, ex, ClientAddress);
             }
@@ -1034,7 +1034,7 @@ namespace VectorNNTPD.ReaderService.Session
                     await FinalizeAdmissionAsync().ConfigureAwait(false);
                 }
                 // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                catch (Exception ex)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     SessionStateLogMessages.SessionStateReleaseFailed(
                         _logger,
@@ -1074,7 +1074,7 @@ namespace VectorNNTPD.ReaderService.Session
                 {
                     try
                     {
-                        await _response.DisposeAsync().ConfigureAwait(false);
+                        await VectorNNTPD.Common.Core.DisposalHelpers.ReleaseAsync(_response).ConfigureAwait(false);
                     }
                     // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
                     catch (Exception ignored) when (!ExceptionHelpers.IsFatal(ignored))
@@ -1086,7 +1086,7 @@ namespace VectorNNTPD.ReaderService.Session
 
                 try
                 {
-                    await StreamArticleTx.DisposeAsync().ConfigureAwait(false);
+                    await VectorNNTPD.Common.Core.DisposalHelpers.ReleaseAsync(StreamArticleTx).ConfigureAwait(false);
                 }
                 // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
                 catch (Exception ignored) when (!ExceptionHelpers.IsFatal(ignored))
@@ -1124,7 +1124,7 @@ namespace VectorNNTPD.ReaderService.Session
                     // Best-effort.
                 }
 
-                _closeCts.Dispose();
+                VectorNNTPD.Common.Core.DisposalHelpers.Release(_closeCts);
             }
         }
 
@@ -1324,7 +1324,7 @@ namespace VectorNNTPD.ReaderService.Session
                 NewsLog.Write(in evt);
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 var id = evt.MessageId.IsEmpty
                     ? "-"

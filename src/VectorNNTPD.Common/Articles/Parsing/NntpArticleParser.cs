@@ -409,8 +409,7 @@ namespace VectorNNTPD.Common.Articles.Parsing
             var index = 0;
             const int headerStart = 0;
             var headerBytesScanned = 0;
-            var headerCount = 0;
-            var headers = inlineHeaders;
+            var headerBuffer = new HeaderBuffer { Headers = inlineHeaders };
 
             var currentHeaderNameOffset = -1;
             var currentHeaderNameLength = 0;
@@ -428,20 +427,19 @@ namespace VectorNNTPD.Common.Articles.Parsing
                 var lineLength = lineContentEnd - index;
                 if (lineEnd < 0 && lineLength > maxLineLength)
                 {
-                    return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.HeaderLineTooLong, articleBytes, headerStart, index + maxLineLength, headers[..headerCount]);
+                    return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.HeaderLineTooLong, articleBytes, headerStart, index + maxLineLength, headerBuffer.Headers[..headerBuffer.Count]);
                 }
 
                 if (lineLength > maxLineLength)
                 {
-                    return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.HeaderLineTooLong, articleBytes, headerStart, index + maxLineLength, headers[..headerCount]);
+                    return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.HeaderLineTooLong, articleBytes, headerStart, index + maxLineLength, headerBuffer.Headers[..headerBuffer.Count]);
                 }
 
                 if (lineLength == 0)
                 {
                     if (currentHeaderNameOffset >= 0
                         && !TryAddHeader(
-                            ref headers,
-                            ref headerCount,
+                            ref headerBuffer,
                             ref rentedHeaders,
                             options.MaxHeaderCount,
                             new NntpArticleHeaderEntry(
@@ -451,30 +449,30 @@ namespace VectorNNTPD.Common.Articles.Parsing
                                 currentHeaderValueOffset,
                                 currentHeaderHasValue ? currentHeaderValueEndExclusive - currentHeaderValueOffset : 0)))
                     {
-                        return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.TooManyHeaders, articleBytes, headerStart, lineContentEnd, headers[..headerCount]);
+                        return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.TooManyHeaders, articleBytes, headerStart, lineContentEnd, headerBuffer.Headers[..headerBuffer.Count]);
                     }
 
                     var bodyOffset = lineEnd >= 0 ? AdvancePastTerminator(articleSpan, lineEnd) : lineContentEnd;
                     var headerLength = bodyOffset;
                     return headerLength > options.MaxHeaderSectionBytes
-                        ? HeaderParseOutcome.Fail(NntpArticleParseFailureCode.HeaderSectionTooLarge, articleBytes, headerStart, bodyOffset, headers[..headerCount])
+                        ? HeaderParseOutcome.Fail(NntpArticleParseFailureCode.HeaderSectionTooLarge, articleBytes, headerStart, bodyOffset, headerBuffer.Headers[..headerBuffer.Count])
                         : HeaderParseOutcome.SuccessResult(
                             articleBytes,
                             articleBytes[..headerLength],
                             articleBytes[bodyOffset..],
-                            headers[..headerCount]);
+                            headerBuffer.Headers[..headerBuffer.Count]);
                 }
 
                 headerBytesScanned += lineLength;
                 if (headerBytesScanned > options.MaxHeaderSectionBytes)
                 {
-                    return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.HeaderSectionTooLarge, articleBytes, headerStart, lineContentEnd, headers[..headerCount]);
+                    return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.HeaderSectionTooLarge, articleBytes, headerStart, lineContentEnd, headerBuffer.Headers[..headerBuffer.Count]);
                 }
 
                 var line = articleSpan.Slice(index, lineLength);
                 if (ContainsIllegalHeaderControl(line, out var headerByteFailure))
                 {
-                    return HeaderParseOutcome.Fail(headerByteFailure, articleBytes, headerStart, lineContentEnd, headers[..headerCount]);
+                    return HeaderParseOutcome.Fail(headerByteFailure, articleBytes, headerStart, lineContentEnd, headerBuffer.Headers[..headerBuffer.Count]);
                 }
 
                 if (!firstLineChecked)
@@ -484,7 +482,7 @@ namespace VectorNNTPD.Common.Articles.Parsing
                     if (firstColon < 0)
                     {
                         return line[0] is (byte)' ' or (byte)'\t'
-                            ? HeaderParseOutcome.Fail(NntpArticleParseFailureCode.MalformedHeaderContinuation, articleBytes, headerStart, lineContentEnd, headers[..headerCount])
+                            ? HeaderParseOutcome.Fail(NntpArticleParseFailureCode.MalformedHeaderContinuation, articleBytes, headerStart, lineContentEnd, headerBuffer.Headers[..headerBuffer.Count])
                             : HeaderParseOutcome.SuccessResult(articleBytes, ReadOnlyMemory<byte>.Empty, articleBytes, []);
                     }
                 }
@@ -494,7 +492,7 @@ namespace VectorNNTPD.Common.Articles.Parsing
                 {
                     if (currentHeaderNameOffset < 0)
                     {
-                        return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.MalformedHeaderContinuation, articleBytes, headerStart, lineContentEnd, headers[..headerCount]);
+                        return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.MalformedHeaderContinuation, articleBytes, headerStart, lineContentEnd, headerBuffer.Headers[..headerBuffer.Count]);
                     }
 
                     currentHeaderHasValue = true;
@@ -502,7 +500,7 @@ namespace VectorNNTPD.Common.Articles.Parsing
                     var aggregateHeaderValueLength = currentHeaderValueEndExclusive - currentHeaderValueOffset;
                     if (aggregateHeaderValueLength > options.MaxHeaderValueBytes)
                     {
-                        return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.HeaderValueTooLong, articleBytes, headerStart, index + maxLineLength, headers[..headerCount]);
+                        return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.HeaderValueTooLong, articleBytes, headerStart, index + maxLineLength, headerBuffer.Headers[..headerBuffer.Count]);
                     }
 
                     index = lineEnd >= 0 ? AdvancePastTerminator(articleSpan, lineEnd) : articleSpan.Length;
@@ -511,8 +509,7 @@ namespace VectorNNTPD.Common.Articles.Parsing
 
                 if (currentHeaderNameOffset >= 0
                     && !TryAddHeader(
-                        ref headers,
-                        ref headerCount,
+                        ref headerBuffer,
                         ref rentedHeaders,
                         options.MaxHeaderCount,
                         new NntpArticleHeaderEntry(
@@ -522,28 +519,28 @@ namespace VectorNNTPD.Common.Articles.Parsing
                             currentHeaderValueOffset,
                             currentHeaderHasValue ? currentHeaderValueEndExclusive - currentHeaderValueOffset : 0)))
                 {
-                    return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.TooManyHeaders, articleBytes, headerStart, lineContentEnd, headers[..headerCount]);
+                    return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.TooManyHeaders, articleBytes, headerStart, lineContentEnd, headerBuffer.Headers[..headerBuffer.Count]);
                 }
 
-                if (headerCount >= options.MaxHeaderCount)
+                if (headerBuffer.Count >= options.MaxHeaderCount)
                 {
-                    return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.TooManyHeaders, articleBytes, headerStart, lineContentEnd, headers[..headerCount]);
+                    return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.TooManyHeaders, articleBytes, headerStart, lineContentEnd, headerBuffer.Headers[..headerBuffer.Count]);
                 }
 
                 var colonIndex = line.IndexOf((byte)':');
                 if (colonIndex < 0)
                 {
-                    return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.MissingHeaderBodySeparator, articleBytes, headerStart, lineContentEnd, headers[..headerCount]);
+                    return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.MissingHeaderBodySeparator, articleBytes, headerStart, lineContentEnd, headerBuffer.Headers[..headerBuffer.Count]);
                 }
 
                 if (colonIndex == 0)
                 {
-                    return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.MalformedHeader, articleBytes, headerStart, lineContentEnd, headers[..headerCount]);
+                    return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.MalformedHeader, articleBytes, headerStart, lineContentEnd, headerBuffer.Headers[..headerBuffer.Count]);
                 }
 
                 if (colonIndex > options.MaxHeaderNameBytes)
                 {
-                    return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.HeaderNameTooLong, articleBytes, headerStart, lineContentEnd, headers[..headerCount]);
+                    return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.HeaderNameTooLong, articleBytes, headerStart, lineContentEnd, headerBuffer.Headers[..headerBuffer.Count]);
                 }
 
                 var valueStartInLine = colonIndex + 1;
@@ -561,7 +558,7 @@ namespace VectorNNTPD.Common.Articles.Parsing
                 var headerValueLength = valueEndInLine - valueStartInLine;
                 if (headerValueLength > options.MaxHeaderValueBytes)
                 {
-                    return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.HeaderValueTooLong, articleBytes, headerStart, lineContentEnd, headers[..headerCount]);
+                    return HeaderParseOutcome.Fail(NntpArticleParseFailureCode.HeaderValueTooLong, articleBytes, headerStart, lineContentEnd, headerBuffer.Headers[..headerBuffer.Count]);
                 }
 
                 currentHeaderNameOffset = index;
@@ -578,46 +575,53 @@ namespace VectorNNTPD.Common.Articles.Parsing
                 articleBytes,
                 headerStart,
                 articleBytes.Length,
-                headers[..headerCount]);
+                headerBuffer.Headers[..headerBuffer.Count]);
         }
 
         /// <summary>
         /// Appends one header, renting an array-pool buffer of <paramref name="maxHeaderCount"/> when the inline span is full.
         /// </summary>
-        /// <param name="headers">Current header span. Replaced with the rented buffer when growth is required.</param>
-        /// <param name="headerCount">Live count. Incremented on success.</param>
+        /// <param name="buffer">Current header span and live count. The span is replaced with the rented buffer when growth is required.</param>
         /// <param name="rentedHeaders">Previous rented buffer, returned to the pool when a new one is rented.</param>
         /// <param name="maxHeaderCount">Hard cap. The rented array is this long.</param>
         /// <param name="entry">Header to store.</param>
-        /// <returns><see langword="false"/> when <paramref name="headerCount"/> is already at <paramref name="maxHeaderCount"/>.</returns>
-        // codeql[cs/too-many-ref-parameters] Hot-path ArrayPool growth; refs avoid allocating a mutable header-buffer holder per article.
+        /// <returns><see langword="false"/> when the live count is already at <paramref name="maxHeaderCount"/>.</returns>
         private static bool TryAddHeader(
-            ref Span<NntpArticleHeaderEntry> headers,
-            ref int headerCount,
+            ref HeaderBuffer buffer,
             ref NntpArticleHeaderEntry[]? rentedHeaders,
             int maxHeaderCount,
             NntpArticleHeaderEntry entry)
         {
-            if (headerCount >= maxHeaderCount)
+            if (buffer.Count >= maxHeaderCount)
             {
                 return false;
             }
 
-            if (headerCount >= headers.Length)
+            if (buffer.Count >= buffer.Headers.Length)
             {
                 var rented = ArrayPool<NntpArticleHeaderEntry>.Shared.Rent(maxHeaderCount);
-                headers.CopyTo(rented);
+                buffer.Headers.CopyTo(rented);
                 if (rentedHeaders is not null)
                 {
                     ArrayPool<NntpArticleHeaderEntry>.Shared.Return(rentedHeaders, clearArray: true);
                 }
 
                 rentedHeaders = rented;
-                headers = rented;
+                buffer.Headers = rented;
             }
 
-            headers[headerCount++] = entry;
+            buffer.Headers[buffer.Count++] = entry;
             return true;
+        }
+
+        /// <summary>Stack-only header buffer used while parsing one article.</summary>
+        private ref struct HeaderBuffer
+        {
+            /// <summary>Current header storage.</summary>
+            public Span<NntpArticleHeaderEntry> Headers;
+
+            /// <summary>Number of headers stored in <see cref="Headers"/>.</summary>
+            public int Count;
         }
 
         /// <summary>

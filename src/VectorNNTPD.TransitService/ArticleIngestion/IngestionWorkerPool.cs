@@ -116,7 +116,7 @@ namespace VectorNNTPD.TransitService.ArticleIngestion
                         _ = ex; // observed; intentionally ignored at this boundary
                     }
                     // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                    catch (Exception ex)
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
                         IngestionWorkerPoolLogMessages.WorkerFaulted(_logger, ex);
                     }
@@ -262,7 +262,7 @@ namespace VectorNNTPD.TransitService.ArticleIngestion
                 _ = ex; // observed; intentionally ignored at this boundary
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 IngestionWorkerPoolLogMessages.WorkerFaulted(_logger, ex);
             }
@@ -328,7 +328,7 @@ namespace VectorNNTPD.TransitService.ArticleIngestion
                 _ = ex; // observed; intentionally ignored at this boundary
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 IngestionWorkerPoolLogMessages.WorkerFaulted(_logger, ex);
             }
@@ -389,7 +389,7 @@ namespace VectorNNTPD.TransitService.ArticleIngestion
                 await _processArticleAsync(article, itemStart, CancellationToken.None).ConfigureAwait(false);
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 IngestionWorkerPoolLogMessages.WorkerFaulted(_logger, ex);
             }

@@ -1377,9 +1377,9 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 var permitWaitersDrained = await DrainPermitWaitersBeforeDisposeAsync().ConfigureAwait(false);
                 if (permitWaitersDrained)
                 {
-                    _leases.Dispose();
-                    _fillGate.Dispose();
-                    _shutdown.Dispose();
+                    VectorNNTPD.Common.Core.DisposalHelpers.Release(_leases);
+                    VectorNNTPD.Common.Core.DisposalHelpers.Release(_fillGate);
+                    VectorNNTPD.Common.Core.DisposalHelpers.Release(_shutdown);
                 }
                 else
                 {

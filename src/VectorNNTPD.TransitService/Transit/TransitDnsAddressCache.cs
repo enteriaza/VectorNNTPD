@@ -130,7 +130,7 @@ namespace VectorNNTPD.TransitService.Transit
                 throw;
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 failureReason = ex.Message;
                 result = TransitDnsResolveResult.TransientFailure();
@@ -212,8 +212,10 @@ namespace VectorNNTPD.TransitService.Transit
         private void PruneUnused(HashSet<string> live)
         {
             // codeql[cs/linq/missed-where] ConcurrentDictionary Keys with TryRemove side effects.
-            foreach (var key in _hosts.Keys)
+            using var loopEnumerator63 = (_hosts.Keys).GetEnumerator();
+            while (loopEnumerator63.MoveNext())
             {
+                var key = loopEnumerator63.Current;
                 if (!live.Contains(key))
                 {
                     _hosts.TryRemove(key, out _);

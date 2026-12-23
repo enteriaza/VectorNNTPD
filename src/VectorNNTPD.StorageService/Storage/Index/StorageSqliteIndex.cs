@@ -162,7 +162,7 @@ namespace VectorNNTPD.StorageService.Storage.Index
                     _connection = connection;
                     Volatile.Write(ref _open, 1);
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     throw new InvalidOperationException(
                         "StorageIndex SQLite database could not be opened at '"

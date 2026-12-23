@@ -126,8 +126,10 @@ namespace VectorNNTPD.TransitService.Storage
         internal void CancelAll()
         {
             // codeql[cs/linq/missed-where] ConcurrentDictionary iteration with TryRemove side effects.
-            foreach (var pair in _pending)
+            using var loopEnumerator61 = (_pending).GetEnumerator();
+            while (loopEnumerator61.MoveNext())
             {
+                var pair = loopEnumerator61.Current;
                 if (_pending.TryRemove(pair.Key, out var pending))
                 {
                     pending.Operation.TrySetCanceled();

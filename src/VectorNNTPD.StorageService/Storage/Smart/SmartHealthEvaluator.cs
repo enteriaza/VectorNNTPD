@@ -31,15 +31,12 @@ namespace VectorNNTPD.StorageService.Storage.Smart
         {
             ArgumentNullException.ThrowIfNull(attributes);
             var reasons = new List<string>();
-            var health = SmartHealthState.Healthy;
-            var mediaCritical = false;
-            var environmentalCritical = false;
-            var environmentalWarning = false;
+            var assessment = new HealthAssessment { Health = SmartHealthState.Healthy };
 
             if (overallHealthPassed == false)
             {
-                health = SmartHealthState.Critical;
-                mediaCritical = true;
+                assessment.Health = SmartHealthState.Critical;
+                assessment.MediaCritical = true;
                 reasons.Add("ATA SMART RETURN STATUS reported failure.");
             }
 
@@ -49,9 +46,7 @@ namespace VectorNNTPD.StorageService.Storage.Smart
                 _options.PendingSectorWarningThreshold,
                 _options.PendingSectorCriticalThreshold,
                 "PendingSector",
-                ref health,
-                ref mediaCritical,
-                ref environmentalWarning,
+                ref assessment,
                 reasons,
                 previous);
             ApplyMediaCounter(
@@ -60,9 +55,7 @@ namespace VectorNNTPD.StorageService.Storage.Smart
                 _options.OfflineUncorrectableWarningThreshold,
                 _options.OfflineUncorrectableWarningThreshold,
                 "OfflineUncorrectable",
-                ref health,
-                ref mediaCritical,
-                ref environmentalWarning,
+                ref assessment,
                 reasons,
                 previous);
             ApplyMediaCounter(
@@ -71,9 +64,7 @@ namespace VectorNNTPD.StorageService.Storage.Smart
                 _options.ReallocatedSectorWarningThreshold,
                 ulong.MaxValue,
                 "ReallocatedSector",
-                ref health,
-                ref mediaCritical,
-                ref environmentalWarning,
+                ref assessment,
                 reasons,
                 previous);
 
@@ -85,18 +76,14 @@ namespace VectorNNTPD.StorageService.Storage.Smart
                 ApplyTemperature(
                     celsius,
                     previous,
-                    ref health,
-                    ref environmentalCritical,
-                    ref environmentalWarning,
+                    ref assessment,
                     reasons);
             }
             else
             {
                 RetainTemperatureAlertWhenUnavailable(
                     previous,
-                    ref health,
-                    ref environmentalCritical,
-                    ref environmentalWarning,
+                    ref assessment,
                     reasons);
             }
 
@@ -105,23 +92,23 @@ namespace VectorNNTPD.StorageService.Storage.Smart
                 AtaSmartParser.AttributeIds.UdmaCrcErrorCount,
                 "UdmaCrcErrorCount",
                 previous,
-                ref health,
-                ref environmentalWarning,
+                ref assessment.Health,
+                ref assessment.EnvironmentalWarning,
                 reasons);
 
             if (overallHealthPassed is null && attributes.Count == 0)
             {
-                health = SmartHealthState.Unknown;
+                assessment.Health = SmartHealthState.Unknown;
                 reasons.Add("No ATA attributes available.");
             }
 
             return BuildSnapshot(
-                health,
+                assessment.Health,
                 SmartDeviceProtocol.Ata,
                 collectedAtUtc,
-                mediaCritical,
-                environmentalCritical,
-                environmentalWarning,
+                assessment.MediaCritical,
+                assessment.EnvironmentalCritical,
+                assessment.EnvironmentalWarning,
                 reasons,
                 rawPage,
                 attributes: attributes,
@@ -138,78 +125,73 @@ namespace VectorNNTPD.StorageService.Storage.Smart
         {
             ArgumentNullException.ThrowIfNull(fields);
             var reasons = new List<string>();
-            var health = SmartHealthState.Healthy;
-            var mediaCritical = false;
-            var environmentalCritical = false;
-            var environmentalWarning = false;
+            var assessment = new HealthAssessment { Health = SmartHealthState.Healthy };
             var cw = fields.CriticalWarning;
 
             if ((cw & NvmeSmartParser.CriticalWarningBits.ReliabilityDegraded) != 0
                 || (cw & NvmeSmartParser.CriticalWarningBits.MediaReadOnly) != 0
                 || (cw & NvmeSmartParser.CriticalWarningBits.VolatileMemoryBackupFailed) != 0)
             {
-                health = SmartHealthState.Critical;
-                mediaCritical = true;
+                assessment.Health = SmartHealthState.Critical;
+                assessment.MediaCritical = true;
                 reasons.Add($"NVMe CriticalWarning=0x{cw:X2} indicates critical reliability condition.");
             }
             else if ((cw & NvmeSmartParser.CriticalWarningBits.AvailableSpareBelowThreshold) != 0
                      || (cw & NvmeSmartParser.CriticalWarningBits.TemperatureThreshold) != 0)
             {
-                Elevate(ref health, SmartHealthState.Warning);
-                environmentalWarning = true;
+                Elevate(ref assessment.Health, SmartHealthState.Warning);
+                assessment.EnvironmentalWarning = true;
                 reasons.Add($"NVMe CriticalWarning=0x{cw:X2} indicates warning condition.");
             }
 
             if (fields.AvailableSpare < fields.AvailableSpareThreshold)
             {
-                Elevate(ref health, SmartHealthState.Warning);
-                environmentalWarning = true;
+                Elevate(ref assessment.Health, SmartHealthState.Warning);
+                assessment.EnvironmentalWarning = true;
                 reasons.Add(
                     $"NVMe available spare {fields.AvailableSpare}% below threshold {fields.AvailableSpareThreshold}%.");
             }
 
             if (fields.PercentageUsed >= _options.NvmePercentageUsedCritical)
             {
-                Elevate(ref health, SmartHealthState.Critical);
-                environmentalCritical = true;
+                Elevate(ref assessment.Health, SmartHealthState.Critical);
+                assessment.EnvironmentalCritical = true;
                 reasons.Add($"NVMe percentage used {fields.PercentageUsed}% >= critical threshold.");
             }
             else if (fields.PercentageUsed >= _options.NvmePercentageUsedWarning)
             {
-                Elevate(ref health, SmartHealthState.Warning);
-                environmentalWarning = true;
+                Elevate(ref assessment.Health, SmartHealthState.Warning);
+                assessment.EnvironmentalWarning = true;
                 reasons.Add($"NVMe percentage used {fields.PercentageUsed}% >= warning threshold.");
             }
 
             ApplyTemperature(
                 fields.CompositeTemperatureCelsius,
                 previous,
-                ref health,
-                ref environmentalCritical,
-                ref environmentalWarning,
+                ref assessment,
                 reasons);
 
             var media = ToULongClamped(fields.MediaAndDataIntegrityErrors);
             if (media > 0)
             {
-                Elevate(ref health, SmartHealthState.Warning);
-                environmentalWarning = true;
+                Elevate(ref assessment.Health, SmartHealthState.Warning);
+                assessment.EnvironmentalWarning = true;
                 reasons.Add($"NVMe media/data integrity errors={media}.");
                 if (previous?.NvmeMediaErrors is { } prev && media > prev)
                 {
-                    Elevate(ref health, SmartHealthState.Critical);
-                    mediaCritical = true;
+                    Elevate(ref assessment.Health, SmartHealthState.Critical);
+                    assessment.MediaCritical = true;
                     reasons.Add("NVMe media errors increased.");
                 }
             }
 
             return BuildSnapshot(
-                health,
+                assessment.Health,
                 SmartDeviceProtocol.Nvme,
                 collectedAtUtc,
-                mediaCritical,
-                environmentalCritical,
-                environmentalWarning,
+                assessment.MediaCritical,
+                assessment.EnvironmentalCritical,
+                assessment.EnvironmentalWarning,
                 reasons,
                 rawPage,
                 nvmeCriticalWarning: cw,
@@ -222,6 +204,22 @@ namespace VectorNNTPD.StorageService.Storage.Smart
                 nvmePowerOnHours: ToULongClamped(fields.PowerOnHours));
         }
 
+        /// <summary>Mutable SMART assessment accumulated while evaluating one device.</summary>
+        private struct HealthAssessment
+        {
+            /// <summary>Current health.</summary>
+            public SmartHealthState Health;
+
+            /// <summary>Whether a media-critical condition was observed.</summary>
+            public bool MediaCritical;
+
+            /// <summary>Whether an environmental-critical condition was observed.</summary>
+            public bool EnvironmentalCritical;
+
+            /// <summary>Whether an environmental warning was observed.</summary>
+            public bool EnvironmentalWarning;
+        }
+
         /// <summary>
         /// Temperature entry/recovery with warning hysteresis.
         /// Entry warning: <c>&gt;= WarningTemperatureCelsius</c>.
@@ -232,9 +230,7 @@ namespace VectorNNTPD.StorageService.Storage.Smart
         private void ApplyTemperature(
             int celsius,
             SmartHealthSnapshot? previous,
-            ref SmartHealthState health,
-            ref bool environmentalCritical,
-            ref bool environmentalWarning,
+            ref HealthAssessment assessment,
             List<string> reasons)
         {
             var warningEntry = _options.WarningTemperatureCelsius;
@@ -244,16 +240,16 @@ namespace VectorNNTPD.StorageService.Storage.Smart
 
             if (celsius >= criticalEntry)
             {
-                Elevate(ref health, SmartHealthState.Critical);
-                environmentalCritical = true;
+                Elevate(ref assessment.Health, SmartHealthState.Critical);
+                assessment.EnvironmentalCritical = true;
                 reasons.Add($"Temperature {celsius}°C >= critical {criticalEntry}°C.");
                 return;
             }
 
             if (celsius >= warningEntry)
             {
-                Elevate(ref health, SmartHealthState.Warning);
-                environmentalWarning = true;
+                Elevate(ref assessment.Health, SmartHealthState.Warning);
+                assessment.EnvironmentalWarning = true;
                 reasons.Add($"Temperature {celsius}°C >= warning {warningEntry}°C.");
                 return;
             }
@@ -261,8 +257,8 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             // Hysteresis band: remain in warning until recovery threshold (inclusive clear at <= recovery).
             if (priorTempAlert && celsius > recovery)
             {
-                Elevate(ref health, SmartHealthState.Warning);
-                environmentalWarning = true;
+                Elevate(ref assessment.Health, SmartHealthState.Warning);
+                assessment.EnvironmentalWarning = true;
                 reasons.Add(
                     $"Temperature {celsius}°C still above recovery {recovery}°C (warning entry {warningEntry}°C, hysteresis {_options.TemperatureWarningHysteresisCelsius}°C).");
             }
@@ -273,9 +269,7 @@ namespace VectorNNTPD.StorageService.Storage.Smart
         /// </summary>
         private static void RetainTemperatureAlertWhenUnavailable(
             SmartHealthSnapshot? previous,
-            ref SmartHealthState health,
-            ref bool environmentalCritical,
-            ref bool environmentalWarning,
+            ref HealthAssessment assessment,
             List<string> reasons)
         {
             if (!HadTemperatureAlert(previous))
@@ -288,13 +282,13 @@ namespace VectorNNTPD.StorageService.Storage.Smart
                 && r.Contains("critical", StringComparison.Ordinal));
             if (priorCritical || previous.Health == SmartHealthState.Critical)
             {
-                Elevate(ref health, SmartHealthState.Critical);
-                environmentalCritical = true;
+                Elevate(ref assessment.Health, SmartHealthState.Critical);
+                assessment.EnvironmentalCritical = true;
             }
             else
             {
-                Elevate(ref health, SmartHealthState.Warning);
-                environmentalWarning = true;
+                Elevate(ref assessment.Health, SmartHealthState.Warning);
+                assessment.EnvironmentalWarning = true;
             }
 
             reasons.Add("Temperature unavailable; retaining prior temperature alert.");
@@ -312,9 +306,7 @@ namespace VectorNNTPD.StorageService.Storage.Smart
         /// <param name="warning">Raw warning threshold.</param>
         /// <param name="critical">Raw critical threshold (<see cref="ulong.MaxValue"/> disables).</param>
         /// <param name="name">Display name for reasons.</param>
-        /// <param name="health">Current health (elevated in place).</param>
-        /// <param name="mediaCritical">Set when a media-critical threshold is crossed.</param>
-        /// <param name="environmentalWarning">Set when a warning/increase is observed.</param>
+        /// <param name="assessment">Current health and alert flags, elevated in place.</param>
         /// <param name="reasons">Reason list to append.</param>
         /// <param name="previous">Previous snapshot for increase detection.</param>
         private static void ApplyMediaCounter(
@@ -323,9 +315,7 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             ulong warning,
             ulong critical,
             string name,
-            ref SmartHealthState health,
-            ref bool mediaCritical,
-            ref bool environmentalWarning,
+            ref HealthAssessment assessment,
             List<string> reasons,
             SmartHealthSnapshot? previous)
         {
@@ -337,22 +327,22 @@ namespace VectorNNTPD.StorageService.Storage.Smart
 
             if (raw.Value >= critical && critical != ulong.MaxValue)
             {
-                Elevate(ref health, SmartHealthState.Critical);
-                mediaCritical = true;
+                Elevate(ref assessment.Health, SmartHealthState.Critical);
+                assessment.MediaCritical = true;
                 reasons.Add($"{name} raw={raw.Value} >= critical {critical}.");
             }
             else if (raw.Value >= warning)
             {
-                Elevate(ref health, SmartHealthState.Warning);
-                environmentalWarning = true;
+                Elevate(ref assessment.Health, SmartHealthState.Warning);
+                assessment.EnvironmentalWarning = true;
                 reasons.Add($"{name} raw={raw.Value} >= warning {warning}.");
             }
 
             var prevRaw = previous?.AtaAttributes.FirstOrDefault(a => a.Id == id)?.Raw;
             if (prevRaw is { } p && raw.Value > p)
             {
-                Elevate(ref health, SmartHealthState.Warning);
-                environmentalWarning = true;
+                Elevate(ref assessment.Health, SmartHealthState.Warning);
+                assessment.EnvironmentalWarning = true;
                 reasons.Add($"{name} increased {p} → {raw.Value}.");
             }
             else if (prevRaw is { } prev && raw.Value < prev)

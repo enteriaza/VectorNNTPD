@@ -157,6 +157,7 @@ namespace VectorNNTPD.Common.Tests.Networking.Transport
                 }
                 catch (OperationCanceledException)
                 {
+                    // Cancellation is the expected outcome of this wait.
                 }
             }
 
@@ -316,7 +317,7 @@ namespace VectorNNTPD.Common.Tests.Networking.Transport
                 {
                     await Server.DisposeAsync().AsTask().WaitAsync(TestTimeout).ConfigureAwait(false);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     // Best-effort teardown for test harness.
                 }
@@ -325,7 +326,7 @@ namespace VectorNNTPD.Common.Tests.Networking.Transport
                 {
                     Client.Dispose();
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     // Best-effort.
                 }
@@ -334,7 +335,7 @@ namespace VectorNNTPD.Common.Tests.Networking.Transport
                 {
                     _listener.Dispose();
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     // Best-effort.
                 }

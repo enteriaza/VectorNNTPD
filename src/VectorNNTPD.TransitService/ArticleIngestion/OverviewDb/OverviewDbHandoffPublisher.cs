@@ -154,8 +154,10 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
         public void AbandonOutstanding()
         {
             // codeql[cs/linq/missed-where] ConcurrentDictionary iteration with TryRemove side effects.
-            foreach (var pair in _outstanding)
+            using var loopEnumerator51 = (_outstanding).GetEnumerator();
+            while (loopEnumerator51.MoveNext())
             {
+                var pair = loopEnumerator51.Current;
                 if (_outstanding.TryRemove(pair.Key, out _))
                 {
                     _returned.TryRemove(pair.Key, out _);
@@ -217,7 +219,7 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
             }
             finally
             {
-                toDispose?.Dispose();
+                VectorNNTPD.Common.Core.DisposalHelpers.Release(toDispose);
             }
         }
 
@@ -309,8 +311,10 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
             if (multiple)
             {
                 // codeql[cs/linq/missed-where] ConcurrentDictionary keys with SettleOne side effects.
-                foreach (var key in _outstanding.Keys)
+                using var loopEnumerator50 = (_outstanding.Keys).GetEnumerator();
+                while (loopEnumerator50.MoveNext())
                 {
+                    var key = loopEnumerator50.Current;
                     if (key <= deliveryTag)
                     {
                         SettleOne(key, nack);
@@ -345,8 +349,10 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
         private void FailOutstandingForChannelLoss()
         {
             // codeql[cs/linq/missed-where] ConcurrentDictionary iteration with TryRemove side effects.
-            foreach (var pair in _outstanding)
+            using var loopEnumerator49 = (_outstanding).GetEnumerator();
+            while (loopEnumerator49.MoveNext())
             {
+                var pair = loopEnumerator49.Current;
                 if (_outstanding.TryRemove(pair.Key, out var item))
                 {
                     _returned.TryRemove(pair.Key, out _);

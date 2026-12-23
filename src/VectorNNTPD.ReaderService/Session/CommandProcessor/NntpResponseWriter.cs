@@ -449,7 +449,7 @@ namespace VectorNNTPD.ReaderService.Session.CommandProcessor
             }
             finally
             {
-                _pumpCts.Dispose();
+                VectorNNTPD.Common.Core.DisposalHelpers.Release(_pumpCts);
             }
         }
 
@@ -717,7 +717,7 @@ namespace VectorNNTPD.ReaderService.Session.CommandProcessor
                         }
                     }
                     // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                    catch (Exception ex)
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
                         for (var i = 0; i < count; i++)
                         {

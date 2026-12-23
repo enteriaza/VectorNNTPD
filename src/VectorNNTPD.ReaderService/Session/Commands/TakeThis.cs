@@ -171,7 +171,7 @@ namespace VectorNNTPD.ReaderService.Session.Commands
                 return;
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 peek = HistoryLookupResult.Unavailable;
             }

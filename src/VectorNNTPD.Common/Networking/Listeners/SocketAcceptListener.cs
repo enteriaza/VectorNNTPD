@@ -178,7 +178,7 @@ namespace VectorNNTPD.Common.Networking.Listeners
                     // Expected.
                 }
                 // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                catch (Exception ex)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     NetworkingLogMessages.AcceptLoopStopError(_logger, ex);
                 }
@@ -328,7 +328,7 @@ namespace VectorNNTPD.Common.Networking.Listeners
                 }
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 NetworkingLogMessages.AcceptedHandlerFailed(_logger, ex);
                 try

@@ -71,31 +71,31 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 {
                     throw new TimeoutException(
                         "publisher batch hung: dumpEntries="
-                        + Volatile.Read(ref dumpEntries).ToString()
+                        + Volatile.Read(ref dumpEntries)
                         + " dumpResumed="
-                        + Volatile.Read(ref dumpResumed).ToString()
+                        + Volatile.Read(ref dumpResumed)
                         + " completedPubs="
-                        + Volatile.Read(ref completedPubs).ToString()
+                        + Volatile.Read(ref completedPubs)
                         + " dumpSlot="
-                        + store.TestDumpSlotCurrentCount.ToString()
+                        + store.TestDumpSlotCurrentCount
                         + " appendGate="
-                        + store.TestAppendGateCurrentCount.ToString()
+                        + store.TestAppendGateCurrentCount
                         + " dumpFault="
-                        + store.HasDumpFault.ToString()
+                        + store.HasDumpFault
                         + " dumpFailures="
-                        + store.Metrics.DumpFailures.ToString()
+                        + store.Metrics.DumpFailures
                         + " segmentsDumped="
-                        + store.Metrics.SegmentsDumped.ToString()
+                        + store.Metrics.SegmentsDumped
                         + " rotationsCreated="
-                        + store.Metrics.RotationsCreated.ToString()
+                        + store.Metrics.RotationsCreated
                         + " rotationsCompleted="
-                        + store.Metrics.RotationsCompleted.ToString()
+                        + store.Metrics.RotationsCompleted
                         + " rotationJoins="
-                        + store.Metrics.RotationJoins.ToString()
+                        + store.Metrics.RotationJoins
                         + " sealedAwaiting="
-                        + store.Metrics.SealedAwaitingDumpCount.ToString()
+                        + store.Metrics.SealedAwaitingDumpCount
                         + " dumpInProgress="
-                        + store.Metrics.DumpInProgressCount.ToString(),
+                        + store.Metrics.DumpInProgressCount,
                         ex);
                 }
 
@@ -423,8 +423,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             {
                 Directory.Delete(root, recursive: true);
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
+                // Best-effort cleanup; this failure is intentionally contained here.
             }
         }
     }

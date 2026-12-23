@@ -428,7 +428,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 {
                     RWCache = new StorageRWCacheOptions { Path = Path.Join(inventory, "hot"), MaxBytes = 100 },
                     ROCache = [new StorageROCacheOptions { Path = jbodPath, VolumeId = volumeIdText }],
-                                        MonitorInterval = TimeSpan.FromSeconds(5),
+                    MonitorInterval = TimeSpan.FromSeconds(5),
                 });
                 var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Join(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);
@@ -531,8 +531,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 {
                     Directory.Delete(_inventory, true);
                 }
-                catch
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
         }

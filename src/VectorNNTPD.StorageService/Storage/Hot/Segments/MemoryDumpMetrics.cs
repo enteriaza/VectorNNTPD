@@ -248,8 +248,10 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 lock (_sealedBacklogGate)
                 {
                     var n = 0;
-                    foreach (var entry in _sealedBacklog.Values)
+                    using var loopEnumerator44 = (_sealedBacklog.Values).GetEnumerator();
+                    while (loopEnumerator44.MoveNext())
                     {
+                        var entry = loopEnumerator44.Current;
                         if (entry.Phase == SealedBacklogPhase.Awaiting)
                         {
                             n++;
@@ -269,8 +271,10 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 lock (_sealedBacklogGate)
                 {
                     long bytes = 0;
-                    foreach (var entry in _sealedBacklog.Values)
+                    using var loopEnumerator43 = (_sealedBacklog.Values).GetEnumerator();
+                    while (loopEnumerator43.MoveNext())
                     {
+                        var entry = loopEnumerator43.Current;
                         if (entry.Phase == SealedBacklogPhase.Awaiting)
                         {
                             bytes += entry.Bytes;
@@ -290,8 +294,10 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 lock (_sealedBacklogGate)
                 {
                     var n = 0;
-                    foreach (var entry in _sealedBacklog.Values)
+                    using var loopEnumerator42 = (_sealedBacklog.Values).GetEnumerator();
+                    while (loopEnumerator42.MoveNext())
                     {
+                        var entry = loopEnumerator42.Current;
                         if (entry.Phase == SealedBacklogPhase.InProgress)
                         {
                             n++;
@@ -311,8 +317,10 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 lock (_sealedBacklogGate)
                 {
                     long bytes = 0;
-                    foreach (var entry in _sealedBacklog.Values)
+                    using var loopEnumerator41 = (_sealedBacklog.Values).GetEnumerator();
+                    while (loopEnumerator41.MoveNext())
                     {
+                        var entry = loopEnumerator41.Current;
                         if (entry.Phase == SealedBacklogPhase.InProgress)
                         {
                             bytes += entry.Bytes;
@@ -382,8 +390,10 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 lock (_sealedBacklogGate)
                 {
                     long oldest = 0;
-                    foreach (var entry in _sealedBacklog.Values)
+                    using var loopEnumerator40 = (_sealedBacklog.Values).GetEnumerator();
+                    while (loopEnumerator40.MoveNext())
                     {
+                        var entry = loopEnumerator40.Current;
                         if (oldest == 0 || entry.SealedUtcTicks < oldest)
                         {
                             oldest = entry.SealedUtcTicks;

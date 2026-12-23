@@ -322,7 +322,7 @@ namespace VectorNNTPD.Common.Core
 
                 try
                 {
-                    _gate.Dispose();
+                    VectorNNTPD.Common.Core.DisposalHelpers.Release(_gate);
                 }
                 catch (ObjectDisposedException)
                 {

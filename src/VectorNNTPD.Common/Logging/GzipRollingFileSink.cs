@@ -386,8 +386,10 @@ namespace VectorNNTPD.Common.Logging
             for (var index = _retainedFileCountLimit.Value; index < ranked.Count; index++)
             {
                 // codeql[cs/linq/missed-where] Retention runs under _sync; Where would allocate while holding the sink lock.
-                foreach (var path in ranked[index].Paths)
+                using var loopEnumerator21 = (ranked[index].Paths).GetEnumerator();
+                while (loopEnumerator21.MoveNext())
                 {
+                    var path = loopEnumerator21.Current;
                     if (!IsCurrent(path))
                     {
                         TryDelete(path);

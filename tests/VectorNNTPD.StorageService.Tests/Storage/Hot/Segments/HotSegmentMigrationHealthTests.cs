@@ -773,8 +773,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 {
                     Directory.Delete(TempRoot, true);
                 }
-                catch
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
         }

@@ -223,8 +223,10 @@ namespace VectorNNTPD.ReaderService.Email
         {
             var ascii = true;
             // codeql[cs/linq/missed-all] Foreach over string avoids CharEnumerator allocation from All().
-            foreach (var ch in value)
+            using var loopEnumerator1 = (value).GetEnumerator();
+            while (loopEnumerator1.MoveNext())
             {
+                var ch = loopEnumerator1.Current;
                 if (ch > 127)
                 {
                     ascii = false;

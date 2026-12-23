@@ -86,8 +86,10 @@ internal sealed class ControllableTimeProvider : TimeProvider
             {
                 var now = _ticks;
                 // codeql[cs/linq/missed-where] CollectIfDue has side effects under lock; no LINQ filter.
-                foreach (var timer in _timers)
+                using var loopEnumerator68 = (_timers).GetEnumerator();
+                while (loopEnumerator68.MoveNext())
                 {
+                    var timer = loopEnumerator68.Current;
                     if (timer.CollectIfDue(now))
                     {
                         due.Add(timer);

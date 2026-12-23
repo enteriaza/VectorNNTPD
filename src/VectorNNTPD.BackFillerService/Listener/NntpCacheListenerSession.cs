@@ -168,7 +168,7 @@ namespace VectorNNTPD.BackFillerService.Listener
             using var reads = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, idle.Token);
             Volatile.Write(ref _lastActivityTimestamp, _time.GetTimestamp());
             _idle = idle;
-            var timer = _time.CreateTimer(
+            using var timer = _time.CreateTimer(
                 static state => ((NntpCacheListenerSession)state!).OnIdleTimer(),
                 this,
                 _idleTimeout,
@@ -185,7 +185,6 @@ namespace VectorNNTPD.BackFillerService.Listener
             finally
             {
                 Volatile.Write(ref _idleTimer, null);
-                timer.Dispose();
                 _idle = null;
             }
         }

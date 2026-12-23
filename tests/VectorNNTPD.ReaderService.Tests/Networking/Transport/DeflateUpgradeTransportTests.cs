@@ -201,6 +201,7 @@ public sealed class DeflateUpgradeTransportTests
             }
             catch (OperationCanceledException) when (server.ConnectionClosed.IsCancellationRequested)
             {
+                // Cancellation is the expected outcome of this wait.
             }
         }
 

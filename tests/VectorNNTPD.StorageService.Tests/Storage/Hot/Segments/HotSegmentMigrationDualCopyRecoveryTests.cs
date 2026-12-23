@@ -188,8 +188,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 var records = JsonSerializer.Deserialize<List<HotSegmentMigrationRecord>>(json);
                 Assert.NotNull(records);
                 Assert.NotEmpty(records!);
-                foreach (var rec in records!)
+                using var loopEnumerator77 = (records!).GetEnumerator();
+                while (loopEnumerator77.MoveNext())
                 {
+                    var rec = loopEnumerator77.Current;
                     if (rec.SegmentId == scenario.SegmentId)
                     {
                         rec.HotPath = null;
@@ -396,16 +398,18 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 {
                     await _index.DisposeAsync().ConfigureAwait(false);
                 }
-                catch
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
 
                 try
                 {
                     Directory.Delete(TempRoot, recursive: true);
                 }
-                catch
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
 

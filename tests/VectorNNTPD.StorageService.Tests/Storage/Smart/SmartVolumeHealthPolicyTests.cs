@@ -300,7 +300,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                         new StorageROCacheOptions { Path = @"Z:\a", VolumeId = "jbod-1008" },
                         new StorageROCacheOptions { Path = @"Z:\b", VolumeId = "jbod-1009" },
                     ],
-                                    });
+                });
                 var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Join(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);
                 BringToHealthy(registry, new StorageVolumeId("jbod-1008"));
@@ -333,8 +333,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 {
                     Directory.Delete(inventory, true);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
         }
@@ -441,7 +442,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 {
                     RWCache = new StorageRWCacheOptions { Path = Path.Join(inventory, "hot"), MaxBytes = 100 },
                     ROCache = [new StorageROCacheOptions { Path = @"Z:\", VolumeId = volumeIdText }],
-                                    });
+                });
                 var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Join(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);
                 var volumeId = new StorageVolumeId(volumeIdText);
@@ -486,8 +487,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 {
                     Directory.Delete(_inventory, true);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
         }

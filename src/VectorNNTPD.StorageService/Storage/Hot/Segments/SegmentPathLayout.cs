@@ -213,6 +213,6 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// Formats a stable locator string for publish/open results (not a filesystem path to a single article).
         /// </summary>
         public static string FormatLocator(uint segmentId, long recordOffset, int payloadLength) =>
-            "seg:" + segmentId.ToString() + "@" + recordOffset.ToString() + "+" + payloadLength.ToString();
+            "seg:" + segmentId + "@" + recordOffset + "+" + payloadLength;
     }
 }

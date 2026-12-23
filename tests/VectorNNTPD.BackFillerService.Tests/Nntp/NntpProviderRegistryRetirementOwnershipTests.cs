@@ -201,6 +201,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Nntp
             }
             catch (OperationCanceledException)
             {
+                // Cancellation is the expected outcome of this wait.
             }
 
             await stopping.WaitAsync(TimeSpan.FromSeconds(5));

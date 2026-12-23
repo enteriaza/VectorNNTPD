@@ -279,7 +279,7 @@ namespace VectorNNTPD.TransitService.Networking.Listeners
                     await connection.CompleteAsync().ConfigureAwait(false);
                 }
                 // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                catch (Exception ex)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     NetworkingLogMessages.PlainConnectionCompleteError(_logger, ex);
                 }
@@ -464,7 +464,7 @@ namespace VectorNNTPD.TransitService.Networking.Listeners
                 finally
                 {
                     _feedDiagnostics.OnReleased(session.FeedProbe);
-                    await admission.Lease.DisposeAsync().ConfigureAwait(false);
+                    await VectorNNTPD.Common.Core.DisposalHelpers.ReleaseAsync(admission.Lease).ConfigureAwait(false);
                 }
             }
             finally
@@ -474,7 +474,7 @@ namespace VectorNNTPD.TransitService.Networking.Listeners
                     _connections.TryRemove(connection, out _);
                     try
                     {
-                        await connection.DisposeAsync().ConfigureAwait(false);
+                        await VectorNNTPD.Common.Core.DisposalHelpers.ReleaseAsync(connection).ConfigureAwait(false);
                     }
                     // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
                     catch (Exception ignored) when (!ExceptionHelpers.IsFatal(ignored))
@@ -485,7 +485,7 @@ namespace VectorNNTPD.TransitService.Networking.Listeners
                 }
                 else
                 {
-                    socket.Dispose();
+                    VectorNNTPD.Common.Core.DisposalHelpers.Release(socket);
                 }
             }
         }

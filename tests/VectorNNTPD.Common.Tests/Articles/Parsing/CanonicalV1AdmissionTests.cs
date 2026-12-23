@@ -373,7 +373,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
                 _ = head.Append("From: user@example.test\r\n");
             }
 
-            var prefix = Encoding.ASCII.GetBytes(head.ToString() + before);
+            var prefix = Encoding.ASCII.GetBytes(head + before);
             var afterBytes = Encoding.ASCII.GetBytes(after);
             ReadOnlySpan<byte> trailer = after.Contains("Subject:", StringComparison.Ordinal)
                 ? "\r\nbody\r\n"u8

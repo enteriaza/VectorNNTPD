@@ -206,8 +206,9 @@ namespace VectorNNTPD.StorageService.Listener
                 _transport.Input.CancelPendingRead();
             }
             // codeql[cs/catch-of-all-exceptions] Best-effort wake; the reader may already be completed.
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
+                // Best-effort wake; the reader may already be completed.
             }
         }
 
@@ -245,8 +246,9 @@ namespace VectorNNTPD.StorageService.Listener
                 ShutdownNotifyWrittenCallback?.Invoke();
             }
             // codeql[cs/catch-of-all-exceptions] Test/listener counters must not fail notification.
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
+                // Test/listener counters must not fail notification.
             }
         }
 
@@ -369,7 +371,7 @@ namespace VectorNNTPD.StorageService.Listener
                     return StorageShutdownNotifyResult.Skipped;
                 }
                 // codeql[cs/catch-of-all-exceptions] Notification is best-effort; force-close follows.
-                catch (Exception ex)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     takeThis?.AbandonOutstandingForShutdown();
                     if (Volatile.Read(ref _shutdownNotifyWritten) == 1)
@@ -818,7 +820,7 @@ namespace VectorNNTPD.StorageService.Listener
                 throw;
             }
             // codeql[cs/catch-of-all-exceptions] ARTICLE must answer the peer; store faults map to temporary unavailable.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 if (Volatile.Read(ref _shutdownNotifyWritten) == 1
                     || Volatile.Read(ref _shutdownNotifyState) == 1)

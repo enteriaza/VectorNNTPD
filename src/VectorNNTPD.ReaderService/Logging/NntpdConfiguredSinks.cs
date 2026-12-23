@@ -74,8 +74,10 @@ namespace VectorNNTPD.ReaderService.Logging
             }
 
             // codeql[cs/linq/missed-where] TryApply predicate mutates logger; not a pure filter.
-            foreach (var sink in children)
+            using var loopEnumerator28 = (children).GetEnumerator();
+            while (loopEnumerator28.MoveNext())
             {
+                var sink = loopEnumerator28.Current;
                 if (!TryApply(logger, sink))
                     ApplyRemainingSink(logger, configuration, sink);
             }

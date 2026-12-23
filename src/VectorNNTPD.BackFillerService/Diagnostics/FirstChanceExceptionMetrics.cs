@@ -179,7 +179,7 @@ namespace VectorNNTPD.BackFillerService.Diagnostics
                     {
                         throw;
                     }
-                    catch (Exception)
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
                         // Export failures must not tear down the host; next interval retries.
                     }
@@ -321,7 +321,7 @@ namespace VectorNNTPD.BackFillerService.Diagnostics
                 Interlocked.Increment(ref box.StacksCaptured);
                 Interlocked.Increment(ref _stacksCaptured);
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 // Diagnostics must never throw into the first-chance callback.
             }
@@ -375,7 +375,7 @@ namespace VectorNNTPD.BackFillerService.Diagnostics
 
                 return !string.IsNullOrEmpty(live) ? TrimDiagnosticFrames(live) : (ex.StackTrace ?? string.Empty);
             }
-            catch (Exception)
+            catch (Exception diagnosticEx) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(diagnosticEx))
             {
                 return ex.StackTrace ?? string.Empty;
             }

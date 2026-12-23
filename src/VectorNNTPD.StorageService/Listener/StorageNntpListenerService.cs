@@ -396,8 +396,9 @@ namespace VectorNNTPD.StorageService.Listener
                 await _runCts.CancelAsync().ConfigureAwait(false);
             }
             // codeql[cs/catch-of-all-exceptions] Shutdown must continue even when cancel races with disposal.
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
+                // Shutdown must continue even when cancel races with disposal.
             }
 
             await DisposeBoundResourcesAsync().ConfigureAwait(false);
@@ -410,6 +411,7 @@ namespace VectorNNTPD.StorageService.Listener
                 }
                 catch (ObjectDisposedException)
                 {
+                    // The resource is already disposed; teardown continues.
                 }
             }
 
@@ -680,7 +682,7 @@ namespace VectorNNTPD.StorageService.Listener
                 {
                     try
                     {
-                        accepted.Dispose();
+                        VectorNNTPD.Common.Core.DisposalHelpers.Release(accepted);
                     }
                     catch (ObjectDisposedException ex)
                     {
@@ -1034,8 +1036,9 @@ namespace VectorNNTPD.StorageService.Listener
                 await Task.WhenAll(notifyTasks).ConfigureAwait(false);
             }
             // codeql[cs/catch-of-all-exceptions] Individual notify faults are observed per session.
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
+                // Individual notify faults are observed per session.
             }
         }
 
@@ -1056,6 +1059,7 @@ namespace VectorNNTPD.StorageService.Listener
                     }
                     catch (OperationCanceledException) when (budget.IsCancellationRequested)
                     {
+                        // Cancellation is the expected outcome of this wait.
                     }
                 }
 
@@ -1066,8 +1070,9 @@ namespace VectorNNTPD.StorageService.Listener
                 }
             }
             // codeql[cs/catch-of-all-exceptions] Notification is best-effort per session.
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
+                // Notification is best-effort per session.
             }
         }
 
@@ -1128,8 +1133,9 @@ namespace VectorNNTPD.StorageService.Listener
                     await pair.Value.ForceCloseAsync().ConfigureAwait(false);
                 }
                 // codeql[cs/catch-of-all-exceptions] Force-close must continue across all remaining sessions.
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Force-close must continue across all remaining sessions.
                 }
             }
         }
@@ -1380,10 +1386,12 @@ namespace VectorNNTPD.StorageService.Listener
                     }
                     catch (ObjectDisposedException)
                     {
+                        // The resource is already disposed; teardown continues.
                     }
                     // codeql[cs/catch-of-all-exceptions] Force-close must not fail the drain of other sessions.
-                    catch (Exception)
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
+                        // Force-close must not fail the drain of other sessions.
                     }
 
                     return;
@@ -1397,6 +1405,7 @@ namespace VectorNNTPD.StorageService.Listener
                     }
                     catch (ObjectDisposedException)
                     {
+                        // The resource is already disposed; teardown continues.
                     }
                 }
             }

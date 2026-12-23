@@ -226,8 +226,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 {
                     Directory.Delete(tempRoot, recursive: true);
                 }
-                catch
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
         }
@@ -305,8 +306,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 {
                     Directory.Delete(temp, recursive: true);
                 }
-                catch
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
         }
@@ -583,8 +585,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 {
                     Directory.Delete(TempRoot, recursive: true);
                 }
-                catch
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
 

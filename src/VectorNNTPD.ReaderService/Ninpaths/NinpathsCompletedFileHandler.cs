@@ -76,7 +76,7 @@ namespace VectorNNTPD.ReaderService.Ninpaths
             {
                 if (!enqueued)
                 {
-                    file.Dispose();
+                    VectorNNTPD.Common.Core.DisposalHelpers.Release(file);
                 }
             }
         }

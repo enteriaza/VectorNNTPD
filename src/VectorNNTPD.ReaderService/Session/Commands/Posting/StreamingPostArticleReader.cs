@@ -341,7 +341,7 @@ namespace VectorNNTPD.ReaderService.Session.Commands.Posting
                         _injectionUtc);
                 }
                 // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     _failure = new PostingFailure(PostingFailureCategory.PersistenceFailure, "proto-article header generation failed");
                     return false;
@@ -376,7 +376,7 @@ namespace VectorNNTPD.ReaderService.Session.Commands.Posting
                         options.AuthenticatedUsername);
                 }
                 // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     _failure = new PostingFailure(PostingFailureCategory.PersistenceFailure, "server header generation failed");
                     return false;

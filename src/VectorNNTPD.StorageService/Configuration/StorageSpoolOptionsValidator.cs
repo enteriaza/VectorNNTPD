@@ -201,7 +201,7 @@ namespace VectorNNTPD.StorageService.Configuration
                     trimmed = Path.GetFullPath(trimmed);
                 }
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 // Keep the trimmed form when the OS cannot expand the path.
             }

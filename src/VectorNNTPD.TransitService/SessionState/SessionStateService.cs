@@ -121,7 +121,7 @@ namespace VectorNNTPD.TransitService.SessionState
                 _ = ex; // observed; intentionally ignored at this boundary
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 AccountByteLogMessages.FinalReconciliationFailed(_logger, ex);
             }
@@ -153,7 +153,7 @@ namespace VectorNNTPD.TransitService.SessionState
                         break;
                     }
                     // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                    catch (Exception ex)
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
                         SessionStateLogMessages.SessionStateRenewalPassFailed(_logger, ex);
                     }

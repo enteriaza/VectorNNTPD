@@ -339,7 +339,7 @@ namespace VectorNNTPD.StorageService.Storage.Index
                             segmentId,
                             Math.Max(0, fileLength),
                             InventoryCandidateKind.SkippedLifecycle,
-                            "sqlite-state-" + existing.State.ToString()));
+                            "sqlite-state-" + existing.State));
                     return;
                 }
 
@@ -355,16 +355,16 @@ namespace VectorNNTPD.StorageService.Storage.Index
                             segmentId,
                             Math.Max(0, fileLength),
                             InventoryCandidateKind.FinalOrphanEligible,
-                            "physical-segment-not-in-sqlite articles=" + scanned.Count.ToString()));
+                            "physical-segment-not-in-sqlite articles=" + scanned.Count));
                     notes.Add(
                         "Eligible orphan: segment="
-                        + segmentId.ToString()
+                        + segmentId
                         + " tier="
-                        + tier.ToString()
+                        + tier
                         + " path="
                         + path
                         + " bytes="
-                        + fileLength.ToString());
+                        + fileLength);
                     return;
                 }
 
@@ -458,25 +458,25 @@ namespace VectorNNTPD.StorageService.Storage.Index
             sw.Stop();
             notes.Add(
                 "Detect complete: finalsScanned="
-                + files.ToString()
+                + files
                 + " finalOrphans="
-                + finalOrphans.ToString()
+                + finalOrphans
                 + " orphanBytes="
-                + finalOrphanBytes.ToString()
+                + finalOrphanBytes
                 + " hotOrphans="
-                + hotOrphans.ToString()
+                + hotOrphans
                 + " coldOrphans="
-                + coldOrphans.ToString()
+                + coldOrphans
                 + " temporary="
-                + temporaryFiles.ToString()
+                + temporaryFiles
                 + " corrupt="
-                + corrupt.ToString()
+                + corrupt
                 + " inaccessible="
-                + inaccessible.ToString()
+                + inaccessible
                 + " alreadyPublished="
-                + alreadyPublished.ToString()
+                + alreadyPublished
                 + " inventoryComplete="
-                + inventoryComplete.ToString());
+                + inventoryComplete);
 
             return new InventoryReport(
                 finalOrphans,
@@ -613,11 +613,11 @@ namespace VectorNNTPD.StorageService.Storage.Index
                     orphans++;
                     notes.Add(
                         "Orphan imported: segment="
-                        + segmentId.ToString()
+                        + segmentId
                         + " path="
                         + path
                         + " articles="
-                        + scanned.Count.ToString());
+                        + scanned.Count);
                 }
 
                 var after = index.ListArticlesForSegment(segmentId).Count;
@@ -641,17 +641,17 @@ namespace VectorNNTPD.StorageService.Storage.Index
             sw.Stop();
             notes.Add(
                 "Rebuild complete: files="
-                + files.ToString()
+                + files
                 + " segments="
-                + segments.ToString()
+                + segments
                 + " orphans="
-                + orphans.ToString()
+                + orphans
                 + " articlesInserted≈"
-                + articles.ToString()
+                + articles
                 + " corrupt="
-                + corrupt.ToString()
+                + corrupt
                 + " incomplete="
-                + incomplete.ToString());
+                + incomplete);
             return new Report(
                 files,
                 segments,

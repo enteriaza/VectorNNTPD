@@ -5,6 +5,35 @@ namespace VectorNNTPD.Common.Tests.Core
     /// <summary>Regresses ownership-transfer helpers used to avoid dispose-in-finally patterns.</summary>
     public sealed class DisposableOwnershipTests
     {
+        /// <summary>Release disposes a held resource once and ignores null.</summary>
+        [Fact]
+        public void Release_disposes_resource_and_ignores_null()
+        {
+            var resource = new TrackingDisposable();
+            DisposalHelpers.Release(null);
+            DisposalHelpers.Release(resource);
+            Assert.Equal(1, resource.DisposeCount);
+        }
+
+        /// <summary>Transfer returns the same resource without disposing it.</summary>
+        [Fact]
+        public void Transfer_returns_resource_without_disposing_it()
+        {
+            var resource = new TrackingDisposable();
+            var transferred = DisposalHelpers.Transfer(resource);
+            try
+            {
+                Assert.Same(resource, transferred);
+                Assert.Equal(0, resource.DisposeCount);
+            }
+            finally
+            {
+                DisposalHelpers.Release(transferred);
+            }
+
+            Assert.Equal(1, resource.DisposeCount);
+        }
+
         /// <summary>Transfer clears ownership so dispose does not dispose the resource.</summary>
         [Fact]
         public void Transfer_prevents_subsequent_dispose_from_disposing_the_resource()

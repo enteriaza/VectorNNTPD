@@ -134,14 +134,13 @@ namespace VectorNNTPD.ReaderService.Storage
             }
             catch
             {
-                linked.Dispose();
+                VectorNNTPD.Common.Core.DisposalHelpers.Release(linked);
                 throw;
             }
 
             if (!registered)
             {
-                // codeql[cs/dispose-not-called-on-throw] Explicit dispose on registration failure; throw path disposed in catch. Ownership otherwise transfers to ObserveLookupWindowAsync.
-                linked.Dispose();
+                VectorNNTPD.Common.Core.DisposalHelpers.Release(linked);
                 return StorageArticleLookupResult.NotFound(requestId, articleId, "Lookup could not be registered.");
             }
 
@@ -160,7 +159,7 @@ namespace VectorNNTPD.ReaderService.Storage
                         articleId,
                         first.ServerId,
                         first.Fqdn,
-                        first .ListenerPort,
+                        first.ListenerPort,
                         Error: null)
                     {
                         Alternates = operation,
@@ -190,7 +189,7 @@ namespace VectorNNTPD.ReaderService.Storage
                 if (!windowStarted)
                 {
                     _router.Unregister(correlationId);
-                    linked.Dispose();
+                    VectorNNTPD.Common.Core.DisposalHelpers.Release(linked);
                 }
             }
         }
@@ -378,7 +377,7 @@ namespace VectorNNTPD.ReaderService.Storage
                 }
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 StorageArticleLookupLogMessages.DeliveryFailed(_logger, ex);
             }
@@ -408,7 +407,7 @@ namespace VectorNNTPD.ReaderService.Storage
                 _ = ex; // observed; intentionally ignored at this boundary
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 StorageArticleLookupLogMessages.SessionAttachFailed(_logger, ex, _rabbitMq.ConnectionGeneration);
             }

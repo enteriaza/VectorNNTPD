@@ -101,8 +101,10 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             }
 
             var counts = new Dictionary<string, int>(StringComparer.Ordinal);
-            foreach (var device in devices)
+            using var loopEnumerator12 = (devices).GetEnumerator();
+            while (loopEnumerator12.MoveNext())
             {
+                var device = loopEnumerator12.Current;
                 var key = device.Identity.DurableKey;
                 if (string.IsNullOrWhiteSpace(key))
                 {

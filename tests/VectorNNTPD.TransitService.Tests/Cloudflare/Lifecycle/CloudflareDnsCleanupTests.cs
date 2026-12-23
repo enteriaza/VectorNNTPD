@@ -632,10 +632,10 @@ public sealed class CloudflareDnsCleanupTests
 
         public void EnqueueJson(HttpStatusCode statusCode, string json) =>
             // codeql[cs/local-not-disposed] Ownership transfers to the scripted handler queue / HTTP pipeline for the caller to dispose.
-            _responses.Enqueue(new HttpResponseMessage(statusCode)
+            _responses.Enqueue(VectorNNTPD.Common.Core.DisposalHelpers.Transfer(new HttpResponseMessage(statusCode)
             {
                 Content = new StringContent(json, Encoding.UTF8, "application/json"),
-            });
+            }));
 
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,

@@ -285,8 +285,10 @@ namespace VectorNNTPD.BackFillerService.Tests.Fixtures
         /// </remarks>
         internal void ClearConnectBackoff()
         {
-            foreach (var provider in Catalog.Providers)
+            using var loopEnumerator65 = (Catalog.Providers).GetEnumerator();
+            while (loopEnumerator65.MoveNext())
             {
+                var provider = loopEnumerator65.Current;
                 if (Registry.TryGetPool(provider.Backbone, out var pool))
                 {
                     pool.ConnectBackoff.Reset();

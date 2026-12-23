@@ -171,8 +171,10 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             get
             {
                 DateTimeOffset? max = null;
-                foreach (var worker in _workers)
+                using var loopEnumerator11 = (_workers).GetEnumerator();
+                while (loopEnumerator11.MoveNext())
                 {
+                    var worker = loopEnumerator11.Current;
                     var utc = worker.Snapshot.LastFullTraversalUtc;
                     if (utc is null)
                     {
@@ -254,7 +256,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                 for (var i = 0; i < jbod.Length; i++)
                 {
                     var entry = jbod[i] ?? throw new InvalidOperationException(
-                        "StorageServer:StorageSpool:ROCache[" + i.ToString() + "] is null.");
+                        "StorageServer:StorageSpool:ROCache[" + i + "] is null.");
                     if (string.IsNullOrWhiteSpace(entry.Path))
                     {
                         continue;
@@ -280,7 +282,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                         entries);
                     durableKeys = identities.Select(static id => id.Key).ToArray();
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     // Fall back to volume id as durable key when identity resolution fails so
                     // discrepancy detection can still run in tests / degraded lab environments.
@@ -352,6 +354,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                 }
                 catch (ObjectDisposedException)
                 {
+                    // The resource is already disposed; teardown continues.
                 }
             }
 
@@ -364,8 +367,9 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                // Cancellation is the expected outcome of this wait.
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 // Supervisor is designed not to fault; ignore shutdown races.
             }
@@ -376,8 +380,9 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                 {
                     await worker.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
 
@@ -396,8 +401,9 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             {
                 await StopAsync(CancellationToken.None).ConfigureAwait(false);
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
+                // Best-effort cleanup; this failure is intentionally contained here.
             }
 
             _cts?.Dispose();
@@ -413,8 +419,10 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                 while (!token.IsCancellationRequested)
                 {
                     await Task.Delay(TimeSpan.FromSeconds(30), token).ConfigureAwait(false);
-                    foreach (var worker in _workers)
+                    using var loopEnumerator10 = (_workers).GetEnumerator();
+                    while (loopEnumerator10.MoveNext())
                     {
+                        var worker = loopEnumerator10.Current;
                         var snap = worker.Snapshot;
                         StorageReconciliationLogMessages.WorkerSummary(
                             _logger,
@@ -453,6 +461,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
+                // Cancellation is the expected outcome of this wait.
             }
         }
 

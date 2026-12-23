@@ -329,7 +329,7 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
                 // the documented ownership path; the CTS must outlive that path too.
                 if (_worker.IsCompleted)
                 {
-                    _workerCts.Dispose();
+                    VectorNNTPD.Common.Core.DisposalHelpers.Release(_workerCts);
                 }
                 else
                 {

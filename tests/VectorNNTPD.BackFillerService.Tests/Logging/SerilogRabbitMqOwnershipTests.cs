@@ -161,7 +161,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Logging
                 {
                     Directory.Delete(logDir, recursive: true);
                 }
-                catch
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     // Best-effort temp cleanup.
                 }

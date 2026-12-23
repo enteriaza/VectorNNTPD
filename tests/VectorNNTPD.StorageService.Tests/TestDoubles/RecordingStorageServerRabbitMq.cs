@@ -51,8 +51,10 @@ namespace VectorNNTPD.StorageService.Tests.TestDoubles
         public void ReleaseOwner(RecordingStorageServerRabbitMqConnection owner)
         {
             ArgumentNullException.ThrowIfNull(owner);
-            foreach (var pair in _owners)
+            using var loopEnumerator79 = (_owners).GetEnumerator();
+            while (loopEnumerator79.MoveNext())
             {
+                var pair = loopEnumerator79.Current;
                 if (ReferenceEquals(pair.Value, owner))
                 {
                     _owners.TryRemove(new KeyValuePair<string, RecordingStorageServerRabbitMqConnection>(pair.Key, owner));

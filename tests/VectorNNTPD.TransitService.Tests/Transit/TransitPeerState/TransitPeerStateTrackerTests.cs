@@ -69,8 +69,10 @@ public sealed class TransitPeerStateTrackerTests
             .ToArray();
         var admitted = 0;
         // codeql[cs/linq/missed-where] Async TryAdmit filter; Where cannot await.
-        foreach (var node in nodes)
+        var loopItems87 = nodes;
+        for (var loopIndex87 = 0; loopIndex87 < loopItems87.Length; loopIndex87++)
         {
+            var node = loopItems87[loopIndex87];
             if ((await node.TryAdmitAsync(Peer, 3)).Accepted)
             {
                 admitted++;

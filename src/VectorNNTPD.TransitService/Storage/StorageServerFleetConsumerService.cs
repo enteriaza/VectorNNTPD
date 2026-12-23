@@ -249,7 +249,7 @@ namespace VectorNNTPD.TransitService.Storage
                     .ConfigureAwait(false);
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 StorageServerFleetLogMessages.DeliveryFailed(_logger, ex);
                 try
@@ -259,7 +259,7 @@ namespace VectorNNTPD.TransitService.Storage
                         .ConfigureAwait(false);
                 }
                 // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                catch (Exception nackEx)
+                catch (Exception nackEx) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(nackEx))
                 {
                     StorageServerFleetLogMessages.DeliveryFailed(_logger, nackEx);
                 }
@@ -288,7 +288,7 @@ namespace VectorNNTPD.TransitService.Storage
                 _ = ex; // observed; intentionally ignored at this boundary
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 StorageServerFleetLogMessages.SessionAttachFailed(_logger, ex, _rabbitMq.ConnectionGeneration);
             }

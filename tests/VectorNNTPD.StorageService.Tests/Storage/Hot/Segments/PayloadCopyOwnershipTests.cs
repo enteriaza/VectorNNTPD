@@ -274,7 +274,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             }
             finally
             {
-                try { Directory.Delete(root, true); } catch (Exception) { }
+                try { Directory.Delete(root, true); } catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex)) { /* Best-effort temporary-directory cleanup. */ }
             }
         }
 
@@ -360,7 +360,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             public async ValueTask DisposeAsync()
             {
                 await Store.DisposeAsync();
-                try { Directory.Delete(Root, true); } catch (Exception) { }
+                try { Directory.Delete(Root, true); } catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex)) { /* Best-effort temporary-directory cleanup. */ }
             }
         }
     }

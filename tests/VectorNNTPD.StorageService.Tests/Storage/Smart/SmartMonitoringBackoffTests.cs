@@ -353,14 +353,14 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 {
                     RWCache = new StorageRWCacheOptions { Path = Path.Join(inventory, "hot"), MaxBytes = 100 },
                     ROCache = [new StorageROCacheOptions { Path = @"Z:\", VolumeId = "jbod-2000" }],
-                                    });
+                });
                 var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Join(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);
 
                 var options = Options.Create(new StorageSmartOptions
                 {
                     Enabled = true,
-                                        TransportFailureBackoffInitial = TimeSpan.FromSeconds(30),
+                    TransportFailureBackoffInitial = TimeSpan.FromSeconds(30),
                     TransportFailureBackoffMaximum = TimeSpan.FromMinutes(15),
                     MaxConcurrentCollections = 2,
                     DeviceCollectionTimeout = TimeSpan.FromSeconds(5),
@@ -388,16 +388,18 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 {
                     Directory.Delete(_inventory, true);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
 
                 try
                 {
                     Directory.Delete(_history, true);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
 
                 return ValueTask.CompletedTask;

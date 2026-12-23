@@ -257,8 +257,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
                 {
                     Directory.Delete(root, recursive: true);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
         }
@@ -471,8 +472,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
 
                 // Evicted articles must not resolve.
                 var anyMissing = false;
-                foreach (var mid in ids)
+                using var loopEnumerator78 = (ids).GetEnumerator();
+                while (loopEnumerator78.MoveNext())
                 {
+                    var mid = loopEnumerator78.Current;
                     if (!index.TryGetArticle(mid, out _))
                     {
                         anyMissing = true;
@@ -538,8 +541,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
                     Directory.Delete(path, recursive: true);
                 }
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
+                // Best-effort cleanup; this failure is intentionally contained here.
             }
         }
 

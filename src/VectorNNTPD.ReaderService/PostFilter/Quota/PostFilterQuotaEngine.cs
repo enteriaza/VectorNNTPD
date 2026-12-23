@@ -236,8 +236,10 @@ namespace VectorNNTPD.ReaderService.PostFilter.Quota
 
                 var count = 0;
                 // codeql[cs/linq/missed-where] Lock-held count without LINQ allocation.
-                foreach (var field in quota.Keys)
+                using var loopEnumerator30 = (quota.Keys).GetEnumerator();
+                while (loopEnumerator30.MoveNext())
                 {
+                    var field = loopEnumerator30.Current;
                     if (field.StartsWith(PostFilterQuotaKeys.ReservationFieldPrefix, StringComparison.Ordinal))
                     {
                         count++;
@@ -465,8 +467,10 @@ namespace VectorNNTPD.ReaderService.PostFilter.Quota
         {
             List<string>? dead = null;
             // codeql[cs/linq/missed-where] TryParse out-params; collect-then-remove without LINQ allocation.
-            foreach (var field in multipost.Keys)
+            using var loopEnumerator29 = (multipost.Keys).GetEnumerator();
+            while (loopEnumerator29.MoveNext())
             {
+                var field = loopEnumerator29.Current;
                 if (PostFilterQuotaKeys.TryParseMultipostField(field, out _, out var window, out var bucket)
                     && windows.BucketEnded(window, bucket, nowMs))
                 {

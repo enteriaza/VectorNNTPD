@@ -277,7 +277,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
                     .ConfigureAwait(false);
                 return Settlement.NackNoRequeue;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 StorageCacheRequestsLogMessages.ReplyPublishFailed(
                     logger,

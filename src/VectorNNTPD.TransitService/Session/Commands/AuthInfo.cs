@@ -103,22 +103,13 @@ namespace VectorNNTPD.TransitService.Session.Commands
             }
 
             var password = Encoding.ASCII.GetString(context.ArgumentSpan);
-            NntpAuthenticationResult result;
-            try
-            {
-                result = await AuthenticatePassAsync(
-                        context.Session,
-                        authenticationProvider,
-                        pending,
-                        password,
-                        cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            finally
-            {
-                // codeql[cs/useless-assignment-to-local] Clear password reference after use; assignment is intentional.
-                password = null!;
-            }
+            var result = await AuthenticatePassAsync(
+                    context.Session,
+                    authenticationProvider,
+                    pending,
+                    password,
+                    cancellationToken)
+                .ConfigureAwait(false);
 
             await CompleteAuthenticationAsync(context, result, cancellationToken).ConfigureAwait(false);
         }

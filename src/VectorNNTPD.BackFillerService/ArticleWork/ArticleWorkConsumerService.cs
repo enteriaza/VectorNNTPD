@@ -400,9 +400,11 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             }
             catch (ObjectDisposedException)
             {
+                // The resource is already disposed; teardown continues.
             }
             catch (SemaphoreFullException)
             {
+                // The signal is already released; teardown continues.
             }
 
             var worker = Volatile.Read(ref _coalescingWorker);
@@ -414,6 +416,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 }
                 catch (OperationCanceledException)
                 {
+                    // Cancellation is the expected outcome of this wait.
                 }
 
                 Volatile.Write(ref _coalescingWorker, null);
@@ -428,6 +431,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
                 }
                 catch (OperationCanceledException)
                 {
+                    // Cancellation is the expected outcome of this wait.
                 }
             }
 
@@ -666,9 +670,11 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             }
             catch (ObjectDisposedException)
             {
+                // The resource is already disposed; teardown continues.
             }
             catch (SemaphoreFullException)
             {
+                // The signal is already released; teardown continues.
             }
 
             var loop = _reconcileLoop;
@@ -916,6 +922,7 @@ namespace VectorNNTPD.BackFillerService.ArticleWork
             }
             catch (ObjectDisposedException)
             {
+                // The resource is already disposed; teardown continues.
             }
             catch (SemaphoreFullException)
             {

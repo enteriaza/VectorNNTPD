@@ -481,7 +481,7 @@ public sealed class NntpArticleTxWriterTests
                              return head.IndexOf("\r\n."u8) >= 0;
                          }
                          // codeql[cs/catch-of-all-exceptions] Test process-boundary helper must tolerate any failure while releasing resources.
-                         catch (Exception ex)
+                         catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                          {
                              _ = ex.GetType(); // observed: unreadable sample skipped
                              return false;
@@ -551,7 +551,7 @@ public sealed class NntpArticleTxWriterTests
                 await _pipe.Writer.CompleteAsync().ConfigureAwait(false);
             }
             // codeql[cs/catch-of-all-exceptions] Test duplex teardown must complete pipes after any protocol or cancel fault.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 _ = ex.GetType(); // observed: expected during test teardown/cleanup
                 // ignore
@@ -562,7 +562,7 @@ public sealed class NntpArticleTxWriterTests
                 await _drainTask.ConfigureAwait(false);
             }
             // codeql[cs/catch-of-all-exceptions] Test duplex teardown must complete pipes after any protocol or cancel fault.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 _ = ex.GetType(); // observed: expected during test teardown/cleanup
                 // ignore

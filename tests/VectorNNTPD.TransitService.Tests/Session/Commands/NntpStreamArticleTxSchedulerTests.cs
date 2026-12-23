@@ -649,7 +649,7 @@ public sealed class NntpStreamArticleTxSchedulerTests
             await drain;
         }
         // codeql[cs/catch-of-all-exceptions] Best-effort test cleanup must tolerate any filesystem or disposal failure.
-        catch (Exception ex)
+        catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
         {
             _ = ex.GetType(); // observed: expected during test teardown/cleanup
         }

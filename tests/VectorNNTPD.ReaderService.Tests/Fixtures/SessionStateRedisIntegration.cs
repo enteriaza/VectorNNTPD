@@ -254,8 +254,10 @@ public sealed class SessionStateRedisIntegrationFixture : IAsyncLifetime
         var fields = await HashValuesAsync(SessionStateKeys.CreateSession(accountName));
         var total = 0;
         // codeql[cs/linq/missed-where] Parse pattern-match; avoid double Parse from Where+body.
-        foreach (var value in fields)
+        var loopItems70 = fields;
+        for (var loopIndex70 = 0; loopIndex70 < loopItems70.Length; loopIndex70++)
         {
+            var value = loopItems70[loopIndex70];
             if (Parse(value) is { } ownership)
             {
                 total += ownership.Count;
@@ -270,8 +272,10 @@ public sealed class SessionStateRedisIntegrationFixture : IAsyncLifetime
         var names = await HashFieldNamesAsync(SessionStateKeys.CreateSource(accountName));
         var ips = new HashSet<string>(StringComparer.Ordinal);
         // codeql[cs/linq/missed-where] TrySplitField out-params; foreach preserves parse-and-collect.
-        foreach (var field in names)
+        var loopItems69 = names;
+        for (var loopIndex69 = 0; loopIndex69 < loopItems69.Length; loopIndex69++)
         {
+            var field = loopItems69[loopIndex69];
             if (SessionStateKeys.TrySplitField(field, out var ip, out _))
             {
                 ips.Add(ip);

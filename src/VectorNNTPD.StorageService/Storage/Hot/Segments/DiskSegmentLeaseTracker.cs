@@ -49,7 +49,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             if (remaining < 0)
             {
                 Interlocked.Increment(ref entry.Refs);
-                throw new InvalidOperationException("Disk segment lease underflow for segment " + segmentId.ToString());
+                throw new InvalidOperationException("Disk segment lease underflow for segment " + segmentId);
             }
 
             if (remaining == 0 && Volatile.Read(ref entry.Tombstoned) != 0)

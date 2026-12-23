@@ -184,7 +184,7 @@ namespace VectorNNTPD.StorageService.Listener
                     ArrayPool<byte>.Shared.Return(rented);
                 }
 
-                ownedMemoryStream?.Dispose();
+                VectorNNTPD.Common.Core.DisposalHelpers.Release(ownedMemoryStream);
             }
         }
 

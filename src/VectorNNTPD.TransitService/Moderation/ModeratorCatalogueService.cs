@@ -212,7 +212,7 @@ namespace VectorNNTPD.TransitService.Moderation
                 throw;
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 ModeratorCatalogueLogMessages.RefreshFailed(_logger, ex);
             }

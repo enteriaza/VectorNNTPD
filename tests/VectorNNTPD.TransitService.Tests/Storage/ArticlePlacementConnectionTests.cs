@@ -506,10 +506,12 @@ public sealed class ArticlePlacementConnectionTests
 
         private async Task HandleAsync(TcpClient tcp)
         {
-            var certificate = TlsTestCertificates.CreateServerCertificate("cache01.usenet.ninja");
+            using var certificate = TlsTestCertificates.CreateServerCertificate("cache01.usenet.ninja");
             using var tcpDisposable = tcp;
             var ssl = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false);
             _streams.TryAdd(ssl, 0);
+            SemaphoreSlim? writeGate = null;
+            Task? releaseWatcher = null;
             try
             {
                 if (HandshakeDelay > TimeSpan.Zero)
@@ -530,9 +532,8 @@ public sealed class ArticlePlacementConnectionTests
                 var buffer = new byte[64 * 1024];
                 var pendingResults = new List<(string MessageId, bool Accept)>();
                 var pendingGate = new object();
-                var writeGate = new SemaphoreSlim(1, 1);
+                writeGate = new SemaphoreSlim(1, 1);
                 var transferIndex = 0;
-                Task? releaseWatcher = null;
                 if (HoldResult)
                 {
                     releaseWatcher = Task.Run(async () =>
@@ -693,8 +694,20 @@ public sealed class ArticlePlacementConnectionTests
             finally
             {
                 _streams.TryRemove(ssl, out _);
-                await ssl.DisposeAsync();
-                certificate.Dispose();
+                await VectorNNTPD.Common.Core.DisposalHelpers.ReleaseAsync(ssl);
+                if (writeGate is not null && (releaseWatcher is null || releaseWatcher.IsCompleted))
+                {
+                    VectorNNTPD.Common.Core.DisposalHelpers.Release(writeGate);
+                }
+                else if (writeGate is not null && releaseWatcher is not null)
+                {
+                    _ = releaseWatcher.ContinueWith(
+                        static (_, state) => ((SemaphoreSlim)state!).Dispose(),
+                        writeGate,
+                        CancellationToken.None,
+                        TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default);
+                }
             }
         }
 

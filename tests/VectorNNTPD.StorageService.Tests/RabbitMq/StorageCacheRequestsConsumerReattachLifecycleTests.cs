@@ -317,8 +317,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 {
                     await reattach.WaitAsync(Safety);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
 
@@ -393,8 +394,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 {
                     await reattach.WaitAsync(Safety);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
 
@@ -491,8 +493,9 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 {
                     await Consumer.StopAsync(CancellationToken.None);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
 
                 await Rabbit.DisposeAsync();

@@ -872,6 +872,7 @@ namespace VectorNNTPD.Common.Networking.Transport
             }
             catch (ObjectDisposedException)
             {
+                // The resource is already disposed; teardown continues.
             }
 
             ConnectionByteTransport? transport;
@@ -896,8 +897,9 @@ namespace VectorNNTPD.Common.Networking.Transport
                         TaskScheduler.Default);
                 }
                 // codeql[cs/catch-of-all-exceptions] Abort must not throw into force-close.
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Abort must not throw into force-close.
                 }
             }
 
@@ -909,6 +911,7 @@ namespace VectorNNTPD.Common.Networking.Transport
                 }
                 catch (ObjectDisposedException)
                 {
+                    // The resource is already disposed; teardown continues.
                 }
             }
         }
@@ -1085,7 +1088,7 @@ namespace VectorNNTPD.Common.Networking.Transport
                 // Expected on shutdown.
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 error = ex;
                 TransportLogMessages.PumpEndedWithError(_logger, ex, name);

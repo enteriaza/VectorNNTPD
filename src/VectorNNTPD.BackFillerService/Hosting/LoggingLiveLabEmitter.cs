@@ -66,6 +66,7 @@ namespace VectorNNTPD.BackFillerService.Hosting
                 }
                 catch (OperationCanceledException)
                 {
+                    // Cancellation is the expected outcome of this wait.
                 }
             }
 

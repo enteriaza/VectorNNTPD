@@ -104,8 +104,9 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                 {
                     await cts.CancelAsync().ConfigureAwait(false);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
 
@@ -117,8 +118,9 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                         cancellationToken)
                     .ConfigureAwait(false);
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
+                // Best-effort cleanup; this failure is intentionally contained here.
             }
 
             if (_loop is not null)
@@ -127,8 +129,9 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                 {
                     await _loop.ConfigureAwait(false);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
 
@@ -136,8 +139,9 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             {
                 _registry.Persist();
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
+                // Best-effort cleanup; this failure is intentionally contained here.
             }
 
             cts?.Dispose();
@@ -163,6 +167,7 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                // Cancellation is the expected outcome of this wait.
             }
         }
 
@@ -193,8 +198,10 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                 if (state is StorageControllerState.ResetDetected)
                 {
                     _registry.Controllers.BeginRecovery(controller.ControllerId, utcNow);
-                    foreach (var volumeIdText in controller.MemberVolumeIds)
+                    using var loopEnumerator47 = (controller.MemberVolumeIds).GetEnumerator();
+                    while (loopEnumerator47.MoveNext())
                     {
+                        var volumeIdText = loopEnumerator47.Current;
                         if (StorageVolumeId.TryParse(volumeIdText, out var volumeId) && volumeId is not null)
                         {
                             var runtime = _registry.GetRequired(volumeId.Value);
@@ -387,21 +394,19 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                     observation.Physical.ControllerId);
             }
 
-            if (StorageVolumeManifest.TryRead(runtime.ConfiguredPath, out var manifest, out var manifestError))
+            if (StorageVolumeManifest.TryRead(runtime.ConfiguredPath, out var manifest, out var manifestError)
+                && manifest is not null
+                && !StorageVolumeManifest.MatchesInventory(manifest, runtime, out var mismatch))
             {
-                if (manifest is not null
-                    && !StorageVolumeManifest.MatchesInventory(manifest, runtime, out var mismatch))
-                {
-                    runtime.ReportFailure(
-                        StorageVolumeFailureKind.ManifestMismatch,
-                        mismatch ?? manifestError ?? "manifest mismatch",
-                        StorageVolumeState.Failed,
-                        utcNow,
-                        transient: false);
-                    _registry.Gates.GetOrCreate(runtime.VolumeId).SetState(runtime.State);
-                    _registry.Persist();
-                    return;
-                }
+                runtime.ReportFailure(
+                    StorageVolumeFailureKind.ManifestMismatch,
+                    mismatch ?? manifestError ?? "manifest mismatch",
+                    StorageVolumeState.Failed,
+                    utcNow,
+                    transient: false);
+                _registry.Gates.GetOrCreate(runtime.VolumeId).SetState(runtime.State);
+                _registry.Persist();
+                return;
             }
 
             runtime.ClearTransientFailures(utcNow);
@@ -488,18 +493,16 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                 return false;
             }
 
-            if (runtime.ExpectedWwn is not null || runtime.ExpectedSerial is not null)
+            if ((runtime.ExpectedWwn is not null || runtime.ExpectedSerial is not null)
+                && observation.Physical.Availability == PhysicalIdentityAvailability.Available
+                && !observation.Physical.MatchesExpected(runtime.ExpectedWwn, runtime.ExpectedSerial))
             {
-                if (observation.Physical.Availability == PhysicalIdentityAvailability.Available
-                    && !observation.Physical.MatchesExpected(runtime.ExpectedWwn, runtime.ExpectedSerial))
-                {
-                    failure = (
-                        StorageVolumeFailureKind.PhysicalIdentityMismatch,
-                        "physical identity mismatch",
-                        StorageVolumeState.ReplacementPending,
-                        false);
-                    return false;
-                }
+                failure = (
+                    StorageVolumeFailureKind.PhysicalIdentityMismatch,
+                    "physical identity mismatch",
+                    StorageVolumeState.ReplacementPending,
+                    false);
+                return false;
             }
 
             // Health requires a durable filesystem identity at minimum.

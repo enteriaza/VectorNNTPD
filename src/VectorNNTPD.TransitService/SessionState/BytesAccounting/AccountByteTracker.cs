@@ -111,7 +111,7 @@ namespace VectorNNTPD.TransitService.SessionState.BytesAccounting
                 throw;
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 AccountByteLogMessages.ObserveFailed(_logger, ex, accountName);
                 return false;
@@ -144,7 +144,7 @@ namespace VectorNNTPD.TransitService.SessionState.BytesAccounting
                 throw;
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 AccountByteLogMessages.ObserveFailed(_logger, ex, accountName);
             }
@@ -163,7 +163,7 @@ namespace VectorNNTPD.TransitService.SessionState.BytesAccounting
                 AccountByteLogMessages.DurableQueryFailed(_logger, ex, accountName);
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 AccountByteLogMessages.DurableQueryFailed(_logger, ex, accountName);
             }
@@ -333,7 +333,7 @@ namespace VectorNNTPD.TransitService.SessionState.BytesAccounting
                 throw;
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 AccountByteLogMessages.ObserveFailed(_logger, ex, accountName);
             }
@@ -377,7 +377,7 @@ namespace VectorNNTPD.TransitService.SessionState.BytesAccounting
                 return;
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 AccountByteLogMessages.DurableConsumeFailed(_logger, ex, accountName, inFlight);
                 return;

@@ -142,9 +142,20 @@ namespace VectorNNTPD.BackFillerService.Listener
                 this,
                 _interval,
                 _interval);
-            if (Interlocked.CompareExchange(ref _timer, timer, null) is not null || Volatile.Read(ref _disposed) == 1)
+            var installed = false;
+            try
             {
-                timer.Dispose();
+                if (Interlocked.CompareExchange(ref _timer, timer, null) is null && Volatile.Read(ref _disposed) == 0)
+                {
+                    installed = true;
+                }
+            }
+            finally
+            {
+                if (!installed)
+                {
+                    VectorNNTPD.Common.Core.DisposalHelpers.Release(timer);
+                }
             }
         }
 

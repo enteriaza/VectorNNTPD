@@ -144,8 +144,9 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Linux
                     }
                 }
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
+                // Best-effort cleanup; this failure is intentionally contained here.
             }
         }
 
@@ -185,7 +186,7 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Linux
             {
                 return File.Exists(path) ? File.ReadAllText(path).Trim() : null;
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 return null;
             }

@@ -97,6 +97,7 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
+                // Cancellation is the expected outcome of this wait.
             }
         }
 
@@ -131,8 +132,10 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
                 await ProbeProviderAsync(provider, timeoutMs, cancellationToken).ConfigureAwait(false);
             }
 
-            foreach (var backbone in BackFillerRabbitMqTopology.ProviderBackbones)
+            using var loopEnumerator19 = (BackFillerRabbitMqTopology.ProviderBackbones).GetEnumerator();
+            while (loopEnumerator19.MoveNext())
             {
+                var backbone = loopEnumerator19.Current;
                 if (!seen.Contains(backbone))
                 {
                     _metrics.SetIcmpProbeSuccess(backbone, success: false);

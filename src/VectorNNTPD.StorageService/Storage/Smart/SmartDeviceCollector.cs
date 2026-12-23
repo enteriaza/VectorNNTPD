@@ -65,7 +65,7 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             {
                 return Fail(device, SmartCollectionStatus.Cancelled, sw.Elapsed, "Cancelled.");
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 return Fail(device, SmartCollectionStatus.Failed, sw.Elapsed, ex.GetType().Name + ": " + ex.Message);
             }

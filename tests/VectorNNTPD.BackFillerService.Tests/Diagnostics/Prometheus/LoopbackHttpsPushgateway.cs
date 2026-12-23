@@ -92,6 +92,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                // Cancellation is the expected outcome of this wait.
             }
         }
 
@@ -116,7 +117,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
                     {
                         await ssl.AuthenticateAsServerAsync(options).ConfigureAwait(false);
                     }
-                    catch (Exception)
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
                         Interlocked.Increment(ref _tlsFailures);
                         return;
@@ -197,7 +198,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
                     await ssl.FlushAsync().ConfigureAwait(false);
                 }
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 // Connection reset / client abort during negative TLS tests.
             }
@@ -212,6 +213,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
             }
             catch (ObjectDisposedException)
             {
+                // The resource is already disposed; teardown continues.
             }
 
             try
@@ -220,9 +222,11 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
             }
             catch (TimeoutException)
             {
+                // The bounded wait expired; teardown continues.
             }
             catch (OperationCanceledException)
             {
+                // Cancellation is the expected outcome of this wait.
             }
 
             _cts.Dispose();

@@ -425,7 +425,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
                 {
                     Directory.Delete(Root, true);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     // Best-effort cleanup.
                 }

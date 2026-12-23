@@ -72,7 +72,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 {
                     RWCache = new StorageRWCacheOptions { Path = Path.Join(inventory, "hot"), MaxBytes = 100 },
                     ROCache = [new StorageROCacheOptions { Path = @"Z:\", VolumeId = "jbod-0000" }],
-                                    });
+                });
                 var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Join(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);
                 var volumeId = new StorageVolumeId("jbod-0000");
@@ -101,8 +101,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 {
                     Directory.Delete(inventory, true);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
         }
@@ -142,8 +143,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 {
                     Directory.Delete(dir, true);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
         }
@@ -161,7 +163,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 {
                     RWCache = new StorageRWCacheOptions { Path = Path.Join(inventory, "hot"), MaxBytes = 100 },
                     ROCache = [new StorageROCacheOptions { Path = @"Y:\", VolumeId = "jbod-0001" }],
-                                    });
+                });
                 var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Join(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);
                 var id = new StorageVolumeId("jbod-0001");
@@ -186,8 +188,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 {
                     Directory.Delete(inventory, true);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
         }

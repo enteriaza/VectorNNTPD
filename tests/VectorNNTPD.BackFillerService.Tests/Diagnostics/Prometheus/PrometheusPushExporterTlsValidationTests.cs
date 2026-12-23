@@ -468,15 +468,19 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
                 }
                 catch (Exception) when (cancellationToken.IsCancellationRequested)
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
                 catch (HttpListenerException)
                 {
+                    // The listener is already closed; teardown continues.
                 }
                 catch (ObjectDisposedException)
                 {
+                    // The resource is already disposed; teardown continues.
                 }
                 catch (InvalidOperationException)
                 {
+                    // The target is already in the state this cleanup expects.
                 }
             }
 
@@ -489,6 +493,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
                 }
                 catch (ObjectDisposedException)
                 {
+                    // The resource is already disposed; teardown continues.
                 }
 
                 try
@@ -497,9 +502,11 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
                 }
                 catch (TimeoutException)
                 {
+                    // The bounded wait expired; teardown continues.
                 }
                 catch (OperationCanceledException)
                 {
+                    // Cancellation is the expected outcome of this wait.
                 }
 
                 _listener.Close();

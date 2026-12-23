@@ -79,6 +79,7 @@ namespace VectorNNTPD.StorageService.Hosting
                 }
                 catch (OperationCanceledException)
                 {
+                    // Cancellation is the expected outcome of this wait.
                 }
             }
 

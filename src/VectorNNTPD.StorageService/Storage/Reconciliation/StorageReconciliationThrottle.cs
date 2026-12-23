@@ -58,7 +58,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
 
                 Volatile.Write(ref _backgroundPriorityArmed, 1);
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 // Best-effort; foreground correctness must not depend on priority.
             }
@@ -119,8 +119,9 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                     // THREAD_MODE_BACKGROUND_END = 0x00020000
                     _ = SetThreadPriority(GetCurrentThread(), 0x00020000);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
 
@@ -128,8 +129,9 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
             {
                 Thread.CurrentThread.Priority = ThreadPriority.Normal;
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
+                // Best-effort cleanup; this failure is intentionally contained here.
             }
         }
 

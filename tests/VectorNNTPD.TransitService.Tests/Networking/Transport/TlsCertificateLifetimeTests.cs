@@ -168,7 +168,7 @@ public sealed class TlsCertificateLifetimeTests
                     // Provider disposal at test end can race the last iterations.
                 }
                 // codeql[cs/catch-of-all-exceptions] Concurrent stress worker must capture any provider disposal race exception.
-                catch (Exception ex)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     errors.Add(ex);
                 }

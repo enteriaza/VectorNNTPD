@@ -310,14 +310,8 @@ namespace VectorNNTPD.TransitService.Session.Commands.Posting
         /// Other Control verbs stay rejected even for the newsmaster.
         /// </summary>
         internal static bool IsAuthorizedCancelControl(ReadOnlySpan<byte> value)
-        // codeql[cs/complex-block] Protocol validation clarity for cancel Control parsing.
         {
-            var i = 0;
-            while (i < value.Length && PostFieldSyntax.IsWsp(value[i]))
-            {
-                i++;
-            }
-
+            var i = SkipWhitespace(value, 0);
             if (i + 6 > value.Length || !PostFieldSyntax.EqualsFolded(value.Slice(i, 6), "CANCEL"u8))
             {
                 return false;
@@ -329,11 +323,7 @@ namespace VectorNNTPD.TransitService.Session.Commands.Posting
                 return false;
             }
 
-            while (i < value.Length && PostFieldSyntax.IsWsp(value[i]))
-            {
-                i++;
-            }
-
+            i = SkipWhitespace(value, i);
             var idStart = i;
             while (i < value.Length && !PostFieldSyntax.IsWsp(value[i]))
             {
@@ -341,12 +331,22 @@ namespace VectorNNTPD.TransitService.Session.Commands.Posting
             }
 
             var messageId = value[idStart..i];
-            while (i < value.Length && PostFieldSyntax.IsWsp(value[i]))
+            i = SkipWhitespace(value, i);
+            return i == value.Length && NntpMessageIdValidation.IsValidMessageId(messageId);
+        }
+
+        /// <summary>Advances <paramref name="index"/> past whitespace in <paramref name="value"/>.</summary>
+        /// <param name="value">Control header value.</param>
+        /// <param name="index">Start index.</param>
+        /// <returns>The first non-whitespace index, or <paramref name="value"/> length.</returns>
+        private static int SkipWhitespace(ReadOnlySpan<byte> value, int index)
+        {
+            while (index < value.Length && PostFieldSyntax.IsWsp(value[index]))
             {
-                i++;
+                index++;
             }
 
-            return i == value.Length && NntpMessageIdValidation.IsValidMessageId(messageId);
+            return index;
         }
 
         private static bool TryRequire(

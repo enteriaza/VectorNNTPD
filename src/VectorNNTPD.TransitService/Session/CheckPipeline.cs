@@ -238,7 +238,7 @@ namespace VectorNNTPD.TransitService.Session
             }
             finally
             {
-                _lifetimeCts.Dispose();
+                VectorNNTPD.Common.Core.DisposalHelpers.Release(_lifetimeCts);
             }
         }
 
@@ -267,7 +267,7 @@ namespace VectorNNTPD.TransitService.Session
                     result = HistoryLookupResult.Unavailable;
                 }
                 // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     result = HistoryLookupResult.Unavailable;
                 }
@@ -311,14 +311,14 @@ namespace VectorNNTPD.TransitService.Session
                         CancelAndRelease(slot);
                     }
                     // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                    catch (Exception)
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
                         CancelAndRelease(slot);
                     }
                 }
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 CancelAndRelease(slot);
             }

@@ -41,7 +41,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 await using var store = await OpenStoreAsync(index, root);
                 var spool = Options.Create(new StorageSpoolOptions
                 {
-                                        RWCache = new StorageRWCacheOptions { Path = NewDir("rec-start-hot") },
+                    RWCache = new StorageRWCacheOptions { Path = NewDir("rec-start-hot") },
                     ROCache = [new StorageROCacheOptions { Path = root, VolumeId = "jbod-0000" }],
                 });
                 var reconcile = Options.Create(new StorageReconciliationOptions
@@ -436,7 +436,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 await using var store = await OpenStoreAsync(index, good);
                 var spool = Options.Create(new StorageSpoolOptions
                 {
-                                        RWCache = new StorageRWCacheOptions { Path = NewDir("rec-iso-hot") },
+                    RWCache = new StorageRWCacheOptions { Path = NewDir("rec-iso-hot") },
                     ROCache =
                     [
                         new StorageROCacheOptions { Path = good, VolumeId = "jbod-0000" },
@@ -527,8 +527,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                     Directory.Delete(path, recursive: true);
                 }
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
+                // Best-effort cleanup; this failure is intentionally contained here.
             }
         }
     }

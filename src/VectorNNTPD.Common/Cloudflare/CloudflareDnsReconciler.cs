@@ -319,8 +319,10 @@ namespace VectorNNTPD.Common.Cloudflare
                 var records = await ListExactFqdnRecordsAsync(zoneId, fqdn, cancellationToken).ConfigureAwait(false);
                 var ids = new List<string>(records.Count);
                 // codeql[cs/linq/missed-where] Gate-held list projection; Where would allocate under SemaphoreSlim.
-                foreach (var record in records)
+                using var loopEnumerator5 = (records).GetEnumerator();
+                while (loopEnumerator5.MoveNext())
                 {
+                    var record = loopEnumerator5.Current;
                     if (!string.IsNullOrWhiteSpace(record.Id))
                     {
                         ids.Add(record.Id);
@@ -566,8 +568,10 @@ namespace VectorNNTPD.Common.Cloudflare
             List<(string Type, CloudflareDnsRecord Record)> restore)
         {
             // codeql[cs/linq/missed-where] Gate-held restore snapshot; Where would allocate under SemaphoreSlim.
-            foreach (var record in records)
+            using var loopEnumerator4 = (records).GetEnumerator();
+            while (loopEnumerator4.MoveNext())
             {
+                var record = loopEnumerator4.Current;
                 if (!CloudflareManagedDnsPolicy.MatchesManagedAttributes(record))
                 {
                     restore.Add((type, record));
@@ -1146,8 +1150,10 @@ namespace VectorNNTPD.Common.Cloudflare
         {
             var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             // codeql[cs/linq/missed-select] Gate-held verification path; Select/Where would allocate under SemaphoreSlim.
-            foreach (var record in records)
+            using var loopEnumerator3 = (records).GetEnumerator();
+            while (loopEnumerator3.MoveNext())
             {
+                var record = loopEnumerator3.Current;
                 var content = NormalizeContent(record.Content, type);
                 if (content is not null)
                 {

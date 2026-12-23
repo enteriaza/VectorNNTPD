@@ -84,14 +84,9 @@ internal static class Program
                     .CreateLogger("VectorNNTPD.StorageService.Configuration"),
                 builder.Environment,
                 builder.Configuration);
-            if (startupSmoke)
-            {
-                exitCode = StorageServerStartupSmoke.Complete(host, Console.Out);
-            }
-            else
-            {
-                exitCode = await StorageServerProcessBoundary.RunHostAsync(host).ConfigureAwait(false);
-            }
+            exitCode = startupSmoke
+                ? StorageServerStartupSmoke.Complete(host, Console.Out)
+                : await StorageServerProcessBoundary.RunHostAsync(host).ConfigureAwait(false);
         }
         // codeql[cs/catch-of-all-exceptions] The process boundary must report every non-fatal host failure.
         catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
