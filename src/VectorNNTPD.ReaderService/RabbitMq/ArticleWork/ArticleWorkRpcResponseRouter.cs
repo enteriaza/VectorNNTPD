@@ -86,8 +86,10 @@ namespace VectorNNTPD.ReaderService.RabbitMq.ArticleWork
         {
             ArgumentNullException.ThrowIfNull(operation);
             // codeql[cs/linq/missed-where] ConcurrentDictionary iteration with TryRemove side effects.
-            foreach (var pair in _pending)
+            using var loopEnumerator31 = (_pending).GetEnumerator();
+            while (loopEnumerator31.MoveNext())
             {
+                var pair = loopEnumerator31.Current;
                 if (ReferenceEquals(pair.Value.Operation, operation))
                 {
                     _pending.TryRemove(pair.Key, out _);

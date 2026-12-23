@@ -463,6 +463,8 @@ public sealed class BackfillConsumerAvailabilityTests
             _status = status;
         }
 
+        public override string ToString() => nameof(CapturingHandler);
+
         public string? LastAbsoluteUri { get; private set; }
 
         public string? LastPathAndQuery { get; private set; }
@@ -477,10 +479,10 @@ public sealed class BackfillConsumerAvailabilityTests
             LastPathAndQuery = request.RequestUri?.PathAndQuery;
             LastAuthorization = request.Headers.Authorization;
             // codeql[cs/local-not-disposed] Ownership transfers to the scripted handler queue / HTTP pipeline for the caller to dispose.
-            var response = new HttpResponseMessage(_status)
+            var response = VectorNNTPD.Common.Core.DisposalHelpers.Transfer(new HttpResponseMessage(_status)
             {
                 Content = new StringContent(_body, Encoding.UTF8, "application/json"),
-            };
+            });
             return Task.FromResult(response);
         }
     }

@@ -381,8 +381,8 @@ namespace VectorNNTPD.Common.Core
                     }
                     finally
                     {
-                        linkedCts?.Dispose();
-                        timeoutCts?.Dispose();
+                        VectorNNTPD.Common.Core.DisposalHelpers.Release(linkedCts);
+                        VectorNNTPD.Common.Core.DisposalHelpers.Release(timeoutCts);
                     }
                 }
 
@@ -669,7 +669,7 @@ namespace VectorNNTPD.Common.Core
             }
             finally
             {
-                cts?.Dispose();
+                VectorNNTPD.Common.Core.DisposalHelpers.Release(cts);
             }
         }
     }

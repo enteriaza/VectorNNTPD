@@ -151,7 +151,7 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                                     : Path.GetFullPath(Path.Join(_byIdDir, linkTarget));
                             }
                         }
-                        catch (Exception)
+                        catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                         {
                             continue;
                         }
@@ -193,7 +193,7 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                     controllerId = ResolveControllerId(block);
                 }
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 // Conservative: leave fields null rather than inventing identity.
             }
@@ -237,8 +237,9 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                     }
                 }
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
+                // Best-effort cleanup; this failure is intentionally contained here.
             }
 
             return null;
@@ -258,7 +259,7 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
 
                 return File.ReadAllText(path).Trim();
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 return null;
             }
@@ -288,7 +289,7 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
 
                 return name;
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 return null;
             }
@@ -315,7 +316,7 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                     Path.GetFileName(resolvedTarget),
                     StringComparison.Ordinal);
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 return string.Equals(Path.GetFileName(sourceDevice), Path.GetFileName(byIdLink), StringComparison.Ordinal);
             }
@@ -330,7 +331,7 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             {
                 return File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName;
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 return null;
             }
@@ -488,8 +489,9 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                     }
                 }
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
+                // Best-effort cleanup; this failure is intentionally contained here.
             }
 
             return null;

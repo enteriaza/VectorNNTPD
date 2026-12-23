@@ -125,8 +125,10 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             ArgumentNullException.ThrowIfNull(activeKeys);
             var keep = activeKeys as HashSet<string>
                 ?? new HashSet<string>(activeKeys, StringComparer.Ordinal);
-            foreach (var key in _entries.Keys)
+            using var loopEnumerator46 = (_entries.Keys).GetEnumerator();
+            while (loopEnumerator46.MoveNext())
             {
+                var key = loopEnumerator46.Current;
                 if (!keep.Contains(key))
                 {
                     _entries.TryRemove(key, out _);

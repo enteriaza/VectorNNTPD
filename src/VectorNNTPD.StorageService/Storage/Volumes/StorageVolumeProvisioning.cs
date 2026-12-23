@@ -61,15 +61,13 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                 return StorageVolumeProvisionResult.InvalidState;
             }
 
+            // ReplacementPending → Provisioning is required; Failed/Missing may need ReplacementPending first.
             if (!_registry.Transition(volumeId, StorageVolumeState.Provisioning, utcNow, "provision-start")
-                && runtime.State != StorageVolumeState.ReplacementPending)
+                && runtime.State != StorageVolumeState.ReplacementPending
+                && (!_registry.Transition(volumeId, StorageVolumeState.ReplacementPending, utcNow, "provision-queue")
+                    || !_registry.Transition(volumeId, StorageVolumeState.Provisioning, utcNow, "provision-start")))
             {
-                // ReplacementPending → Provisioning is required; Failed/Missing may need ReplacementPending first.
-                if (!_registry.Transition(volumeId, StorageVolumeState.ReplacementPending, utcNow, "provision-queue")
-                    || !_registry.Transition(volumeId, StorageVolumeState.Provisioning, utcNow, "provision-start"))
-                {
-                    return StorageVolumeProvisionResult.InvalidState;
-                }
+                return StorageVolumeProvisionResult.InvalidState;
             }
 
             var observation = _discovery.Observe(runtime.ConfiguredPath, null, null, null);

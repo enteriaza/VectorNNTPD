@@ -293,7 +293,7 @@ public sealed class Phase5RealReaderE2EBench
                     {
                         return;
                     }
-                    catch
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
                         // Session may already be gone; census will reflect it.
                     }
@@ -351,7 +351,7 @@ public sealed class Phase5RealReaderE2EBench
                 {
                     break;
                 }
-                catch
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     Interlocked.Increment(ref other);
                 }
@@ -399,11 +399,14 @@ public sealed class Phase5RealReaderE2EBench
         }
         catch (OperationCanceledException)
         {
+            // Cancellation is the expected outcome of this wait.
         }
 
         var sessionsAtEnd = clients.Count(static c => c is not null);
-        foreach (var c in clients)
+        var loopItems74 = clients;
+        for (var loopIndex74 = 0; loopIndex74 < loopItems74.Length; loopIndex74++)
         {
+            var c = loopItems74[loopIndex74];
             if (c is not null)
             {
                 await c.DisposeAsync();
@@ -497,7 +500,7 @@ public sealed class Phase5RealReaderE2EBench
                 {
                     break;
                 }
-                catch
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     Interlocked.Increment(ref other);
                 }
@@ -510,6 +513,7 @@ public sealed class Phase5RealReaderE2EBench
         }
         catch (OperationCanceledException)
         {
+            // Cancellation is the expected outcome of this wait.
         }
 
         foreach (var c in clients)
@@ -564,7 +568,7 @@ public sealed class Phase5RealReaderE2EBench
             await using var peerProbe = await NntpScaleClient.ConnectAsync("127.0.0.1", 11119, CancellationToken.None);
             _ = await peerProbe.ReadLineAsync(CancellationToken.None);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
         {
             throw new InvalidOperationException("Refuse publish: local peer 127.0.0.1:11119 unreachable.", ex);
         }

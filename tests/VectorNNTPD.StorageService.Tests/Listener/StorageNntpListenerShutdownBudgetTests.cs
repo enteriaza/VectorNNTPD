@@ -94,9 +94,11 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             }
             catch (IOException)
             {
+                // Best-effort I/O cleanup; the failure does not change the outcome.
             }
             catch (ObjectDisposedException)
             {
+                // The resource is already disposed; teardown continues.
             }
             catch (TimeoutException)
             {
@@ -140,7 +142,7 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             {
                 await using var late = await ConnectAsync(h.Port).WaitAsync(TimeSpan.FromSeconds(5));
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 // Connection refused / handshake failure / timeout is acceptable once listen sockets close.
             }
@@ -492,7 +494,7 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                 var line = await lineTask.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Equal("400 Service temporarily unavailable; server shutting down", line);
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 Assert.True(h.Service.TestShutdownNotificationsWritten >= 1);
             }
@@ -710,9 +712,11 @@ namespace VectorNNTPD.StorageService.Tests.Listener
             }
             catch (IOException)
             {
+                // Best-effort I/O cleanup; the failure does not change the outcome.
             }
             catch (ObjectDisposedException)
             {
+                // The resource is already disposed; teardown continues.
             }
             catch (TimeoutException)
             {
@@ -831,8 +835,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                 {
                     await _run.WaitAsync(Safety);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
 
                 _cts.Dispose();
@@ -844,8 +849,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                     {
                         Directory.Delete(_tempRoot, recursive: true);
                     }
-                    catch (Exception)
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
+                        // Best-effort cleanup; this failure is intentionally contained here.
                     }
                 }
             }
@@ -909,8 +915,9 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                 {
                     await Service.StopAsync(CancellationToken.None);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
 
                 await Store.DisposeAsync();
@@ -957,7 +964,7 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                     return new HotArticleOpenResult(HotArticleOpenStatus.NotFound, null, null);
                 }
 
-                return new HotArticleOpenResult(HotArticleOpenStatus.Found, new MemoryStream([]), "test");
+                return new HotArticleOpenResult(HotArticleOpenStatus.Found, VectorNNTPD.Common.Core.DisposalHelpers.Transfer(new MemoryStream([])), "test");
             }
 
             public async ValueTask<HotArticlePublishResult> PublishAsync(

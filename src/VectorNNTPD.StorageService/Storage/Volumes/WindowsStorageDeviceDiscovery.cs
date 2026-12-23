@@ -87,15 +87,9 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                 Error: null);
 
             var full = Path.GetFullPath(path);
-            PhysicalDeviceIdentity physical;
-            if (WindowsPhysicalDiskIdentityProbe.TryResolveFromVolumePath(full, out var probe, out _))
-            {
-                physical = WindowsPhysicalDiskIdentityProbe.ToPhysicalIdentity(in probe);
-            }
-            else
-            {
-                physical = PhysicalDeviceIdentity.PlatformUnavailable(devicePath: path);
-            }
+            var physical = WindowsPhysicalDiskIdentityProbe.TryResolveFromVolumePath(full, out var probe, out _)
+                ? WindowsPhysicalDiskIdentityProbe.ToPhysicalIdentity(in probe)
+                : PhysicalDeviceIdentity.PlatformUnavailable(devicePath: path);
 
             var unexpected = false;
             var detail = (string?)null;
@@ -145,7 +139,7 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             {
                 full = Path.GetFullPath(path);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 return new StorageMountInspectionResult(false, null, null, ex.GetType().Name + ": " + ex.Message);
             }

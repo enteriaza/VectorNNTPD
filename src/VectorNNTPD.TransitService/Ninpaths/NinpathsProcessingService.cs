@@ -128,7 +128,7 @@ namespace VectorNNTPD.TransitService.Ninpaths
                     _ = ex; // observed; intentionally ignored at this boundary
                 }
                 // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                catch (Exception ex)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     NinpathsLogMessages.WorkerFailed(_logger, ex);
                 }
@@ -156,7 +156,7 @@ namespace VectorNNTPD.TransitService.Ninpaths
                             throw;
                         }
                         // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                        catch (Exception ex)
+                        catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                         {
                             NinpathsLogMessages.ProcessingFailed(_logger, ex, file.Path);
                         }
@@ -168,7 +168,7 @@ namespace VectorNNTPD.TransitService.Ninpaths
                 _ = ex; // observed; intentionally ignored at this boundary
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 NinpathsLogMessages.WorkerFailed(_logger, ex);
             }

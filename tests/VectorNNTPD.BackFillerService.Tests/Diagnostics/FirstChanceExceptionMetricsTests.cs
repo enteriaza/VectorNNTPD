@@ -42,7 +42,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics
             finally
             {
                 await metrics.StopAsync(CancellationToken.None);
-                metrics.Dispose();
+                VectorNNTPD.Common.Core.DisposalHelpers.Release(metrics);
             }
         }
 
@@ -74,7 +74,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics
             finally
             {
                 await metrics.StopAsync(CancellationToken.None);
-                metrics.Dispose();
+                VectorNNTPD.Common.Core.DisposalHelpers.Release(metrics);
             }
         }
 
@@ -101,6 +101,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics
                 }
                 catch (InvalidOperationException)
                 {
+                    // The target is already in the state this cleanup expects.
                 }
 
                 await metrics.StopAsync(CancellationToken.None);

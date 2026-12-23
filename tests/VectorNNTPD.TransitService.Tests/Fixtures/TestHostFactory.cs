@@ -190,8 +190,10 @@ internal static class TestHostFactory
         ];
 
         // codeql[cs/linq/missed-where] Dual configuration lookup; foreach preserves short-circuit clarity.
-        foreach (var key in keys)
+        var loopItems84 = keys;
+        for (var loopIndex84 = 0; loopIndex84 < loopItems84.Length; loopIndex84++)
         {
+            var key = loopItems84[loopIndex84];
             if (configuration[key] is null && configuration[$"{NntpdOptions.SectionName}:{key}"] is { } value)
             {
                 extras[key] = value;

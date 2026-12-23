@@ -714,7 +714,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                                             parseStarted);
                                         return created;
                                     }
-                                    catch (Exception ex)
+                                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                                     {
                                         // Capture without throwing a control-flow wrapper: ReadArticlePayloadAsync
                                         // completes normally, then the original exception is rethrown after _busy release.

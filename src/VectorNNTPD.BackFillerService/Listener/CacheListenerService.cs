@@ -856,7 +856,7 @@ namespace VectorNNTPD.BackFillerService.Listener
                 {
                     try
                     {
-                        accepted.Dispose();
+                        VectorNNTPD.Common.Core.DisposalHelpers.Release(accepted);
                     }
                     catch (ObjectDisposedException ex)
                     {

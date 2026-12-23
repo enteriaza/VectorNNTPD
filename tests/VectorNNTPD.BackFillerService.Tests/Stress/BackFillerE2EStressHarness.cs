@@ -210,470 +210,472 @@ namespace VectorNNTPD.BackFillerService.Tests.Stress
             try
             // codeql[cs/complex-block] Stress harness orchestration keeps preflight/publish steps inline for report clarity.
             {
-            // Live retrieval preflight runs after the reply consumer is ready and before any throughput publish.
-            if (_options.ArticlePreflightCount > 0)
-            {
-                var preflight = await CorpusArticlePreflight.RunLiveRetrievalPreflightAsync(
-                        workClient,
-                        backbone,
-                        ids,
-                        _options.ArticlePreflightCount,
-                        cancellationToken)
-                    .ConfigureAwait(false);
-                await File.WriteAllTextAsync(
-                        Path.Join(_options.ReportDirectory, $"preflight-articles-{runName}-{runId}.json"),
-                        JsonSerializer.Serialize(
-                            preflight.Select(static r => new { r.MessageId, Kind = r.Kind.ToString(), r.Detail }),
-                            new JsonSerializerOptions { WriteIndented = true }),
-                        cancellationToken)
-                    .ConfigureAwait(false);
-                CorpusArticlePreflight.ThrowIfPreflightBlocksPublish(preflight);
-            }
-
-            var listenerHost = _options.ListenerHostOverride;
-            var listenerPort = _options.ListenerPortOverride ?? 0;
-            BackFillerNntpConnectionPool? pool = null;
-            var poolGate = new object();
-
-            var workChannel = Channel.CreateBounded<WorkItem>(new BoundedChannelOptions(maxInFlight)
-            {
-                FullMode = BoundedChannelFullMode.Wait,
-                SingleReader = false,
-                SingleWriter = false,
-            });
-
-            var deliveryChannel = Channel.CreateBounded<DeliveryItem>(new BoundedChannelOptions(maxInFlight)
-            {
-                FullMode = BoundedChannelFullMode.Wait,
-                SingleReader = false,
-                SingleWriter = false,
-            });
-
-            using var runCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            using var feedCts = CancellationTokenSource.CreateLinkedTokenSource(runCts.Token);
-            if (duration > TimeSpan.Zero)
-            {
-                feedCts.CancelAfter(duration);
-            }
-
-            metrics.SteadyStateStartTimestamp = Stopwatch.GetTimestamp();
-            var queueName = ArticleWorkStressClient.ComposeProviderEntity(backbone);
-            var sampler = Task.Run(
-                async () =>
+                // Live retrieval preflight runs after the reply consumer is ready and before any throughput publish.
+                if (_options.ArticlePreflightCount > 0)
                 {
-                    while (!runCts.IsCancellationRequested)
+                    var preflight = await CorpusArticlePreflight.RunLiveRetrievalPreflightAsync(
+                            workClient,
+                            backbone,
+                            ids,
+                            _options.ArticlePreflightCount,
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                    await File.WriteAllTextAsync(
+                            Path.Join(_options.ReportDirectory, $"preflight-articles-{runName}-{runId}.json"),
+                            JsonSerializer.Serialize(
+                                preflight.Select(static r => new { r.MessageId, Kind = r.Kind.ToString(), r.Detail }),
+                                new JsonSerializerOptions { WriteIndented = true }),
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                    CorpusArticlePreflight.ThrowIfPreflightBlocksPublish(preflight);
+                }
+
+                var listenerHost = _options.ListenerHostOverride;
+                var listenerPort = _options.ListenerPortOverride ?? 0;
+                BackFillerNntpConnectionPool? pool = null;
+                var poolGate = new object();
+
+                var workChannel = Channel.CreateBounded<WorkItem>(new BoundedChannelOptions(maxInFlight)
+                {
+                    FullMode = BoundedChannelFullMode.Wait,
+                    SingleReader = false,
+                    SingleWriter = false,
+                });
+
+                var deliveryChannel = Channel.CreateBounded<DeliveryItem>(new BoundedChannelOptions(maxInFlight)
+                {
+                    FullMode = BoundedChannelFullMode.Wait,
+                    SingleReader = false,
+                    SingleWriter = false,
+                });
+
+                using var runCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                using var feedCts = CancellationTokenSource.CreateLinkedTokenSource(runCts.Token);
+                if (duration > TimeSpan.Zero)
+                {
+                    feedCts.CancelAfter(duration);
+                }
+
+                metrics.SteadyStateStartTimestamp = Stopwatch.GetTimestamp();
+                var queueName = ArticleWorkStressClient.ComposeProviderEntity(backbone);
+                var sampler = Task.Run(
+                    async () =>
                     {
-                        metrics.SampleThroughput(Stopwatch.GetTimestamp());
-                        await SampleQueueDepthSafeAsync(metrics, queueName, runCts.Token).ConfigureAwait(false);
+                        while (!runCts.IsCancellationRequested)
+                        {
+                            metrics.SampleThroughput(Stopwatch.GetTimestamp());
+                            await SampleQueueDepthSafeAsync(metrics, queueName, runCts.Token).ConfigureAwait(false);
+                            try
+                            {
+                                await Task.Delay(1000, runCts.Token).ConfigureAwait(false);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                break;
+                            }
+                        }
+                    },
+                    CancellationToken.None);
+
+                var feeder = Task.Run(
+                    async () =>
+                    {
+                        var index = 0;
+                        var issued = 0;
                         try
                         {
-                            await Task.Delay(1000, runCts.Token).ConfigureAwait(false);
+                            while (!feedCts.IsCancellationRequested)
+                            {
+                                if (maxRequests is { } limit && issued >= limit)
+                                {
+                                    break;
+                                }
+
+                                var messageId = ids[index % ids.Count];
+                                index++;
+                                issued++;
+                                var item = new WorkItem(messageId, backbone, Stopwatch.GetTimestamp());
+                                await workChannel.Writer.WriteAsync(item, feedCts.Token).ConfigureAwait(false);
+                            }
                         }
                         catch (OperationCanceledException)
                         {
-                            break;
+                            // Feeder stops when the measured duration or abort cancels feedCts.
                         }
-                    }
-                },
-                CancellationToken.None);
+                        finally
+                        {
+                            workChannel.Writer.TryComplete();
+                        }
+                    },
+                    CancellationToken.None);
 
-            var feeder = Task.Run(
-                async () =>
+                var publishers = new Task[Math.Min(concurrency, maxInFlight)];
+                for (var i = 0; i < publishers.Length; i++)
                 {
-                    var index = 0;
-                    var issued = 0;
-                    try
-                    {
-                        while (!feedCts.IsCancellationRequested)
+                    publishers[i] = Task.Run(
+                        async () =>
                         {
-                            if (maxRequests is { } limit && issued >= limit)
+                            await foreach (var item in workChannel.Reader.ReadAllAsync(CancellationToken.None)
+                                               .ConfigureAwait(false))
                             {
-                                break;
-                            }
-
-                            var messageId = ids[index % ids.Count];
-                            index++;
-                            issued++;
-                            var item = new WorkItem(messageId, backbone, Stopwatch.GetTimestamp());
-                            await workChannel.Writer.WriteAsync(item, feedCts.Token).ConfigureAwait(false);
-                        }
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        // Feeder stops when the measured duration or abort cancels feedCts.
-                    }
-                    finally
-                    {
-                        workChannel.Writer.TryComplete();
-                    }
-                },
-                CancellationToken.None);
-
-            var publishers = new Task[Math.Min(concurrency, maxInFlight)];
-            for (var i = 0; i < publishers.Length; i++)
-            {
-                publishers[i] = Task.Run(
-                    async () =>
-                    {
-                        await foreach (var item in workChannel.Reader.ReadAllAsync(CancellationToken.None)
-                                           .ConfigureAwait(false))
-                        {
-                            if (runCts.IsCancellationRequested)
-                            {
-                                break;
-                            }
-
-                            metrics.RequestStarted();
-                            try
-                            {
-                                var reply = await workClient.RequestAsync(
-                                        item.Backbone,
-                                        item.MessageId,
-                                        runCts.Token)
-                                    .ConfigureAwait(false);
-                                metrics.RecordWorkReply(item.Backbone, reply.Outcome);
-
-                                var scheduleToPublish = reply.PublishCompletedTimestamp > 0
-                                    ? (long)Stopwatch.GetElapsedTime(item.StartedTimestamp, reply.PublishCompletedTimestamp)
-                                        .TotalMilliseconds
-                                    : 0;
-                                var publishCall = reply.PublishMilliseconds;
-                                var publishToReply = reply.LatencyMilliseconds;
-
-                                if (reply.Outcome != ArticleWorkStressOutcome.Success
-                                    || string.IsNullOrWhiteSpace(reply.Fqdn)
-                                    || reply.ListenerPort is not { } port)
+                                if (runCts.IsCancellationRequested)
                                 {
-                                    var failure = NntpArticleResponseReader.ClassifyFailure(
-                                        reply.Outcome,
-                                        nntpKind: null,
-                                        timedOut: reply.Outcome == ArticleWorkStressOutcome.NoResponse,
-                                        disconnected: false);
-                                    var endToEnd = (long)Stopwatch.GetElapsedTime(item.StartedTimestamp).TotalMilliseconds;
-                                    metrics.RecordStageTimings(
-                                        scheduleToPublish,
-                                        publishCall,
-                                        publishToReply,
-                                        replyToNntpStartMs: null,
-                                        nntpDeliveryMs: null,
-                                        endToEnd,
-                                        success: false,
-                                        logicalBytes: null);
-                                    metrics.RecordFailure(item.Backbone, failure, endToEndMs: null);
-                                    MaybeAbort(metrics, runCts);
-                                    continue;
+                                    break;
                                 }
 
-                                listenerHost ??= reply.Fqdn;
-                                if (listenerPort == 0)
+                                metrics.RequestStarted();
+                                try
                                 {
-                                    listenerPort = port;
-                                }
-
-                                if (_options.ListenerHostOverride is not null)
-                                {
-                                    listenerHost = _options.ListenerHostOverride;
-                                }
-
-                                if (_options.ListenerPortOverride is { } overridePort)
-                                {
-                                    listenerPort = overridePort;
-                                }
-
-                                if (pool is null && listenerHost is not null && listenerPort > 0)
-                                {
-                                    lock (poolGate)
-                                    {
-                                        pool ??= new BackFillerNntpConnectionPool(
-                                            listenerHost,
-                                            listenerPort,
-                                            concurrency);
-                                    }
-                                }
-
-                                await deliveryChannel.Writer.WriteAsync(
-                                        new DeliveryItem(
-                                            item.MessageId,
+                                    var reply = await workClient.RequestAsync(
                                             item.Backbone,
-                                            item.StartedTimestamp,
-                                            reply.RequestId,
-                                            reply.CorrelationId,
+                                            item.MessageId,
+                                            runCts.Token)
+                                        .ConfigureAwait(false);
+                                    metrics.RecordWorkReply(item.Backbone, reply.Outcome);
+
+                                    var scheduleToPublish = reply.PublishCompletedTimestamp > 0
+                                        ? (long)Stopwatch.GetElapsedTime(item.StartedTimestamp, reply.PublishCompletedTimestamp)
+                                            .TotalMilliseconds
+                                        : 0;
+                                    var publishCall = reply.PublishMilliseconds;
+                                    var publishToReply = reply.LatencyMilliseconds;
+
+                                    if (reply.Outcome != ArticleWorkStressOutcome.Success
+                                        || string.IsNullOrWhiteSpace(reply.Fqdn)
+                                        || reply.ListenerPort is not { } port)
+                                    {
+                                        var failure = NntpArticleResponseReader.ClassifyFailure(
+                                            reply.Outcome,
+                                            nntpKind: null,
+                                            timedOut: reply.Outcome == ArticleWorkStressOutcome.NoResponse,
+                                            disconnected: false);
+                                        var endToEnd = (long)Stopwatch.GetElapsedTime(item.StartedTimestamp).TotalMilliseconds;
+                                        metrics.RecordStageTimings(
                                             scheduleToPublish,
                                             publishCall,
                                             publishToReply,
-                                            reply.ReplyReceivedTimestamp,
-                                            listenerHost!,
-                                            listenerPort),
-                                        CancellationToken.None)
-                                    .ConfigureAwait(false);
-                            }
-                            catch (OperationCanceledException) when (runCts.IsCancellationRequested)
-                            {
-                                break;
-                            }
-                            catch (AlreadyClosedException)
-                            {
-                                RecordPublisherWorkerFault(metrics, item, runCts);
-                            }
-                            catch (OperationInterruptedException)
-                            {
-                                RecordPublisherWorkerFault(metrics, item, runCts);
-                            }
-                            catch (IOException)
-                            {
-                                // Includes BrokerUnreachableException.
-                                RecordPublisherWorkerFault(metrics, item, runCts);
-                            }
-                            catch (ObjectDisposedException)
-                            {
-                                RecordPublisherWorkerFault(metrics, item, runCts);
-                            }
-                            catch (InvalidOperationException)
-                            {
-                                RecordPublisherWorkerFault(metrics, item, runCts);
-                            }
-                            catch (TimeoutException)
-                            {
-                                RecordPublisherWorkerFault(metrics, item, runCts);
-                            }
-                            finally
-                            {
-                                metrics.RequestFinished();
-                            }
-                        }
-                    },
-                    CancellationToken.None);
-            }
+                                            replyToNntpStartMs: null,
+                                            nntpDeliveryMs: null,
+                                            endToEnd,
+                                            success: false,
+                                            logicalBytes: null);
+                                        metrics.RecordFailure(item.Backbone, failure, endToEndMs: null);
+                                        MaybeAbort(metrics, runCts);
+                                        continue;
+                                    }
 
-            var deliveryWorkers = new Task[concurrency];
-            for (var i = 0; i < deliveryWorkers.Length; i++)
-            {
-                deliveryWorkers[i] = Task.Run(
-                    async () =>
-                    {
-                        await foreach (var item in deliveryChannel.Reader.ReadAllAsync(CancellationToken.None)
-                                           .ConfigureAwait(false))
-                        {
-                            BackFillerNntpConnectionPool? localPool;
-                            lock (poolGate)
-                            {
-                                localPool = pool;
-                            }
+                                    listenerHost ??= reply.Fqdn;
+                                    if (listenerPort == 0)
+                                    {
+                                        listenerPort = port;
+                                    }
 
-                            if (localPool is null)
-                            {
-                                metrics.RecordFailure(item.Backbone, StressFailureClass.Other, null);
-                                continue;
-                            }
+                                    if (_options.ListenerHostOverride is not null)
+                                    {
+                                        listenerHost = _options.ListenerHostOverride;
+                                    }
 
-                            metrics.DeliveryStarted();
-                            BackFillerNntpStressClient? client = null;
-                            var healthy = false;
-                            try
-                            {
-                                using var articleCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                                articleCts.CancelAfter(_options.ArticleTimeout);
-                                client = await localPool.RentAsync(metrics, articleCts.Token).ConfigureAwait(false);
-                                var nntpStarted = Stopwatch.GetTimestamp();
-                                var replyToNntp = item.ReplyReceivedTimestamp > 0
-                                    ? (long)Stopwatch.GetElapsedTime(item.ReplyReceivedTimestamp, nntpStarted)
-                                        .TotalMilliseconds
-                                    : 0;
-                                var exchange = await client.ArticleAsync(item.MessageId, articleCts.Token)
-                                    .ConfigureAwait(false);
-                                var nntpMs = (long)Stopwatch.GetElapsedTime(nntpStarted).TotalMilliseconds;
-                                var endToEndMs = (long)Stopwatch.GetElapsedTime(item.StartedTimestamp).TotalMilliseconds;
+                                    if (_options.ListenerPortOverride is { } overridePort)
+                                    {
+                                        listenerPort = overridePort;
+                                    }
 
-                                if (exchange.Kind == NntpResponseKind.ArticleDelivered)
-                                {
-                                    metrics.RecordStageTimings(
-                                        item.ScheduleToPublishMs,
-                                        item.PublishCallMs,
-                                        item.PublishToReplyMs,
-                                        replyToNntp,
-                                        nntpMs,
-                                        endToEndMs,
-                                        success: true,
-                                        exchange.LogicalArticleBytes);
-                                    metrics.RecordArticleDelivered(
-                                        item.Backbone,
-                                        exchange.LogicalArticleBytes,
-                                        exchange.WireArticleBytes,
-                                        endToEndMs,
-                                        nntpMs);
-                                    healthy = true;
+                                    if (pool is null && listenerHost is not null && listenerPort > 0)
+                                    {
+                                        lock (poolGate)
+                                        {
+                                            pool ??= new BackFillerNntpConnectionPool(
+                                                listenerHost,
+                                                listenerPort,
+                                                concurrency);
+                                        }
+                                    }
+
+                                    await deliveryChannel.Writer.WriteAsync(
+                                            new DeliveryItem(
+                                                item.MessageId,
+                                                item.Backbone,
+                                                item.StartedTimestamp,
+                                                reply.RequestId,
+                                                reply.CorrelationId,
+                                                scheduleToPublish,
+                                                publishCall,
+                                                publishToReply,
+                                                reply.ReplyReceivedTimestamp,
+                                                listenerHost!,
+                                                listenerPort),
+                                            CancellationToken.None)
+                                        .ConfigureAwait(false);
                                 }
-                                else
+                                catch (OperationCanceledException) when (runCts.IsCancellationRequested)
                                 {
-                                    var failure = NntpArticleResponseReader.ClassifyFailure(
-                                        ArticleWorkStressOutcome.Success,
-                                        exchange.Kind,
-                                        timedOut: false,
-                                        disconnected: exchange.Kind == NntpResponseKind.Disconnect);
-                                    metrics.RecordStageTimings(
-                                        item.ScheduleToPublishMs,
-                                        item.PublishCallMs,
-                                        item.PublishToReplyMs,
-                                        replyToNntp,
-                                        nntpMs,
-                                        endToEndMs,
-                                        success: false,
-                                        logicalBytes: null);
-                                    metrics.RecordFailure(item.Backbone, failure, endToEndMs: null, exchange.Kind);
-                                    healthy = exchange.Kind is NntpResponseKind.NotFound
-                                        or NntpResponseKind.NotAvailable
-                                        or NntpResponseKind.SyntaxError;
+                                    break;
+                                }
+                                catch (AlreadyClosedException)
+                                {
+                                    RecordPublisherWorkerFault(metrics, item, runCts);
+                                }
+                                catch (OperationInterruptedException)
+                                {
+                                    RecordPublisherWorkerFault(metrics, item, runCts);
+                                }
+                                catch (IOException)
+                                {
+                                    // Includes BrokerUnreachableException.
+                                    RecordPublisherWorkerFault(metrics, item, runCts);
+                                }
+                                catch (ObjectDisposedException)
+                                {
+                                    RecordPublisherWorkerFault(metrics, item, runCts);
+                                }
+                                catch (InvalidOperationException)
+                                {
+                                    RecordPublisherWorkerFault(metrics, item, runCts);
+                                }
+                                catch (TimeoutException)
+                                {
+                                    RecordPublisherWorkerFault(metrics, item, runCts);
+                                }
+                                finally
+                                {
+                                    metrics.RequestFinished();
+                                }
+                            }
+                        },
+                        CancellationToken.None);
+                }
+
+                var deliveryWorkers = new Task[concurrency];
+                for (var i = 0; i < deliveryWorkers.Length; i++)
+                {
+                    deliveryWorkers[i] = Task.Run(
+                        async () =>
+                        {
+                            await foreach (var item in deliveryChannel.Reader.ReadAllAsync(CancellationToken.None)
+                                               .ConfigureAwait(false))
+                            {
+                                BackFillerNntpConnectionPool? localPool;
+                                lock (poolGate)
+                                {
+                                    localPool = pool;
+                                }
+
+                                if (localPool is null)
+                                {
+                                    metrics.RecordFailure(item.Backbone, StressFailureClass.Other, null);
+                                    continue;
+                                }
+
+                                metrics.DeliveryStarted();
+                                BackFillerNntpStressClient? client = null;
+                                var healthy = false;
+                                try
+                                {
+                                    using var articleCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                                    articleCts.CancelAfter(_options.ArticleTimeout);
+                                    client = await localPool.RentAsync(metrics, articleCts.Token).ConfigureAwait(false);
+                                    var nntpStarted = Stopwatch.GetTimestamp();
+                                    var replyToNntp = item.ReplyReceivedTimestamp > 0
+                                        ? (long)Stopwatch.GetElapsedTime(item.ReplyReceivedTimestamp, nntpStarted)
+                                            .TotalMilliseconds
+                                        : 0;
+                                    var exchange = await client.ArticleAsync(item.MessageId, articleCts.Token)
+                                        .ConfigureAwait(false);
+                                    var nntpMs = (long)Stopwatch.GetElapsedTime(nntpStarted).TotalMilliseconds;
+                                    var endToEndMs = (long)Stopwatch.GetElapsedTime(item.StartedTimestamp).TotalMilliseconds;
+
+                                    if (exchange.Kind == NntpResponseKind.ArticleDelivered)
+                                    {
+                                        metrics.RecordStageTimings(
+                                            item.ScheduleToPublishMs,
+                                            item.PublishCallMs,
+                                            item.PublishToReplyMs,
+                                            replyToNntp,
+                                            nntpMs,
+                                            endToEndMs,
+                                            success: true,
+                                            exchange.LogicalArticleBytes);
+                                        metrics.RecordArticleDelivered(
+                                            item.Backbone,
+                                            exchange.LogicalArticleBytes,
+                                            exchange.WireArticleBytes,
+                                            endToEndMs,
+                                            nntpMs);
+                                        healthy = true;
+                                    }
+                                    else
+                                    {
+                                        var failure = NntpArticleResponseReader.ClassifyFailure(
+                                            ArticleWorkStressOutcome.Success,
+                                            exchange.Kind,
+                                            timedOut: false,
+                                            disconnected: exchange.Kind == NntpResponseKind.Disconnect);
+                                        metrics.RecordStageTimings(
+                                            item.ScheduleToPublishMs,
+                                            item.PublishCallMs,
+                                            item.PublishToReplyMs,
+                                            replyToNntp,
+                                            nntpMs,
+                                            endToEndMs,
+                                            success: false,
+                                            logicalBytes: null);
+                                        metrics.RecordFailure(item.Backbone, failure, endToEndMs: null, exchange.Kind);
+                                        healthy = exchange.Kind is NntpResponseKind.NotFound
+                                            or NntpResponseKind.NotAvailable
+                                            or NntpResponseKind.SyntaxError;
+                                        MaybeAbort(metrics, runCts);
+                                    }
+                                }
+                                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                                {
+                                    metrics.RecordFailure(
+                                        item.Backbone,
+                                        StressFailureClass.Timeout,
+                                        (long)Stopwatch.GetElapsedTime(item.StartedTimestamp).TotalMilliseconds);
                                     MaybeAbort(metrics, runCts);
                                 }
-                            }
-                            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-                            {
-                                metrics.RecordFailure(
-                                    item.Backbone,
-                                    StressFailureClass.Timeout,
-                                    (long)Stopwatch.GetElapsedTime(item.StartedTimestamp).TotalMilliseconds);
-                                MaybeAbort(metrics, runCts);
-                            }
-                            catch (IOException)
-                            {
-                                RecordDeliveryWorkerFault(metrics, item, runCts);
-                            }
-                            catch (ObjectDisposedException)
-                            {
-                                RecordDeliveryWorkerFault(metrics, item, runCts);
-                            }
-                            catch (AuthenticationException)
-                            {
-                                RecordDeliveryWorkerFault(metrics, item, runCts);
-                            }
-                            catch (InvalidOperationException)
-                            {
-                                RecordDeliveryWorkerFault(metrics, item, runCts);
-                            }
-                            catch (TimeoutException)
-                            {
-                                RecordDeliveryWorkerFault(metrics, item, runCts);
-                            }
-                            finally
-                            {
-                                if (client is not null)
+                                catch (IOException)
                                 {
-                                    localPool.Return(client, metrics, healthy);
+                                    RecordDeliveryWorkerFault(metrics, item, runCts);
                                 }
+                                catch (ObjectDisposedException)
+                                {
+                                    RecordDeliveryWorkerFault(metrics, item, runCts);
+                                }
+                                catch (AuthenticationException)
+                                {
+                                    RecordDeliveryWorkerFault(metrics, item, runCts);
+                                }
+                                catch (InvalidOperationException)
+                                {
+                                    RecordDeliveryWorkerFault(metrics, item, runCts);
+                                }
+                                catch (TimeoutException)
+                                {
+                                    RecordDeliveryWorkerFault(metrics, item, runCts);
+                                }
+                                finally
+                                {
+                                    if (client is not null)
+                                    {
+                                        localPool.Return(client, metrics, healthy);
+                                    }
 
-                                metrics.DeliveryFinished();
+                                    metrics.DeliveryFinished();
+                                }
                             }
-                        }
+                        },
+                        CancellationToken.None);
+                }
+
+                _ = Task.Run(
+                    async () =>
+                    {
+                        await Task.WhenAll(publishers).ConfigureAwait(false);
+                        deliveryChannel.Writer.TryComplete();
                     },
                     CancellationToken.None);
-            }
 
-            _ = Task.Run(
-                async () =>
-                {
-                    await Task.WhenAll(publishers).ConfigureAwait(false);
-                    deliveryChannel.Writer.TryComplete();
-                },
-                CancellationToken.None);
-
-            try
-            {
-                await Task.WhenAll(feeder).ConfigureAwait(false);
-                await Task.WhenAll(publishers).ConfigureAwait(false);
-                await Task.WhenAll(deliveryWorkers).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // Measured run cancelled via abort or host token; continue into drain/dispose.
-            }
-            finally
-            {
-                runCts.Cancel();
                 try
                 {
-                    await sampler.ConfigureAwait(false);
+                    await Task.WhenAll(feeder).ConfigureAwait(false);
+                    await Task.WhenAll(publishers).ConfigureAwait(false);
+                    await Task.WhenAll(deliveryWorkers).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
-                    // Sampler cancelled with the measured run.
+                    // Measured run cancelled via abort or host token; continue into drain/dispose.
                 }
-                catch (ObjectDisposedException)
+                finally
                 {
-                    // Sampler raced disposal during teardown.
+                    runCts.Cancel();
+                    try
+                    {
+                        await sampler.ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        // Sampler cancelled with the measured run.
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // Sampler raced disposal during teardown.
+                    }
+                    catch (AggregateException ex) when (ex.InnerExceptions.All(static e =>
+                        e is OperationCanceledException or ObjectDisposedException))
+                    {
+                        // Task.WhenAll-style aggregates of expected teardown faults.
+                    }
+
+                    metrics.SteadyStateEndTimestamp = Stopwatch.GetTimestamp();
                 }
-                catch (AggregateException ex) when (ex.InnerExceptions.All(static e =>
-                    e is OperationCanceledException or ObjectDisposedException))
+
+                var drainStarted = Stopwatch.GetTimestamp();
+                var drainDeadline = drainStarted
+                    + (long)(_options.ReplyQueueDisposeDrainTimeout.TotalSeconds * Stopwatch.Frequency);
                 {
-                    // Task.WhenAll-style aggregates of expected teardown faults.
+                    // Wait for caller-visible outstanding first (waiters + delivery workers).
+                    while ((metrics.Outstanding > 0
+                            || metrics.DeliveryOutstanding > 0
+                            || workClient.WaitingCount > 0)
+                           && Stopwatch.GetTimestamp() < drainDeadline)
+                    {
+                        await Task.Delay(100, CancellationToken.None).ConfigureAwait(false);
+                    }
+
+                    // Short grace for late ReplyTo arrivals. Do not burn the full dispose drain waiting on
+                    // broker-outstanding work that will never complete when consumers=0 (silent / absent).
+                    // Owned ready messages are removed after dispose via StressRunId-scoped cleanup.
+                    var lateReplyGrace = TimeSpan.FromSeconds(5);
+                    var lateReplyDeadline = Stopwatch.GetTimestamp()
+                        + (long)(lateReplyGrace.TotalSeconds * Stopwatch.Frequency);
+                    var brokerWaitDeadline = Math.Min(drainDeadline, lateReplyDeadline);
+                    while (workClient.BrokerOutstandingCount > 0
+                           && Stopwatch.GetTimestamp() < brokerWaitDeadline)
+                    {
+                        await Task.Delay(100, CancellationToken.None).ConfigureAwait(false);
+                    }
                 }
 
-                metrics.SteadyStateEndTimestamp = Stopwatch.GetTimestamp();
-            }
+                metrics.SetDrainMilliseconds((long)Stopwatch.GetElapsedTime(drainStarted).TotalMilliseconds);
+                var brokerOutstandingAtDrainEnd = workClient.BrokerOutstandingCount;
+                if (brokerOutstandingAtDrainEnd > 0)
+                {
+                    Console.Error.WriteLine(
+                        $"Harness drain ended with brokerOutstanding={brokerOutstandingAtDrainEnd} waiting={workClient.WaitingCount}; dispose will apply bounded ReplyTo drain; owned work-queue cleanup follows.");
+                }
 
-            var drainStarted = Stopwatch.GetTimestamp();
-            var drainDeadline = drainStarted
-                + (long)(_options.ReplyQueueDisposeDrainTimeout.TotalSeconds * Stopwatch.Frequency);
-            // Wait for caller-visible outstanding first (waiters + delivery workers).
-            while ((metrics.Outstanding > 0
-                    || metrics.DeliveryOutstanding > 0
-                    || workClient.WaitingCount > 0)
-                   && Stopwatch.GetTimestamp() < drainDeadline)
-            {
-                await Task.Delay(100, CancellationToken.None).ConfigureAwait(false);
-            }
+                if (pool is not null)
+                {
+                    await pool.DisposeAsync().ConfigureAwait(false);
+                }
 
-            // Short grace for late ReplyTo arrivals. Do not burn the full dispose drain waiting on
-            // broker-outstanding work that will never complete when consumers=0 (silent / absent).
-            // Owned ready messages are removed after dispose via StressRunId-scoped cleanup.
-            var lateReplyGrace = TimeSpan.FromSeconds(5);
-            var lateReplyDeadline = Stopwatch.GetTimestamp()
-                + (long)(lateReplyGrace.TotalSeconds * Stopwatch.Frequency);
-            var brokerWaitDeadline = Math.Min(drainDeadline, lateReplyDeadline);
-            while (workClient.BrokerOutstandingCount > 0
-                   && Stopwatch.GetTimestamp() < brokerWaitDeadline)
-            {
-                await Task.Delay(100, CancellationToken.None).ConfigureAwait(false);
-            }
+                await workClient.DisposeAsync().ConfigureAwait(false);
+                disposeReplyClientOnFailure = false;
+                metrics.SetReplyLifecycleCounters(
+                    workClient.LateRepliesAfterTimeout,
+                    workClient.UnresolvedAtDispose,
+                    brokerOutstandingAtDrainEnd);
 
-            metrics.SetDrainMilliseconds((long)Stopwatch.GetElapsedTime(drainStarted).TotalMilliseconds);
-            var brokerOutstandingAtDrainEnd = workClient.BrokerOutstandingCount;
-            if (brokerOutstandingAtDrainEnd > 0)
-            {
-                Console.Error.WriteLine(
-                    $"Harness drain ended with brokerOutstanding={brokerOutstandingAtDrainEnd} waiting={workClient.WaitingCount}; dispose will apply bounded ReplyTo drain; owned work-queue cleanup follows.");
-            }
+                var summary = metrics.BuildSummary(Process.GetCurrentProcess());
+                var safeName = SanitizeFileName(runName);
+                metrics.WriteJson(Path.Join(_options.ReportDirectory, safeName + ".json"), Process.GetCurrentProcess());
+                // DualSoak (and other concurrent harness runs) append the shared summary table in parallel.
+                // Serialize writers so Windows does not throw IOException on the same path.
+                var summaryTablePath = Path.Join(_options.ReportDirectory, "summary-table.txt");
+                var summaryLine = summary.FormatTableRow() + Environment.NewLine;
+                await SummaryTableGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+                try
+                {
+                    await File.AppendAllTextAsync(summaryTablePath, summaryLine, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    SummaryTableGate.Release();
+                }
 
-            if (pool is not null)
-            {
-                await pool.DisposeAsync().ConfigureAwait(false);
-            }
-
-            await workClient.DisposeAsync().ConfigureAwait(false);
-            disposeReplyClientOnFailure = false;
-            metrics.SetReplyLifecycleCounters(
-                workClient.LateRepliesAfterTimeout,
-                workClient.UnresolvedAtDispose,
-                brokerOutstandingAtDrainEnd);
-
-            var summary = metrics.BuildSummary(Process.GetCurrentProcess());
-            var safeName = SanitizeFileName(runName);
-            metrics.WriteJson(Path.Join(_options.ReportDirectory, safeName + ".json"), Process.GetCurrentProcess());
-            // DualSoak (and other concurrent harness runs) append the shared summary table in parallel.
-            // Serialize writers so Windows does not throw IOException on the same path.
-            var summaryTablePath = Path.Join(_options.ReportDirectory, "summary-table.txt");
-            var summaryLine = summary.FormatTableRow() + Environment.NewLine;
-            await SummaryTableGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
-            try
-            {
-                await File.AppendAllTextAsync(summaryTablePath, summaryLine, CancellationToken.None)
-                    .ConfigureAwait(false);
-            }
-            finally
-            {
-                SummaryTableGate.Release();
-            }
-
-            return summary;
+                return summary;
             }
             finally
             {

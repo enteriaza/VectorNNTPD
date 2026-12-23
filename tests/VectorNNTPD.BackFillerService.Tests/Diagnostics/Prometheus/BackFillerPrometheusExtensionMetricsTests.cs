@@ -733,7 +733,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
                 CancellationToken cancellationToken)
             {
                 RequestCount++;
-                return Task.FromResult(new HttpResponseMessage(_status));
+                return Task.FromResult(VectorNNTPD.Common.Core.DisposalHelpers.Transfer(new HttpResponseMessage(_status)));
             }
         }
 
@@ -749,7 +749,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
                 CancellationToken cancellationToken)
             {
                 var status = _statuses[Math.Min(Interlocked.Increment(ref _index) - 1, _statuses.Length - 1)];
-                return Task.FromResult(new HttpResponseMessage(status));
+                return Task.FromResult(VectorNNTPD.Common.Core.DisposalHelpers.Transfer(new HttpResponseMessage(status)));
             }
         }
 

@@ -141,7 +141,7 @@ namespace VectorNNTPD.ReaderService.Authentication
                 throw;
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 // Cache is an optimization. Do not trip the shared Redis circuit.
                 _redis.AbandonOperation(isRecoveryProbe);
@@ -231,7 +231,7 @@ namespace VectorNNTPD.ReaderService.Authentication
                 _redis.CompleteOperation(isRecoveryProbe, succeeded: true);
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 _redis.AbandonOperation(isRecoveryProbe);
                 AccountCacheLogMessages.PopulateSkipped(_logger, AccountCacheKeys.HashHex(accountName));

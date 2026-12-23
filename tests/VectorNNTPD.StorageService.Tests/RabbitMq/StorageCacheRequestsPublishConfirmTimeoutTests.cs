@@ -350,7 +350,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             finally
             {
                 StoragePublishConfirm.TestArmPublishConfirmTimeout = null;
-                gate.Dispose();
+                VectorNNTPD.Common.Core.DisposalHelpers.Release(gate);
             }
         }
 
@@ -519,7 +519,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             finally
             {
                 StoragePublishConfirm.TestArmPublishConfirmTimeout = null;
-                await rabbit.DisposeAsync();
+                await VectorNNTPD.Common.Core.DisposalHelpers.ReleaseAsync(rabbit);
             }
         }
 

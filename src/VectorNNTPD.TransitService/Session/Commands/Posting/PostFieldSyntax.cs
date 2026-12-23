@@ -278,10 +278,7 @@ namespace VectorNNTPD.TransitService.Session.Commands.Posting
         public static bool IsWsp(byte b) => b is (byte)' ' or (byte)'\t';
 
         private static bool IsComponentChar(byte b) =>
-            // codeql[cs/complex-condition] Protocol validation clarity for component character class.
-            (b >= (byte)'A' && b <= (byte)'Z')
-            || (b >= (byte)'a' && b <= (byte)'z')
-            || (b >= (byte)'0' && b <= (byte)'9')
+            char.IsAsciiLetterOrDigit((char)b)
             || b is (byte)'+' or (byte)'-' or (byte)'_';
     }
 }

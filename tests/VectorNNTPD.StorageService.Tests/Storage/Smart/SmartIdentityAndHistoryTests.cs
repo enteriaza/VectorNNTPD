@@ -146,8 +146,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 {
                     Directory.Delete(dir, true);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
         }
@@ -195,8 +196,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 {
                     Directory.Delete(dir, true);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
         }
@@ -252,8 +254,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 {
                     Directory.Delete(dir, true);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
         }

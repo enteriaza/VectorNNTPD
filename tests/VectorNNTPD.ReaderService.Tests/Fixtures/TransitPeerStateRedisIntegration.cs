@@ -110,8 +110,10 @@ public sealed class TransitPeerStateRedisIntegrationFixture : IAsyncLifetime
         EnsureConfigured();
         var remaining = new List<string>();
         // codeql[cs/linq/missed-where] Async KeyExists filter; Where cannot await.
-        foreach (var identifier in _identifiers.Distinct(StringComparer.Ordinal))
+        using var loopEnumerator73 = (_identifiers.Distinct(StringComparer.Ordinal)).GetEnumerator();
+        while (loopEnumerator73.MoveNext())
         {
+            var identifier = loopEnumerator73.Current;
             if (await Database.KeyExistsAsync((RedisKey)TransitPeerStateKeys.Create(identifier)))
             {
                 remaining.Add(Encoding.UTF8.GetString(TransitPeerStateKeys.Create(identifier)));
@@ -177,8 +179,10 @@ public sealed class TransitPeerStateRedisIntegrationFixture : IAsyncLifetime
         var entries = await Database.HashGetAllAsync((RedisKey)TransitPeerStateKeys.Create(identifier));
         var total = 0;
         // codeql[cs/linq/missed-where] Parse pattern-match; avoid double Parse from Where+body.
-        foreach (var entry in entries)
+        var loopItems72 = entries;
+        for (var loopIndex72 = 0; loopIndex72 < loopItems72.Length; loopIndex72++)
         {
+            var entry = loopItems72[loopIndex72];
             if (Parse(entry.Value) is { } ownership)
             {
                 total += ownership.Count;

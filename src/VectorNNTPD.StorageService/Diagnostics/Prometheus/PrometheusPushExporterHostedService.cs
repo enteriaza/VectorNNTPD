@@ -222,6 +222,7 @@ namespace VectorNNTPD.StorageService.Diagnostics.Prometheus
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
+                    // Cancellation is the expected outcome of this wait.
                 }
             }
 
@@ -270,6 +271,7 @@ namespace VectorNNTPD.StorageService.Diagnostics.Prometheus
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                // Cancellation is the expected outcome of this wait.
             }
         }
 

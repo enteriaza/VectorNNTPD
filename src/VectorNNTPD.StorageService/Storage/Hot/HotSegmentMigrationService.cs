@@ -127,11 +127,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                 for (var i = 0; i < jbod.Length; i++)
                 {
                     var entry = jbod[i] ?? throw new InvalidOperationException(
-                        "StorageServer:StorageSpool:ROCache[" + i.ToString() + "] is null.");
+                        "StorageServer:StorageSpool:ROCache[" + i + "] is null.");
                     if (string.IsNullOrWhiteSpace(entry.Path))
                     {
                         throw new InvalidOperationException(
-                            "StorageServer:StorageSpool:ROCache[" + i.ToString() + "].Path is required for migration.");
+                            "StorageServer:StorageSpool:ROCache[" + i + "].Path is required for migration.");
                     }
 
                     var path = Path.GetFullPath(entry.Path.Trim());
@@ -198,8 +198,10 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                 _store.RecoverMigrationState(jbodDestinations);
 
                 _cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                foreach (var dest in destinations)
+                using var loopEnumerator9 = (destinations).GetEnumerator();
+                while (loopEnumerator9.MoveNext())
                 {
+                    var dest = loopEnumerator9.Current;
                     var worker = new Worker(
                         dest,
                         migration,
@@ -249,7 +251,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                 File.WriteAllText(probe, "ok");
                 File.Delete(probe);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 throw new InvalidOperationException(
                     "JBOD destination '"
@@ -403,6 +405,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                 }
                 catch (OperationCanceledException)
                 {
+                    // Cancellation is the expected outcome of this wait.
                 }
             }
 
@@ -433,7 +436,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                     {
                         break;
                     }
-                    catch (Exception ex)
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
                         HotSegmentMigrationLogMessages.DestinationUnavailable(
                             _logger,
@@ -672,7 +675,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                     await Task.Delay(_options.PollInterval, _cancellationToken).ConfigureAwait(false);
                     return true;
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     if (capacityReservation is { } reserved)
                     {
@@ -757,7 +760,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                     _store.EnsureColdPublishedHotDeletePending(victim.SegmentId);
                     throw;
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     _metrics.OnFailure(victim.Length);
                     _metrics.OnRetry();
@@ -939,11 +942,11 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                 {
                     throw new IOException(
                         "Migration length mismatch hot="
-                        + hotLen.ToString()
+                        + hotLen
                         + " cold="
-                        + coldLen.ToString()
+                        + coldLen
                         + " expected="
-                        + expected.ToString());
+                        + expected);
                 }
             }
 
@@ -963,6 +966,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                 }
                 catch (IOException)
                 {
+                    // Best-effort I/O cleanup; the failure does not change the outcome.
                 }
             }
 

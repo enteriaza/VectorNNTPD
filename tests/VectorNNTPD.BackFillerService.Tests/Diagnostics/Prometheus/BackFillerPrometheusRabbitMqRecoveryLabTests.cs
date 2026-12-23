@@ -475,7 +475,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
                         CancellationToken.None)
                     .ConfigureAwait(false);
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 // Channel may already be closing from the broker; still raise ChannelFaulted below if needed.
             }

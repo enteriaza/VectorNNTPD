@@ -653,8 +653,8 @@ namespace VectorNNTPD.StorageService.Listener
             }
             finally
             {
-                _lifetimeCts.Dispose();
-                _emitGate.Dispose();
+                VectorNNTPD.Common.Core.DisposalHelpers.Release(_lifetimeCts);
+                VectorNNTPD.Common.Core.DisposalHelpers.Release(_emitGate);
             }
         }
 
@@ -755,7 +755,7 @@ namespace VectorNNTPD.StorageService.Listener
                         return;
                     }
                     // codeql[cs/catch-of-all-exceptions] Unexpected publish faults (including dump latch) must settle 439, not abandon the slot.
-                    catch (Exception ex)
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
                         StorageTakeThisPipelineLogMessages.PublishThrewSettlingRejected(
                             _logger,
@@ -836,14 +836,14 @@ namespace VectorNNTPD.StorageService.Listener
                         CancelAndRelease(slot);
                     }
                     // codeql[cs/catch-of-all-exceptions] A status that cannot be written must fail-close; never leave the peer waiting.
-                    catch (Exception ex)
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
                         await FailConnectionAsync(ex).ConfigureAwait(false);
                     }
                 }
             }
             // codeql[cs/catch-of-all-exceptions] Settlement must not abandon an admitted slot on a live connection.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 await SettleUnexpectedFaultAsync(slot, ex, cancellationToken).ConfigureAwait(false);
             }
@@ -962,7 +962,7 @@ namespace VectorNNTPD.StorageService.Listener
                 CancelAndRelease(slot);
             }
             // codeql[cs/catch-of-all-exceptions] Emission failure after settlement fault fail-closes the connection.
-            catch (Exception emitEx)
+            catch (Exception emitEx) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(emitEx))
             {
                 StorageTakeThisPipelineLogMessages.SettlementFaultClosingConnection(
                     _logger,
@@ -1130,7 +1130,7 @@ namespace VectorNNTPD.StorageService.Listener
                 _transport.Input.CancelPendingRead();
             }
             // codeql[cs/catch-of-all-exceptions] Best-effort wake; reader may already be completed.
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 // Input may already be completed during teardown.
             }
@@ -1142,7 +1142,7 @@ namespace VectorNNTPD.StorageService.Listener
                 await _transport.Output.CompleteAsync().ConfigureAwait(false);
             }
             // codeql[cs/catch-of-all-exceptions] Best-effort abort; peer may already be gone.
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 // Output may already be completed by the session writer dispose path.
             }

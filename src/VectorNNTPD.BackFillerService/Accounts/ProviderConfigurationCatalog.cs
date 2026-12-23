@@ -44,8 +44,10 @@ namespace VectorNNTPD.BackFillerService.Accounts
             ArgumentException.ThrowIfNullOrWhiteSpace(backbone);
             var providers = _providers;
             // codeql[cs/linq/missed-where] Per-article lookup must stay allocation-free. Where would allocate a delegate and an iterator.
-            foreach (var candidate in providers)
+            using var loopEnumerator18 = (providers).GetEnumerator();
+            while (loopEnumerator18.MoveNext())
             {
+                var candidate = loopEnumerator18.Current;
                 if (!string.Equals(candidate.Backbone, backbone, StringComparison.OrdinalIgnoreCase)) continue;
                 provider = candidate;
                 return true;

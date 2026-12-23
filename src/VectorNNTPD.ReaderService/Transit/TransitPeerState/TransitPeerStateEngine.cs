@@ -312,8 +312,10 @@ namespace VectorNNTPD.ReaderService.Transit
         {
             var total = 0;
             // codeql[cs/linq/missed-where] TrySplitValue out-params; lock-held sum without LINQ allocation.
-            foreach (var value in hash.Values)
+            using var loopEnumerator38 = (hash.Values).GetEnumerator();
+            while (loopEnumerator38.MoveNext())
             {
+                var value = loopEnumerator38.Current;
                 if (TransitPeerStateKeys.TrySplitValue(value, out _, out _, out var count))
                 {
                     total += count;

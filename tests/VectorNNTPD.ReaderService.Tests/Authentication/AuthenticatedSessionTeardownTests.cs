@@ -370,7 +370,7 @@ public sealed class AuthenticatedSessionTeardownTests
         StartAuthenticatedAsync()
     {
         // codeql[cs/local-not-disposed] CancellationTokenSource ownership transfers to the caller via the returned tuple.
-        var cts = new CancellationTokenSource();
+        var cts = VectorNNTPD.Common.Core.DisposalHelpers.Transfer(new CancellationTokenSource());
         var membership = new InMemorySessionStateStore();
         var node = CreateNode("nntpd01", membership);
         var record = MemoryNntpUserRecordStore.Create("alice", "secret", sessionLimit: 2, srcIpLimit: 2);

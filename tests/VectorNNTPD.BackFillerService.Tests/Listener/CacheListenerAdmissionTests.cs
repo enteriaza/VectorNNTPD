@@ -60,7 +60,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
             {
                 foreach (var client in clients)
                 {
-                    client.Dispose();
+                    VectorNNTPD.Common.Core.DisposalHelpers.Release(client);
                 }
             }
 
@@ -77,7 +77,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
             {
                 foreach (var client in again)
                 {
-                    client.Dispose();
+                    VectorNNTPD.Common.Core.DisposalHelpers.Release(client);
                 }
             }
         }

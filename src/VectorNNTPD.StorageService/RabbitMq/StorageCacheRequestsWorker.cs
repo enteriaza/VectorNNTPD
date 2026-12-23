@@ -146,8 +146,9 @@ namespace VectorNNTPD.StorageService.RabbitMq
                     await cts.CancelAsync().ConfigureAwait(false);
                 }
                 // codeql[cs/catch-of-all-exceptions] Shutdown must continue even when cancel races with disposal.
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Shutdown must continue even when cancel races with disposal.
                 }
             }
 
@@ -160,8 +161,9 @@ namespace VectorNNTPD.StorageService.RabbitMq
                     await consume.BasicCancelAsync(tag, cancellationToken).ConfigureAwait(false);
                 }
                 // codeql[cs/catch-of-all-exceptions] Best-effort cancel during shutdown.
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cancel during shutdown.
                 }
             }
 
@@ -236,9 +238,10 @@ namespace VectorNNTPD.StorageService.RabbitMq
             }
             catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
             {
+                // Cancellation is the expected outcome of this wait.
             }
             // codeql[cs/catch-of-all-exceptions] Delivery faults must not tear down the host callback thread silently.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 StorageCacheRequestsLogMessages.WorkerFailed(_logger, ex, _workerIndex, _queueName);
                 _fault?.TrySetException(ex);
@@ -251,6 +254,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
                 }
                 catch (ObjectDisposedException)
                 {
+                    // The resource is already disposed; teardown continues.
                 }
             }
         }

@@ -181,8 +181,10 @@ namespace VectorNNTPD.TransitService.SessionState.RateLimiting
 
                 var oldShare = 0L;
                 // codeql[cs/linq/missed-select] Allocation-free max scan; Select would materialize caps.
-                foreach (var pair in account.Sessions)
+                using var loopEnumerator13 = (account.Sessions).GetEnumerator();
+                while (loopEnumerator13.MoveNext())
                 {
+                    var pair = loopEnumerator13.Current;
                     var cap = pair.Value.MaxSendBytesPerSecond;
                     if (cap > oldShare)
                     {

@@ -310,19 +310,17 @@ namespace VectorNNTPD.Common.NntpDb
                 throw new InvalidOperationException("nntpsharedconfig.rabbitmqvirtualhost is required and cannot be empty.");
             }
 
-            if (row.ManagementBaseUrl is not null)
-            {
-                if (string.IsNullOrWhiteSpace(row.ManagementBaseUrl)
+            if (row.ManagementBaseUrl is not null
+                && (string.IsNullOrWhiteSpace(row.ManagementBaseUrl)
                     || !Uri.TryCreate(row.ManagementBaseUrl.Trim(), UriKind.Absolute, out var managementUri)
                     || (managementUri.Scheme != Uri.UriSchemeHttp && managementUri.Scheme != Uri.UriSchemeHttps)
                     || !string.IsNullOrEmpty(managementUri.UserInfo)
                     || !string.IsNullOrEmpty(managementUri.Query)
                     || !string.IsNullOrEmpty(managementUri.Fragment)
-                    || managementUri.AbsolutePath is not ("/" or ""))
-                {
-                    throw new InvalidOperationException(
-                        "nntpsharedconfig.rabbitmqmanagementbaseurl must be an absolute http or https URL without credentials, path, query, or fragment.");
-                }
+                    || managementUri.AbsolutePath is not ("/" or "")))
+            {
+                throw new InvalidOperationException(
+                    "nntpsharedconfig.rabbitmqmanagementbaseurl must be an absolute http or https URL without credentials, path, query, or fragment.");
             }
 
             if (row.ManagementRequestTimeoutSeconds is < 1 or > 60)

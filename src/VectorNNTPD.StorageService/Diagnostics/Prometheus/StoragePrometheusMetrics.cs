@@ -806,7 +806,14 @@ namespace VectorNNTPD.StorageService.Diagnostics.Prometheus
                 return;
             }
 
-            if (ReferenceEquals(Volatile.Read(ref _installed), this))
+            ClearInstalled(this);
+        }
+
+        /// <summary>Clears the ambient install when it still points at <paramref name="metrics"/>.</summary>
+        /// <param name="metrics">Instance being disposed.</param>
+        private static void ClearInstalled(IStoragePrometheusMetrics metrics)
+        {
+            if (ReferenceEquals(Volatile.Read(ref _installed), metrics))
             {
                 Volatile.Write(ref _installed, null);
             }

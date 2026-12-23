@@ -257,7 +257,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                 {
                     bytes = File.Exists(path) ? new FileInfo(path).Length : 0;
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     bytes = 0;
                 }

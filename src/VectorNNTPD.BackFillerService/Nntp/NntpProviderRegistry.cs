@@ -750,7 +750,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
             {
                 if (ownsDeadline)
                 {
-                    deadline.Dispose();
+                    VectorNNTPD.Common.Core.DisposalHelpers.Release(deadline);
                 }
 
                 lock (_gate)
@@ -793,8 +793,10 @@ namespace VectorNNTPD.BackFillerService.Nntp
             }
             catch (OperationCanceledException) when (budget.IsCancellationRequested)
             {
-                foreach (var pool in retiring)
+                using var loopEnumerator20 = (retiring).GetEnumerator();
+                while (loopEnumerator20.MoveNext())
                 {
+                    var pool = loopEnumerator20.Current;
                     if (!pool.IsDisposed)
                     {
                         NntpLogMessages.RetiringPoolCleanupTimedOut(_logger, pool.Provider.Backbone);

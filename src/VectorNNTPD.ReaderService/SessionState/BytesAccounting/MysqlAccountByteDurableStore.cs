@@ -38,7 +38,7 @@ namespace VectorNNTPD.ReaderService.SessionState.BytesAccounting
                 throw;
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 throw new NntpDbUnavailableException("MySQL account byte-quota consume failed.", ex);
             }
@@ -65,7 +65,7 @@ namespace VectorNNTPD.ReaderService.SessionState.BytesAccounting
                 throw;
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 throw new NntpDbUnavailableException("MySQL account byte-quota query failed.", ex);
             }

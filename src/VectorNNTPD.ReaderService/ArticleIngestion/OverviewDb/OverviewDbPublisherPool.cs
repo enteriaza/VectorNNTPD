@@ -117,7 +117,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion.OverviewDb
                         _ = ex; // observed; intentionally ignored at this boundary
                     }
                     // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                    catch (Exception ex)
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
                         OverviewDbPublisherPoolLogMessages.WorkerFaulted(_logger, ex);
                     }
@@ -276,7 +276,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion.OverviewDb
                 _ = ex; // observed; intentionally ignored at this boundary
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 OverviewDbPublisherPoolLogMessages.WorkerFaulted(_logger, ex);
             }
@@ -331,7 +331,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion.OverviewDb
                 _ = ex; // observed; intentionally ignored at this boundary
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 OverviewDbPublisherPoolLogMessages.WorkerFaulted(_logger, ex);
             }
@@ -386,7 +386,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion.OverviewDb
                 await PublishAcceptedDuringDrainAsync(item).ConfigureAwait(false);
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 // Local serialization / publish-write failures (e.g. WireFormattingException)
                 // never reached the broker; treat as publish failure + in-memory requeue.

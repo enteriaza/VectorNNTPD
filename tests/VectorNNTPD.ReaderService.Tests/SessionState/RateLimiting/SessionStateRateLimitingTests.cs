@@ -384,10 +384,12 @@ public sealed class SessionStateRateLimitingTests
         AssertCaps(aCaps, 125_000);
         Assert.True(Allocated(aCaps) + Allocated(bCaps) <= AccountRateFormula.AccountBytesPerSecond(TenMbpsBps));
 
-        for (var i = 0; i < 3; i++)
         {
-            ratesB.Unregister("bob", "b" + i);
-            await nodeB.ReleaseAsync("bob", "b" + i);
+            for (var i = 0; i < 3; i++)
+            {
+                ratesB.Unregister("bob", "b" + i);
+                await nodeB.ReleaseAsync("bob", "b" + i);
+            }
         }
 
         AssertCaps(aCaps, 125_000);

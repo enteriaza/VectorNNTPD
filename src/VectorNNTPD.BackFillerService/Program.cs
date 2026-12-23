@@ -70,14 +70,9 @@ internal class Program
                 host.Services,
                 builder.Environment.EnvironmentName,
                 builder.Environment.ContentRootPath);
-            if (startupSmoke)
-            {
-                exitCode = BackFillerStartupSmoke.Complete(host, Console.Out);
-            }
-            else
-            {
-                exitCode = await BackFillerProcessBoundary.RunHostAsync(host).ConfigureAwait(false);
-            }
+            exitCode = startupSmoke
+                ? BackFillerStartupSmoke.Complete(host, Console.Out)
+                : await BackFillerProcessBoundary.RunHostAsync(host).ConfigureAwait(false);
         }
         // codeql[cs/catch-of-all-exceptions] The process boundary must log every host failure and still return the documented exit code.
         catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))

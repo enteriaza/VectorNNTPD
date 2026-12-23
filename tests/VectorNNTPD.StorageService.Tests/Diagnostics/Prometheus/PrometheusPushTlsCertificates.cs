@@ -173,7 +173,7 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
                         {
                             if (ownsLeaf)
                             {
-                                leaf.Dispose();
+                                VectorNNTPD.Common.Core.DisposalHelpers.Release(leaf);
                             }
                         }
                     },

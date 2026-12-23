@@ -256,6 +256,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork.SilentConsumerMonitor
                     }
                     catch (OperationCanceledException)
                     {
+                        // Cancellation is the expected outcome of this wait.
                     }
                 });
 

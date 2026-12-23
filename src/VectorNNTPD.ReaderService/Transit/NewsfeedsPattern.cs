@@ -111,8 +111,10 @@ namespace VectorNNTPD.ReaderService.Transit
             ArgumentNullException.ThrowIfNull(newsgroup);
             var decision = NewsfeedsPatternDecision.NoMatch;
             // codeql[cs/linq/missed-where] Hot-path wildmat evaluation without LINQ allocation.
-            foreach (var segment in _segments)
+            using var loopEnumerator8 = (_segments).GetEnumerator();
+            while (loopEnumerator8.MoveNext())
             {
+                var segment = loopEnumerator8.Current;
                 if (Wildmat.IsMatch(newsgroup, segment.Wildmat))
                 {
                     decision = segment.Kind;
@@ -134,8 +136,10 @@ namespace VectorNNTPD.ReaderService.Transit
             ArgumentNullException.ThrowIfNull(newsgroups);
             var subscribed = false;
             // codeql[cs/linq/missed-select] Early-exit poison check; Select enumerator allocation on article path.
-            foreach (var group in newsgroups)
+            using var loopEnumerator7 = (newsgroups).GetEnumerator();
+            while (loopEnumerator7.MoveNext())
             {
+                var group = loopEnumerator7.Current;
                 var decision = Evaluate(group);
                 if (decision == NewsfeedsPatternDecision.Poison)
                 {

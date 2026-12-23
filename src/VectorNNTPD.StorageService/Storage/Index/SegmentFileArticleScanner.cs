@@ -91,7 +91,7 @@ namespace VectorNNTPD.StorageService.Storage.Index
                     }
 
                     corrupt = true;
-                    note = "Corrupt record header at offset " + cursor.ToString() + ".";
+                    note = "Corrupt record header at offset " + cursor + ".";
                     break;
                 }
 
@@ -104,7 +104,7 @@ namespace VectorNNTPD.StorageService.Storage.Index
                 if (payloadLength > Array.MaxLength)
                 {
                     corrupt = true;
-                    note = "Payload length exceeds allocatable array at offset " + cursor.ToString() + ".";
+                    note = "Payload length exceeds allocatable array at offset " + cursor + ".";
                     break;
                 }
 
@@ -134,7 +134,7 @@ namespace VectorNNTPD.StorageService.Storage.Index
                     }
 
                     corrupt = true;
-                    note = "CRC mismatch at offset " + cursor.ToString() + ".";
+                    note = "CRC mismatch at offset " + cursor + ".";
                     break;
                 }
 

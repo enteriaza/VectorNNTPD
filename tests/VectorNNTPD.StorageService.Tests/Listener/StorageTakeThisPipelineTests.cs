@@ -1210,7 +1210,7 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                 {
                     await _run;
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     // Session may end via disconnect / cancel.
                 }
@@ -1222,7 +1222,7 @@ namespace VectorNNTPD.StorageService.Tests.Listener
                 {
                     Directory.Delete(_root, true);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     // Best-effort.
                 }

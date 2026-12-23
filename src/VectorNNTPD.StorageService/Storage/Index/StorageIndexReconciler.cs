@@ -113,7 +113,7 @@ namespace VectorNNTPD.StorageService.Storage.Index
                     index.MarkSegmentMissing(row.SegmentId, utcNow);
                     memoryIndex.RemoveAllForSegment(row.SegmentId, out _);
                     missing++;
-                    notes.Add("Segment " + row.SegmentId.ToString() + " volume root unresolved; marked Missing.");
+                    notes.Add("Segment " + row.SegmentId + " volume root unresolved; marked Missing.");
                     continue;
                 }
 
@@ -131,7 +131,7 @@ namespace VectorNNTPD.StorageService.Storage.Index
                     index.MarkSegmentMissing(row.SegmentId, utcNow);
                     memoryIndex.RemoveAllForSegment(row.SegmentId, out _);
                     missing++;
-                    notes.Add("Segment file missing for id " + row.SegmentId.ToString() + "; marked Missing.");
+                    notes.Add("Segment file missing for id " + row.SegmentId + "; marked Missing.");
                 }
             }
 
@@ -205,7 +205,7 @@ namespace VectorNNTPD.StorageService.Storage.Index
                 }
             }
 
-            notes.Add("Imported segment " + segmentId.ToString() + " articles=" + articles.Count.ToString());
+            notes.Add("Imported segment " + segmentId + " articles=" + articles.Count);
             return added;
         }
     }

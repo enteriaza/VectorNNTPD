@@ -188,8 +188,10 @@ namespace VectorNNTPD.ReaderService.SessionState
                 {
                     List<string>? owned = null;
                     // codeql[cs/linq/missed-where] Lock-held key collection without LINQ allocation.
-                    foreach (var field in sources.Keys)
+                    using var loopEnumerator34 = (sources.Keys).GetEnumerator();
+                    while (loopEnumerator34.MoveNext())
                     {
+                        var field = loopEnumerator34.Current;
                         if (SessionStateKeys.TrySplitField(field, out _, out var fieldOwner)
                             && string.Equals(fieldOwner, ownerId, StringComparison.Ordinal))
                         {
@@ -492,8 +494,10 @@ namespace VectorNNTPD.ReaderService.SessionState
         {
             var total = 0;
             // codeql[cs/linq/missed-where] TrySplitValue out-params; lock-held sum without LINQ allocation.
-            foreach (var value in hash.Values)
+            using var loopEnumerator33 = (hash.Values).GetEnumerator();
+            while (loopEnumerator33.MoveNext())
             {
+                var value = loopEnumerator33.Current;
                 if (SessionStateKeys.TrySplitValue(value, out _, out _, out var count))
                 {
                     total += count;
@@ -507,8 +511,10 @@ namespace VectorNNTPD.ReaderService.SessionState
         {
             var active = new HashSet<string>(StringComparer.Ordinal);
             // codeql[cs/linq/missed-where] TrySplitField out-params; lock-held scan without LINQ allocation.
-            foreach (var field in hash.Keys)
+            using var loopEnumerator32 = (hash.Keys).GetEnumerator();
+            while (loopEnumerator32.MoveNext())
             {
+                var field = loopEnumerator32.Current;
                 if (SessionStateKeys.TrySplitField(field, out var ip, out _))
                 {
                     active.Add(ip);

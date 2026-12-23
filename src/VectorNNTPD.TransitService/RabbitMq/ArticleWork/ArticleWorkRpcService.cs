@@ -292,7 +292,7 @@ namespace VectorNNTPD.TransitService.RabbitMq.ArticleWork
                     delivery.Generation);
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 ArticleWorkRpcLogMessages.ConsumerCallbackFailed(_logger, ex);
             }
@@ -322,7 +322,7 @@ namespace VectorNNTPD.TransitService.RabbitMq.ArticleWork
                 _ = ex; // observed; intentionally ignored at this boundary
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 ArticleWorkRpcLogMessages.SessionAttachFailed(_logger, ex, _rabbitMq.ConnectionGeneration);
             }

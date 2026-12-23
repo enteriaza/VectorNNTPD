@@ -195,7 +195,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Phase11
                             {
                                 break;
                             }
-                            catch (Exception ex)
+                            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                             {
                                 Console.WriteLine("sampler fault: " + ex.GetType().Name + ": " + ex.Message);
                                 await Task.Delay(1000, CancellationToken.None).ConfigureAwait(false);
@@ -432,8 +432,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Phase11
         {
             var lines = await File.ReadAllLinesAsync(path, cancellationToken).ConfigureAwait(false);
             var ids = new List<string>(lines.Length);
-            foreach (var line in lines)
+            for (var lineIndex = 0; lineIndex < lines.Length; lineIndex++)
             {
+                var line = lines[lineIndex];
                 var trimmed = line.Trim();
                 if (trimmed.Length == 0)
                 {

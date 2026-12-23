@@ -312,6 +312,7 @@ public sealed class Phase9CapacityBench
         }
         catch (OperationCanceledException)
         {
+            // Cancellation is the expected outcome of this wait.
         }
 
         foreach (var client in clients)
@@ -660,7 +661,7 @@ public sealed class Phase9CapacityBench
                     stage.GetProperty("LatencyMs").GetProperty("Max").GetDouble().ToString("F1")));
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
         {
             // CSV is best-effort evidence; JSON remains authoritative.
             Debug.WriteLine(ex);

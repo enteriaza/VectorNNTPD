@@ -57,21 +57,21 @@ namespace VectorNNTPD.StorageService.Tests.Logging
                     return Encoding.UTF8.GetString(result.Buffer);
                 });
             }
-                else
+            else
+            {
+                var tcp = (TcpListener)listener;
+                tcp.Start();
+                port = ((IPEndPoint)tcp.LocalEndpoint).Port;
+                receive = Task.Run(async () =>
                 {
-                    var tcp = (TcpListener)listener;
-                    tcp.Start();
-                    port = ((IPEndPoint)tcp.LocalEndpoint).Port;
-                    receive = Task.Run(async () =>
-                    {
-                        using var client = await tcp.AcceptTcpClientAsync();
-                        using var stream = client.GetStream();
-                        var buffer = new byte[4096];
-                        var read = await stream.ReadAsync(buffer);
-                        // TCP syslog may use octet-counting framing; assert a non-empty frame like BackFiller.
-                        return read > 0 ? "tcp-frame-received" : string.Empty;
-                    });
-                }
+                    using var client = await tcp.AcceptTcpClientAsync();
+                    using var stream = client.GetStream();
+                    var buffer = new byte[4096];
+                    var read = await stream.ReadAsync(buffer);
+                    // TCP syslog may use octet-counting framing; assert a non-empty frame like BackFiller.
+                    return read > 0 ? "tcp-frame-received" : string.Empty;
+                });
+            }
 
             try
             {
@@ -201,6 +201,7 @@ namespace VectorNNTPD.StorageService.Tests.Logging
             }
             catch (IOException)
             {
+                // Best-effort I/O cleanup; the failure does not change the outcome.
             }
         }
     }

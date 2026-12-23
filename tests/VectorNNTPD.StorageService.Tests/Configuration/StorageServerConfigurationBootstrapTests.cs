@@ -386,6 +386,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 }
                 catch (IOException)
                 {
+                    // Best-effort I/O cleanup; the failure does not change the outcome.
                 }
             }
         }

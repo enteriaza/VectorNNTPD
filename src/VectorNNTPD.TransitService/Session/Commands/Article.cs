@@ -230,7 +230,7 @@ namespace VectorNNTPD.TransitService.Session.Commands
                 throw;
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 if (logger.IsEnabled(LogLevel.Debug))
                 {
@@ -289,7 +289,7 @@ namespace VectorNNTPD.TransitService.Session.Commands
                 throw;
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 ArticleWorkRpcLogMessages.ArticleLookupFailed(
                     Logger,
@@ -342,7 +342,7 @@ namespace VectorNNTPD.TransitService.Session.Commands
                 throw;
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 ArticleRetrievalLogMessages.BackFillerNntpFetchFailed(Logger, ex, lookup.Fqdn, listenerPort, lookup.RequestId);
                 return ResolveResult.Temporary();
@@ -478,7 +478,7 @@ namespace VectorNNTPD.TransitService.Session.Commands
                 throw;
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 return ResolveResult.Temporary();
             }
@@ -510,7 +510,7 @@ namespace VectorNNTPD.TransitService.Session.Commands
                         throw;
                     }
                     // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                    catch (Exception)
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
                         return ResolveResult.Temporary();
                     }
@@ -790,7 +790,7 @@ namespace VectorNNTPD.TransitService.Session.Commands
                 return false;
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 admitted = default;
                 ArticleRetrievalLogMessages.IngestFailed(Logger, ex);

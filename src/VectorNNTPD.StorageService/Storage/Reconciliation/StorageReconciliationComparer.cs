@@ -197,7 +197,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                             durableVolumeKey,
                             segmentId,
                             rel,
-                            "sqlite-state-" + row.State.ToString()));
+                            "sqlite-state-" + row.State));
                     return;
                 }
 
@@ -213,9 +213,9 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                         segmentId,
                         rel,
                         "physical-segment-not-in-sqlite articles="
-                        + scanned.Count.ToString()
+                        + scanned.Count
                         + " bytes="
-                        + fileLength.ToString()));
+                        + fileLength));
                 return;
             }
 
@@ -395,7 +395,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                             durableVolumeKey,
                             segmentId,
                             relativePath,
-                            "physical-article-absent-from-sqlite offset=" + entry.RecordOffset.ToString()));
+                            "physical-article-absent-from-sqlite offset=" + entry.RecordOffset));
                     continue;
                 }
 
@@ -417,8 +417,10 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                 }
             }
 
-            foreach (var row in sqliteRows)
+            using var loopEnumerator45 = (sqliteRows).GetEnumerator();
+            while (loopEnumerator45.MoveNext())
             {
+                var row = loopEnumerator45.Current;
                 if (!physicalKeys.Contains(row.ArticleKey))
                 {
                     snapshot.StaleSqliteArticles++;
@@ -431,7 +433,7 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
                             durableVolumeKey,
                             segmentId,
                             relativePath,
-                            "sqlite-article-absent-from-physical offset=" + row.RecordOffset.ToString()));
+                            "sqlite-article-absent-from-physical offset=" + row.RecordOffset));
                 }
             }
         }

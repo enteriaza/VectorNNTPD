@@ -37,6 +37,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
                     }
                     catch (ObjectDisposedException)
                     {
+                        // The resource is already disposed; teardown continues.
                     }
 
                     return ValueTask.CompletedTask;
@@ -55,10 +56,11 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
                 {
                     try
                     {
-                        socket.Dispose();
+                        VectorNNTPD.Common.Core.DisposalHelpers.Release(socket);
                     }
                     catch (ObjectDisposedException)
                     {
+                        // The resource is already disposed; teardown continues.
                     }
                 }
             };
@@ -97,6 +99,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
                     }
                     catch (ObjectDisposedException)
                     {
+                        // The resource is already disposed; teardown continues.
                     }
 
                     return ValueTask.CompletedTask;
@@ -111,6 +114,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
                 }
                 catch (ObjectDisposedException)
                 {
+                    // The resource is already disposed; teardown continues.
                 }
             };
 
@@ -148,6 +152,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
                     }
                     catch (ObjectDisposedException)
                     {
+                        // The resource is already disposed; teardown continues.
                     }
 
                     return ValueTask.CompletedTask;
@@ -160,6 +165,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
                 }
                 catch (ObjectDisposedException)
                 {
+                    // The resource is already disposed; teardown continues.
                 }
             };
 
@@ -196,6 +202,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
                     }
                     catch (ObjectDisposedException)
                     {
+                        // The resource is already disposed; teardown continues.
                     }
 
                     return ValueTask.CompletedTask;
@@ -209,6 +216,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
                 }
                 catch (ObjectDisposedException)
                 {
+                    // The resource is already disposed; teardown continues.
                 }
             };
 
@@ -257,6 +265,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
                         }
                         catch (ObjectDisposedException)
                         {
+                            // The resource is already disposed; teardown continues.
                         }
 
                         return ValueTask.CompletedTask;
@@ -283,6 +292,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
                 }
                 catch (ObjectDisposedException)
                 {
+                    // The resource is already disposed; teardown continues.
                 }
             };
 
@@ -321,6 +331,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
                     }
                     catch (ObjectDisposedException)
                     {
+                        // The resource is already disposed; teardown continues.
                     }
 
                     return ValueTask.CompletedTask;
@@ -333,6 +344,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
                 }
                 catch (ObjectDisposedException)
                 {
+                    // The resource is already disposed; teardown continues.
                 }
             };
 
@@ -373,6 +385,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
                 }
                 catch (ObjectDisposedException)
                 {
+                    // The resource is already disposed; teardown continues.
                 }
             };
 

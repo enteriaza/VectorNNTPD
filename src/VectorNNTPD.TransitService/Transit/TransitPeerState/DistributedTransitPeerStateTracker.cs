@@ -257,7 +257,7 @@ namespace VectorNNTPD.TransitService.Transit
                     throw;
                 }
                 // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                catch (Exception ex)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     TransitPeerStateLogMessages.TransitPeerLeaseRenewFailed(_logger, ex, identifier, _nodeId);
                     continue;
@@ -302,7 +302,7 @@ namespace VectorNNTPD.TransitService.Transit
                     throw;
                 }
                 // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                catch (Exception ex)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     TransitPeerStateLogMessages.TransitPeerReleaseOwnerFailed(_logger, ex, identifier, _ownerId);
                 }

@@ -47,15 +47,26 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
 
             var created = Open(absolutePath);
-            if (_handles.TryAdd(segmentId, created))
+            var cached = false;
+            try
             {
-                handle = created.SafeFileHandle;
+                if (_handles.TryAdd(segmentId, created))
+                {
+                    cached = true;
+                    handle = created.SafeFileHandle;
+                    return true;
+                }
+
+                handle = _handles[segmentId].SafeFileHandle;
                 return true;
             }
-
-            created.Dispose();
-            handle = _handles[segmentId].SafeFileHandle;
-            return true;
+            finally
+            {
+                if (!cached)
+                {
+                    VectorNNTPD.Common.Core.DisposalHelpers.Release(created);
+                }
+            }
         }
 
         /// <summary>

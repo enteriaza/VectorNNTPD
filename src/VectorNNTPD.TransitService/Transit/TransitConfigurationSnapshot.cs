@@ -93,8 +93,10 @@ namespace VectorNNTPD.TransitService.Transit
 
             var connectTo = new List<TransitConnectEndpoint>();
             // codeql[cs/linq/missed-where] TryParse out-params; foreach preserves parse-and-collect clarity.
-            foreach (var raw in options.ConnectTo ?? [])
+            var connectTargets = options.ConnectTo ?? [];
+            for (var connectIndex = 0; connectIndex < connectTargets.Length; connectIndex++)
             {
+                var raw = connectTargets[connectIndex];
                 if (TransitConnectEndpoint.TryParse(raw, out var endpoint, out _) && endpoint is not null)
                 {
                     connectTo.Add(endpoint);

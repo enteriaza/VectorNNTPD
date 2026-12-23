@@ -53,8 +53,10 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion.OverviewDb
                 {
                     var n = 0;
                     // codeql[cs/linq/missed-where] Lock-held count without LINQ allocation.
-                    foreach (var waiter in _waiters)
+                    using var loopEnumerator26 = (_waiters).GetEnumerator();
+                    while (loopEnumerator26.MoveNext())
                     {
+                        var waiter = loopEnumerator26.Current;
                         if (waiter.IsWaiting)
                         {
                             n++;

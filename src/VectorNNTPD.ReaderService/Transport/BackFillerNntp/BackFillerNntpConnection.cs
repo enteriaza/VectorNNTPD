@@ -148,7 +148,7 @@ namespace VectorNNTPD.ReaderService.Transport.BackFillerNntp
             }
             finally
             {
-                tcp?.Dispose();
+                VectorNNTPD.Common.Core.DisposalHelpers.Release(tcp);
             }
         }
 

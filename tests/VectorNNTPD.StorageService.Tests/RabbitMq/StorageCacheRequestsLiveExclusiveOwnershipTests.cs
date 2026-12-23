@@ -445,7 +445,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                         return;
                     }
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     last = ex;
                 }
@@ -555,7 +555,7 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                             Consumers: 0);
                     }
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     last = ex;
                 }
@@ -618,8 +618,10 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
                 + StorageRabbitMqClusterLabOptions.VirtualHost
                 + " name --quiet");
             var set = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var line in output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+            var outputLines = output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            for (var lineIndex = 0; lineIndex < outputLines.Length; lineIndex++)
             {
+                var line = outputLines[lineIndex];
                 var trimmed = line.Trim();
                 if (trimmed.Length > 0 && !trimmed.StartsWith("Timeout", StringComparison.OrdinalIgnoreCase))
                 {

@@ -828,8 +828,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             {
                 await SealActiveAsync(CancellationToken.None).ConfigureAwait(false);
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
+                // Best-effort cleanup; this failure is intentionally contained here.
             }
 
             // Graceful drain: complete the single-slot channel and await the dump worker.
@@ -841,8 +842,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 {
                     await worker.ConfigureAwait(false);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
 
@@ -1920,7 +1922,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                         await Task.Yield();
                         await DumpSealedAsync(job, claimedUtcTicks).ConfigureAwait(false);
                     }
-                    catch (Exception)
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
                         // DumpSealedAsync records _dumpFault and rethrows; keep the worker alive so the
                         // dump slot is released in finally and subsequent publishes observe the fault.
@@ -1933,6 +1935,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
             catch (ChannelClosedException)
             {
+                // The channel is already closed; teardown continues.
             }
         }
 
@@ -2065,7 +2068,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 finally
                 {
                     var phase = Stopwatch.GetTimestamp();
-                    await fs.DisposeAsync().ConfigureAwait(false);
+                    await VectorNNTPD.Common.Core.DisposalHelpers.ReleaseAsync(fs).ConfigureAwait(false);
                     closeTicks = Stopwatch.GetTimestamp() - phase;
                 }
 
@@ -2183,8 +2186,9 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                         File.Delete(tempPath);
                     }
                 }
-                catch (Exception)
+                catch (Exception cleanupEx) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(cleanupEx))
                 {
+                    _ = cleanupEx; // Best-effort removal of the temporary dump file.
                 }
 
                 // Retain sealedBuf in _liveBuffers / _dumping for diagnostics; do not release.
@@ -2365,6 +2369,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                // Best-effort cleanup; this failure is intentionally contained here.
             }
         }
 
@@ -2384,7 +2389,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
                 await _deferredFlushTask.WaitAsync(timeout.Token).ConfigureAwait(false);
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 try
                 {
@@ -2392,11 +2397,12 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 }
                 catch (ObjectDisposedException)
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
             finally
             {
-                _deferredFlushCts.Dispose();
+                VectorNNTPD.Common.Core.DisposalHelpers.Release(_deferredFlushCts);
             }
         }
 
@@ -2749,7 +2755,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     File.Delete(file);
                     MemoryDumpRetentionLogMessages.OrphanTempDeleted(_logger, file, length);
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     MemoryDumpRetentionLogMessages.InventorySkipped(
                         _logger,
@@ -2783,7 +2789,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
                     entries.Add((pair.Key, pair.Value, info.Length));
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     MemoryDumpRetentionLogMessages.InventorySkipped(
                         _logger,
@@ -2938,7 +2944,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     reason);
                 return true;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 MemoryDumpRetentionLogMessages.EvictionDeleteFailed(
                     _logger,
@@ -3046,13 +3052,15 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     {
                         tempBytes = checked(tempBytes + new FileInfo(tmp).Length);
                     }
-                    catch (Exception)
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
+                        // Best-effort cleanup; this failure is intentionally contained here.
                     }
                 }
             }
-            catch (Exception)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
+                // Best-effort cleanup; this failure is intentionally contained here.
             }
 
             return new ColdUsageMeasurement(coldBytes, tempBytes, pendingDeleteBytes, count, oldest);
@@ -3166,7 +3174,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 {
                     length = new FileInfo(file).Length;
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     continue;
                 }
@@ -3231,8 +3239,10 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 _sqlite.DeleteSegmentCascade(victim.SegmentId);
                 Interlocked.Increment(ref _coldEvictionCount);
                 long remainingCold = 0;
-                foreach (var pair in _coldRegistry)
+                using var coldEnumerator = _coldRegistry.GetEnumerator();
+                while (coldEnumerator.MoveNext())
                 {
+                    var pair = coldEnumerator.Current;
                     if (string.Equals(pair.Value.VolumeId, victim.VolumeId, StringComparison.OrdinalIgnoreCase))
                     {
                         remainingCold = checked(remainingCold + pair.Value.Length);
@@ -3248,7 +3258,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 _ = reason;
                 return true;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 ColdJbodCapacityLogMessages.ColdEvictionDeleteDeferred(
                     _logger,
@@ -3605,7 +3615,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                             drainStart);
                         throw new TimeoutException(
                             "Timed out waiting for hot reader leases before deleting migrated segment "
-                            + victim.SegmentId.ToString());
+                            + victim.SegmentId);
                     }
 
                     await Task.Delay(5, cancellationToken).ConfigureAwait(false);
@@ -3713,7 +3723,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                         File.Delete(tmp);
                         MemoryDumpRetentionLogMessages.OrphanTempDeleted(_logger, tmp, 0);
                     }
-                    catch (Exception ex)
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
                         MemoryDumpRetentionLogMessages.InventorySkipped(
                             _logger,
@@ -3766,7 +3776,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     {
                         throw new InvalidOperationException(
                             "Migration recovery found neither hot nor cold copy for segment "
-                            + rec.SegmentId.ToString()
+                            + rec.SegmentId
                             + ".");
                     }
                 }
@@ -3808,7 +3818,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     {
                         throw new InvalidOperationException(
                             "Cold-tier record missing both copies for segment "
-                            + rec.SegmentId.ToString()
+                            + rec.SegmentId
                             + ".");
                     }
                 }
@@ -4157,8 +4167,10 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         private List<(HashedMessageId Key, SegmentIndexEntry Entry)> CollectArticlesForSegment(uint segmentId)
         {
             var list = new List<(HashedMessageId, SegmentIndexEntry)>();
-            foreach (var pair in _index.Enumerate())
+            using var indexEnumerator = _index.Enumerate().GetEnumerator();
+            while (indexEnumerator.MoveNext())
             {
+                var pair = indexEnumerator.Current;
                 if (pair.Value.SegmentId == segmentId)
                 {
                     list.Add((pair.Key, pair.Value));

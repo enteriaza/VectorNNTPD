@@ -353,8 +353,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot
                 {
                     Directory.Delete(TempRoot, recursive: true);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
         }

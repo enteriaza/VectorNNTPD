@@ -87,8 +87,10 @@ public sealed class AccountBytesRedisIntegrationFixture : IAsyncLifetime
         EnsureConfigured();
         var remaining = new List<string>();
         // codeql[cs/linq/missed-where] Async KeyExists filter; Where cannot await.
-        foreach (var account in _accounts.Distinct(StringComparer.Ordinal))
+        using var loopEnumerator67 = (_accounts.Distinct(StringComparer.Ordinal)).GetEnumerator();
+        while (loopEnumerator67.MoveNext())
         {
+            var account = loopEnumerator67.Current;
             if (await Database.KeyExistsAsync((RedisKey)AccountByteKeys.Create(account)))
             {
                 remaining.Add(Encoding.UTF8.GetString(AccountByteKeys.Create(account)));

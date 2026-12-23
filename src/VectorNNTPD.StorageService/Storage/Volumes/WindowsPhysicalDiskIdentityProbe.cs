@@ -61,7 +61,7 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                 error = "Unable to open volume device '"
                     + volumeDevice
                     + "' (Win32="
-                    + Marshal.GetLastPInvokeError().ToString()
+                    + Marshal.GetLastPInvokeError()
                     + ").";
                 return false;
             }
@@ -83,13 +83,13 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
                     error = "IOCTL_STORAGE_GET_DEVICE_NUMBER failed for '"
                         + volumeDevice
                         + "' (Win32="
-                        + Marshal.GetLastPInvokeError().ToString()
+                        + Marshal.GetLastPInvokeError()
                         + ").";
                     return false;
                 }
 
                 var number = Marshal.PtrToStructure<STORAGE_DEVICE_NUMBER>(buffer);
-                var physicalPath = @"\\.\PhysicalDrive" + number.DeviceNumber.ToString();
+                var physicalPath = @"\\.\PhysicalDrive" + number.DeviceNumber;
                 TryQuerySerial(physicalPath, out var serial, out var model);
                 result = new Result(
                     number.DeviceType,

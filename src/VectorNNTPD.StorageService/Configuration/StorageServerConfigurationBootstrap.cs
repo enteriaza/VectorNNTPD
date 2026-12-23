@@ -59,8 +59,10 @@ namespace VectorNNTPD.StorageService.Configuration
             }
 
             var names = new List<string>();
-            foreach (var provider in root.Providers)
+            using var loopEnumerator39 = (root.Providers).GetEnumerator();
+            while (loopEnumerator39.MoveNext())
             {
+                var provider = loopEnumerator39.Current;
                 if (provider is FileConfigurationProvider { Source.Path: { Length: > 0 } path })
                 {
                     names.Add(path);

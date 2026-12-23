@@ -48,7 +48,7 @@ namespace VectorNNTPD.StorageService.Configuration
                         File.Delete(probe);
                     }
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     // Best-effort probe cleanup.
                 }

@@ -112,8 +112,9 @@ namespace VectorNNTPD.StorageService.Storage
                 {
                     await cts.CancelAsync().ConfigureAwait(false);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
 
@@ -123,8 +124,9 @@ namespace VectorNNTPD.StorageService.Storage
                 {
                     await _loop.ConfigureAwait(false);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
 
@@ -152,6 +154,7 @@ namespace VectorNNTPD.StorageService.Storage
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                // Cancellation is the expected outcome of this wait.
             }
         }
 

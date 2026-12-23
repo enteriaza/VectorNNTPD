@@ -76,7 +76,7 @@ namespace VectorNNTPD.ReaderService.PostFilter
                 scan = SpamdScanArticleBuilder.Build(article, scanContext);
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 return PostFilterSpamAssassinResult.Failed(ex.GetType().Name);
             }
@@ -159,7 +159,7 @@ namespace VectorNNTPD.ReaderService.PostFilter
                             return PostFilterSpamAssassinResult.Failed("timeout");
                         }
                         // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                        catch (Exception retryEx)
+                        catch (Exception retryEx) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(retryEx))
                         {
                             Evict(leased);
                             Metrics.RecordCheck(TimeProvider.System.GetElapsedTime(started));
@@ -167,7 +167,7 @@ namespace VectorNNTPD.ReaderService.PostFilter
                         }
                     }
                     // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                    catch (Exception ex)
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
                         Evict(leased);
                         Metrics.RecordCheck(TimeProvider.System.GetElapsedTime(started));
@@ -332,14 +332,24 @@ namespace VectorNNTPD.ReaderService.PostFilter
                 while (queue.Count > 0)
                 {
                     var candidate = queue.Dequeue();
-                    if (candidate.IsReusable)
+                    var reused = false;
+                    try
                     {
-                        connection = candidate;
-                        return true;
+                        if (candidate.IsReusable)
+                        {
+                            reused = true;
+                            connection = candidate;
+                            return true;
+                        }
+                    }
+                    finally
+                    {
+                        if (!reused)
+                        {
+                            VectorNNTPD.Common.Core.DisposalHelpers.Release(candidate);
+                        }
                     }
 
-                    // codeql[cs/dispose-not-called-on-throw] Candidate is pool-owned from Dequeue; Dispose here is best-effort eviction. Dequeue cannot create a new undisposed resource, and ConnectAsync already disposes TcpClient on connect failure.
-                    candidate.Dispose();
                     _live--;
                     Metrics.RecordEviction();
                     Metrics.RecordReconnect();
@@ -626,7 +636,7 @@ namespace VectorNNTPD.ReaderService.PostFilter
                         return !Stream.DataAvailable;
                     }
                     // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                    catch (Exception)
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
                         return false;
                     }

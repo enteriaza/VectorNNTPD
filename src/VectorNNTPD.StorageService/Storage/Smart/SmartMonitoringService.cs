@@ -117,8 +117,9 @@ namespace VectorNNTPD.StorageService.Storage.Smart
                 {
                     await cts.CancelAsync().ConfigureAwait(false);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
 
@@ -128,8 +129,9 @@ namespace VectorNNTPD.StorageService.Storage.Smart
                 {
                     await _loop.ConfigureAwait(false);
                 }
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort cleanup; this failure is intentionally contained here.
                 }
             }
 
@@ -166,6 +168,7 @@ namespace VectorNNTPD.StorageService.Storage.Smart
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                // Cancellation is the expected outcome of this wait.
             }
         }
 
@@ -358,7 +361,7 @@ namespace VectorNNTPD.StorageService.Storage.Smart
                         {
                             _history.Append(ToObservation(epoch, result));
                         }
-                        catch (Exception ex)
+                        catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                         {
                             SmartLogMessages.HistoryPersistFailed(_logger, epoch.HistoryKey, ex.Message);
                         }
@@ -382,7 +385,7 @@ namespace VectorNNTPD.StorageService.Storage.Smart
                         {
                             _history.Append(ToObservation(epoch, result));
                         }
-                        catch (Exception ex)
+                        catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                         {
                             SmartLogMessages.HistoryPersistFailed(_logger, epoch.HistoryKey, ex.Message);
                         }

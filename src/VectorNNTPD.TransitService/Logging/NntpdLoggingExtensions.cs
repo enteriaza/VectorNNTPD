@@ -45,13 +45,17 @@ namespace VectorNNTPD.TransitService.Logging
         /// </remarks>
         public static void UseAutoFlushConsoleOutput()
         {
-            // codeql[cs/local-not-disposed] Owning Console.Out; disposing would close process stdout.
             var writer = new StreamWriter(Console.OpenStandardOutput(), Console.OutputEncoding)
             {
                 AutoFlush = true,
             };
+            // Process stdout stays open for the lifetime of the process; the writer is retained here.
+            _consoleWriter = writer;
             Console.SetOut(writer);
         }
+
+        /// <summary>Process-lifetime stdout writer installed by <see cref="UseAutoFlushConsoleOutput"/>.</summary>
+        private static StreamWriter? _consoleWriter;
 
         /// <summary>
         /// Removes Microsoft default logging providers and registers Serilog as the sole provider.

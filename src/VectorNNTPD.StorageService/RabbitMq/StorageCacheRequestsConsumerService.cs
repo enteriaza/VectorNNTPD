@@ -324,8 +324,9 @@ namespace VectorNNTPD.StorageService.RabbitMq
                     await cts.CancelAsync().ConfigureAwait(false);
                 }
                 // codeql[cs/catch-of-all-exceptions] Shutdown must continue even when cancel races with disposal.
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Shutdown must continue even when cancel races with disposal.
                 }
             }
 
@@ -346,8 +347,9 @@ namespace VectorNNTPD.StorageService.RabbitMq
                     await _execution.ConfigureAwait(false);
                 }
                 // codeql[cs/catch-of-all-exceptions] Execution observation may already be faulted during shutdown.
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Execution observation may already be faulted during shutdown.
                 }
             }
 
@@ -560,7 +562,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
                     await worker.StopAsync(cancellationToken).ConfigureAwait(false);
                 }
                 // codeql[cs/catch-of-all-exceptions] Best-effort worker stop during shutdown or reattach.
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     await worker.DisposeAsync().ConfigureAwait(false);
                 }
@@ -577,8 +579,9 @@ namespace VectorNNTPD.StorageService.RabbitMq
                     await worker.DisposeAsync().ConfigureAwait(false);
                 }
                 // codeql[cs/catch-of-all-exceptions] Best-effort dispose of unpublished workers.
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Best-effort dispose of unpublished workers.
                 }
             }
         }
@@ -622,6 +625,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                // Cancellation is the expected outcome of this wait.
             }
         }
 
@@ -719,7 +723,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
                         return;
                     }
                     // codeql[cs/catch-of-all-exceptions] Reattach failure must surface through Execution monitoring when still live.
-                    catch (Exception ex)
+                    catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                     {
                         if (!IsLive())
                         {
@@ -855,8 +859,9 @@ namespace VectorNNTPD.StorageService.RabbitMq
                     return false;
                 }
                 // codeql[cs/catch-of-all-exceptions] Reattach may already be faulted; shutdown continues.
-                catch (Exception)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
+                    // Reattach may already be faulted; shutdown continues.
                 }
             }
 

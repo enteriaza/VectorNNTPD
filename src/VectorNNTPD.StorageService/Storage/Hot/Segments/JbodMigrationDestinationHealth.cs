@@ -118,7 +118,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             {
                 liveIdentity = _diskIdentity.ResolveRequired(jbodPath);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 return Ineligible(
                     "physical-identity-unresolved",
@@ -237,8 +237,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             {
                 return Ineligible(
                     "volume-not-healthy",
-                    "Volume state is " + state.ToString()
-                    + " (failureKind=" + runtime.FailureKind.ToString() + "); migration writes require Healthy.",
+                    "Volume state is " + state
+                    + " (failureKind=" + runtime.FailureKind + "); migration writes require Healthy.",
                     state,
                     smart: null,
                     smartFresh: false,
@@ -262,7 +262,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     "Last volume validation at "
                     + validated.ToString("o")
                     + " is missing or older than "
-                    + volumeFreshnessLimit.ToString()
+                    + volumeFreshnessLimit
                     + ".",
                     state,
                     smart: null,
@@ -354,7 +354,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     "Latest SMART observation at "
                     + observation.AtUtc.ToString("o")
                     + " is older than "
-                    + smartFreshnessLimit.ToString()
+                    + smartFreshnessLimit
                     + ".",
                     state,
                     observation.Health,
@@ -387,7 +387,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                         ? "smart-health-critical"
                         : "smart-health-warning",
                     "SMART health is "
-                    + observation.Health.ToString()
+                    + observation.Health
                     + " (category="
                     + (observation.ConditionCategory?.ToString() ?? "none")
                     + ").",
@@ -402,7 +402,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             {
                 return Ineligible(
                     "smart-health-not-healthy",
-                    "SMART health is " + observation.Health.ToString() + ".",
+                    "SMART health is " + observation.Health + ".",
                     state,
                     observation.Health,
                     smartFresh: true,

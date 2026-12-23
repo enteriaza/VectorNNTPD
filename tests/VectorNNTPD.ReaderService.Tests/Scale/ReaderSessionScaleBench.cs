@@ -692,7 +692,7 @@ public sealed class ReaderSessionScaleBench
                 {
                     throw;
                 }
-                catch
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     onOther();
                 }

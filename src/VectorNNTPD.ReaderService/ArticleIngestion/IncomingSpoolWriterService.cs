@@ -183,7 +183,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion
                     SpoolLogMessages.StopCanceledWithBufferedArticles(_logger, _queue.Count);
                 }
                 // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                catch (Exception ex)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     SpoolLogMessages.WriterStoppedWithError(_logger, ex);
                 }
@@ -211,7 +211,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion
                     _ = ex; // observed; intentionally ignored at this boundary
                 }
                 // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-                catch (Exception ex)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     SpoolLogMessages.WriterStoppedWithError(_logger, ex);
                 }
@@ -224,7 +224,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion
                 _newsLog.Flush();
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 SpoolLogMessages.NewsLogFlushFailed(_logger, ex);
             }
@@ -234,7 +234,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion
                 _pathSurvey.Flush();
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 SpoolLogMessages.PathSurveyFlushFailed(_logger, ex);
             }
@@ -274,7 +274,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion
                 }
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 if (!overviewAccepted)
                 {
@@ -332,7 +332,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion
                 }
 
                 if (!TrySelectBackFillerTarget(_placementRegistry.GetActive(_time.GetUtcNow()), out var target)
-                    || target .ListenerPort is not int port)
+                    || target.ListenerPort is not int port)
                 {
                     ArticlePlacementLogMessages.NoActiveServer(_logger, artId, Elapsed(started), Attempt: 1);
                     return;
@@ -346,7 +346,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion
                 ArticlePlacementLogMessages.Cancelled(_logger, artId, 0, 0, string.Empty, Elapsed(started), Attempt: 1);
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 ArticlePlacementLogMessages.TransportFailed(
                     _logger,
@@ -377,7 +377,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion
             var found = false;
             foreach (var entry in active)
             {
-                if (entry .ListenerPort is not (>= 1 and <= 65535))
+                if (entry.ListenerPort is not (>= 1 and <= 65535))
                 {
                     continue;
                 }
@@ -427,7 +427,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion
                 }
 
                 var active = _placementRegistry.GetActive(_time.GetUtcNow());
-                if (!StorageServerPlacementSelector.TrySelect(active, out var target) || target .ListenerPort is not int port)
+                if (!StorageServerPlacementSelector.TrySelect(active, out var target) || target.ListenerPort is not int port)
                 {
                     ArticlePlacementLogMessages.NoActiveServer(_logger, artId, Elapsed(started), Attempt: 1);
                     return;
@@ -441,7 +441,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion
                 ArticlePlacementLogMessages.Cancelled(_logger, artId, 0, 0, string.Empty, Elapsed(started), Attempt: 1);
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 ArticlePlacementLogMessages.TransportFailed(
                     _logger,
@@ -564,7 +564,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion
                 _newsLog.Write(in evt);
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 SpoolLogMessages.NewsLogFailed(_logger, ex, article.MessageId);
             }
@@ -581,7 +581,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion
                 _pathSurvey.Write(article.Record.Path);
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 SpoolLogMessages.PathSurveyFailed(_logger, ex, article.MessageId);
             }

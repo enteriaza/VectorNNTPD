@@ -577,7 +577,7 @@ namespace VectorNNTPD.ReaderService.Transport.BackFillerNntp
             }
             finally
             {
-                waitDeadline?.Dispose();
+                VectorNNTPD.Common.Core.DisposalHelpers.Release(waitDeadline);
             }
         }
 
@@ -654,7 +654,7 @@ namespace VectorNNTPD.ReaderService.Transport.BackFillerNntp
                 failure = "BackFiller NNTP client is shutting down.";
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 failure = "Connection establishment failed: " + ex.GetType().Name;
             }

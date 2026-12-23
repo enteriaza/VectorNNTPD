@@ -148,7 +148,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
             {
                 return Settlement.Cancelled;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 StorageCacheBroadcastLogMessages.DeliveryFailed(logger, ex);
                 try
@@ -157,7 +157,7 @@ namespace VectorNNTPD.StorageService.RabbitMq
                         .BasicNackAsync(delivery.DeliveryTag, requeue: false, CancellationToken.None)
                         .ConfigureAwait(false);
                 }
-                catch (Exception nackEx)
+                catch (Exception nackEx) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(nackEx))
                 {
                     StorageCacheBroadcastLogMessages.DeliveryFailed(logger, nackEx);
                 }

@@ -51,7 +51,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 {
                     identity = resolver.ResolveRequired(path);
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
                 {
                     throw new InvalidOperationException(
                         "Cannot establish physical disk identity for JBOD entry '"
@@ -98,17 +98,17 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             }
 
             var key = "win-disk:"
-                + probe.DeviceType.ToString()
+                + probe.DeviceType
                 + ":"
-                + probe.DeviceNumber.ToString();
+                + probe.DeviceNumber;
             var physical = WindowsPhysicalDiskIdentityProbe.ToPhysicalIdentity(in probe);
             var comparable = physical.HasDurableKey ? physical.DurableKey : null;
             var detail = "DeviceType="
-                + probe.DeviceType.ToString()
+                + probe.DeviceType
                 + " DeviceNumber="
-                + probe.DeviceNumber.ToString()
+                + probe.DeviceNumber
                 + " PartitionNumber="
-                + probe.PartitionNumber.ToString()
+                + probe.PartitionNumber
                 + " physical="
                 + probe.PhysicalDrivePath
                 + (comparable is null ? " (no hardware serial)" : " durable=" + comparable);

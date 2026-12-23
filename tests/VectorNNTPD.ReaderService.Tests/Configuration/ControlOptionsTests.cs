@@ -119,8 +119,10 @@ public sealed class ControlOptionsTests
             .PostConfigure(static options =>
             {
                 // codeql[cs/linq/missed-where] TryNormalize out-params; foreach preserves mutate-in-place clarity.
-                foreach (var authority in options.PgpAuthorities.Authorities)
+                var loopItems66 = options.PgpAuthorities.Authorities;
+                for (var loopIndex66 = 0; loopIndex66 < loopItems66.Length; loopIndex66++)
                 {
+                    var authority = loopItems66[loopIndex66];
                     if (PgpAuthorityFingerprint.TryNormalize(authority.KeyFingerprint, out var normalized))
                     {
                         authority.KeyFingerprint = normalized;

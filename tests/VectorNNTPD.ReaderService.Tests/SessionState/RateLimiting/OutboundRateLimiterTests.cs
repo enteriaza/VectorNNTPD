@@ -229,8 +229,10 @@ public sealed class OutboundRateLimiterTests
                 lock (_gate)
                 {
                     // codeql[cs/linq/missed-where] Lock-held earliest-due selection; no LINQ allocation.
-                    foreach (var timer in _timers)
+                    using var loopEnumerator75 = (_timers).GetEnumerator();
+                    while (loopEnumerator75.MoveNext())
                     {
+                        var timer = loopEnumerator75.Current;
                         if (timer.NextDue is { } next && next <= target && (due is null || next < dueAt))
                         {
                             due = timer;

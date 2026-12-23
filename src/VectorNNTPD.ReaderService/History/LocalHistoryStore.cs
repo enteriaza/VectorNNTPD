@@ -102,8 +102,10 @@ namespace VectorNNTPD.ReaderService.History
             var now = _timeProvider.GetUtcNow().UtcTicks;
             var removed = 0;
             // codeql[cs/linq/missed-where] ConcurrentDictionary iteration with TryRemove side effects.
-            foreach (var pair in _entries)
+            using var loopEnumerator27 = (_entries).GetEnumerator();
+            while (loopEnumerator27.MoveNext())
             {
+                var pair = loopEnumerator27.Current;
                 if (pair.Value < now && TryRemoveObservedExpiry(pair.Key, pair.Value))
                 {
                     removed++;

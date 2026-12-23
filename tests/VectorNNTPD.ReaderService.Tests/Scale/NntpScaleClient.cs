@@ -144,7 +144,7 @@ internal sealed class NntpScaleClient : IAsyncDisposable
         {
             await _stream.DisposeAsync().ConfigureAwait(false);
         }
-        catch
+        catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
         {
             // Ignore dispose races during mass disconnect.
         }
@@ -153,7 +153,7 @@ internal sealed class NntpScaleClient : IAsyncDisposable
         {
             _socket.Dispose();
         }
-        catch
+        catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
         {
             // Ignore dispose races during mass disconnect.
         }

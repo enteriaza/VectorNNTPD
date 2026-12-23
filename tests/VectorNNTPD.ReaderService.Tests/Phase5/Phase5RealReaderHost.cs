@@ -184,7 +184,7 @@ internal sealed class Phase5RealReaderHost : IAsyncDisposable
             {
                 await _started[i].StopAsync(CancellationToken.None);
             }
-            catch
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 // Best-effort lab shutdown.
             }
@@ -197,7 +197,7 @@ internal sealed class Phase5RealReaderHost : IAsyncDisposable
             {
                 await owned.DisposeAsync();
             }
-            catch
+            catch (Exception ex) when (!VectorNNTPD.Common.Core.ExceptionHelpers.IsFatal(ex))
             {
                 // Best-effort.
             }
