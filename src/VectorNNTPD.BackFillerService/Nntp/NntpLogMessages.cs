@@ -68,16 +68,44 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// Not written when dispose publishes an empty snapshot.
         /// </summary>
         /// <param name="logger">Logger that receives the information event.</param>
-        /// <param name="BackboneCount">
-        /// Caller-supplied count. The registry passes how many entries in the dictionary just given to
-        /// <see cref="BackboneUsableCapacityState.PublishSnapshot"/> have a positive count.
-        /// A blank name with a positive count is included here even though publication omits it.
-        /// </param>
+        /// <param name="UsableBackbones">Backbones whose published usable NNTP capacity is positive.</param>
+        /// <param name="ConfiguredSessions">Desired NNTP sessions across configured providers.</param>
+        /// <param name="ConnectingSessions">NNTP establishment attempts currently connecting.</param>
+        /// <param name="ReadySessions">Established NNTP sessions.</param>
+        /// <param name="IdleSessions">Ready NNTP sessions not currently leased.</param>
+        /// <param name="BusySessions">Ready NNTP sessions currently leased.</param>
+        /// <param name="FailedSessions">Failed NNTP establishment attempts.</param>
+        /// <param name="RemainingSessions">Desired NNTP sessions that are not yet ready.</param>
         [LoggerMessage(
             EventId = 5403,
             Level = LogLevel.Information,
-            Message = "NNTP usable capacity published backboneCount={BackboneCount}")]
-        internal static partial void UsableCapacityPublished(ILogger logger, int BackboneCount);
+            Message = "NNTP usable capacity published usableBackbones={UsableBackbones} configuredSessions={ConfiguredSessions} connectingSessions={ConnectingSessions} readySessions={ReadySessions} idleSessions={IdleSessions} busySessions={BusySessions} failedSessions={FailedSessions} remainingSessions={RemainingSessions}")]
+        internal static partial void UsableCapacityPublished(
+            ILogger logger,
+            int UsableBackbones,
+            int ConfiguredSessions,
+            int ConnectingSessions,
+            int ReadySessions,
+            int IdleSessions,
+            int BusySessions,
+            int FailedSessions,
+            int RemainingSessions);
+
+        /// <summary>Writes per-backbone NNTP session accounting.</summary>
+        [LoggerMessage(
+            EventId = 5432,
+            Level = LogLevel.Information,
+            Message = "NNTP session accounting backbone={Backbone} desiredSessions={DesiredSessions} connectingSessions={ConnectingSessions} readySessions={ReadySessions} idleSessions={IdleSessions} busySessions={BusySessions} failedSessions={FailedSessions} remainingSessions={RemainingSessions}")]
+        internal static partial void SessionAccounting(
+            ILogger logger,
+            string Backbone,
+            int DesiredSessions,
+            int ConnectingSessions,
+            int ReadySessions,
+            int IdleSessions,
+            int BusySessions,
+            int FailedSessions,
+            int RemainingSessions);
 
         /// <summary>
         /// Written when a pool deficit fill throws an exception other than shutdown cancellation,
@@ -432,5 +460,16 @@ namespace VectorNNTPD.BackFillerService.Nntp
             ILogger logger,
             string Session,
             int TimeoutSeconds);
+
+        /// <summary>
+        /// Written when early Article Work startup from the provider registry fails.
+        /// </summary>
+        /// <param name="logger">Logger that receives the warning.</param>
+        /// <param name="Reason">Failure message.</param>
+        [LoggerMessage(
+            EventId = 5431,
+            Level = LogLevel.Warning,
+            Message = "Early Article Work startup failed reason={Reason}")]
+        internal static partial void EarlyArticleWorkStartupFailed(ILogger logger, string Reason);
     }
 }

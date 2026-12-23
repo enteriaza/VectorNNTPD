@@ -271,5 +271,39 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
         /// ICMP RTT is not primed: that series appears only after a successful probe.
         /// </summary>
         void EnsureCanonicalBackboneSeries();
+
+        /// <summary>
+        /// Publishes aggregate BackFiller startup progress.
+        /// </summary>
+        /// <param name="configured">Configured NNTP connections.</param>
+        /// <param name="connecting">NNTP attempts currently connecting.</param>
+        /// <param name="initializing">Reserved NNTP attempts that have not finished.</param>
+        /// <param name="rabbitMqInitializing">Article Work consumer channels currently initializing.</param>
+        /// <param name="ready">Ready NNTP sessions.</param>
+        /// <param name="failedAttempts">Failed startup attempts.</param>
+        /// <param name="firstUsableSessionSeconds">Seconds from startup to the first usable session, or 0.</param>
+        /// <param name="firstCompletedArticleSeconds">Seconds from startup to the first completed article, or 0.</param>
+        /// <param name="allConnectionsInitializedSeconds">Seconds from startup until scheduled fills finished, or 0.</param>
+        void SetStartupProgress(
+            int configured,
+            int connecting,
+            int initializing,
+            int rabbitMqInitializing,
+            int ready,
+            int failedAttempts,
+            double firstUsableSessionSeconds,
+            double firstCompletedArticleSeconds,
+            double allConnectionsInitializedSeconds);
+
+        /// <summary>Publishes per-backbone NNTP connecting and failed establishment counts.</summary>
+        void SetSessionAccounting(string backbone, int connectingSessions, int failedSessions);
+
+        /// <summary>Publishes per-backbone Article Work consumer-channel counts.</summary>
+        void SetConsumerAccounting(
+            string backbone,
+            int desiredConsumers,
+            int startingConsumers,
+            int runningConsumers,
+            int failedConsumers);
     }
 }

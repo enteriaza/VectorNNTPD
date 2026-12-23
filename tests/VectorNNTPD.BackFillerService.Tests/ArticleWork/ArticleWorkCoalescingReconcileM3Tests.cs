@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.Logging.Abstractions;
 using VectorNNTPD.BackFillerService.ArticleWork;
 using VectorNNTPD.BackFillerService.Nntp;
@@ -10,8 +11,17 @@ using VectorNNTPD.Common.Messaging.RabbitMq;
 namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
 {
     /// <summary>
+    /// Serializes coalescing tests that observe process-wide first-chance exceptions.
+    /// </summary>
+    [CollectionDefinition(nameof(ArticleWorkCoalescingReconcileM3Tests), DisableParallelization = true)]
+    public sealed class ArticleWorkCoalescingReconcileM3TestsCollection
+    {
+    }
+
+    /// <summary>
     /// M3: provider/capacity churn uses one versioned coalescing reconcile worker.
     /// </summary>
+    [Collection(nameof(ArticleWorkCoalescingReconcileM3Tests))]
     public sealed class ArticleWorkCoalescingReconcileM3Tests
     {
         /// <summary>Capacity publish schedules coalesced reconciliation and starts sessions.</summary>
@@ -78,6 +88,67 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork
             Assert.True(context.Consumer.CoalescingReconcilePassCount >= beforePasses + 2);
             Assert.True(context.Consumer.ReconcileObservedVersion >= requestAfterBurst);
             Assert.Same(context.Consumer.CoalescingReconcileWorker, context.Consumer.CoalescingReconcileWorker);
+        }
+
+        /// <summary>
+        /// Capacity notifications that arrive while a coalescing wake is already queued must not throw
+        /// <see cref="SemaphoreFullException"/>, including when shutdown later wakes the same worker.
+        /// </summary>
+        [Fact]
+        public async Task Repeated_capacity_notifications_do_not_throw_semaphore_full()
+        {
+            await using var context = await StartAsync(maxSessions: 2);
+            var entered = NewSource();
+            var hold = NewSource();
+            context.Consumer.CoalescingPassEntered = entered;
+            context.Consumer.CoalescingPassHold = hold;
+
+            var semaphoreFull = 0;
+            void OnFirstChance(object? sender, FirstChanceExceptionEventArgs args)
+            {
+                if (args.Exception is SemaphoreFullException)
+                {
+                    var stack = Environment.StackTrace;
+                    if (stack.Contains(nameof(ArticleWorkConsumerService), StringComparison.Ordinal))
+                    {
+                        Interlocked.Increment(ref semaphoreFull);
+                    }
+                }
+            }
+
+            AppDomain.CurrentDomain.FirstChanceException += OnFirstChance;
+            try
+            {
+                context.Capacity.PublishSnapshot(new Dictionary<string, int> { ["Giganews"] = 1 });
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+                // The held pass has not consumed a later wake. These notifications are the startup sequence
+                // that previously released an already-full coalescing semaphore.
+                context.Capacity.PublishSnapshot(new Dictionary<string, int> { ["Giganews"] = 2 });
+                context.Capacity.PublishSnapshot(new Dictionary<string, int> { ["Giganews"] = 1 });
+                context.Capacity.PublishSnapshot(new Dictionary<string, int> { ["Giganews"] = 2 });
+                var requested = context.Consumer.ReconcileRequestVersion;
+                Assert.True(requested >= 3);
+                Assert.Equal(0, Volatile.Read(ref semaphoreFull));
+
+                context.Consumer.CoalescingPassHold = null;
+                hold.TrySetResult();
+                await ArticleWorkTestDeliveries.WaitUntilAsync(
+                    () => context.Consumer.ReconcileObservedVersion >= requested
+                          && context.Consumer.Sessions.Count == 2,
+                    TimeSpan.FromSeconds(2));
+
+                context.Capacity.PublishSnapshot(new Dictionary<string, int> { ["Giganews"] = 1 });
+                context.Capacity.PublishSnapshot(new Dictionary<string, int> { ["Giganews"] = 2 });
+                await context.Consumer.DisposeAsync();
+                Assert.Equal(0, Volatile.Read(ref semaphoreFull));
+                Assert.Null(context.Consumer.CoalescingReconcileWorker);
+            }
+            finally
+            {
+                hold.TrySetResult();
+                AppDomain.CurrentDomain.FirstChanceException -= OnFirstChance;
+            }
         }
 
         /// <summary>Sustained churn creates a bounded worker and pass concurrency.</summary>

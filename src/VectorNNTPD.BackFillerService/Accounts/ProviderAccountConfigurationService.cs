@@ -191,7 +191,16 @@ namespace VectorNNTPD.BackFillerService.Accounts
             }
 
             ProviderAccountLogMessages.Starting(_logger, _runtime.ServerId);
-            await RefreshAsync(required: true, cancellationToken).ConfigureAwait(false);
+            _registry.EnableProgressiveStartup();
+            try
+            {
+                await RefreshAsync(required: true, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                _registry.DisableProgressiveStartup();
+            }
+
             _pollTask = PollAsync(_runCts.Token);
         }
 

@@ -199,6 +199,15 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         /// <summary>Manual-ack channel create attempts, including those that throw <see cref="CreateChannelException"/>.</summary>
         public int ManualAckChannelCreateAttempts { get; private set; }
 
+        /// <summary>Serializes manual-ack channel creation bookkeeping.</summary>
+        private readonly Lock _manualAckGate = new();
+
+        /// <summary>Optional asynchronous gate invoked with the one-based manual-ack create attempt before the channel is created.</summary>
+        public Func<int, CancellationToken, Task>? ManualAckChannelGate { get; set; }
+
+        /// <summary>Optional per-attempt failure for manual-ack channel creation. A null result allows creation.</summary>
+        public Func<int, Exception?>? ManualAckChannelCreateException { get; set; }
+
         /// <summary>
         /// Invoked with each new manual-ack channel before it is returned.
         /// Tests use it to arm a declaration failure on every channel.
@@ -253,30 +262,51 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
         /// <param name="generation">Stored on the fake channel for consumer tag generation.</param>
         /// <param name="cancellationToken">Honored before validation and creation.</param>
         /// <returns>A fake manual-ack channel added to <see cref="Channels"/>.</returns>
-        public Task<IRabbitMqManualAckChannel> CreateManualAckChannelAsync(long generation, CancellationToken cancellationToken)
+        public async Task<IRabbitMqManualAckChannel> CreateManualAckChannelAsync(long generation, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            ManualAckChannelCreateAttempts++;
-            if (CreateChannelException is not null)
+            int attempt;
+            lock (_manualAckGate)
             {
-                throw CreateChannelException;
+                ManualAckChannelCreateAttempts++;
+                attempt = ManualAckChannelCreateAttempts;
             }
 
-            if (!IsOpen)
+            var gate = ManualAckChannelGate;
+            if (gate is not null)
             {
-                throw new InvalidOperationException("RabbitMQ connection is not open for channel creation.");
+                await gate(attempt, cancellationToken).ConfigureAwait(false);
             }
 
-            var channel = new FakeBackFillerRabbitMqChannel(generation);
-            if (NextChannelQueueDeclareException is not null)
+            lock (_manualAckGate)
             {
-                channel.QueueDeclareException = NextChannelQueueDeclareException;
-                NextChannelQueueDeclareException = null;
-            }
+                if (CreateChannelException is not null)
+                {
+                    throw CreateChannelException;
+                }
 
-            OnManualAckChannelCreated?.Invoke(channel);
-            Channels.Add(channel);
-            return Task.FromResult<IRabbitMqManualAckChannel>(channel);
+                var selective = ManualAckChannelCreateException;
+                if (selective?.Invoke(attempt) is { } failure)
+                {
+                    throw failure;
+                }
+
+                if (!IsOpen)
+                {
+                    throw new InvalidOperationException("RabbitMQ connection is not open for channel creation.");
+                }
+
+                var channel = new FakeBackFillerRabbitMqChannel(generation);
+                if (NextChannelQueueDeclareException is not null)
+                {
+                    channel.QueueDeclareException = NextChannelQueueDeclareException;
+                    NextChannelQueueDeclareException = null;
+                }
+
+                OnManualAckChannelCreated?.Invoke(channel);
+                Channels.Add(channel);
+                return channel;
+            }
         }
 
         /// <summary>

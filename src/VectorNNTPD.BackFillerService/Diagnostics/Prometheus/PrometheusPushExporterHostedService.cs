@@ -660,6 +660,7 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
                     usable: 0,
                     busy: 0,
                     idle: 0);
+                _metrics.SetSessionAccounting(backbone, connectingSessions: 0, failedSessions: 0);
             }
 
             foreach (var provider in _catalog.Providers)
@@ -668,12 +669,17 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
                 var established = 0;
                 var busy = 0;
                 var idle = 0;
+                var connecting = 0;
+                var failed = 0;
                 var usable = _capacity.GetUsableCapacityForBackbone(backbone);
                 if (_providers.TryGetPool(backbone, out var pool))
                 {
-                    established = pool.ActiveSessionCount;
-                    busy = pool.ActiveLeaseCount;
-                    idle = Math.Max(0, established - busy);
+                    var accounting = pool.CaptureAccounting();
+                    established = accounting.Ready;
+                    busy = accounting.Busy;
+                    idle = accounting.Idle;
+                    connecting = accounting.Connecting;
+                    failed = accounting.Failed;
                 }
 
                 _metrics.SetSessionCapacity(
@@ -683,6 +689,7 @@ namespace VectorNNTPD.BackFillerService.Diagnostics.Prometheus
                     usable,
                     busy,
                     idle);
+                _metrics.SetSessionAccounting(backbone, connecting, failed);
             }
         }
     }

@@ -92,6 +92,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Accounts
             NntpSessionPoolTests.EnqueueReadyServers(harness.Transport, count: 2);
             await harness.Service.StartAsync(CancellationToken.None);
             Assert.True(harness.Registry.TryGetPool("Giganews", out var original));
+            await original.StartupFill.WaitAsync(TimeSpan.FromSeconds(5));
             await using (var lease = await original.AcquireAsync(CancellationToken.None))
             {
                 Assert.Equal(NntpSessionState.Ready, lease.Session.State);
@@ -414,6 +415,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Accounts
             NntpSessionPoolTests.EnqueueReadyServers(harness.Transport, count: 1);
             await harness.Service.StartAsync(CancellationToken.None);
             Assert.True(harness.Registry.TryGetPool("Giganews", out var pool));
+            await pool.StartupFill.WaitAsync(TimeSpan.FromSeconds(5));
             var lease = await pool.AcquireAsync(CancellationToken.None);
 
             source.Rows = [ProviderAccountTestRows.Create(hostname: "replaced.example.test")];

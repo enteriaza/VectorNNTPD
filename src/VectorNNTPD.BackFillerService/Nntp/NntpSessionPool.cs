@@ -255,6 +255,12 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// </summary>
         private int _created;
 
+        /// <summary>Establishment attempts currently inside connect.</summary>
+        private int _connectingSessions;
+
+        /// <summary>Failed establishment attempts observed by this pool.</summary>
+        private int _failedSessions;
+
         /// <summary>
         /// Serializes replacement of <see cref="_capacitySignal"/> so acquire waiters observe every capacity or idle-admission pulse.
         /// Not held across await.
@@ -286,6 +292,18 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// It stays incomplete across failed fill attempts and completes when shutdown stops the loop.
         /// </summary>
         private Task? _replenishTask;
+
+        /// <summary>Serializes replacement of <see cref="_startupFill"/>.</summary>
+        private readonly Lock _startupFillGate = new();
+
+        /// <summary>
+        /// Background initial fill started by <see cref="BeginDesiredSessions"/>.
+        /// Completes when every attempt scheduled by that fill has finished.
+        /// </summary>
+        private Task _startupFill = Task.CompletedTask;
+
+        /// <summary>Announced establishment attempts this pool has not yet submitted to the gate.</summary>
+        private int _announcedDemand;
 
         /// <summary>No caller is inside <see cref="NotifyActiveSessionCountChanged"/>.</summary>
         private const int CapacityNotificationIdle = 0;
@@ -405,6 +423,15 @@ namespace VectorNNTPD.BackFillerService.Nntp
         /// <summary>Gets the number of session objects still in the live set, including sessions that are connecting and not yet retired.</summary>
         internal int LiveSessionCount => _live.Count;
 
+        /// <summary>Gets the desired session count for this pool.</summary>
+        internal int DesiredSessionCount => Math.Max(0, _provider.MaxSessions);
+
+        /// <summary>Gets establishment attempts currently connecting.</summary>
+        internal int ConnectingSessionCount => Math.Max(0, Volatile.Read(ref _connectingSessions));
+
+        /// <summary>Gets failed establishment attempts observed by this pool.</summary>
+        internal int FailedSessionCount => Volatile.Read(ref _failedSessions);
+
         /// <summary>
         /// Gets the number of ACTIVE sessions: attached sessions that have completed connect
         /// (<see cref="NntpSessionState.Ready"/> or <see cref="NntpSessionState.Busy"/>).
@@ -420,6 +447,23 @@ namespace VectorNNTPD.BackFillerService.Nntp
 
         /// <summary>Outstanding <see cref="NntpSessionLease"/> instances that have not yet been disposed.</summary>
         internal int ActiveLeaseCount => Volatile.Read(ref _activeLeases);
+
+        /// <summary>Reads this pool's session accounting from live pool state.</summary>
+        internal NntpSessionAccounting CaptureAccounting()
+        {
+            var ready = ActiveSessionCount;
+            var busy = Math.Min(ready, ActiveLeaseCount);
+            var idle = ready - busy;
+            var desired = DesiredSessionCount;
+            return new NntpSessionAccounting(
+                desired,
+                ConnectingSessionCount,
+                ready,
+                idle,
+                busy,
+                FailedSessionCount,
+                Math.Max(0, desired - ready));
+        }
 
         /// <summary>
         /// Sessions currently waiting in <see cref="_idle"/>.
@@ -699,22 +743,215 @@ namespace VectorNNTPD.BackFillerService.Nntp
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
             StartPeriodicReplenish();
             // Use _created (includes still-disposing sessions), not _live, so fill does not open TCP above MaxSessions.
+            AnnounceEstablishmentDemand();
             var missing = Math.Max(0, _provider.MaxSessions - Volatile.Read(ref _created));
             if (missing == 0)
             {
+                ForgetEstablishmentDemand();
                 NotifyActiveSessionCountChanged();
                 return;
             }
 
             var attempts = new Task[missing];
-            for (var i = 0; i < missing; i++)
+            try
             {
-                // Initial MaxSessions fill is establishment, not a reconnect after retirement.
-                attempts[i] = TryCreateIdleSessionAsync(cancellationToken, isReconnect: false);
+                for (var i = 0; i < missing; i++)
+                {
+                    // Initial MaxSessions fill is establishment, not a reconnect after retirement.
+                    attempts[i] = TryCreateIdleSessionAsync(cancellationToken, isReconnect: false);
+                }
+
+                await Task.WhenAll(attempts).ConfigureAwait(false);
+            }
+            finally
+            {
+                ForgetEstablishmentDemand();
             }
 
-            await Task.WhenAll(attempts).ConfigureAwait(false);
             NotifyActiveSessionCountChanged();
+        }
+
+        /// <summary>
+        /// Announces this pool's missing sessions to the shared establishment gate before any attempt is queued.
+        /// </summary>
+        /// <remarks>
+        /// The registry calls this for every provider before scheduling fills so a later provider's demand
+        /// reserves an establishment slot before an earlier provider can occupy the whole gate.
+        /// </remarks>
+        internal void AnnounceEstablishmentDemand()
+        {
+            if (Volatile.Read(ref _disposed) == 1 || _shutdown.IsCancellationRequested)
+            {
+                return;
+            }
+
+            lock (_startupFillGate)
+            {
+                if (_announcedDemand > 0 || Volatile.Read(ref _disposed) == 1 || _shutdown.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                var missing = Math.Max(0, _provider.MaxSessions - Volatile.Read(ref _created));
+                if (missing == 0)
+                {
+                    return;
+                }
+
+                _announcedDemand = missing;
+                _establishment.Expect(_provider.Backbone, missing);
+            }
+        }
+
+        /// <summary>Withdraws announced establishment attempts this pool will not submit.</summary>
+        internal void ForgetEstablishmentDemand()
+        {
+            int leftover;
+            lock (_startupFillGate)
+            {
+                leftover = _announcedDemand;
+                _announcedDemand = 0;
+            }
+
+            if (leftover > 0)
+            {
+                _establishment.Forget(_provider.Backbone, leftover);
+            }
+        }
+
+        /// <summary>Consumes one announced establishment attempt when this pool is about to request a permit.</summary>
+        private bool TakeAnnouncedDemand()
+        {
+            lock (_startupFillGate)
+            {
+                if (_announcedDemand <= 0)
+                {
+                    return false;
+                }
+
+                _announcedDemand--;
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Schedules the desired session fill without waiting for those attempts to finish.
+        /// </summary>
+        /// <remarks>
+        /// Attempts are started concurrently and remain bounded by <see cref="ProviderSessionEstablishmentGate"/>.
+        /// The returned task is owned by this pool and is awaited during disposal.
+        /// The fill uses <see cref="_shutdown"/> so a later cancellation of the host start token does not abort it.
+        /// </remarks>
+        internal void BeginDesiredSessions()
+        {
+            if (Volatile.Read(ref _disposed) == 1 || _shutdown.IsCancellationRequested)
+            {
+                ForgetEstablishmentDemand();
+                return;
+            }
+
+            var abandoned = 0;
+            lock (_startupFillGate)
+            {
+                if (Volatile.Read(ref _disposed) == 1 || _shutdown.IsCancellationRequested)
+                {
+                    abandoned = _announcedDemand;
+                    _announcedDemand = 0;
+                }
+                else
+                {
+                    var previous = _startupFill;
+                    BackFillerStartupProgress.NotePoolFillScheduled();
+                    if (_announcedDemand == 0)
+                    {
+                        var missing = Math.Max(0, _provider.MaxSessions - Volatile.Read(ref _created));
+                        if (missing > 0)
+                        {
+                            _announcedDemand = missing;
+                            _establishment.Expect(_provider.Backbone, missing);
+                        }
+                    }
+
+                    _startupFill = Task.Run(() => RunBackgroundDesiredFillAsync(previous));
+                    return;
+                }
+            }
+
+            if (abandoned > 0)
+            {
+                _establishment.Forget(_provider.Backbone, abandoned);
+            }
+        }
+
+        /// <summary>Gets the background fill started by <see cref="BeginDesiredSessions"/>.</summary>
+        internal Task StartupFill
+        {
+            get
+            {
+                lock (_startupFillGate)
+                {
+                    return _startupFill;
+                }
+            }
+        }
+
+        /// <summary>Runs one background desired-session fill after <paramref name="previous"/> finishes.</summary>
+        private async Task RunBackgroundDesiredFillAsync(Task previous)
+        {
+            try
+            {
+                await previous.ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!IsProcessIntegrityFailure(ex))
+            {
+                // The previous fill already observed its own failures.
+            }
+
+            try
+            {
+                if (Volatile.Read(ref _disposed) == 1)
+                {
+                    return;
+                }
+
+                await EnsureDesiredSessionsAsync(_shutdown.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+            {
+                ShutdownObservations.Canceled(_logger, "startup session fill");
+            }
+            catch (ObjectDisposedException)
+            {
+                // Pool disposal raced the background fill.
+            }
+            catch (Exception ex) when (!IsProcessIntegrityFailure(ex))
+            {
+                NntpLogMessages.SessionReplenishFailed(_logger, _provider.Backbone, ex.Message);
+            }
+            finally
+            {
+                ForgetEstablishmentDemand();
+                BackFillerStartupProgress.NotePoolFillCompleted();
+            }
+        }
+
+        /// <summary>Awaits the background desired-session fill started by <see cref="BeginDesiredSessions"/>.</summary>
+        private async Task AwaitStartupFillAsync()
+        {
+            Task fill;
+            lock (_startupFillGate)
+            {
+                fill = _startupFill;
+            }
+
+            try
+            {
+                await fill.ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!IsProcessIntegrityFailure(ex))
+            {
+                NntpLogMessages.SessionReplenishFailed(_logger, _provider.Backbone, ex.Message);
+            }
         }
 
         /// <summary>Acquires an exclusive session lease, reusing an idle session or opening one up to the bound max.</summary>
@@ -1298,6 +1535,8 @@ namespace VectorNNTPD.BackFillerService.Nntp
             }
 
             await _shutdown.CancelAsync().ConfigureAwait(false);
+            await AwaitStartupFillAsync().ConfigureAwait(false);
+            ForgetEstablishmentDemand();
             var replenish = _replenishTask;
             if (replenish is not null)
             {
@@ -1934,13 +2173,16 @@ namespace VectorNNTPD.BackFillerService.Nntp
             var registered = false;
             var gateHeld = false;
             var reachedReady = false;
+            var connecting = false;
+            BackFillerStartupProgress.BeginInitializing();
             try
             {
                 _live[session] = 0;
                 registered = true;
 
                 NntpLogMessages.SessionEstablishmentWaiting(_logger, _provider.Backbone, connectionNumber);
-                await _establishment.WaitAsync(cancellationToken).ConfigureAwait(false);
+                var announced = TakeAnnouncedDemand();
+                await _establishment.WaitAsync(_provider.Backbone, cancellationToken, announced).ConfigureAwait(false);
                 gateHeld = true;
 
                 // Re-check after the gate wait so a failure observed by another attempt cannot be bypassed.
@@ -1948,7 +2190,13 @@ namespace VectorNNTPD.BackFillerService.Nntp
 
                 NntpLogMessages.SessionEstablishmentStarted(_logger, _provider.Backbone, connectionNumber);
                 var connectStarted = Stopwatch.GetTimestamp();
+                connecting = true;
+                Interlocked.Increment(ref _connectingSessions);
+                BackFillerStartupProgress.BeginConnecting();
                 var failure = await session.ConnectAsync(_transport, cancellationToken).ConfigureAwait(false);
+                connecting = false;
+                Interlocked.Decrement(ref _connectingSessions);
+                BackFillerStartupProgress.EndConnecting();
                 var connectSeconds = Stopwatch.GetElapsedTime(connectStarted).TotalSeconds;
                 if (failure is null && session.State == NntpSessionState.Ready)
                 {
@@ -2046,9 +2294,22 @@ namespace VectorNNTPD.BackFillerService.Nntp
             }
             finally
             {
+                if (connecting)
+                {
+                    Interlocked.Decrement(ref _connectingSessions);
+                    BackFillerStartupProgress.EndConnecting();
+                }
+
+                if (!reachedReady && !_shutdown.IsCancellationRequested)
+                {
+                    Interlocked.Increment(ref _failedSessions);
+                    BackFillerStartupProgress.NoteFailedAttempt();
+                }
+
+                BackFillerStartupProgress.EndInitializing();
                 if (gateHeld)
                 {
-                    _establishment.Release();
+                    _establishment.Release(_provider.Backbone);
                 }
             }
         }
@@ -2285,7 +2546,7 @@ namespace VectorNNTPD.BackFillerService.Nntp
                 lock (_idleGate)
                 {
                     _ = _issued.Remove(session);
-                    if (!_live.ContainsKey(session) || !session.IsReusable)
+                    if (Volatile.Read(ref _disposed) == 1 || !_live.ContainsKey(session) || !session.IsReusable)
                     {
                         admission = IdleAdmission.NotReusable;
                     }
