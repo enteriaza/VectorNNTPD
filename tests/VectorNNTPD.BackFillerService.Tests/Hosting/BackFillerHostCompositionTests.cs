@@ -42,7 +42,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting
         /// <summary>
         /// Hosted service order (sixteen BackFiller-hosted services ending with
         /// <see cref="BackFillerIcmpProbeHostedService"/> after <see cref="PrometheusPushExporterHostedService"/>),
-        /// application-service triple (DNS, ACME, listener), and key singleton aliases match the current composition contract.
+        /// application-service pair (ACME, listener), and key singleton aliases match the current composition contract.
         /// </summary>
         [Fact]
         public void AddBackFillerHosting_registers_rabbitmq_then_article_work_consumers()
@@ -90,13 +90,10 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting
                 hosted,
                 static service => service.GetType().Name == "CloudflareDnsReconciliationHostedService");
             var application = host.Services.GetServices<IApplicationService>().ToArray();
-            Assert.Equal(3, application.Length);
-            Assert.IsType<CloudflareDnsReconciliationApplicationService>(application[0]);
-            Assert.Equal(
-                typeof(CloudflareDnsReconciliationService).Assembly,
-                application[0].GetType().Assembly);
-            Assert.IsType<AcmeCertificateApplicationService>(application[1]);
-            Assert.Same(host.Services.GetRequiredService<CacheListenerService>(), application[2]);
+            Assert.Equal(2, application.Length);
+            Assert.IsType<AcmeCertificateApplicationService>(application[0]);
+            Assert.Same(host.Services.GetRequiredService<CacheListenerService>(), application[1]);
+            Assert.DoesNotContain(application, static service => service is CloudflareDnsReconciliationApplicationService);
             Assert.All(
                 application,
                 static service => Assert.IsAssignableFrom<IApplicationService>(service));
@@ -125,7 +122,10 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting
             var publisher = host.Services.GetRequiredService<IAcmeCertificatePublisher>();
             Assert.Same(host.Services.GetRequiredService<TlsCertificateContextProvider>(), publisher);
             Assert.Same(host.Services.GetRequiredService<ITlsCertificateContextProvider>(), publisher);
-            Assert.NotNull(host.Services.GetRequiredService<CloudflareDnsReconciliationService>());
+            Assert.Null(host.Services.GetService<CloudflareDnsReconciliationService>());
+            Assert.Null(host.Services.GetService<ICloudflareDnsReconciler>());
+            Assert.Null(host.Services.GetService<IListenerDnsPublication>());
+            Assert.Null(host.Services.GetService<IDnsPublicationLease>());
             var parser = host.Services.GetRequiredService<NntpArticleParser>();
             Assert.Equal(typeof(NntpArticleParser), parser.GetType());
             Assert.Equal("VectorNNTPD.Common", parser.GetType().Assembly.GetName().Name);
@@ -186,10 +186,10 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting
 
         /// <summary>
         /// The Cloudflare API client and ACME component factory resolve from Common.
-        /// Listener A/AAAA publication stays withheld until bind, and BackFiller defines no DNS query client.
+        /// BackFiller does not register Cloudflare A/AAAA publication, and BackFiller defines no DNS query client.
         /// </summary>
         [Fact]
-        public void AddBackFillerHosting_resolves_common_dns_and_withholds_publication_until_bind()
+        public void AddBackFillerHosting_resolves_common_cloudflare_client_without_address_record_publication()
         {
             using var host = CreateHost(replaceAcme: false);
 
@@ -202,12 +202,13 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting
             Assert.Equal("VectorNNTPD.Common", factory.GetType().Assembly.GetName().Name);
             Assert.Same(factory, host.Services.GetRequiredService<AcmeComponentFactory>());
 
-            var lease = host.Services.GetRequiredService<IDnsPublicationLease>();
-            Assert.IsType<ListenerBoundDnsPublicationLease>(lease);
-            Assert.False(lease.PublishDuringStart);
-            var publication = host.Services.GetRequiredService<IListenerDnsPublication>();
-            Assert.IsType<CloudflareDnsReconciliationService>(publication);
-            Assert.NotSame(apiClient, publication);
+            Assert.Null(host.Services.GetService<IDnsPublicationLease>());
+            Assert.Null(host.Services.GetService<IListenerDnsPublication>());
+            Assert.Null(host.Services.GetService<CloudflareDnsReconciliationService>());
+            Assert.Null(host.Services.GetService<ICloudflareDnsReconciler>());
+            Assert.DoesNotContain(
+                typeof(CacheListenerService).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic),
+                static field => field.FieldType == typeof(IListenerDnsPublication));
 
             Assert.DoesNotContain(
                 typeof(BackFillerServiceCollectionExtensions).Assembly.GetTypes(),

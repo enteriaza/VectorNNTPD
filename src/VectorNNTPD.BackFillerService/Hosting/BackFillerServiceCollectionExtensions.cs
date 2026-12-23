@@ -44,7 +44,6 @@ namespace VectorNNTPD.BackFillerService.Hosting
         /// Startup fails if the initial broker connection cannot be established.
         /// Then <see cref="NntpProviderRegistry"/>,
         /// then <see cref="BackFillerApplicationHostedService"/> (starts
-        /// <see cref="CloudflareDnsReconciliationApplicationService"/>, then
         /// <see cref="AcmeCertificateApplicationService"/>, then
         /// <see cref="CacheListenerService"/>), then
         /// <see cref="ArticleRetentionSweepService"/>, then
@@ -129,7 +128,6 @@ namespace VectorNNTPD.BackFillerService.Hosting
                     validateSharedDatabaseFields: false,
                     validateSharedCredentials: false));
             builder.Services.AddSingleton<IValidateOptions<AcmeCloudflareOptions>, TlsOnlyAcmeCloudflareOptionsValidator>();
-            builder.Services.AddSingleton<IDnsPublicationLease, ListenerBoundDnsPublicationLease>();
             builder.Services.AddSingleton<VectorNNTPD.Common.Acme.IAcmeCertificateObservation>(static provider =>
                 new AcmeCertificateWatchdog(
                     provider.GetRequiredService<BackFillerApplicationHealth>(),
@@ -137,6 +135,7 @@ namespace VectorNNTPD.BackFillerService.Hosting
                     provider.GetRequiredService<TimeProvider>()));
             VectorNNTPD.Common.Hosting.AcmeCloudflareServiceCollectionExtensions.AddAcmeCloudflareInfrastructure(
                 builder.Services);
+            RemoveCloudflareAddressRecordManagement(builder.Services);
             VectorNNTPD.Common.Hosting.NntpDbServiceCollectionExtensions.AddNntpDbOptions(builder.Services);
 
             builder.Services.AddSingleton(static provider =>
@@ -270,8 +269,7 @@ namespace VectorNNTPD.BackFillerService.Hosting
                 new RabbitMqServiceHostedAdapter(sp.GetRequiredService<RabbitMqService>()));
             builder.Services.AddSingleton<IHostedService>(static provider =>
                 provider.GetRequiredService<NntpProviderRegistry>());
-            builder.Services.TryAddEnumerable(
-                ServiceDescriptor.Singleton<IApplicationService, CloudflareDnsReconciliationApplicationService>());
+            // BackFiller does not manage Cloudflare A/AAAA records. Cloudflare remains the ACME DNS-01 provider.
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, AcmeCertificateApplicationService>());
             builder.Services.TryAddSingleton<INntpArticleRetriever, NntpArticleRetriever>();
@@ -293,8 +291,7 @@ namespace VectorNNTPD.BackFillerService.Hosting
                 provider.GetRequiredService<IAcmeCertificateReadiness>(),
                 provider.GetRequiredService<IBackFillerStartupJournal>(),
                 provider.GetRequiredService<ILogger<CacheListenerService>>(),
-                provider.GetRequiredService<TimeProvider>(),
-                provider.GetRequiredService<IListenerDnsPublication>()));
+                provider.GetRequiredService<TimeProvider>()));
             builder.Services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, CacheListenerService>(static provider =>
                     provider.GetRequiredService<CacheListenerService>()));
@@ -497,6 +494,32 @@ namespace VectorNNTPD.BackFillerService.Hosting
             }
 
             return serviceType.GenericTypeArguments[0] == typeof(ConsoleLoggerOptions);
+        }
+
+        /// <summary>
+        /// Removes the shared Cloudflare A/AAAA reconciliation registrations from BackFiller.
+        /// </summary>
+        /// <param name="services">BackFiller service collection after shared ACME and Cloudflare registration.</param>
+        /// <remarks>
+        /// <see cref="ICloudflareDnsClient"/> stays registered so ACME DNS-01 can create and delete TXT challenge records.
+        /// Other services keep the shared reconciliation registrations.
+        /// </remarks>
+        private static void RemoveCloudflareAddressRecordManagement(IServiceCollection services)
+        {
+            for (var i = services.Count - 1; i >= 0; i--)
+            {
+                var serviceType = services[i].ServiceType;
+                var implementationType = services[i].ImplementationType;
+                if (serviceType == typeof(ICloudflareDnsReconciler)
+                    || serviceType == typeof(CloudflareDnsReconciliationService)
+                    || serviceType == typeof(IListenerDnsPublication)
+                    || serviceType == typeof(IDnsPublicationLease)
+                    || serviceType == typeof(CloudflareDnsReconciliationApplicationService)
+                    || implementationType == typeof(CloudflareDnsReconciliationApplicationService))
+                {
+                    services.RemoveAt(i);
+                }
+            }
         }
     }
 }
