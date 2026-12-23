@@ -5,7 +5,6 @@ using VectorNNTPD.BackFillerService.Configuration;
 using VectorNNTPD.BackFillerService.Hosting;
 using VectorNNTPD.BackFillerService.Retention;
 using VectorNNTPD.BackFillerService.Acme;
-using VectorNNTPD.Common.Cloudflare;
 using VectorNNTPD.Common.Core;
 using VectorNNTPD.Common.Acme;
 using System.Net;
@@ -73,11 +72,6 @@ namespace VectorNNTPD.BackFillerService.Listener
 
         /// <summary>Logger for <see cref="CacheListenerLogMessages"/>.</summary>
         private readonly ILogger<CacheListenerService> _logger;
-
-        /// <summary>
-        /// Publishes Cloudflare A/AAAA after the listener binds. Null in tests that do not reconcile DNS.
-        /// </summary>
-        private readonly IListenerDnsPublication? _publication;
 
         /// <summary>
         /// Non-recursive lock for <see cref="_state"/> and <see cref="_listeners"/>.
@@ -204,11 +198,8 @@ namespace VectorNNTPD.BackFillerService.Listener
         /// Clock for session idle deadlines and warning rate limiting. Null uses <see cref="TimeProvider.System"/>.
         /// Production passes the retention <see cref="TimeProvider"/>.
         /// </param>
-        /// <param name="publication">
-        /// DNS publication invoked after a successful bind. Null skips publication.
-        /// Production passes <see cref="IListenerDnsPublication"/> when the listener-bound lease is registered.
-        /// </param>
         /// <exception cref="ArgumentNullException">Thrown when any required argument is null.</exception>
+        /// <remarks>Binding the cache listener does not create, update, or delete Cloudflare A or AAAA records.</remarks>
         internal CacheListenerService(
             BackFillerRuntimeOptions runtime,
             ITlsCertificateContextProvider certificates,
@@ -216,8 +207,7 @@ namespace VectorNNTPD.BackFillerService.Listener
             IAcmeCertificateReadiness readiness,
             IBackFillerStartupJournal journal,
             ILogger<CacheListenerService> logger,
-            TimeProvider? time = null,
-            IListenerDnsPublication? publication = null)
+            TimeProvider? time = null)
         {
             ArgumentNullException.ThrowIfNull(runtime);
             ArgumentNullException.ThrowIfNull(certificates);
@@ -232,7 +222,6 @@ namespace VectorNNTPD.BackFillerService.Listener
             _journal = journal;
             _logger = logger;
             _time = time ?? TimeProvider.System;
-            _publication = publication;
             _warnings = new CacheListenerConnectionWarningLimiter(logger, _time);
         }
 
@@ -349,11 +338,6 @@ namespace VectorNNTPD.BackFillerService.Listener
                 if (_listeners.Count == 0)
                 {
                     throw new InvalidOperationException("Cache Listener failed to bind any endpoint.");
-                }
-
-                if (_publication is not null)
-                {
-                    await _publication.PublishAfterListenerBoundAsync(cancellationToken).ConfigureAwait(false);
                 }
 
                 lock (_gate)

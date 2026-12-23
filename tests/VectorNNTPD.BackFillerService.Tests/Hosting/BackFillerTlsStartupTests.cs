@@ -201,10 +201,13 @@ namespace VectorNNTPD.BackFillerService.Tests.Hosting
                 Assert.InRange(acmeIndex, 0, listenerIndex - 1);
 
                 var application = host.Services.GetServices<IApplicationService>().ToArray();
-                Assert.IsType<CloudflareDnsReconciliationApplicationService>(application[0]);
-                Assert.IsType<ImmediateAcmeReadyApplicationService>(application[1]);
+                Assert.Equal(2, application.Length);
+                Assert.IsType<ImmediateAcmeReadyApplicationService>(application[0]);
                 var listener = host.Services.GetRequiredService<CacheListenerService>();
-                Assert.Same(listener, application[2]);
+                Assert.Same(listener, application[1]);
+                Assert.DoesNotContain(
+                    application,
+                    static service => service is VectorNNTPD.Common.Cloudflare.CloudflareDnsReconciliationApplicationService);
                 Assert.Equal(CacheListenerState.Running, listener.State);
                 Assert.All(listener.LocalEndPoints, endpoint =>
                 {
