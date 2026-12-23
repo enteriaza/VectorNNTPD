@@ -96,6 +96,26 @@ public sealed class NntpAuthinfoTests
     }
 
     [Fact]
+    public async Task AuthinfoPass_RepeatedFailures_CloseTheSession()
+    {
+        await using var duplex = await AuthinfoDuplex.CreateAsync(CreateAcceptingProvider());
+        var session = duplex.CreateSession(allowCleartextAuth: true);
+        var sessionTask = session.RunAsync();
+        await duplex.ReadGreetingAsync();
+
+        await duplex.WriteClientLineAsync("AUTHINFO USER fred");
+        Assert.StartsWith("381 ", await duplex.ReadClientLineAsync(), StringComparison.Ordinal);
+        for (var attempt = 0; attempt < NntpSession.MaxFailedAuthenticationAttempts; attempt++)
+        {
+            await duplex.WriteClientLineAsync("AUTHINFO PASS wrong");
+            Assert.StartsWith("481 ", await duplex.ReadClientLineAsync(), StringComparison.Ordinal);
+        }
+
+        await sessionTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(session.Authentication.IsAuthenticated);
+    }
+
+    [Fact]
     public async Task AuthinfoPass_WrongPassword_Returns481_LeavesUnauthenticated()
     {
         await using var duplex = await AuthinfoDuplex.CreateAsync(CreateAcceptingProvider());

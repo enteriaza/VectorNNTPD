@@ -108,7 +108,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task Eviction_OnlyAffectsDestinationVolume()
         {
             await using var h = await CreateHarnessAsync(fullSegments: 3, capacityBytes: 2 * 1024 * 1024);
-            var jbodB = Path.Combine(h.TempRoot, "jbod-b");
+            var jbodB = Path.Join(h.TempRoot, "jbod-b");
             Directory.CreateDirectory(jbodB);
             Assert.True(h.Store.TryClaimOldestHotSegmentForMigration(out var a));
             Assert.True(h.Store.TryClaimOldestHotSegmentForMigration(out var b));
@@ -251,7 +251,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task IndependentJbods_CanReserveConcurrently()
         {
             await using var h = await CreateHarnessAsync();
-            var jbodB = Path.Combine(h.TempRoot, "jbod-b");
+            var jbodB = Path.Join(h.TempRoot, "jbod-b");
             Directory.CreateDirectory(jbodB);
             var probe = new ScriptableFileSystemCapacityProbe
             {
@@ -333,7 +333,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task MigrationService_CapacityExhausted_PreservesHot_AndReleasesClaim()
         {
             await using var live = await CreateHarnessAsync();
-            var jbod = Path.Combine(live.TempRoot, "jbod-cap");
+            var jbod = Path.Join(live.TempRoot, "jbod-cap");
             Directory.CreateDirectory(jbod);
             // Ceiling far below any sealed segment length so reservation fails without reclaim help.
             var probe = new ScriptableFileSystemCapacityProbe
@@ -389,7 +389,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task HealthIneligible_BlocksEvenWhenCapacityAvailable()
         {
             await using var h = await CreateHarnessAsync();
-            var jbod = Path.Combine(h.TempRoot, "jbod-health-cap");
+            var jbod = Path.Join(h.TempRoot, "jbod-health-cap");
             Directory.CreateDirectory(jbod);
             var health = new ScriptableJbodMigrationDestinationHealth();
             health.SetIneligible("jbod-0000", "smart-health-critical", smart: SmartHealthState.Critical);
@@ -476,9 +476,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             int fullSegments = 1,
             int capacityBytes = 4 * 1024 * 1024)
         {
-            var temp = Path.Combine(Path.GetTempPath(), "cold-cap-" + Guid.NewGuid().ToString("N"));
-            var root = Path.Combine(temp, "hot");
-            var jbod = Path.Combine(temp, "jbod");
+            var temp = Path.Join(Path.GetTempPath(), "cold-cap-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(temp, "hot");
+            var jbod = Path.Join(temp, "jbod");
             Directory.CreateDirectory(root);
             Directory.CreateDirectory(jbod);
             var payload = new byte[96 * 1024];

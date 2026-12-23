@@ -107,6 +107,33 @@ public sealed class PostingTraceProtectorTests
     }
 
     [Fact]
+    public void CentralKeyRefresh_KeepsActiveTraceProcessingAndOnePreviousGeneration()
+    {
+        var protector = AesGcmPostingTraceProtector.CreateUnbound();
+        var payload = new PostingTracePayload(
+            IPAddress.Parse("192.0.2.55"),
+            563,
+            DateTimeOffset.UnixEpoch,
+            Guid.NewGuid(),
+            "poster");
+        Assert.Throws<InvalidOperationException>(() => protector.Protect(payload));
+
+        protector.ApplyCentralKey(TestHostFactory.TestXTraceKey);
+        var before = protector.Protect(payload);
+        protector.ApplyCentralKey(Convert.ToHexString(PreviousKey));
+        var after = protector.Protect(payload);
+
+        Assert.True(protector.TryUnprotect(before, out var recoveredBefore));
+        Assert.Equal("poster", recoveredBefore.AuthenticatedUsername);
+        Assert.True(protector.TryUnprotect(after, out _));
+        Assert.True(new AesGcmPostingTraceProtector(PreviousKey).TryUnprotect(after, out _));
+        Assert.False(new AesGcmPostingTraceProtector(CurrentKey).TryUnprotect(after, out _));
+
+        protector.ApplyCentralKey(Convert.ToHexString(PreviousKey));
+        Assert.True(protector.TryUnprotect(before, out _));
+    }
+
+    [Fact]
     public void InvalidToken_IsRejected()
     {
         var protector = new AesGcmPostingTraceProtector(CurrentKey);

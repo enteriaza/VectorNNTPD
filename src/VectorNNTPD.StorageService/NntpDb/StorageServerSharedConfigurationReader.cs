@@ -10,7 +10,8 @@ namespace VectorNNTPD.StorageService.NntpDb
     /// </summary>
     /// <remarks>
     /// The query selects <c>prometheusurl</c> as its first column; the Storage Prometheus push exporter interprets it.
-    /// The query does not select <c>maxartsize</c> or <c>sitename</c>, which remain discarded.
+    /// The query selects <c>maxartsize</c> so TAKETHIS can enforce the shared article-size limit.
+    /// <c>sitename</c> remains discarded.
     /// NNTPD and BackFiller keep the shared Common reader, which still selects those columns.
     /// This type does not create schema or run migrations. RabbitMQ settings are MySQL-exclusive.
     /// </remarks>
@@ -29,7 +30,16 @@ namespace VectorNNTPD.StorageService.NntpDb
             + "rabbitmqpublishconfirmtimeoutseconds, rabbitmqmaximumshutdowndraintimeoutseconds, rabbitmqdegradedthreshold, rabbitmqunhealthythreshold, "
             + "rabbitmqworkrequestmaxpayloadbytes, rabbitmqarticleworkdeliverylimit, rabbitmqarticleworkqueuemaxlength, rabbitmqarticleworkqueuemessagettlmilliseconds, "
             + "rabbitmqconsumerprefetchcount, rabbitmqdiagnosticpayloadcorrelationid "
-            + "FROM nntpsharedconfig LIMIT 2";
+            + ", maxartsize, xtracekey, accountcacheencryptionkey FROM nntpsharedconfig LIMIT 2";
+
+        /// <summary>Ordinal of <c>maxartsize</c> in <see cref="SelectSql"/>.</summary>
+        private const int MaxArticleBytesOrdinal = 42;
+
+        /// <summary>Ordinal of <c>xtracekey</c> in <see cref="SelectSql"/>.</summary>
+        private const int XTraceKeyOrdinal = 43;
+
+        /// <summary>Ordinal of <c>accountcacheencryptionkey</c> in <see cref="SelectSql"/>.</summary>
+        private const int AccountCacheEncryptionKeyOrdinal = 44;
 
         /// <summary>Reads one StorageServer <c>nntpsharedconfig</c> row and validates the columns this host applies.</summary>
         /// <param name="session">Open NntpDB session or row-source test double.</param>
@@ -61,7 +71,7 @@ namespace VectorNNTPD.StorageService.NntpDb
             return Accept(rows);
         }
 
-        /// <summary>Validates one candidate after discarding <c>maxartsize</c> and <c>sitename</c> (<c>prometheusurl</c> is kept).</summary>
+        /// <summary>Validates one candidate after discarding <c>sitename</c> (<c>prometheusurl</c> and <c>maxartsize</c> are kept).</summary>
         /// <param name="rows">Candidate rows (empty, one, or more than one).</param>
         /// <returns>Validated shared configuration, or the Common validator's multi-row failure path.</returns>
         internal static NntpSharedConfiguration Accept(IReadOnlyList<NntpSharedConfigurationCandidate> rows)
@@ -122,7 +132,7 @@ namespace VectorNNTPD.StorageService.NntpDb
                 DiagnosticPayloadCorrelationId: reader.IsDBNull(41) ? null : reader.GetString(41));
 
             return new(
-                MaxArticleBytes: 1,
+                MaxArticleBytes: reader.IsDBNull(MaxArticleBytesOrdinal) ? 0 : Convert.ToInt64(reader.GetValue(MaxArticleBytesOrdinal), CultureInfo.InvariantCulture),
                 SiteName: "unused",
                 PrometheusUrl: reader.IsDBNull(0) ? null : reader.GetString(0),
                 AcmeDirectoryUrl: reader.IsDBNull(1) ? null : reader.GetString(1),
@@ -135,19 +145,20 @@ namespace VectorNNTPD.StorageService.NntpDb
                 RabbitMqPassword: reader.IsDBNull(8) ? null : reader.GetString(8),
                 RabbitMqUsername: reader.IsDBNull(9) ? null : reader.GetString(9),
                 RabbitMqConnectivity: connectivity,
-                RabbitMqWorkload: workload);
+                RabbitMqWorkload: workload,
+                XTraceKey: reader.IsDBNull(XTraceKeyOrdinal) ? null : reader.GetString(XTraceKeyOrdinal),
+                AccountCacheEncryptionKey: reader.IsDBNull(AccountCacheEncryptionKeyOrdinal) ? null : reader.GetString(AccountCacheEncryptionKeyOrdinal));
         }
 
         /// <summary>
-        /// Replaces unused NNTPD/BackFiller columns with inert placeholders so shared validation still runs.
-        /// <c>prometheusurl</c> is kept for the Storage Prometheus push exporter.
+        /// Replaces the unused <c>sitename</c> column with an inert placeholder so shared validation still runs.
+        /// <c>prometheusurl</c> is kept for the Storage Prometheus push exporter, and <c>maxartsize</c> is kept for TAKETHIS.
         /// </summary>
         /// <param name="row">Candidate row from MySQL or a test source.</param>
-        /// <returns>Candidate with <c>maxartsize</c>/<c>sitename</c> discarded and <c>prometheusurl</c> preserved.</returns>
+        /// <returns>Candidate with <c>sitename</c> discarded and <c>prometheusurl</c> and <c>maxartsize</c> preserved.</returns>
         private static NntpSharedConfigurationCandidate DiscardUnusedColumns(NntpSharedConfigurationCandidate row) =>
             row with
             {
-                MaxArticleBytes = 1,
                 SiteName = "unused",
             };
 

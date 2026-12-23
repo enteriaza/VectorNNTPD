@@ -245,7 +245,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
                 }
 
                 var probeShard = SegmentPathLayout.GetColdShardDirectory(dest.JbodPath, 0);
-                var probe = Path.Combine(probeShard, ".migration-write-probe");
+                var probe = StorageRelativePath.CombineUnder(probeShard, ".migration-write-probe");
                 File.WriteAllText(probe, "ok");
                 File.Delete(probe);
             }
@@ -875,7 +875,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot
             {
                 var shardDir = SegmentPathLayout.GetColdShardDirectory(_destination.JbodPath, segmentId);
                 Directory.CreateDirectory(shardDir);
-                var probe = Path.Combine(shardDir, ".write-probe");
+                var probe = StorageRelativePath.CombineUnder(shardDir, ".write-probe");
                 File.WriteAllText(probe, "ok");
                 File.Delete(probe);
             }

@@ -261,8 +261,21 @@ public sealed class RabbitMqServiceConcurrencyTests
             }
         });
 
-        first.SimulateLost();
         using var safety = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        while (true)
+        {
+            lock (observed)
+            {
+                if (observed.Count > 0)
+                {
+                    break;
+                }
+            }
+
+            await Task.Delay(1, safety.Token);
+        }
+
+        first.SimulateLost();
         await secondConnected.Task.WaitAsync(safety.Token);
         stop.TrySetResult();
         await sampler.WaitAsync(safety.Token);

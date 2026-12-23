@@ -52,7 +52,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
         /// <param name="fileName">SQLite database file name.</param>
         private static byte[] LoadFixture(string fileName)
         {
-            var path = Path.Combine(AppContext.BaseDirectory, "Storage", "Smart", "Fixtures", fileName);
+            var path = Path.Join(AppContext.BaseDirectory, "Storage", "Smart", "Fixtures", fileName);
             Assert.True(File.Exists(path), "Missing fixture: " + path);
             return File.ReadAllBytes(path);
         }

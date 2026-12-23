@@ -133,90 +133,76 @@ namespace VectorNNTPD.TransitService.Newsgroups
             return Match(text, pattern);
         }
 
+        /// <summary>
+        /// Iterative glob match. The most recent <c>*</c> is the only backtrack point, so the
+        /// work is bounded by the product of the text and pattern lengths.
+        /// </summary>
         private static bool Match(ReadOnlySpan<byte> text, ReadOnlySpan<byte> pattern)
         {
-            while (!pattern.IsEmpty)
+            var textIndex = 0;
+            var patternIndex = 0;
+            var starPattern = -1;
+            var starText = 0;
+
+            while (textIndex < text.Length)
             {
-                if (pattern[0] == (byte)'*')
+                if (patternIndex < pattern.Length && pattern[patternIndex] == (byte)'*')
                 {
-                    while (pattern.Length > 1 && pattern[1] == (byte)'*')
+                    while (patternIndex + 1 < pattern.Length && pattern[patternIndex + 1] == (byte)'*')
                     {
-                        pattern = pattern[1..];
+                        patternIndex++;
                     }
 
-                    pattern = pattern[1..];
-                    if (pattern.IsEmpty)
+                    patternIndex++;
+                    if (patternIndex == pattern.Length)
                     {
                         return true;
                     }
 
-                    var remaining = text;
-                    while (true)
-                    {
-                        if (Match(remaining, pattern))
-                        {
-                            return true;
-                        }
-
-                        if (remaining.IsEmpty)
-                        {
-                            return false;
-                        }
-
-                        remaining = ConsumeCharacter(remaining);
-                    }
-                }
-
-                if (text.IsEmpty)
-                {
-                    return false;
-                }
-
-                if (pattern[0] == (byte)'?')
-                {
-                    text = ConsumeCharacter(text);
-                    pattern = pattern[1..];
+                    starPattern = patternIndex;
+                    starText = textIndex;
                     continue;
                 }
 
-                if (!TryConsumeLiteral(ref text, pattern[0]))
+                if (patternIndex < pattern.Length)
+                {
+                    if (pattern[patternIndex] == (byte)'?')
+                    {
+                        textIndex += CharacterWidthAt(text, textIndex);
+                        patternIndex++;
+                        continue;
+                    }
+
+                    if (NntpAscii.FoldUpper(text[textIndex]) == NntpAscii.FoldUpper(pattern[patternIndex]))
+                    {
+                        textIndex++;
+                        patternIndex++;
+                        continue;
+                    }
+                }
+
+                if (starPattern < 0)
                 {
                     return false;
                 }
 
-                pattern = pattern[1..];
+                starText += CharacterWidthAt(text, starText);
+                textIndex = starText;
+                patternIndex = starPattern;
             }
 
-            return text.IsEmpty;
+            while (patternIndex < pattern.Length && pattern[patternIndex] == (byte)'*')
+            {
+                patternIndex++;
+            }
+
+            return patternIndex == pattern.Length;
         }
 
-        private static bool TryConsumeLiteral(ref ReadOnlySpan<byte> text, byte literal)
+        private static int CharacterWidthAt(ReadOnlySpan<byte> text, int index)
         {
-            if (text.IsEmpty)
-            {
-                return false;
-            }
-
-            var foldedText = NntpAscii.FoldUpper(text[0]);
-            var foldedLiteral = NntpAscii.FoldUpper(literal);
-            if (foldedText != foldedLiteral)
-            {
-                return false;
-            }
-
-            text = text[1..];
-            return true;
-        }
-
-        private static ReadOnlySpan<byte> ConsumeCharacter(ReadOnlySpan<byte> text)
-        {
-            if (text.IsEmpty)
-            {
-                return text;
-            }
-
-            var width = Utf8CharacterWidth(text[0]);
-            return width >= text.Length ? ReadOnlySpan<byte>.Empty : text[width..];
+            var width = Utf8CharacterWidth(text[index]);
+            return index + width >= text.Length ? text.Length - index : width;
         }
 
         private static int Utf8CharacterWidth(byte lead)

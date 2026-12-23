@@ -289,10 +289,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             /// <summary>Publishes <paramref name="segmentCount"/> sealed hot segments, migrates each to cold.</summary>
             public static async Task<Harness> CreateAsync(int segmentCount)
             {
-                var temp = Path.Combine(Path.GetTempPath(), "h1-cold-" + Guid.NewGuid().ToString("N"));
-                var hotRoot = Path.Combine(temp, "hot");
-                var jbod = Path.Combine(temp, "jbod");
-                var indexDir = Path.Combine(temp, "index");
+                var temp = Path.Join(Path.GetTempPath(), "h1-cold-" + Guid.NewGuid().ToString("N"));
+                var hotRoot = Path.Join(temp, "hot");
+                var jbod = Path.Join(temp, "jbod");
+                var indexDir = Path.Join(temp, "index");
                 Directory.CreateDirectory(hotRoot);
                 Directory.CreateDirectory(jbod);
                 Directory.CreateDirectory(indexDir);
@@ -392,7 +392,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
 
             /// <summary>Creates a SQLite index in <paramref name="directory"/>.</summary>
             private static StorageSqliteIndex CreateIndex(string directory, string fileName = "ArticlesDB.sqlite") =>
-                new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(directory, fileName));
+                new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Join(directory, fileName));
 
             /// <summary>Counts near-full hot segment files.</summary>
             private static int CountFull(string root, int capacity)

@@ -461,7 +461,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         /// <param name="prefix">The prefix argument.</param>
         /// <returns>Computed string.</returns>
         private static string NewRoot(string prefix) =>
-            Path.Combine(Path.GetTempPath(), "memdump-" + prefix + "-" + Guid.NewGuid().ToString("N"));
+            Path.Join(Path.GetTempPath(), "memdump-" + prefix + "-" + Guid.NewGuid().ToString("N"));
 
         /// <summary>
         /// Supports SumHsgBytes.

@@ -154,7 +154,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task MissingMigrationIndex_ReconstructsFromSqliteAndHotFile()
         {
             await using var scenario = await DualCopyScenario.CreateAsync();
-            var migIndexPath = Path.Combine(scenario.HotRoot, "hot-segment-migration-index.json");
+            var migIndexPath = Path.Join(scenario.HotRoot, "hot-segment-migration-index.json");
             Assert.True(File.Exists(migIndexPath));
             File.Delete(migIndexPath);
 
@@ -181,9 +181,9 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task StaleMigrationIndex_NullHotPath_StillFindsCanonicalHotFile()
         {
             await using var scenario = await DualCopyScenario.CreateAsync();
-            var migIndexPath = Path.Combine(scenario.HotRoot, "hot-segment-migration-index.json");
+            var migIndexPath = Path.Join(scenario.HotRoot, "hot-segment-migration-index.json");
             var json = await File.ReadAllTextAsync(migIndexPath);
-            using (var doc = JsonDocument.Parse(json))
+            using (JsonDocument.Parse(json))
             {
                 var records = JsonSerializer.Deserialize<List<HotSegmentMigrationRecord>>(json);
                 Assert.NotNull(records);
@@ -281,10 +281,10 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             /// </summary>
             public static async Task<DualCopyScenario> CreateAsync()
             {
-                var temp = Path.Combine(Path.GetTempPath(), "h2-dual-" + Guid.NewGuid().ToString("N"));
-                var hotRoot = Path.Combine(temp, "hot");
-                var indexDir = Path.Combine(temp, "index");
-                var jbod = Path.Combine(temp, "jbod");
+                var temp = Path.Join(Path.GetTempPath(), "h2-dual-" + Guid.NewGuid().ToString("N"));
+                var hotRoot = Path.Join(temp, "hot");
+                var indexDir = Path.Join(temp, "index");
+                var jbod = Path.Join(temp, "jbod");
                 Directory.CreateDirectory(hotRoot);
                 Directory.CreateDirectory(indexDir);
                 Directory.CreateDirectory(jbod);
@@ -411,7 +411,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
 
             /// <summary>Creates a SQLite index.</summary>
             private static StorageSqliteIndex CreateIndex(string directory, string fileName = "ArticlesDB.sqlite") =>
-                new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(directory, fileName));
+                new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Join(directory, fileName));
 
             /// <summary>Counts near-full hot segment files.</summary>
             private static int CountFull(string root, int capacity)

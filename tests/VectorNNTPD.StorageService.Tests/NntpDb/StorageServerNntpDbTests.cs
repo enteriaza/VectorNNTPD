@@ -191,7 +191,7 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
         public void Shared_configuration_query_omits_unused_article_columns_but_selects_prometheusurl()
         {
             var sql = StorageServerSharedConfigurationReader.SelectSql;
-            Assert.DoesNotContain("maxartsize", sql, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("maxartsize", sql, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("sitename", sql, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("prometheusurl", sql, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("acmedirectoryurl", sql, StringComparison.Ordinal);
@@ -263,8 +263,9 @@ namespace VectorNNTPD.StorageService.Tests.NntpDb
             // Shared prefix: prometheusurl, acmedirectoryurl, acmerenewalthresholddays, cloudflarezoneid,
             // dnssuffix, acmeaccount, acmecertpass, cloudflareapikey.
             const int sharedPrefixColumns = 8;
-            Assert.Equal(sharedPrefixColumns + expected.Length, columns.Length);
-            Assert.Equal(expected, columns[sharedPrefixColumns..]);
+            Assert.Equal(sharedPrefixColumns + expected.Length + 3, columns.Length);
+            Assert.Equal(expected, columns[sharedPrefixColumns..^3]);
+            Assert.Equal(["maxartsize", "xtracekey", "accountcacheencryptionkey"], columns[^3..]);
         }
 
         [Fact]

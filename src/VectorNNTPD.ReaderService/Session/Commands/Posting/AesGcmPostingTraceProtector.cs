@@ -2,7 +2,6 @@ using System.Buffers.Text;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
-using Microsoft.Extensions.Options;
 using VectorNNTPD.ReaderService.Configuration;
 
 namespace VectorNNTPD.ReaderService.Session.Commands.Posting
@@ -19,7 +18,7 @@ namespace VectorNNTPD.ReaderService.Session.Commands.Posting
     /// <see cref="TryUnprotect"/> tries the current key, then the optional previous key.
     /// This type does not log keys, tokens, or decrypted payloads.
     /// </remarks>
-    public sealed class AesGcmPostingTraceProtector : IPostingTraceProtector
+    public sealed class AesGcmPostingTraceProtector : IPostingTraceProtector, VectorNNTPD.ReaderService.NntpDb.INntpCentralKeyConsumer
     {
         /// <summary>Header-safe envelope prefix for the current token version.</summary>
         public const string TokenPrefix = "v1.";
@@ -32,8 +31,8 @@ namespace VectorNNTPD.ReaderService.Session.Commands.Posting
         private static readonly byte[] AssociatedData = "VectorNNTP.XTrace.v1"u8.ToArray();
         private static readonly UTF8Encoding Utf8Strict = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
-        private readonly byte[] _currentKey;
-        private readonly byte[]? _previousKey;
+        private KeySet? _keys;
+        private readonly object _rotationGate = new();
 
         /// <summary>Creates a protector from already-decoded AES-256 keys.</summary>
         public AesGcmPostingTraceProtector(byte[] currentKey, byte[]? previousKey = null)
@@ -49,34 +48,77 @@ namespace VectorNNTPD.ReaderService.Session.Commands.Posting
                 throw new ArgumentException("X-Trace previous key must be 32 bytes.", nameof(previousKey));
             }
 
-            _currentKey = currentKey;
-            _previousKey = previousKey;
+            _keys = new KeySet(currentKey.ToArray(), previousKey?.ToArray());
         }
 
-        /// <summary>Creates a protector from validated <see cref="NntpdOptions"/>.</summary>
-        public static AesGcmPostingTraceProtector Create(NntpdOptions options)
+        private AesGcmPostingTraceProtector()
         {
-            ArgumentNullException.ThrowIfNull(options);
-            if (!XTraceKeyParser.TryDecode(options.XTraceKey, out var current))
+        }
+
+        /// <summary>Creates a protector that receives its key from <c>nntpsharedconfig</c> before use.</summary>
+        internal static AesGcmPostingTraceProtector CreateUnbound() => new();
+
+        /// <summary>Creates a protector from encoded AES-256 keys.</summary>
+        public static AesGcmPostingTraceProtector Create(string currentKey, string? previousKey = null)
+        {
+            if (!XTraceKeyParser.TryDecode(currentKey, out var current))
             {
-                throw new InvalidOperationException("XTraceKey is missing or is not a 32-byte AES-256 key.");
+                throw new InvalidOperationException("nntpsharedconfig.xtracekey is missing or is not a 32-byte AES-256 key.");
             }
 
             byte[]? previous = null;
-            if (!string.IsNullOrWhiteSpace(options.XTracePreviousKey)
-                && !XTraceKeyParser.TryDecode(options.XTracePreviousKey, out previous))
+            if (!string.IsNullOrWhiteSpace(previousKey)
+                && !XTraceKeyParser.TryDecode(previousKey, out previous))
             {
-                throw new InvalidOperationException("XTracePreviousKey is not a 32-byte AES-256 key.");
+                throw new InvalidOperationException("The previous X-Trace key is not a 32-byte AES-256 key.");
             }
 
             return new AesGcmPostingTraceProtector(current, previous);
         }
 
-        /// <summary>Creates a protector from options monitored at resolve time.</summary>
-        public static AesGcmPostingTraceProtector Create(IOptions<NntpdOptions> options)
+        /// <inheritdoc />
+        void VectorNNTPD.ReaderService.NntpDb.INntpCentralKeyConsumer.ApplyCentralKeys(string xtraceKey, string accountCacheEncryptionKey) =>
+            ApplyCentralKey(xtraceKey);
+
+        /// <summary>
+        /// Publishes <paramref name="currentKey"/> as the active X-Trace key.
+        /// When the key changes, the previously active key remains available for decryption only.
+        /// </summary>
+        internal void ApplyCentralKey(string currentKey)
         {
-            ArgumentNullException.ThrowIfNull(options);
-            return Create(options.Value);
+            if (!XTraceKeyParser.TryDecode(currentKey, out var current))
+            {
+                throw new InvalidOperationException("nntpsharedconfig.xtracekey is missing or is not a 32-byte AES-256 key.");
+            }
+
+            lock (_rotationGate)
+            {
+                var existing = _keys;
+                byte[]? previous = existing?.Previous;
+                if (existing is not null && !CryptographicOperations.FixedTimeEquals(existing.Current, current))
+                {
+                    previous = existing.Current;
+                }
+
+                Volatile.Write(ref _keys, new KeySet(current, previous));
+            }
+        }
+
+        private KeySet RequireKeys() =>
+            Volatile.Read(ref _keys)
+            ?? throw new InvalidOperationException("nntpsharedconfig.xtracekey has not been loaded.");
+
+        private sealed class KeySet
+        {
+            internal KeySet(byte[] current, byte[]? previous)
+            {
+                Current = current;
+                Previous = previous;
+            }
+
+            internal byte[] Current { get; }
+
+            internal byte[]? Previous { get; }
         }
 
         /// <inheritdoc />
@@ -117,8 +159,9 @@ namespace VectorNNTPD.ReaderService.Session.Commands.Posting
             var nonce = packed[..NonceLength];
             var tag = packed[^TagLength..];
             var ciphertext = packed[NonceLength..^TagLength];
-            return TryDecrypt(nonce, ciphertext, tag, _currentKey, out payload)
-                || (_previousKey is not null && TryDecrypt(nonce, ciphertext, tag, _previousKey, out payload));
+            var keys = RequireKeys();
+            return TryDecrypt(nonce, ciphertext, tag, keys.Current, out payload)
+                || (keys.Previous is not null && TryDecrypt(nonce, ciphertext, tag, keys.Previous, out payload));
         }
 
         private static bool TryDecrypt(
@@ -159,7 +202,8 @@ namespace VectorNNTPD.ReaderService.Session.Commands.Posting
             RandomNumberGenerator.Fill(nonce);
             Span<byte> ciphertext = stackalloc byte[plaintext.Length];
             Span<byte> tag = stackalloc byte[TagLength];
-            using (var aes = new AesGcm(_currentKey, TagLength))
+            var keys = RequireKeys();
+            using (var aes = new AesGcm(keys.Current, TagLength))
             {
                 aes.Encrypt(nonce, plaintext, ciphertext, tag, AssociatedData);
             }

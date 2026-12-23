@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using VectorNNTPD.StorageService.Storage;
 
 namespace VectorNNTPD.StorageService.Configuration
 {
@@ -21,6 +22,17 @@ namespace VectorNNTPD.StorageService.Configuration
             if (string.IsNullOrWhiteSpace(options.ProgressFileName))
             {
                 failures.Add($"{nameof(StorageReconciliationOptions.ProgressFileName)} is required.");
+            }
+            else
+            {
+                try
+                {
+                    _ = StorageRelativePath.RequireSingleRelativeSegment(options.ProgressFileName);
+                }
+                catch (ArgumentException)
+                {
+                    failures.Add($"{nameof(StorageReconciliationOptions.ProgressFileName)} must be a single file name within {nameof(StorageReconciliationOptions.ProgressDirectory)}.");
+                }
             }
 
             if (options.MaxBytesPerSecond < 0)

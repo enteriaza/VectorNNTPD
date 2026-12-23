@@ -191,7 +191,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
                     "https://acme-v02.api.letsencrypt.org/directory",
                     14,
                     "0123456789abcdef0123456789abcdef",
-                    sharedDnsSuffix),
+                    sharedDnsSuffix,
+                    XTraceKey: SuccessfulNntpDbConnectionFactory.TestXTraceKey,
+                    AccountCacheEncryptionKey: SuccessfulNntpDbConnectionFactory.TestAccountCacheEncryptionKey),
             };
             var rabbit = Options.Create(new RabbitMqOptions
             {

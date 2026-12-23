@@ -88,7 +88,9 @@ public sealed class AcmeConfigurationTests
                 "https://acme.example.test/directory",
                 0,
                 "0123456789abcdef0123456789abcdef",
-                "usenet.ninja"),
+                "usenet.ninja",
+                XTraceKey: TestHostFactory.TestXTraceKey,
+                AccountCacheEncryptionKey: TestHostFactory.TestAccountCacheEncryptionKey),
         ]));
         Assert.Contains("acmerenewalthresholddays", ex.Message, StringComparison.Ordinal);
     }
@@ -105,7 +107,9 @@ public sealed class AcmeConfigurationTests
                 "https://acme.example.test/directory",
                 91,
                 "0123456789abcdef0123456789abcdef",
-                "usenet.ninja"),
+                "usenet.ninja",
+                XTraceKey: TestHostFactory.TestXTraceKey,
+                AccountCacheEncryptionKey: TestHostFactory.TestAccountCacheEncryptionKey),
         ]);
         Assert.Equal(91, configuration.AcmeRenewalThresholdDays);
     }
@@ -134,7 +138,9 @@ public sealed class AcmeConfigurationTests
                 "http://acme.example.test/directory",
                 14,
                 "0123456789abcdef0123456789abcdef",
-                "usenet.ninja"),
+                "usenet.ninja",
+                XTraceKey: TestHostFactory.TestXTraceKey,
+                AccountCacheEncryptionKey: TestHostFactory.TestAccountCacheEncryptionKey),
         ]);
         Assert.Equal("http://acme.example.test/directory", configuration.AcmeDirectoryUrl);
     }

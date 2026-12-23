@@ -78,7 +78,7 @@ public sealed class TlsCertificateLifetimeTests
         await using var provider = CreateProvider();
         provider.PublishFromPfx(CreatePfx("a.usenet.ninja"), AcmeConfigurationTests.TestPfxPassword);
         // codeql[cs/missed-using-statement] Lease must be disposed twice explicitly before publication retires the holder.
-        var lease = provider.Acquire();
+        using var lease = provider.Acquire();
         var holder = lease.Holder;
 
         lease.Dispose();

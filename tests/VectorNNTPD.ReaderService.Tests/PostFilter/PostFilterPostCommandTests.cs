@@ -768,7 +768,7 @@ public sealed class PostFilterPostCommandTests
                 articleIngestion: queue,
                 historyDb: historyDb,
                 postingTraceProtector: AesGcmPostingTraceProtector.Create(
-                    new NntpdOptions { XTraceKey = TestHostFactory.TestXTraceKey }),
+                    TestHostFactory.TestXTraceKey),
                 postFilter: wired,
                 postFilterMetrics: metrics,
                 postFilterEvidence: postFilterEvidence,

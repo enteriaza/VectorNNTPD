@@ -141,7 +141,7 @@ internal sealed class PostFilterPostDuplex : IAsyncDisposable
             articleIngestion: queue,
             historyDb: historyDb,
             postingTraceProtector: AesGcmPostingTraceProtector.Create(
-                new NntpdOptions { XTraceKey = TestHostFactory.TestXTraceKey }),
+                TestHostFactory.TestXTraceKey),
             postFilter: wired,
             postFilterMetrics: metrics,
             postFilterEvidence: postFilterEvidence);

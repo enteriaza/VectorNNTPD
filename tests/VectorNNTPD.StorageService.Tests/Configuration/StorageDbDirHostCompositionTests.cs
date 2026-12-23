@@ -23,7 +23,7 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
         public void Base_json_owns_DbDir_ArticleDB_MetadataDb_and_environment_files_do_not_duplicate()
         {
             var root = FindRepoRoot();
-            var baseJson = File.ReadAllText(Path.Combine(root, "src", "VectorNNTPD.StorageService", "VectorNNTPD.StorageService.json"));
+            var baseJson = File.ReadAllText(Path.Join(root, "src", "VectorNNTPD.StorageService", "VectorNNTPD.StorageService.json"));
             Assert.Contains("\"DbDir\"", baseJson, StringComparison.Ordinal);
             Assert.Contains("\"ArticleDB\"", baseJson, StringComparison.Ordinal);
             Assert.Contains("\"MetadataDb\"", baseJson, StringComparison.Ordinal);
@@ -32,8 +32,8 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
             Assert.DoesNotContain("\"StorageIndex\"", baseJson, StringComparison.Ordinal);
             Assert.DoesNotContain("\"StorageSmart\"", baseJson, StringComparison.Ordinal);
 
-            var development = File.ReadAllText(Path.Combine(root, "src", "VectorNNTPD.StorageService", "VectorNNTPD.StorageService.Development.json"));
-            var production = File.ReadAllText(Path.Combine(root, "src", "VectorNNTPD.StorageService", "VectorNNTPD.StorageService.Production.json"));
+            var development = File.ReadAllText(Path.Join(root, "src", "VectorNNTPD.StorageService", "VectorNNTPD.StorageService.Development.json"));
+            var production = File.ReadAllText(Path.Join(root, "src", "VectorNNTPD.StorageService", "VectorNNTPD.StorageService.Production.json"));
             Assert.DoesNotContain("\"DbDir\"", development, StringComparison.Ordinal);
             Assert.DoesNotContain("\"DbDir\"", production, StringComparison.Ordinal);
             Assert.DoesNotContain("\"ArticleDB\"", development, StringComparison.Ordinal);
@@ -52,14 +52,14 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
         [Fact]
         public void Host_composition_shares_StorageMetadataDB_for_smart_and_inventory()
         {
-            var dbDir = Path.Combine(Path.GetTempPath(), "host-dbdir-" + Guid.NewGuid().ToString("N"));
+            var dbDir = Path.Join(Path.GetTempPath(), "host-dbdir-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dbDir);
-            var smartHistoryJunk = Path.Combine(Path.GetTempPath(), "smart-history-" + Guid.NewGuid().ToString("N"));
-            var volumeIndexJunk = Path.Combine(Path.GetTempPath(), "volume-index-" + Guid.NewGuid().ToString("N"));
+            var smartHistoryJunk = Path.Join(Path.GetTempPath(), "smart-history-" + Guid.NewGuid().ToString("N"));
+            var volumeIndexJunk = Path.Join(Path.GetTempPath(), "volume-index-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(smartHistoryJunk);
             Directory.CreateDirectory(volumeIndexJunk);
-            File.WriteAllText(Path.Combine(smartHistoryJunk, "ignored.json"), "[]");
-            File.WriteAllText(Path.Combine(volumeIndexJunk, "volumes.json"), "{}");
+            File.WriteAllText(Path.Join(smartHistoryJunk, "ignored.json"), "[]");
+            File.WriteAllText(Path.Join(volumeIndexJunk, "volumes.json"), "{}");
 
             try
             {
@@ -89,10 +89,10 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
                 smart.EnsureReady();
                 volumes.Open();
                 Assert.True(File.Exists(expectedMetadata));
-                Assert.False(File.Exists(Path.Combine(dbDir, "SmartDB.sqlite")));
-                Assert.False(File.Exists(Path.Combine(dbDir, "VolumesDB.sqlite")));
-                Assert.True(File.Exists(Path.Combine(smartHistoryJunk, "ignored.json")));
-                Assert.True(File.Exists(Path.Combine(volumeIndexJunk, "volumes.json")));
+                Assert.False(File.Exists(Path.Join(dbDir, "SmartDB.sqlite")));
+                Assert.False(File.Exists(Path.Join(dbDir, "VolumesDB.sqlite")));
+                Assert.True(File.Exists(Path.Join(smartHistoryJunk, "ignored.json")));
+                Assert.True(File.Exists(Path.Join(volumeIndexJunk, "volumes.json")));
             }
             finally
             {

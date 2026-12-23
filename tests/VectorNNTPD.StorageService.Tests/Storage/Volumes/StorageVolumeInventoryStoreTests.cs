@@ -13,11 +13,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
         [Fact]
         public void Save_IsAtomic_AndSurvivesReload()
         {
-            var dir = Path.Combine(Path.GetTempPath(), "vectornntp-inventory-" + Guid.NewGuid().ToString("N"));
+            var dir = Path.Join(Path.GetTempPath(), "vectornntp-inventory-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
             try
             {
-                var store = new SqliteStorageVolumeInventoryStore(Path.Combine(dir, "StorageMetadataDB.sqlite"));
+                var store = new SqliteStorageVolumeInventoryStore(Path.Join(dir, "StorageMetadataDB.sqlite"));
                 var document = new StorageVolumeInventoryDocument
                 {
                     Version = 1,

@@ -17,7 +17,7 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             error = null;
             try
             {
-                var path = Path.Combine(volumeRoot, FileName);
+                var path = StorageRelativePath.CombineUnder(volumeRoot, FileName);
                 if (!File.Exists(path))
                 {
                     error = "manifest-missing";
@@ -51,7 +51,7 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             ArgumentNullException.ThrowIfNull(document);
             ArgumentException.ThrowIfNullOrWhiteSpace(volumeRoot);
             Directory.CreateDirectory(volumeRoot);
-            var path = Path.Combine(volumeRoot, FileName);
+            var path = StorageRelativePath.CombineUnder(volumeRoot, FileName);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(document, StorageVolumeInventoryJson.Options);
             var temp = path + ".tmp";
             File.WriteAllBytes(temp, bytes);

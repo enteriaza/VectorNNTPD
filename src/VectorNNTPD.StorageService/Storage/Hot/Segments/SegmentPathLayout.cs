@@ -20,7 +20,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         public static string GetHotSegmentPath(string storeRoot, uint segmentId)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(storeRoot);
-            return Path.Combine(
+            return StorageRelativePath.CombineUnder(
                 Path.GetFullPath(storeRoot.Trim()),
                 "seg-" + segmentId.ToString("00000000") + ".hsg");
         }
@@ -109,7 +109,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(jbodPath);
             var root = Path.GetFullPath(jbodPath.Trim());
-            return Path.Combine(root, FormatColdShardName(GetColdShard(segmentId)));
+            return StorageRelativePath.CombineUnder(root, FormatColdShardName(GetColdShard(segmentId)));
         }
 
         /// <summary>
@@ -117,7 +117,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         /// </summary>
         public static string GetColdSegmentPath(string jbodPath, uint segmentId)
         {
-            return Path.Combine(
+            return StorageRelativePath.CombineUnder(
                 GetColdShardDirectory(jbodPath, segmentId),
                 "seg-" + segmentId.ToString("00000000") + ".hsg");
         }
@@ -138,7 +138,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
             Directory.CreateDirectory(root);
             for (var i = 0; i < ColdShardCount; i++)
             {
-                Directory.CreateDirectory(Path.Combine(root, FormatColdShardName((byte)i)));
+                Directory.CreateDirectory(StorageRelativePath.CombineUnder(root, FormatColdShardName((byte)i)));
             }
         }
 
@@ -156,7 +156,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
             for (var i = 0; i < ColdShardCount; i++)
             {
-                var shardDir = Path.Combine(root, FormatColdShardName((byte)i));
+                var shardDir = StorageRelativePath.CombineUnder(root, FormatColdShardName((byte)i));
                 if (!Directory.Exists(shardDir))
                 {
                     continue;
@@ -188,7 +188,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
             for (var i = 0; i < ColdShardCount; i++)
             {
-                var shardDir = Path.Combine(root, FormatColdShardName((byte)i));
+                var shardDir = StorageRelativePath.CombineUnder(root, FormatColdShardName((byte)i));
                 if (!Directory.Exists(shardDir))
                 {
                     continue;

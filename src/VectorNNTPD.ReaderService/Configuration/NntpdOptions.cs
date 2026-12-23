@@ -27,7 +27,6 @@ namespace VectorNNTPD.ReaderService.Configuration
     /// Never log complete <see cref="NntpdOptions"/> instances:
     /// <see cref="AcmeCloudflareOptions.AcmeEmail"/>,
     /// <see cref="AcmeCloudflareOptions.CloudFlareApiKey"/>, <see cref="AcmeCloudflareOptions.AcmeCertificatePassword"/>,
-    /// <see cref="XTraceKey"/> / <see cref="XTracePreviousKey"/>, and
     /// <see cref="NewsmasterPassword"/> are secrets.
     /// </para>
     /// </remarks>
@@ -71,24 +70,6 @@ namespace VectorNNTPD.ReaderService.Configuration
         /// (<c>NNTPD__SERVERID</c>).
         /// </summary>
         public const string ServerIdEnvironmentVariable = "NNTPD__SERVERID";
-
-        /// <summary>Configuration key for the POST <c>X-Trace</c> AES-256 key secret.</summary>
-        public const string XTraceKeyConfigurationKey = "XTraceKey";
-
-        /// <summary>Configuration key for the optional previous POST <c>X-Trace</c> AES-256 key.</summary>
-        public const string XTracePreviousKeyConfigurationKey = "XTracePreviousKey";
-
-        /// <summary>
-        /// Environment variable that supplies <see cref="XTraceKey"/>
-        /// (<c>NNTPD__XTRACEKEY</c>).
-        /// </summary>
-        public const string XTraceKeyEnvironmentVariable = "NNTPD__XTRACEKEY";
-
-        /// <summary>
-        /// Environment variable that supplies <see cref="XTracePreviousKey"/>
-        /// (<c>NNTPD__XTRACEPREVIOUSKEY</c>).
-        /// </summary>
-        public const string XTracePreviousKeyEnvironmentVariable = "NNTPD__XTRACEPREVIOUSKEY";
 
         /// <summary>Configuration key for the optional newsmaster AUTHINFO username.</summary>
         public const string NewsmasterUserConfigurationKey = "NewsmasterUser";
@@ -356,27 +337,6 @@ namespace VectorNNTPD.ReaderService.Configuration
         /// overlay. Reports are emailed through the existing <c>Email</c> subsystem.
         /// </remarks>
         public string[] Top1000 { get; set; } = [];
-
-        /// <summary>
-        /// Gets or sets the persisted AES-256 key used to protect POST <c>X-Trace</c> values.
-        /// </summary>
-        /// <remarks>
-        /// Required secret. Supply 32 bytes as 64 hex characters or Base64 via
-        /// <see cref="XTraceKeyEnvironmentVariable"/> or deployment secrets — never commit
-        /// this value. The process does not generate a key at startup; restarting with the
-        /// same key keeps previously issued tokens decryptable.
-        /// </remarks>
-        public string XTraceKey { get; set; } = string.Empty;
-
-        /// <summary>
-        /// Gets or sets the previous AES-256 key retained for one-generation <c>X-Trace</c> rotation.
-        /// </summary>
-        /// <remarks>
-        /// Optional. When set, trusted decrypt accepts tokens produced with this key.
-        /// New tokens always use <see cref="XTraceKey"/>. After this value is removed,
-        /// tokens produced only with the retired key cannot be decrypted.
-        /// </remarks>
-        public string XTracePreviousKey { get; set; } = string.Empty;
 
         /// <summary>
         /// Gets or sets the AUTHINFO username that may POST a well-formed cancel control article.

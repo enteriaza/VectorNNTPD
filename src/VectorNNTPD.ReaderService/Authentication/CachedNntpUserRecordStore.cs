@@ -21,6 +21,7 @@ namespace VectorNNTPD.ReaderService.Authentication
         private readonly INntpUserRecordStore _inner;
         private readonly IRedisService _redis;
         private readonly ILogger<CachedNntpUserRecordStore> _logger;
+        private readonly NntpAccountCacheCipher _cipher;
         private readonly ConcurrentDictionary<string, Task<NntpUserRecord?>> _inflight =
             new(StringComparer.Ordinal);
 
@@ -28,14 +29,17 @@ namespace VectorNNTPD.ReaderService.Authentication
         public CachedNntpUserRecordStore(
             INntpUserRecordStore inner,
             IRedisService redis,
-            ILogger<CachedNntpUserRecordStore> logger)
+            ILogger<CachedNntpUserRecordStore> logger,
+            NntpAccountCacheCipher cipher)
         {
             ArgumentNullException.ThrowIfNull(inner);
             ArgumentNullException.ThrowIfNull(redis);
             ArgumentNullException.ThrowIfNull(logger);
+            ArgumentNullException.ThrowIfNull(cipher);
             _inner = inner;
             _redis = redis;
             _logger = logger;
+            _cipher = cipher;
         }
 
         /// <summary>Gets the number of in-flight account-scoped lookups (tests).</summary>
@@ -150,7 +154,25 @@ namespace VectorNNTPD.ReaderService.Authentication
                 return CacheRead.Missed;
             }
 
-            if (!NntpAccountCacheCodec.TryDecode(payload, accountName, out var record) || record is null)
+            var redisKey = AccountCacheKeys.Create(accountName);
+            if (!_cipher.TryDecrypt(redisKey, payload, out var plaintext) || plaintext is null)
+            {
+                AccountCacheLogMessages.PayloadRejected(_logger, AccountCacheKeys.HashHex(accountName));
+                return CacheRead.Missed;
+            }
+
+            NntpUserRecord? record;
+            bool decoded;
+            try
+            {
+                decoded = NntpAccountCacheCodec.TryDecode(plaintext, accountName, out record);
+            }
+            finally
+            {
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(plaintext);
+            }
+
+            if (!decoded || record is null)
             {
                 AccountCacheLogMessages.PayloadRejected(_logger, AccountCacheKeys.HashHex(accountName));
                 return CacheRead.Missed;
@@ -164,7 +186,15 @@ namespace VectorNNTPD.ReaderService.Authentication
             byte[] payload;
             try
             {
-                payload = NntpAccountCacheCodec.Encode(record);
+                var plaintext = NntpAccountCacheCodec.Encode(record);
+                try
+                {
+                    payload = _cipher.Encrypt(AccountCacheKeys.Create(accountName), plaintext);
+                }
+                finally
+                {
+                    System.Security.Cryptography.CryptographicOperations.ZeroMemory(plaintext);
+                }
             }
             catch (ArgumentOutOfRangeException)
             {

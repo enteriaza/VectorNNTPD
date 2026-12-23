@@ -1016,7 +1016,6 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 _gateAttribution?.AddGateWait(gateWaitTicks);
                 var holdStart = Stopwatch.GetTimestamp();
                 long recheckTicks = 0;
-                long capacityTicks = 0;
                 long allocAtHoldEnter = 0;
                 var attrib = _gateAttribution is not null;
                 try
@@ -1042,7 +1041,6 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                         var recheckStart = Stopwatch.GetTimestamp();
                         if (_index.TryGet(id, out existing))
                         {
-                            recheckTicks = Stopwatch.GetTimestamp() - recheckStart;
                             return AlreadyExists(existing);
                         }
 
@@ -1054,7 +1052,6 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     }
 
                     var active = _active ?? throw new InvalidOperationException("No active segment.");
-                    var capacityStart = attrib ? Stopwatch.GetTimestamp() : 0L;
                     if (!active.IsSealed && active.Remaining >= spaceNeeded)
                     {
                         return CommitFramedRecord(
@@ -1080,10 +1077,6 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     }
 
                     pending = BeginOrJoinRotation_NoWait(active);
-                    if (attrib)
-                    {
-                        capacityTicks = Stopwatch.GetTimestamp() - capacityStart;
-                    }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -2039,7 +2032,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
 
                 var openStart = Stopwatch.GetTimestamp();
                 Directory.CreateDirectory(Path.GetDirectoryName(tempPath)!);
-                var fs = new FileStream(
+                await using var fs = new FileStream(
                     tempPath,
                     FileMode.Create,
                     FileAccess.Write,
@@ -4018,10 +4011,17 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     continue;
                 }
 
-                var relative = seg.RelativePath.Replace('/', Path.DirectorySeparatorChar);
                 if (seg.Tier == IndexedStorageTier.Hot)
                 {
-                    var full = Path.GetFullPath(Path.Combine(hotRoot, relative));
+                    if (!StorageRelativePath.TryResolveContainedRelative(hotRoot, seg.RelativePath, out var full))
+                    {
+                        MemoryDumpRetentionLogMessages.InventorySkipped(
+                            _logger,
+                            seg.RelativePath,
+                            "relative-path-escapes-root");
+                        continue;
+                    }
+
                     _diskPaths[seg.SegmentId] = full;
                     hotEntries.Add((seg.SegmentId, full, seg.FileLengthBytes));
                 }
@@ -4036,7 +4036,15 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                         continue;
                     }
 
-                    var full = Path.GetFullPath(Path.Combine(jbodRoot, relative));
+                    if (!StorageRelativePath.TryResolveContainedRelative(jbodRoot, seg.RelativePath, out var full))
+                    {
+                        MemoryDumpRetentionLogMessages.InventorySkipped(
+                            _logger,
+                            seg.RelativePath,
+                            "relative-path-escapes-root");
+                        continue;
+                    }
+
                     RegisterColdSegment(seg.SegmentId, full, seg.StorageVolumeId, seg.FileLengthBytes);
                     _diskPaths.TryRemove(seg.SegmentId, out _);
                 }

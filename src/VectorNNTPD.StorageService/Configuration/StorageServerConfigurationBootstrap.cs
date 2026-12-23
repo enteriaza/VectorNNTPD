@@ -4,6 +4,7 @@ using Microsoft.Extensions.Configuration.EnvironmentVariables;
 using Microsoft.Extensions.Configuration.Json;
 using Microsoft.Extensions.Hosting;
 using VectorNNTPD.Common.Configuration;
+using VectorNNTPD.StorageService.Storage;
 
 namespace VectorNNTPD.StorageService.Configuration
 {
@@ -40,7 +41,7 @@ namespace VectorNNTPD.StorageService.Configuration
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(contentRootPath);
             ArgumentException.ThrowIfNullOrWhiteSpace(environmentName);
-            var path = Path.Combine(
+            var path = StorageRelativePath.CombineUnder(
                 contentRootPath,
                 ApplicationJsonConfiguration.EnvironmentJsonFileName(environmentName));
             return File.Exists(path);

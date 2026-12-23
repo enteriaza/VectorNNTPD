@@ -48,9 +48,9 @@ namespace VectorNNTPD.StorageService.Storage.Reconciliation
 
                 var dir = Path.IsPathRooted(directory)
                     ? Path.GetFullPath(directory)
-                    : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, directory));
+                    : Path.GetFullPath(Path.Join(AppContext.BaseDirectory, directory));
+                var dbPath = StorageRelativePath.CombineUnder(dir, fileName);
                 Directory.CreateDirectory(dir);
-                var dbPath = Path.Combine(dir, fileName.Trim());
                 _databasePath = dbPath;
 
                 SQLitePCL.Batteries_V2.Init();

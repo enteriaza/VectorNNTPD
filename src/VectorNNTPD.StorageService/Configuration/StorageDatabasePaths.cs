@@ -1,3 +1,5 @@
+using VectorNNTPD.StorageService.Storage;
+
 namespace VectorNNTPD.StorageService.Configuration
 {
     /// <summary>
@@ -22,7 +24,7 @@ namespace VectorNNTPD.StorageService.Configuration
             var trimmed = configuredDbDir.Trim();
             var rooted = Path.IsPathRooted(trimmed)
                 ? trimmed
-                : Path.Combine(AppContext.BaseDirectory, trimmed);
+                : Path.Join(AppContext.BaseDirectory, trimmed);
             return Path.GetFullPath(rooted);
         }
 
@@ -32,7 +34,7 @@ namespace VectorNNTPD.StorageService.Configuration
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(dbDir);
             Directory.CreateDirectory(dbDir);
-            var probe = Path.Combine(dbDir, ".vectornntp-dbdir-write-probe");
+            var probe = StorageRelativePath.CombineUnder(dbDir, ".vectornntp-dbdir-write-probe");
             try
             {
                 File.WriteAllText(probe, "ok");
@@ -55,11 +57,11 @@ namespace VectorNNTPD.StorageService.Configuration
 
         /// <summary>Absolute path of <see cref="ArticlesDbFileName"/> under <paramref name="dbDir"/>.</summary>
         public static string ArticlesDbPath(string dbDir) =>
-            Path.Combine(dbDir, ArticlesDbFileName);
+            StorageRelativePath.CombineUnder(dbDir, ArticlesDbFileName);
 
         /// <summary>Absolute path of <see cref="StorageMetadataDbFileName"/> under <paramref name="dbDir"/>.</summary>
         public static string StorageMetadataDbPath(string dbDir) =>
-            Path.Combine(dbDir, StorageMetadataDbFileName);
+            StorageRelativePath.CombineUnder(dbDir, StorageMetadataDbFileName);
 
         /// <summary>
         /// Common legacy ArticlesDB locations operators may still have after introducing DbDir.
@@ -70,8 +72,8 @@ namespace VectorNNTPD.StorageService.Configuration
         {
             var candidates = new List<string>
             {
-                Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "storage-index", "articles.db")),
-                Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "Db", "articles.db")),
+                Path.GetFullPath(StorageRelativePath.CombineUnder(AppContext.BaseDirectory, "storage-index", "articles.db")),
+                Path.GetFullPath(StorageRelativePath.CombineUnder(AppContext.BaseDirectory, "Db", "articles.db")),
             };
 
             if (!string.IsNullOrWhiteSpace(resolvedDbDir))
@@ -82,8 +84,8 @@ namespace VectorNNTPD.StorageService.Configuration
                 var parent = Path.GetDirectoryName(trimmed);
                 if (!string.IsNullOrWhiteSpace(parent))
                 {
-                    candidates.Add(Path.GetFullPath(Path.Combine(parent, "storage-index", "articles.db")));
-                    candidates.Add(Path.GetFullPath(Path.Combine(parent, "index", "articles.db")));
+                    candidates.Add(Path.GetFullPath(StorageRelativePath.CombineUnder(parent, "storage-index", "articles.db")));
+                    candidates.Add(Path.GetFullPath(StorageRelativePath.CombineUnder(parent, "index", "articles.db")));
                 }
             }
 

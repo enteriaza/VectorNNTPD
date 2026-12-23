@@ -248,7 +248,6 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
                 // Remove article B from SQLite while leaving physical intact: rebuild empty then re-add only A.
                 var articles = index.ListArticlesForSegment(segmentId);
                 Assert.True(articles.Count >= 2);
-                var onlyA = articles.Where(r => r.ArticleKey.Equals(a)).ToArray();
                 // Mutate via delete cascade + recover only A (test setup only; production read-only reconciliation never mutates SQLite this way).
                 var row = index.ListAllSegments().Single(s => s.SegmentId == segmentId);
                 index.DeleteSegmentCascade(segmentId);
@@ -426,7 +425,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
         public async Task Unavailable_jbod_does_not_prevent_other_worker_start()
         {
             var good = NewDir("rec-iso-good");
-            var missing = Path.Combine(Path.GetTempPath(), "rec-iso-missing-" + Guid.NewGuid().ToString("N"));
+            var missing = Path.Join(Path.GetTempPath(), "rec-iso-missing-" + Guid.NewGuid().ToString("N"));
             var indexDir = NewDir("rec-iso-idx");
             var inv = NewDir("rec-iso-inv");
             try
@@ -501,7 +500,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
         /// <param name="directory">Directory that holds the temporary index or inventory.</param>
         /// <returns>Result used by the surrounding StorageService test.</returns>
         private static StorageSqliteIndex CreateIndex(string directory, string fileName = "ArticlesDB.sqlite") =>
-            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(directory, fileName));
+            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Join(directory, fileName));
 
         /// <summary>
         /// Creates a unique temporary directory and returns its absolute path.
@@ -510,7 +509,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Reconciliation
         /// <returns>Path or text produced for the scenario.</returns>
         private static string NewDir(string prefix)
         {
-            var path = Path.Combine(Path.GetTempPath(), prefix + "-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Join(Path.GetTempPath(), prefix + "-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(path);
             return path;
         }

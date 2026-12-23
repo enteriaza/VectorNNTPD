@@ -55,7 +55,7 @@ public sealed class Phase8LiveUpstreamBench
         var outDir = Environment.GetEnvironmentVariable(OutputEnvironmentVariable);
         if (string.IsNullOrWhiteSpace(outDir))
         {
-            outDir = Path.Combine(
+            outDir = Path.Join(
                 FindRepoRoot(),
                 ".artifacts",
                 "reports",
@@ -65,7 +65,7 @@ public sealed class Phase8LiveUpstreamBench
         }
         else if (!Path.IsPathRooted(outDir))
         {
-            outDir = Path.GetFullPath(Path.Combine(FindRepoRoot(), outDir));
+            outDir = Path.GetFullPath(Path.Join(FindRepoRoot(), outDir));
         }
 
         Directory.CreateDirectory(outDir);
@@ -104,7 +104,7 @@ public sealed class Phase8LiveUpstreamBench
             Result = result,
         };
 
-        var path = Path.Combine(outDir, $"scenario-{scenario.ToLowerInvariant()}-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.json");
+        var path = Path.Join(outDir, $"scenario-{scenario.ToLowerInvariant()}-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.json");
         await File.WriteAllTextAsync(path, JsonSerializer.Serialize(envelope, JsonOptions));
         _output.WriteLine("Wrote " + path);
     }
@@ -446,7 +446,7 @@ public sealed class Phase8LiveUpstreamBench
                 if (lease is not null)
                 {
                     held.Add(lease);
-                    outcomes.Add(new { Ok = true, Failure = (string?)null });
+                    outcomes.Add(new { Ok = true, Failure = default(string) });
                 }
                 else
                 {
@@ -741,7 +741,7 @@ public sealed class Phase8LiveUpstreamBench
     private static IReadOnlyList<string> LoadMessageIds(int count)
     {
         var workload = Environment.GetEnvironmentVariable(WorkloadEnvironmentVariable)
-            ?? Path.Combine(FindRepoRoot(), ".artifacts", "phase4-harness", "workload", "main-message-ids.txt");
+            ?? Path.Join(FindRepoRoot(), ".artifacts", "phase4-harness", "workload", "main-message-ids.txt");
         var lines = File.ReadAllLines(workload).Where(static l => !string.IsNullOrWhiteSpace(l)).ToList();
         var seed = 42;
         if (int.TryParse(Environment.GetEnvironmentVariable(SeedEnvironmentVariable), out var configured))
@@ -757,7 +757,7 @@ public sealed class Phase8LiveUpstreamBench
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            if (File.Exists(Path.Combine(dir.FullName, "VectorNNTPD.slnx")))
+            if (File.Exists(Path.Join(dir.FullName, "VectorNNTPD.slnx")))
             {
                 return dir.FullName;
             }

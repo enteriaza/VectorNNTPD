@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using VectorNNTPD.Common.Articles;
 using VectorNNTPD.TransitService.Configuration;
 
@@ -175,9 +177,17 @@ namespace VectorNNTPD.TransitService.Transit
         {
             ArgumentNullException.ThrowIfNull(username);
             ArgumentNullException.ThrowIfNull(password);
-            return HasPeerCredentials
-                   && string.Equals(Username, username, StringComparison.Ordinal)
-                   && string.Equals(Password, password, StringComparison.Ordinal);
+            if (!HasPeerCredentials)
+            {
+                return false;
+            }
+
+            var usernameMatch = string.Equals(Username, username, StringComparison.Ordinal);
+            var stored = Encoding.UTF8.GetBytes(Password);
+            var supplied = Encoding.UTF8.GetBytes(password);
+            var passwordMatch = stored.Length == supplied.Length
+                && CryptographicOperations.FixedTimeEquals(stored, supplied);
+            return usernameMatch && passwordMatch;
         }
     }
 }

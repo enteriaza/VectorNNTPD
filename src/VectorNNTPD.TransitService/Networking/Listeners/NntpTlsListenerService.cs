@@ -47,6 +47,9 @@ namespace VectorNNTPD.TransitService.Networking.Listeners
     /// </remarks>
     public sealed class NntpTlsListenerService : IApplicationService, IAsyncDisposable
     {
+        /// <summary>Deadline for completing an inbound TLS handshake before the accepted socket is released.</summary>
+        internal static TimeSpan TlsHandshakeDeadline { get; set; } = TimeSpan.FromSeconds(30);
+
         private readonly IOptions<NntpdOptions> _options;
         private readonly ITlsCertificateContextProvider _certificateProvider;
         private readonly ITrustedProxyHosts _trustedProxyHosts;
@@ -392,15 +395,24 @@ namespace VectorNNTPD.TransitService.Networking.Listeners
                     return;
                 }
 
-                connection = await NntpConnection.StartTlsAsync(
-                        socket,
-                        _certificateProvider,
-                        preamble.Identity,
-                        _loggerFactory.CreateLogger<NntpConnection>(),
-                        cancellationToken,
-                        preamble.Leftover,
-                        _feedDiagnostics)
-                    .ConfigureAwait(false);
+                using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                handshakeCts.CancelAfter(TlsHandshakeDeadline);
+                try
+                {
+                    connection = await NntpConnection.StartTlsAsync(
+                            socket,
+                            _certificateProvider,
+                            preamble.Identity,
+                            _loggerFactory.CreateLogger<NntpConnection>(),
+                            handshakeCts.Token,
+                            preamble.Leftover,
+                            _feedDiagnostics)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (handshakeCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                {
+                    throw new TimeoutException("TLS handshake timed out.");
+                }
                 _connections[connection] = 0;
 
                 var session = new NntpSession(

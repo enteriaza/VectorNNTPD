@@ -323,7 +323,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         {
             var hot = NewDir("m2-partial-hot");
             var indexDir = NewDir("m2-partial-idx");
-            var missingJbod = Path.Combine(Path.GetTempPath(), "m2-missing-jbod-" + Guid.NewGuid().ToString("N"));
+            var missingJbod = Path.Join(Path.GetTempPath(), "m2-missing-jbod-" + Guid.NewGuid().ToString("N"));
             try
             {
                 SegmentPathLayout.EnsureHotDirectory(hot);
@@ -507,7 +507,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
 
         /// <summary>Creates a StorageSqliteIndex for a temp directory.</summary>
         private static StorageSqliteIndex CreateIndex(string directory, string fileName = "ArticlesDB.sqlite") =>
-            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(directory, fileName));
+            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Join(directory, fileName));
 
         /// <summary>Creates a store bound to an existing index.</summary>
         private static MemoryDumpSegmentStore CreateStore(string hotRoot, IStorageSqliteIndex index) =>
@@ -524,7 +524,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         /// <summary>Creates a unique temporary directory.</summary>
         private static string NewDir(string prefix)
         {
-            var path = Path.Combine(Path.GetTempPath(), prefix + "-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Join(Path.GetTempPath(), prefix + "-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(path);
             return path;
         }

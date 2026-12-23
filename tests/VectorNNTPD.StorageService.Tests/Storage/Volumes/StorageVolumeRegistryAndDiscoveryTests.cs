@@ -18,12 +18,12 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
         public async Task Missing_volume_does_not_become_Healthy_from_directory_alone()
         {
             var inventoryDir = CreateTempDir("inv");
-            var path = Path.Combine(CreateTempDir("jbod"), "nested");
+            var path = Path.Join(CreateTempDir("jbod"), "nested");
             Directory.CreateDirectory(path);
             try
             {
                 var options = Options.Create(CreateSpool(path, inventoryDir));
-                var store = new SqliteStorageVolumeInventoryStore(Path.Combine(inventoryDir, "StorageMetadataDB.sqlite"));
+                var store = new SqliteStorageVolumeInventoryStore(Path.Join(inventoryDir, "StorageMetadataDB.sqlite"));
                 var registry = new StorageVolumeRegistry(options, store);
                 var discovery = new ScriptedDiscovery();
                 discovery.Set(
@@ -83,7 +83,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
             try
             {
                 var options = Options.Create(CreateSpool(path, inventoryDir));
-                var store = new SqliteStorageVolumeInventoryStore(Path.Combine(inventoryDir, "StorageMetadataDB.sqlite"));
+                var store = new SqliteStorageVolumeInventoryStore(Path.Join(inventoryDir, "StorageMetadataDB.sqlite"));
                 var registry = new StorageVolumeRegistry(options, store);
                 var discovery = new ScriptedDiscovery();
                 discovery.Set(
@@ -136,7 +136,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
             try
             {
                 var options = Options.Create(CreateSpool(path, inventoryDir));
-                var store = new SqliteStorageVolumeInventoryStore(Path.Combine(inventoryDir, "StorageMetadataDB.sqlite"));
+                var store = new SqliteStorageVolumeInventoryStore(Path.Join(inventoryDir, "StorageMetadataDB.sqlite"));
                 store.Save(new StorageVolumeInventoryDocument
                 {
                     Volumes =
@@ -191,7 +191,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
             try
             {
                 var options = Options.Create(CreateSpool(path, inventoryDir));
-                var store = new SqliteStorageVolumeInventoryStore(Path.Combine(inventoryDir, "StorageMetadataDB.sqlite"));
+                var store = new SqliteStorageVolumeInventoryStore(Path.Join(inventoryDir, "StorageMetadataDB.sqlite"));
                 store.Save(new StorageVolumeInventoryDocument
                 {
                     Volumes =
@@ -293,7 +293,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
             {
                 RWCache = new StorageRWCacheOptions
                 {
-                    Path = Path.Combine(Path.GetTempPath(), "hot-" + Guid.NewGuid().ToString("N")),
+                    Path = Path.Join(Path.GetTempPath(), "hot-" + Guid.NewGuid().ToString("N")),
                     MaxBytes = 1024,
                 },
                 ROCache = [new StorageROCacheOptions { Path = path, VolumeId = "jbod-0000" }],
@@ -337,7 +337,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Volumes
         /// <returns>Path or text produced for the scenario.</returns>
         private static string CreateTempDir(string prefix)
         {
-            var path = Path.Combine(Path.GetTempPath(), "vectornntp-" + prefix + "-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Join(Path.GetTempPath(), "vectornntp-" + prefix + "-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(path);
             return path;
         }

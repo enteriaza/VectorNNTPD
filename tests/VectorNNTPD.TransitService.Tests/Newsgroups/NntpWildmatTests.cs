@@ -49,4 +49,23 @@ public sealed class NntpWildmatTests
         Assert.Equal(expected, NntpWildmat.IsMatch(textBytes, pattern));
         Assert.Equal(expected, NntpWildmat.IsMatchValidated(textBytes, pattern));
     }
+
+    [Fact]
+    public void IsMatch_ManyStars_CompletesWithoutCombinatorialBacktracking()
+    {
+        var text = Encoding.ASCII.GetBytes(new string('a', 200));
+        var pattern = new StringBuilder();
+        for (var i = 0; i < 40; i++)
+        {
+            pattern.Append("*?");
+        }
+
+        pattern.Append('#');
+        var patternBytes = Encoding.ASCII.GetBytes(pattern.ToString());
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        Assert.False(NntpWildmat.IsMatch(text, patternBytes));
+        Assert.True(NntpWildmat.IsMatch(Encoding.ASCII.GetBytes(new string('a', 200) + "#"), patternBytes));
+        started.Stop();
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(2));
+    }
 }

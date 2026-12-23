@@ -45,6 +45,7 @@ namespace VectorNNTPD.Common.Tests.NntpDb
             Assert.Equal(NntpSharedConfigurationReader.SelectSql, NntpSharedConfigurationReader.SelectSql);
             Assert.Contains("rabbitmqchannelleasetimeoutseconds", NntpSharedConfigurationReader.SelectSql, StringComparison.Ordinal);
             Assert.Contains("rabbitmqarticleworkdeliverylimit", NntpSharedConfigurationReader.SelectSql, StringComparison.Ordinal);
+            Assert.Contains("xtracekey, accountcacheencryptionkey", NntpSharedConfigurationReader.SelectSql, StringComparison.Ordinal);
             Assert.DoesNotContain("rabbitmqlogingenabled", NntpSharedConfigurationReader.SelectSql, StringComparison.Ordinal);
             Assert.DoesNotContain("rabbitmqloggingexchange", NntpSharedConfigurationReader.SelectSql, StringComparison.Ordinal);
             Assert.DoesNotContain("rabbitmqloggingroutingkey", NntpSharedConfigurationReader.SelectSql, StringComparison.Ordinal);
@@ -71,7 +72,9 @@ namespace VectorNNTPD.Common.Tests.NntpDb
                         EnableSsl = true,
                         VirtualHost = " /nntp ",
                         ManagementBaseUrl = " https://mgmt.example:15671 ",
-                    }),
+                    },
+                    XTraceKey: TestSharedCryptoKeys.XTraceKey,
+                    AccountCacheEncryptionKey: TestSharedCryptoKeys.AccountCacheEncryptionKey),
             ]);
 
             Assert.Equal(4096, configuration.MaxArticleBytes);
@@ -91,6 +94,98 @@ namespace VectorNNTPD.Common.Tests.NntpDb
             Assert.True(configuration.RabbitMqConnectivity.EnableSsl);
             Assert.Equal("/nntp", configuration.RabbitMqConnectivity.VirtualHost);
             Assert.Equal("https://mgmt.example:15671", configuration.RabbitMqConnectivity.ManagementBaseUrl);
+        }
+
+        /// <summary>
+        /// An omitted central key stays absent. Neither the raw candidate nor an unpublished snapshot supplies a default key.
+        /// </summary>
+        [Fact]
+        public void Omitted_central_crypto_keys_are_absent_and_fail_validation()
+        {
+            var candidate = new NntpSharedConfigurationCandidate(
+                4096,
+                "news.example",
+                null,
+                "https://acme-v02.api.letsencrypt.org/directory",
+                14,
+                "0123456789abcdef0123456789abcdef",
+                "usenet.ninja");
+            Assert.Null(candidate.XTraceKey);
+            Assert.Null(candidate.AccountCacheEncryptionKey);
+
+            var unpublished = new NntpSharedConfiguration(
+                4096,
+                "news.example",
+                null,
+                "https://acme-v02.api.letsencrypt.org/directory",
+                14,
+                "0123456789abcdef0123456789abcdef",
+                "usenet.ninja");
+            Assert.Null(unpublished.XTraceKey);
+            Assert.Null(unpublished.AccountCacheEncryptionKey);
+            Assert.Null(default(NntpSharedConfigurationCandidate).XTraceKey);
+            Assert.Null(default(NntpSharedConfigurationCandidate).AccountCacheEncryptionKey);
+            Assert.Null(default(NntpSharedConfiguration).XTraceKey);
+            Assert.Null(default(NntpSharedConfiguration).AccountCacheEncryptionKey);
+
+            var missingXtrace = Assert.Throws<InvalidOperationException>(() => NntpSharedConfigurationReader.Validate([candidate]));
+            Assert.Contains("nntpsharedconfig.xtracekey", missingXtrace.Message, StringComparison.Ordinal);
+
+            var missingCache = Assert.Throws<InvalidOperationException>(() => NntpSharedConfigurationReader.Validate(
+            [
+                candidate with { XTraceKey = TestSharedCryptoKeys.XTraceKey },
+            ]));
+            Assert.Contains("nntpsharedconfig.accountcacheencryptionkey", missingCache.Message, StringComparison.Ordinal);
+
+            Assert.Null(typeof(NntpSharedConfigurationColumns).GetField("PlaceholderXTraceKey", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public));
+            Assert.Null(typeof(NntpSharedConfigurationColumns).GetField("PlaceholderAccountCacheEncryptionKey", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public));
+        }
+
+        /// <summary>
+        /// Accepts independent 32-byte central keys and keeps both values on the validated snapshot.
+        /// </summary>
+        [Fact]
+        public void Validate_accepts_independent_central_crypto_keys()
+        {
+            const string xtrace = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            var cache = Convert.ToBase64String(Enumerable.Repeat((byte)7, 32).ToArray());
+            var configuration = NntpSharedConfigurationReader.Validate(
+            [
+                Row(4096, "news.example") with { XTraceKey = xtrace, AccountCacheEncryptionKey = cache },
+            ]);
+
+            Assert.Equal(xtrace, configuration.XTraceKey);
+            Assert.Equal(cache, configuration.AccountCacheEncryptionKey);
+            Assert.NotEqual(configuration.XTraceKey, configuration.AccountCacheEncryptionKey);
+            Assert.DoesNotContain(xtrace, configuration.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain(cache, configuration.ToString(), StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// Rejects a missing, malformed, or short central key and names the column without echoing the value.
+        /// </summary>
+        /// <param name="xtrace">Raw <c>xtracekey</c>.</param>
+        /// <param name="cache">Raw <c>accountcacheencryptionkey</c>.</param>
+        /// <param name="column">Column that must be named.</param>
+        [Theory]
+        [InlineData(null, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "xtracekey")]
+        [InlineData("   ", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "xtracekey")]
+        [InlineData("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "xtracekey")]
+        [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", null, "accountcacheencryptionkey")]
+        [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "c2hvcnQ=", "accountcacheencryptionkey")]
+        [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "AAAAAAAAAAAAAAAAAAAAAA==", "accountcacheencryptionkey")]
+        public void Validate_rejects_missing_or_invalid_central_crypto_keys(string? xtrace, string? cache, string column)
+        {
+            var ex = Assert.Throws<InvalidOperationException>(() => NntpSharedConfigurationReader.Validate(
+            [
+                Row(4096, "news.example") with { XTraceKey = xtrace, AccountCacheEncryptionKey = cache },
+            ]));
+            Assert.Contains("nntpsharedconfig." + column, ex.Message, StringComparison.Ordinal);
+            var rejected = column == "xtracekey" ? xtrace : cache;
+            if (!string.IsNullOrWhiteSpace(rejected))
+            {
+                Assert.DoesNotContain(rejected, ex.Message, StringComparison.Ordinal);
+            }
         }
 
         /// <summary>
@@ -489,7 +584,9 @@ namespace VectorNNTPD.Common.Tests.NntpDb
             string? apiKey = NntpSharedConfigurationColumns.PlaceholderCloudFlareApiKey,
             string? rabbitPassword = NntpSharedConfigurationColumns.PlaceholderRabbitMqPassword,
             string? username = NntpSharedConfigurationColumns.PlaceholderRabbitMqUsername) =>
-            new(size, site, prometheus, directory, days, zone, suffix, account, certificatePassword, apiKey, rabbitPassword, username);
+            new(size, site, prometheus, directory, days, zone, suffix, account, certificatePassword, apiKey, rabbitPassword, username,
+XTraceKey: TestSharedCryptoKeys.XTraceKey,
+AccountCacheEncryptionKey: TestSharedCryptoKeys.AccountCacheEncryptionKey);
 
         /// <summary>
         /// Builds a default candidate and replaces one opaque credential with <paramref name="value"/>.

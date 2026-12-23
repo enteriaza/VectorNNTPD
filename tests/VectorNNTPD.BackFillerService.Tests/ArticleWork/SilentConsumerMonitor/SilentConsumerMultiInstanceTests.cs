@@ -4,6 +4,7 @@ using VectorNNTPD.BackFillerService.Accounts;
 using VectorNNTPD.BackFillerService.ArticleWork;
 using VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor;
 using VectorNNTPD.BackFillerService.Nntp;
+using VectorNNTPD.BackFillerService.Tests.TestDoubles;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 using VectorNNTPD.Common.NntpDb;
 
@@ -509,7 +510,9 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork.SilentConsumerMonitor
                 AcmeCertificatePassword: "x",
                 CloudFlareApiKey: "k",
                 RabbitMqPassword: "secret-pass",
-                RabbitMqUsername: "nntparticles");
+                RabbitMqUsername: "nntparticles",
+                XTraceKey: SuccessfulNntpDbConnectionFactory.TestXTraceKey,
+                AccountCacheEncryptionKey: SuccessfulNntpDbConnectionFactory.TestAccountCacheEncryptionKey);
             shared.CopyRabbitMqCredentialsTo(rabbit);
             Assert.Equal("nntparticles", rabbit.Username);
             Assert.Equal("secret-pass", rabbit.Password);

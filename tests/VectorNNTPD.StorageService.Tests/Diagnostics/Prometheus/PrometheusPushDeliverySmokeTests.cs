@@ -85,7 +85,7 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
 
         private static int GetFreePort()
         {
-            var listener = new TcpListener(IPAddress.Loopback, 0);
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
             listener.Start();
             var port = ((IPEndPoint)listener.LocalEndpoint).Port;
             listener.Stop();
@@ -105,7 +105,9 @@ namespace VectorNNTPD.StorageService.Tests.Diagnostics.Prometheus
                     AcmeDirectoryUrl: "https://acme.example/directory",
                     AcmeRenewalThresholdDays: 30,
                     CloudFlareZoneId: "zone",
-                    DnsSuffix: "example.test");
+                    DnsSuffix: "example.test",
+                    XTraceKey: FakeNntpDbConnectionFactory.TestXTraceKey,
+                    AccountCacheEncryptionKey: FakeNntpDbConnectionFactory.TestAccountCacheEncryptionKey);
             }
 
             public NntpSharedConfiguration Current => _current;

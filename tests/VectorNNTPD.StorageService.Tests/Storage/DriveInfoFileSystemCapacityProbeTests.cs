@@ -31,7 +31,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage
         [Fact]
         public void Probe_MissingPath_ReportsUnavailable_WithoutThrowing()
         {
-            var missing = Path.Combine(Path.GetTempPath(), "vectornntp-missing-volume-" + Guid.NewGuid().ToString("N"), "root");
+            var missing = Path.Join(Path.GetTempPath(), "vectornntp-missing-volume-" + Guid.NewGuid().ToString("N"), "root");
             var result = new DriveInfoFileSystemCapacityProbe().Probe(missing);
             // DriveInfo may still resolve the parent volume (for example the temp drive).
             // The contract is that Probe never throws for ordinary IO failures.

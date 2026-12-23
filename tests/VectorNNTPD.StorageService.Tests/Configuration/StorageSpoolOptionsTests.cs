@@ -136,13 +136,13 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
         [Fact]
         public void Validate_RejectsDuplicateRoCachePaths_TrailingForwardSlash()
         {
-            var root = Path.Combine(Path.GetTempPath(), "vectornntp-ro-dup-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "vectornntp-ro-dup-" + Guid.NewGuid().ToString("N"));
             var withSlash = root.TrimEnd('/', '\\') + "/";
             var result = new StorageSpoolOptionsValidator().Validate(
                 null,
                 new StorageSpoolOptions
                 {
-                    RWCache = new StorageRWCacheOptions { Path = Path.Combine(Path.GetTempPath(), "hot"), MaxBytes = 1024 },
+                    RWCache = new StorageRWCacheOptions { Path = Path.Join(Path.GetTempPath(), "hot"), MaxBytes = 1024 },
                     ROCache =
                     [
                         new StorageROCacheOptions { Path = root },
@@ -190,13 +190,13 @@ namespace VectorNNTPD.StorageService.Tests.Configuration
         [Fact]
         public void Validate_AllowsMissingJbodDirectory_WithoutCreatingIt()
         {
-            var missing = Path.Combine(Path.GetTempPath(), "vectornntp-missing-jbod-" + Guid.NewGuid().ToString("N"));
+            var missing = Path.Join(Path.GetTempPath(), "vectornntp-missing-jbod-" + Guid.NewGuid().ToString("N"));
             Assert.False(Directory.Exists(missing));
             var result = new StorageSpoolOptionsValidator().Validate(
                 null,
                 new StorageSpoolOptions
                 {
-                    RWCache = new StorageRWCacheOptions { Path = Path.Combine(Path.GetTempPath(), "hot"), MaxBytes = 1024 },
+                    RWCache = new StorageRWCacheOptions { Path = Path.Join(Path.GetTempPath(), "hot"), MaxBytes = 1024 },
                     ROCache = [new StorageROCacheOptions { Path = missing }],
                 });
             Assert.False(result.Failed);

@@ -93,7 +93,9 @@ namespace VectorNNTPD.TransitService.Session.Commands
 
             try
             {
-                await context.Connection.UpgradeToTlsAsync(certificateProvider, cancellationToken).ConfigureAwait(false);
+                using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                handshakeCts.CancelAfter(VectorNNTPD.TransitService.Networking.Listeners.NntpTlsListenerService.TlsHandshakeDeadline);
+                await context.Connection.UpgradeToTlsAsync(certificateProvider, handshakeCts.Token).ConfigureAwait(false);
                 if (context.Connection.TryGetNegotiatedTlsParameters(out var tlsVersion, out var cipher))
                 {
                     context.CompletionDetail = TlsNegotiationLogging.FormatDetail(tlsVersion, cipher);

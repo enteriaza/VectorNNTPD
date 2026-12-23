@@ -149,7 +149,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
                     "https://acme-v02.api.letsencrypt.org/directory",
                     14,
                     "0123456789abcdef0123456789abcdef",
-                    "usenet.ninja"));
+                    "usenet.ninja",
+                    XTraceKey: SuccessfulNntpDbConnectionFactory.TestXTraceKey,
+                    AccountCacheEncryptionKey: SuccessfulNntpDbConnectionFactory.TestAccountCacheEncryptionKey));
 
             await harness.Service.StartAsync(CancellationToken.None);
 
@@ -231,7 +233,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Configuration
                     PublishConfirmTimeoutSeconds = publishConfirmTimeoutSeconds,
                     ArticleWorkQueueMaxLength = queueMaxLength,
                     ArticleWorkQueueMessageTtlMilliseconds = queueMessageTtlMilliseconds,
-                });
+                },
+                XTraceKey: SuccessfulNntpDbConnectionFactory.TestXTraceKey,
+                AccountCacheEncryptionKey: SuccessfulNntpDbConnectionFactory.TestAccountCacheEncryptionKey);
 
         private static ProjectionHarness CreateHarness(RabbitMqOptions seedRabbit, NntpSharedConfiguration shared)
         {

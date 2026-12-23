@@ -125,7 +125,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
             prepared.Record.ReleaseUnusedCanonicalBuffer();
             var capacity = (int)authority.RetainedPayloadBytes;
 
-            var claim = ArticleRetentionAuthorityTests.Claim(
+            using var claim = ArticleRetentionAuthorityTests.Claim(
                 authority,
                 "<held@example.test>",
                 prepared.ArtData);
@@ -155,7 +155,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
             var prepared = RetentionTestArticles.RetainPrepared(authority, "<race@example.test>");
             prepared.Record.ReleaseUnusedCanonicalBuffer();
             var capacity = (int)authority.RetainedPayloadBytes;
-            var claim = ArticleRetentionAuthorityTests.Claim(
+            using var claim = ArticleRetentionAuthorityTests.Claim(
                 authority,
                 "<race@example.test>",
                 prepared.ArtData);

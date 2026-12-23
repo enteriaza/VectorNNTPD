@@ -419,18 +419,18 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
                 string migrationKey = "win-disk:7:1",
                 string? comparableDurableKey = "serial:mig-disk-a")
             {
-                var inventory = Path.Combine(Path.GetTempPath(), "mig-id-" + Guid.NewGuid().ToString("N"));
+                var inventory = Path.Join(Path.GetTempPath(), "mig-id-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(inventory);
-                var jbodPath = Path.Combine(inventory, "jbod");
+                var jbodPath = Path.Join(inventory, "jbod");
                 Directory.CreateDirectory(jbodPath);
                 const string volumeIdText = "jbod-2000";
                 var spool = Options.Create(new StorageSpoolOptions
                 {
-                    RWCache = new StorageRWCacheOptions { Path = Path.Combine(inventory, "hot"), MaxBytes = 100 },
+                    RWCache = new StorageRWCacheOptions { Path = Path.Join(inventory, "hot"), MaxBytes = 100 },
                     ROCache = [new StorageROCacheOptions { Path = jbodPath, VolumeId = volumeIdText }],
                                         MonitorInterval = TimeSpan.FromSeconds(5),
                 });
-                var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Combine(inventory, "StorageMetadataDB.sqlite")));
+                var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Join(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);
                 var volumeId = new StorageVolumeId(volumeIdText);
                 BringToHealthy(registry, volumeId);

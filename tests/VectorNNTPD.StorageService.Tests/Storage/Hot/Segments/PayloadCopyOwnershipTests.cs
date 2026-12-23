@@ -222,7 +222,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             payload.AsSpan().Fill(0x77);
             var expected = payload.ToArray();
 
-            var root = Path.Combine(Path.GetTempPath(), "memdump-copy-seal-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "memdump-copy-seal-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try
             {
@@ -314,7 +314,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         /// <returns>Async result for the helper.</returns>
         private static async Task<Harness> CreateAsync(int capacity)
         {
-            var root = Path.Combine(Path.GetTempPath(), "memdump-copy-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "memdump-copy-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             var store = new MemoryDumpSegmentStore(new MemoryDumpSegmentOptions
             {

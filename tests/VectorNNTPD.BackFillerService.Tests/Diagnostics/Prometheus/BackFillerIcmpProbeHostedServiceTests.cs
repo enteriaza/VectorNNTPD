@@ -231,7 +231,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
             var successfulRtts = new List<double>();
             foreach (var backbone in BackFillerRabbitMqTopology.ProviderBackbones)
             {
-                if (GaugeValue(text, "backfiller_icmp_probe_success", backbone) != 1)
+                if (Math.Abs(GaugeValue(text, "backfiller_icmp_probe_success", backbone) - 1) > 0.5)
                 {
                     continue;
                 }

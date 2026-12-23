@@ -24,6 +24,7 @@ namespace VectorNNTPD.TransitService.NntpDb
         private readonly IOptions<NntpdOptions> _options;
         private readonly IOptions<RabbitMqOptions> _rabbitMq;
         private readonly IRabbitMqService? _rabbitMqService;
+        private readonly IReadOnlyList<INntpCentralKeyConsumer> _keyConsumers;
         private readonly ILogger<NntpSharedConfigurationService> _logger;
         private readonly TimeProvider _timeProvider;
         private readonly TimeSpan _interval;
@@ -40,13 +41,15 @@ namespace VectorNNTPD.TransitService.NntpDb
         /// <param name="rabbitMq">Live RabbitMQ options. Shared connectivity and credentials are replaced from each published snapshot.</param>
         /// <param name="logger">Lifecycle logger.</param>
         /// <param name="rabbitMqService">Connection owner notified when shared AMQP connectivity changes.</param>
+        /// <param name="keyConsumers">Consumers that receive the central X-Trace and account-cache keys.</param>
         public NntpSharedConfigurationService(
             NntpDbService nntpDb,
             IOptions<NntpdOptions> options,
             IOptions<RabbitMqOptions> rabbitMq,
             ILogger<NntpSharedConfigurationService> logger,
-            IRabbitMqService rabbitMqService)
-            : this(nntpDb, options, logger, TimeProvider.System, RefreshInterval, rabbitMq, rabbitMqService)
+            IRabbitMqService rabbitMqService,
+            IEnumerable<INntpCentralKeyConsumer> keyConsumers)
+            : this(nntpDb, options, logger, TimeProvider.System, RefreshInterval, rabbitMq, rabbitMqService, keyConsumers)
         {
         }
 
@@ -58,6 +61,7 @@ namespace VectorNNTPD.TransitService.NntpDb
         /// <param name="interval">Delay between refreshes.</param>
         /// <param name="rabbitMq">Live RabbitMQ options. Shared connectivity and credentials are replaced from each published snapshot.</param>
         /// <param name="rabbitMqService">Connection owner notified when shared AMQP connectivity changes. Optional in tests.</param>
+        /// <param name="keyConsumers">Consumers that receive the central X-Trace and account-cache keys.</param>
         internal NntpSharedConfigurationService(
             NntpDbService nntpDb,
             IOptions<NntpdOptions> options,
@@ -65,7 +69,8 @@ namespace VectorNNTPD.TransitService.NntpDb
             TimeProvider timeProvider,
             TimeSpan interval,
             IOptions<RabbitMqOptions>? rabbitMq = null,
-            IRabbitMqService? rabbitMqService = null)
+            IRabbitMqService? rabbitMqService = null,
+            IEnumerable<INntpCentralKeyConsumer>? keyConsumers = null)
         {
             ArgumentNullException.ThrowIfNull(nntpDb);
             ArgumentNullException.ThrowIfNull(options);
@@ -76,6 +81,7 @@ namespace VectorNNTPD.TransitService.NntpDb
             _options = options;
             _rabbitMq = rabbitMq ?? Options.Create(new RabbitMqOptions());
             _rabbitMqService = rabbitMqService;
+            _keyConsumers = keyConsumers?.ToArray() ?? [];
             _logger = logger;
             _timeProvider = timeProvider;
             _interval = interval;
@@ -245,6 +251,8 @@ namespace VectorNNTPD.TransitService.NntpDb
 
         private void Publish(NntpSharedConfiguration snapshot)
         {
+            var xtraceKey = NntpSharedKeyEncoding.Require(snapshot.XTraceKey, "xtracekey");
+            var accountCacheEncryptionKey = NntpSharedKeyEncoding.Require(snapshot.AccountCacheEncryptionKey, "accountcacheencryptionkey");
             var options = _options.Value;
             if (options.ServerId is { } serverId && ServerIdRules.IsInRange(serverId))
             {
@@ -263,6 +271,11 @@ namespace VectorNNTPD.TransitService.NntpDb
             snapshot.CopyAcmeDnsTo(options);
             _ = RabbitMqSharedOptionsPublication.PublishFromShared(_rabbitMq, snapshot);
             _ = _rabbitMqService?.ReloadSharedConnectivityIfChanged(snapshot.RabbitMqConnectivityFingerprint());
+            foreach (var consumer in _keyConsumers)
+            {
+                consumer.ApplyCentralKeys(xtraceKey, accountCacheEncryptionKey);
+            }
+
             Volatile.Write(ref _current, new PublishedSnapshot(snapshot));
             NntpSharedConfigurationLogMessages.SnapshotPublished(_logger, snapshot.MaxArticleBytes, snapshot.SiteName);
         }

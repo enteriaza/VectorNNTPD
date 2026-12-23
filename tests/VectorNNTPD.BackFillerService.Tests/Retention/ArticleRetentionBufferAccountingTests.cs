@@ -135,7 +135,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
             await using var authority = ArticleRetentionAuthorityTests.Create(time, maxBytes: capacity, ttl: Ttl);
             Assert.Equal(ArticleRetentionKind.Retained, Retain(authority, probe).Kind);
             probe.Record.ReleaseUnusedCanonicalBuffer();
-            var claim = Claim(authority, "<held@example.test>");
+            using var claim = Claim(authority, "<held@example.test>");
 
             time.Advance(Ttl);
             Assert.Equal(capacity, authority.SweepExpired());
@@ -226,11 +226,11 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
         public async Task Dispose_under_a_claim_keeps_the_bytes_claim_held_until_settlement()
         {
             var pool = new RoundingBytePool();
-            var authority = ArticleRetentionAuthorityTests.Create(new ManualTimeProvider(Start), maxBytes: 1024 * 1024);
+            await using var authority = ArticleRetentionAuthorityTests.Create(new ManualTimeProvider(Start), maxBytes: 1024 * 1024);
             var record = Admit(authority, pool, "<held@example.test>", 300);
             var capacity = Capacity(record);
             _ = Admit(authority, pool, "<free@example.test>", 300);
-            var claim = Claim(authority, "<held@example.test>");
+            using var claim = Claim(authority, "<held@example.test>");
 
             await authority.DisposeAsync();
 
@@ -252,10 +252,10 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
         {
             var pool = new RoundingBytePool();
             var time = new ManualTimeProvider(Start);
-            var authority = ArticleRetentionAuthorityTests.Create(time, maxBytes: 1024 * 1024, ttl: Ttl);
+            await using var authority = ArticleRetentionAuthorityTests.Create(time, maxBytes: 1024 * 1024, ttl: Ttl);
             _ = Admit(authority, pool, "<a@example.test>", 100);
             _ = Admit(authority, pool, "<b@example.test>", 700);
-            var heldA = Claim(authority, "<a@example.test>");
+            using var heldA = Claim(authority, "<a@example.test>");
             AssertCovers(authority, pool);
 
             time.Advance(Ttl);
@@ -265,7 +265,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Retention
 
             _ = Admit(authority, pool, "<c@example.test>", 900);
             _ = Admit(authority, pool, "<d@example.test>", 40);
-            var heldC = Claim(authority, "<c@example.test>");
+            using var heldC = Claim(authority, "<c@example.test>");
             AssertCovers(authority, pool);
 
             heldA.Dispose();

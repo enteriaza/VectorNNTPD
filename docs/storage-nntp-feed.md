@@ -30,6 +30,38 @@ Hot datastore keys are permanent BLAKE3-256 digests of the exact Message-ID valu
 - Per-connection TAKETHIS window depth is 16 (architectural; not configurable). Aggregate in-flight
   stuffed payload across occupied slots is bounded to one default segment capacity; exhaustion
   applies receive-side backpressure (RX does not read while waiting for capacity).
-- Storage does not enforce an article-size policy; Transit owns article validity and size limits.
-  Storage records are length-driven. Reusable segment buffer capacity is a storage layout
-  parameter, not an NNTP limit (oversized records use a temporary solo segment dump).
+- Storage enforces `nntpsharedconfig.maxartsize` as the destuffed TAKETHIS article ceiling.
+  The accepted range is 1 byte through 10 MiB. A value above 10 MiB is rejected at configuration
+  load, and the TAKETHIS pipeline also clamps to the 10 MiB absolute ceiling. The default when no
+  shared snapshot has been published is 5 MiB. An article whose destuffed length exceeds that
+  ceiling is rejected with `439`. Storage records remain length-driven. Reusable segment buffer
+  capacity is a storage layout parameter, not an NNTP limit (oversized records use a temporary
+  solo segment dump).
+
+## TAKETHIS receive-buffer budget
+
+Each TAKETHIS receive reserves one owned stuffed-article buffer before it reads the article body.
+The owned buffer is allocated at 16 MiB. That capacity holds a 10 MiB destuffed article after
+worst-case dot stuffing (about 13.33 MiB) and leaves 2 KiB of headroom for a Storage Path hop.
+
+The process-wide budget is 16 of those buffers:
+
+`16 × 16 MiB = 256 MiB`
+
+Sixteen matches the per-connection TAKETHIS pipeline depth, so one feed connection can keep its
+full window of maximum-size articles admitted. Additional connections stay accepted. When all
+16 buffers are reserved, a later TAKETHIS waits in FIFO order and does not read its article body
+until a reservation is released. The budget has no overcommit path.
+
+The reservation is released when the TAKETHIS slot is settled, and when framing fails, is
+cancelled, or the connection is disposed.
+
+Worst-case memory for incomplete TAKETHIS receives:
+
+- Owned TAKETHIS buffers: 256 MiB.
+- Connection input pipes: `MaxActiveConnections` × 64 KiB. At the default 1024 connections this is 64 MiB.
+- Total incomplete-receive memory: 320 MiB at the default connection limit.
+
+After framing, a Path rewrite can allocate a second copy of the stuffed article. That copy is
+outside the receive-buffer reservation and is bounded by the same 16 admitted buffers. The
+transient extra is at most about 16 × 13.34 MiB, about 214 MiB, while those rewrites are in progress.

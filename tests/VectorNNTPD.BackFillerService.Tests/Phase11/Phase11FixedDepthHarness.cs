@@ -89,7 +89,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Phase11
             var counters = new Phase11Counters();
             var seenIds = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
             var replyLatenciesMs = new ConcurrentBag<long>();
-            var emergencyStop = new CancellationTokenSource();
+            using var emergencyStop = new CancellationTokenSource();
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
                 emergencyStop.Token);
@@ -115,7 +115,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Phase11
                 feedCts.CancelAfter(sustainedDuration);
 
                 var idIndex = 0L;
-                var fillGate = new SemaphoreSlim(targetOutstanding, targetOutstanding);
+                using var fillGate = new SemaphoreSlim(targetOutstanding, targetOutstanding);
                 var workers = new Task[targetOutstanding];
                 var steadyStarted = Stopwatch.GetTimestamp();
                 var phaseName = "fill";

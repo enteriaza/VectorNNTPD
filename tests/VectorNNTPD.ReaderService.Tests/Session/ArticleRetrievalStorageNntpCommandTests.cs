@@ -51,6 +51,33 @@ public sealed class ArticleRetrievalStorageNntpCommandTests
     [InlineData("HEAD")]
     [InlineData("BODY")]
     [InlineData("STAT")]
+    public async Task MessageId_TextOnlyAccount_DoesNotServeYEncodedArticle(string verb)
+    {
+        var prepared = PrepareArticle(MessageId, body: "begin 644 a.bin\r\nM8&%S=&5R\r\n`\r\nend\r\n");
+        Assert.NotEqual(ArticleType.Default, prepared.Record.ArtType);
+        Assert.False(ArticleTypeCapabilities.Allows(ArticleTypeCapabilities.TextOnly, prepared.Record.ArtType));
+        await using var duplex = await ArticleDuplex.CreateAsync();
+        var lookup = new StubStorageLookup(StorageSilence(prepared.Record.ArtId));
+        var rpc = new StubArticleWorkRpcClient(ArticleWorkOutcome.Success, prepared.Record.ArtId, BackfillFqdn, BackfillPort);
+        var backFiller = new RecordingBackFillerNntpClient(BackFillerNntpFetchResult.FromSuccess(prepared.Record));
+        var session = duplex.CreateSession(
+            articleWorkRpc: rpc,
+            storageLookup: lookup,
+            backFiller: backFiller);
+        session.ApplySuccessfulAuthentication(
+            "reader",
+            Reader,
+            new VectorNNTPD.ReaderService.Authentication.NntpAccountPolicy("reader", 0, 0, 0, 0, "c", ArticleTypeCapabilities.TextOnly));
+
+        await DispatchLineAsync(duplex, session, $"{verb} {MessageId}");
+        Assert.StartsWith("430 ", await duplex.ReadClientLineAsync(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("ARTICLE")]
+    [InlineData("HEAD")]
+    [InlineData("BODY")]
+    [InlineData("STAT")]
     public async Task MessageId_Success_ServesFromBackFillerNntp(string verb)
     {
         var prepared = PrepareArticle(MessageId, body: "hello\r\n.dot\r\n");

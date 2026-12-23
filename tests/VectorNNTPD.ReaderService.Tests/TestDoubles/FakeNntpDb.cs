@@ -417,7 +417,9 @@ internal sealed class FakeNntpDbConnection : INntpDbConnection, INntpSharedConfi
                 "https://acme-v02.api.letsencrypt.org/directory",
                 14,
                 "5811a29d39a0732afb5f160c9b137c3d",
-                "usenet.ninja")];
+                "usenet.ninja",
+                XTraceKey: Fixtures.TestHostFactory.TestXTraceKey,
+                AccountCacheEncryptionKey: Fixtures.TestHostFactory.TestAccountCacheEncryptionKey)];
         return ValueTask.FromResult(rows);
     }
 

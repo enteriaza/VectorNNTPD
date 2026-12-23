@@ -181,7 +181,7 @@ namespace VectorNNTPD.StorageService.Tests.Logging
         /// <returns>Absolute path of the new directory.</returns>
         private static string NewLogDir()
         {
-            var path = Path.Combine(Path.GetTempPath(), "vectornntpd-storage-log-target-" + Guid.NewGuid().ToString("N"));
+            var path = Path.Join(Path.GetTempPath(), "vectornntpd-storage-log-target-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(path);
             return path;
         }

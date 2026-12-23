@@ -109,6 +109,7 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork.SilentConsumerMonitor
                     while (n > (observed = Volatile.Read(ref maxConcurrent))
                            && Interlocked.CompareExchange(ref maxConcurrent, n, observed) != observed)
                     {
+                        Thread.SpinWait(1);
                     }
 
                     if (Volatile.Read(ref maxConcurrent) >= degree)

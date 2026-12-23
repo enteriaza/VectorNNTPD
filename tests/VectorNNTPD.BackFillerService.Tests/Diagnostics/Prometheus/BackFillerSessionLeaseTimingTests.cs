@@ -105,7 +105,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
                 await using var pool = NntpSessionPoolTests.CreatePool(factory, max: 1);
                 await pool.EnsureDesiredSessionsAsync(CancellationToken.None);
 
-                await using (var lease = await pool.AcquireAsync(CancellationToken.None))
+                await using (await pool.AcquireAsync(CancellationToken.None))
                 {
                     // No DownloadArticleAsync — command never starts.
                 }

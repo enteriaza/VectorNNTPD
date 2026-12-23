@@ -143,6 +143,7 @@ namespace VectorNNTPD.TransitService.Session.Commands
                         NntpResponseStatus.AuthenticationFailed,
                         cancellationToken)
                     .ConfigureAwait(false);
+                CloseWhenAuthenticationAttemptsExhausted(context.Session);
                 return;
             }
 
@@ -321,6 +322,22 @@ namespace VectorNNTPD.TransitService.Session.Commands
 
             session.ApplyFailedAuthentication();
             await WriteAsync(context, response, reply.Wire, reply.StatusLine, cancellationToken).ConfigureAwait(false);
+            if (reply.StatusLine.StartsWith("503", StringComparison.Ordinal))
+            {
+                session.ForgetFailedAuthenticationAttempt();
+            }
+            else
+            {
+                CloseWhenAuthenticationAttemptsExhausted(session);
+            }
+        }
+
+        private static void CloseWhenAuthenticationAttemptsExhausted(NntpSession session)
+        {
+            if (session.FailedAuthenticationLimitReached)
+            {
+                session.RequestClose();
+            }
         }
 
         private static ValueTask CompleteAuthenticationAsync(
@@ -350,6 +367,15 @@ namespace VectorNNTPD.TransitService.Session.Commands
                 session.ApplyFailedAuthentication();
                 var (wire, status) = MapFailure(result.Failure);
                 await WriteAsync(context, response, wire, status, cancellationToken).ConfigureAwait(false);
+                if (result.Failure is NntpAuthenticationFailureKind.TransientFailure)
+                {
+                    session.ForgetFailedAuthenticationAttempt();
+                }
+                else
+                {
+                    CloseWhenAuthenticationAttemptsExhausted(session);
+                }
+
                 return;
             }
 
@@ -371,6 +397,15 @@ namespace VectorNNTPD.TransitService.Session.Commands
                 }
 
                 await WriteAsync(context, response, wire, status, cancellationToken).ConfigureAwait(false);
+                if (admitted.Failure is NntpAuthenticationFailureKind.TransientFailure)
+                {
+                    session.ForgetFailedAuthenticationAttempt();
+                }
+                else
+                {
+                    CloseWhenAuthenticationAttemptsExhausted(session);
+                }
+
                 return;
             }
 

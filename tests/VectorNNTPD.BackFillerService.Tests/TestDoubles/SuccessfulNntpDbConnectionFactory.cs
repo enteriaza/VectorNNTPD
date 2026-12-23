@@ -10,6 +10,12 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
     /// </summary>
     internal static class SuccessfulNntpDbConnectionFactory
     {
+        /// <summary>Explicit test <c>nntpsharedconfig.xtracekey</c> stored by this fake database.</summary>
+        internal const string TestXTraceKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+        /// <summary>Explicit test <c>nntpsharedconfig.accountcacheencryptionkey</c> stored by this fake database.</summary>
+        internal const string TestAccountCacheEncryptionKey = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
         /// <summary>
         /// Removes every <see cref="INntpDbConnectionFactory"/> registration from <paramref name="services"/>
         /// and registers an in-memory factory so host startup tests avoid MySQL.
@@ -68,7 +74,9 @@ namespace VectorNNTPD.BackFillerService.Tests.TestDoubles
                         "https://acme-v02.api.letsencrypt.org/directory",
                         14,
                         "0123456789abcdef0123456789abcdef",
-                        "usenet.ninja"),
+                        "usenet.ninja",
+                        XTraceKey: TestXTraceKey,
+                        AccountCacheEncryptionKey: TestAccountCacheEncryptionKey),
                 ];
                 return ValueTask.FromResult(rows);
             }

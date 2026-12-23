@@ -5,6 +5,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using VectorNNTPD.BackFillerService.ArticleWork;
 using VectorNNTPD.BackFillerService.ArticleWork.SilentConsumerMonitor;
+using VectorNNTPD.BackFillerService.Tests.TestDoubles;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 using VectorNNTPD.Common.NntpDb;
 
@@ -210,7 +211,9 @@ namespace VectorNNTPD.BackFillerService.Tests.ArticleWork.SilentConsumerMonitor
                 AcmeCertificatePassword: "x",
                 CloudFlareApiKey: "k",
                 RabbitMqPassword: "after-pass",
-                RabbitMqUsername: "after-user").CopyRabbitMqCredentialsTo(rabbit);
+                RabbitMqUsername: "after-user",
+                XTraceKey: SuccessfulNntpDbConnectionFactory.TestXTraceKey,
+                AccountCacheEncryptionKey: SuccessfulNntpDbConnectionFactory.TestAccountCacheEncryptionKey).CopyRabbitMqCredentialsTo(rabbit);
 
             _ = await client.GetQueueAsync("/", "backfiller.giganews", CancellationToken.None);
             Assert.Equal(2, capturing.AuthorizationParameters.Count);

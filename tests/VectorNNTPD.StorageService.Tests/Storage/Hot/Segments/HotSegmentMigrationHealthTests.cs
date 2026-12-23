@@ -20,7 +20,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task HealthyDestination_AllowsMigration()
         {
             await using var h = await CreateStoreHarnessAsync();
-            var jbod = Path.Combine(h.TempRoot, "jbod-ok");
+            var jbod = Path.Join(h.TempRoot, "jbod-ok");
             Directory.CreateDirectory(jbod);
             var health = new ScriptableJbodMigrationDestinationHealth();
             health.SetEligible("jbod-0000");
@@ -47,7 +47,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task SmartPredictiveFailure_PreventsMigration_AndPreservesHot()
         {
             await using var h = await CreateStoreHarnessAsync();
-            var jbod = Path.Combine(h.TempRoot, "jbod-warn");
+            var jbod = Path.Join(h.TempRoot, "jbod-warn");
             Directory.CreateDirectory(jbod);
             var health = new ScriptableJbodMigrationDestinationHealth();
             health.SetIneligible(
@@ -75,7 +75,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task SmartCritical_PreventsMigration()
         {
             await using var h = await CreateStoreHarnessAsync();
-            var jbod = Path.Combine(h.TempRoot, "jbod-crit");
+            var jbod = Path.Join(h.TempRoot, "jbod-crit");
             Directory.CreateDirectory(jbod);
             var health = new ScriptableJbodMigrationDestinationHealth();
             health.SetIneligible(
@@ -98,7 +98,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task StaleOrUnavailableSmart_PreventsMigration()
         {
             await using var h = await CreateStoreHarnessAsync();
-            var jbod = Path.Combine(h.TempRoot, "jbod-stale");
+            var jbod = Path.Join(h.TempRoot, "jbod-stale");
             Directory.CreateDirectory(jbod);
             var health = new ScriptableJbodMigrationDestinationHealth();
             health.SetIneligible(
@@ -123,7 +123,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task MissingVolume_PreventsMigration()
         {
             await using var h = await CreateStoreHarnessAsync();
-            var jbod = Path.Combine(h.TempRoot, "jbod-miss");
+            var jbod = Path.Join(h.TempRoot, "jbod-miss");
             Directory.CreateDirectory(jbod);
             var health = new ScriptableJbodMigrationDestinationHealth();
             health.SetIneligible(
@@ -147,7 +147,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task ReadOnlyVolume_PreventsMigration()
         {
             await using var h = await CreateStoreHarnessAsync();
-            var jbod = Path.Combine(h.TempRoot, "jbod-ro");
+            var jbod = Path.Join(h.TempRoot, "jbod-ro");
             Directory.CreateDirectory(jbod);
             var health = new ScriptableJbodMigrationDestinationHealth();
             health.SetIneligible(
@@ -172,7 +172,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task HealthDegradationDuringCopy_Aborts_CleansTemp_ReleasesClaim_PreservesHot()
         {
             await using var h = await CreateStoreHarnessAsync();
-            var jbod = Path.Combine(h.TempRoot, "jbod-abort");
+            var jbod = Path.Join(h.TempRoot, "jbod-abort");
             Directory.CreateDirectory(jbod);
             var health = new ScriptableJbodMigrationDestinationHealth();
             health.SetEligible("jbod-0000");
@@ -204,7 +204,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task VolumeIoFailure_InterruptsMigration_PreservesHot()
         {
             await using var h = await CreateStoreHarnessAsync();
-            var jbod = Path.Combine(h.TempRoot, "jbod-io");
+            var jbod = Path.Join(h.TempRoot, "jbod-io");
             Directory.CreateDirectory(jbod);
             var health = new ScriptableJbodMigrationDestinationHealth();
             // Pause until the destination path is sabotaged, then admit writes so I/O fails.
@@ -237,7 +237,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task HealthRecovery_AllowsMigrationToResume()
         {
             await using var h = await CreateStoreHarnessAsync();
-            var jbod = Path.Combine(h.TempRoot, "jbod-recover");
+            var jbod = Path.Join(h.TempRoot, "jbod-recover");
             Directory.CreateDirectory(jbod);
             var health = new ScriptableJbodMigrationDestinationHealth();
             health.SetIneligible(
@@ -271,8 +271,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task IdentityMismatchOnOneJbod_DoesNotStopHealthySibling()
         {
             await using var h = await CreateStoreHarnessAsync(fullSegments: 2, capacityBytes: 2 * 1024 * 1024);
-            var jbod0 = Path.Combine(h.TempRoot, "jbod-id0");
-            var jbod1 = Path.Combine(h.TempRoot, "jbod-id1");
+            var jbod0 = Path.Join(h.TempRoot, "jbod-id0");
+            var jbod1 = Path.Join(h.TempRoot, "jbod-id1");
             Directory.CreateDirectory(jbod0);
             Directory.CreateDirectory(jbod1);
             var health = new ScriptableJbodMigrationDestinationHealth();
@@ -330,8 +330,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task UnhealthyJbod_DoesNotStopHealthySiblingWorker()
         {
             await using var h = await CreateStoreHarnessAsync(fullSegments: 2, capacityBytes: 2 * 1024 * 1024);
-            var jbod0 = Path.Combine(h.TempRoot, "jbod0");
-            var jbod1 = Path.Combine(h.TempRoot, "jbod1");
+            var jbod0 = Path.Join(h.TempRoot, "jbod0");
+            var jbod1 = Path.Join(h.TempRoot, "jbod1");
             Directory.CreateDirectory(jbod0);
             Directory.CreateDirectory(jbod1);
             var health = new ScriptableJbodMigrationDestinationHealth();
@@ -390,7 +390,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         public async Task PhysicalIdentityMismatch_AbortsWrites_PreservesHot()
         {
             await using var h = await CreateStoreHarnessAsync();
-            var jbod = Path.Combine(h.TempRoot, "jbod-id");
+            var jbod = Path.Join(h.TempRoot, "jbod-id");
             Directory.CreateDirectory(jbod);
             var health = new ScriptableJbodMigrationDestinationHealth();
             health.SetIneligible(
@@ -445,7 +445,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         {
             await using var h = await CreateStoreHarnessAsync();
             Assert.True(h.Store.TryClaimOldestHotSegmentForMigration(out var victim));
-            var jbod = Path.Combine(h.TempRoot, "jbod-keep-cold");
+            var jbod = Path.Join(h.TempRoot, "jbod-keep-cold");
             var coldFinal = SegmentPathLayout.GetColdSegmentPath(jbod, victim.SegmentId);
             Directory.CreateDirectory(Path.GetDirectoryName(coldFinal)!);
             File.Copy(victim.Path, coldFinal);
@@ -475,7 +475,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
         {
             await using var h = await CreateStoreHarnessAsync();
             Assert.True(h.Store.TryClaimOldestHotSegmentForMigration(out var victim));
-            var jbod = Path.Combine(h.TempRoot, "jbod-read");
+            var jbod = Path.Join(h.TempRoot, "jbod-read");
             var coldFinal = SegmentPathLayout.GetColdSegmentPath(jbod, victim.SegmentId);
             Directory.CreateDirectory(Path.GetDirectoryName(coldFinal)!);
             File.Copy(victim.Path, coldFinal);
@@ -564,8 +564,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Hot.Segments
             int fullSegments = 1,
             int capacityBytes = 4 * 1024 * 1024)
         {
-            var temp = Path.Combine(Path.GetTempPath(), "hot-mig-health-" + Guid.NewGuid().ToString("N"));
-            var root = Path.Combine(temp, "hot");
+            var temp = Path.Join(Path.GetTempPath(), "hot-mig-health-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(temp, "hot");
             Directory.CreateDirectory(root);
             var payload = new byte[96 * 1024];
             Random.Shared.NextBytes(payload);

@@ -292,7 +292,6 @@ namespace VectorNNTPD.StorageService.Tests.RabbitMq
             h.Consumer.TestReattachQuiesceBudgetOverride = TimeSpan.Zero;
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var declareBefore = CountDeclareChannels(h.Factory);
             h.Consumer.TestAfterReattachStopWorkersBeforeTopologyAsync = async _ =>
             {
                 // Deliberately ignore cancellation — shutdown must not wait forever.

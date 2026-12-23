@@ -236,7 +236,8 @@ namespace VectorNNTPD.Common.Tests.Configuration
             Assert.DoesNotContain("VECTOR__BINDADDRESS", text, StringComparison.Ordinal);
             Assert.DoesNotContain("VECTOR__BINDPORT", text, StringComparison.Ordinal);
             Assert.DoesNotContain("VECTOR__BINDPORTTLS", text, StringComparison.Ordinal);
-            Assert.Contains("NNTPD__XTRACEKEY", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("NNTPD__XTRACEKEY", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("REDIS__ACCOUNTCACHEENCRYPTIONKEY", text, StringComparison.Ordinal);
             Assert.Contains("NNTPD__SERVERID", text, StringComparison.Ordinal);
         }
 

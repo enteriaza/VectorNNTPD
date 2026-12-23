@@ -402,7 +402,7 @@ public sealed class PostNewsgroupCatalogueTests
                 articleIngestion: queue,
                 historyDb: historyDb,
                 postingTraceProtector: AesGcmPostingTraceProtector.Create(
-                    new NntpdOptions { XTraceKey = TestHostFactory.TestXTraceKey }),
+                    TestHostFactory.TestXTraceKey),
                 newsgroupCatalogue: catalogue);
             session.SetAuthorization(Poster);
             return session;

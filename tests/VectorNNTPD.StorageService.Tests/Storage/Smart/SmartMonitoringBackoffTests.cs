@@ -344,17 +344,17 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                 ISmartDeviceCollector collector,
                 ISmartDeviceDiscovery discovery)
             {
-                var inventory = Path.Combine(Path.GetTempPath(), "smart-mon-" + Guid.NewGuid().ToString("N"));
-                var history = Path.Combine(Path.GetTempPath(), "smart-hist-" + Guid.NewGuid().ToString("N"));
+                var inventory = Path.Join(Path.GetTempPath(), "smart-mon-" + Guid.NewGuid().ToString("N"));
+                var history = Path.Join(Path.GetTempPath(), "smart-hist-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(inventory);
                 Directory.CreateDirectory(history);
 
                 var spool = Options.Create(new StorageSpoolOptions
                 {
-                    RWCache = new StorageRWCacheOptions { Path = Path.Combine(inventory, "hot"), MaxBytes = 100 },
+                    RWCache = new StorageRWCacheOptions { Path = Path.Join(inventory, "hot"), MaxBytes = 100 },
                     ROCache = [new StorageROCacheOptions { Path = @"Z:\", VolumeId = "jbod-2000" }],
                                     });
-                var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Combine(inventory, "StorageMetadataDB.sqlite")));
+                var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Join(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);
 
                 var options = Options.Create(new StorageSmartOptions
@@ -365,7 +365,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
                     MaxConcurrentCollections = 2,
                     DeviceCollectionTimeout = TimeSpan.FromSeconds(5),
                 });
-                var historyStore = new SqliteSmartObservationStore(Path.Combine(history, "StorageMetadataDB.sqlite"), TimeSpan.FromDays(183));
+                var historyStore = new SqliteSmartObservationStore(Path.Join(history, "StorageMetadataDB.sqlite"), TimeSpan.FromDays(183));
                 var policy = new SmartVolumeHealthPolicy(registry, options);
                 var service = new SmartMonitoringService(
                     options,

@@ -43,7 +43,7 @@ public sealed class Phase6PoolSaturationBench
 
         var scenario = (Environment.GetEnvironmentVariable(ScenarioEnvironmentVariable) ?? "A").ToUpperInvariant();
         var outDir = Environment.GetEnvironmentVariable(OutputEnvironmentVariable)
-            ?? Path.Combine(
+            ?? Path.Join(
                 FindRepoRoot(),
                 ".artifacts",
                 "reports",
@@ -80,7 +80,7 @@ public sealed class Phase6PoolSaturationBench
             Result = result,
         };
 
-        var path = Path.Combine(outDir, $"scenario-{scenario.ToLowerInvariant()}-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.json");
+        var path = Path.Join(outDir, $"scenario-{scenario.ToLowerInvariant()}-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.json");
         await File.WriteAllTextAsync(path, JsonSerializer.Serialize(envelope, JsonOptions));
         _output.WriteLine("Wrote " + path);
 
@@ -318,7 +318,7 @@ public sealed class Phase6PoolSaturationBench
         var go = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var outcomes = new ConcurrentBag<object>();
         var establishingPeak = 0;
-        var samplerCts = new CancellationTokenSource();
+        using var samplerCts = new CancellationTokenSource();
         var sampler = Task.Run(async () =>
         {
             while (!samplerCts.IsCancellationRequested)
@@ -355,7 +355,7 @@ public sealed class Phase6PoolSaturationBench
                 if (lease is not null)
                 {
                     held.Add(lease);
-                    outcomes.Add(new { Ok = true, Failure = (string?)null });
+                    outcomes.Add(new { Ok = true, Failure = default(string) });
                 }
                 else
                 {
@@ -591,7 +591,7 @@ public sealed class Phase6PoolSaturationBench
     {
         // Best-effort via snapshot file written by lab ops; TCP census is done in the runner script.
         await Task.CompletedTask;
-        var snapPath = Path.Combine(FindRepoRoot(), ".artifacts", "phase5-harness", "upstream-snapshot.json");
+        var snapPath = Path.Join(FindRepoRoot(), ".artifacts", "phase5-harness", "upstream-snapshot.json");
         var peer = 0;
         var ext = 0;
         if (File.Exists(snapPath))
@@ -613,7 +613,7 @@ public sealed class Phase6PoolSaturationBench
 
     private static (long Req, long Ok) ReadPeerMetrics()
     {
-        var path = Path.Combine(FindRepoRoot(), ".artifacts", "phase5-harness", "peer-runtime", "peer-metrics.json");
+        var path = Path.Join(FindRepoRoot(), ".artifacts", "phase5-harness", "peer-runtime", "peer-metrics.json");
         if (!File.Exists(path))
         {
             return (0, 0);
@@ -628,7 +628,7 @@ public sealed class Phase6PoolSaturationBench
     private static IReadOnlyList<string> LoadMessageIds(int count)
     {
         var workload = Environment.GetEnvironmentVariable("VECTORNNTPD_PHASE6_WORKLOAD")
-            ?? Path.Combine(FindRepoRoot(), ".artifacts", "phase4-harness", "workload", "main-message-ids.txt");
+            ?? Path.Join(FindRepoRoot(), ".artifacts", "phase4-harness", "workload", "main-message-ids.txt");
         var lines = File.ReadAllLines(workload).Where(static l => !string.IsNullOrWhiteSpace(l)).ToList();
         var seed = 42;
         if (int.TryParse(Environment.GetEnvironmentVariable("VECTORNNTPD_PHASE6_SEED"), out var configured))
@@ -644,7 +644,7 @@ public sealed class Phase6PoolSaturationBench
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            if (File.Exists(Path.Combine(dir.FullName, "VectorNNTPD.slnx")))
+            if (File.Exists(Path.Join(dir.FullName, "VectorNNTPD.slnx")))
             {
                 return dir.FullName;
             }

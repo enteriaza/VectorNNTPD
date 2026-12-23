@@ -182,8 +182,8 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     ex);
             }
 
-            var serialPath = Path.Combine(whole, "device", "serial");
-            var wwidPath = Path.Combine(whole, "device", "wwid");
+            var serialPath = StorageRelativePath.CombineUnder(whole, "device", "serial");
+            var wwidPath = StorageRelativePath.CombineUnder(whole, "device", "wwid");
             if (File.Exists(wwidPath))
             {
                 var wwid = File.ReadAllText(wwidPath).Trim();
@@ -247,7 +247,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                 return null;
             }
 
-            var block = Path.Combine("/sys/class/block", name);
+            var block = StorageRelativePath.CombineUnderCheckedSegment("/sys/class/block", name);
             if (!Directory.Exists(block))
             {
                 return null;
@@ -262,7 +262,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
                     || parentName.StartsWith("xvd", StringComparison.Ordinal)
                     || parentName.StartsWith("dm-", StringComparison.Ordinal)))
             {
-                var parentBlock = Path.Combine("/sys/class/block", parentName);
+                var parentBlock = StorageRelativePath.CombineUnderCheckedSegment("/sys/class/block", parentName);
                 if (Directory.Exists(parentBlock))
                 {
                     return Directory.ResolveLinkTarget(parentBlock, returnFinalTarget: true)?.FullName

@@ -25,7 +25,9 @@ public sealed class NntpSharedConfigurationServiceTests
                     "https://acme-v02.api.letsencrypt.org/directory",
                     14,
                     "0123456789abcdef0123456789abcdef",
-                    "usenet.ninja"),
+                    "usenet.ninja",
+                    XTraceKey: TestHostFactory.TestXTraceKey,
+                    AccountCacheEncryptionKey: TestHostFactory.TestAccountCacheEncryptionKey),
             ],
         };
         await using var database = await StartDatabaseAsync(factory);
@@ -176,6 +178,167 @@ public sealed class NntpSharedConfigurationServiceTests
     }
 
     [Fact]
+    public async Task Central_keys_load_and_refresh_without_logging_secret_material()
+    {
+        const string xtrace = "1111111111111111111111111111111111111111111111111111111111111111";
+        const string cache = "2222222222222222222222222222222222222222222222222222222222222222";
+        const string rotatedXtrace = "3333333333333333333333333333333333333333333333333333333333333333";
+        const string rotatedCache = "4444444444444444444444444444444444444444444444444444444444444444";
+        var factory = new FakeNntpDbConnectionFactory
+        {
+            SharedConfigurationRows = [ValidRow() with { XTraceKey = xtrace, AccountCacheEncryptionKey = cache }],
+        };
+        var clock = new ControllableTimeProvider();
+        var logger = new CaptureLogger<NntpSharedConfigurationService>();
+        var consumer = new RecordingKeyConsumer();
+        await using var database = await StartDatabaseAsync(factory);
+        var service = new NntpSharedConfigurationService(
+            database,
+            Options.Create(new NntpdOptions { ServerId = 1, BindPortTls = 0 }),
+            logger,
+            clock,
+            TimeSpan.FromSeconds(60),
+            keyConsumers: [consumer]);
+        await service.StartAsync(CancellationToken.None);
+
+        Assert.Equal(xtrace, service.Current.XTraceKey);
+        Assert.Equal(cache, service.Current.AccountCacheEncryptionKey);
+        Assert.Equal((xtrace, cache), consumer.Last);
+
+        factory.SharedConfigurationRows = [ValidRow() with { XTraceKey = rotatedXtrace, AccountCacheEncryptionKey = rotatedCache }];
+        await WaitUntilAsync(() => clock.HasScheduledTimers);
+        clock.Advance(TimeSpan.FromSeconds(60));
+        await WaitUntilAsync(() => consumer.Last == (rotatedXtrace, rotatedCache));
+        Assert.Equal(rotatedXtrace, service.Current.XTraceKey);
+        Assert.Equal(rotatedCache, service.Current.AccountCacheEncryptionKey);
+
+        factory.SharedConfigurationRows = [ValidRow() with { XTraceKey = "bad", AccountCacheEncryptionKey = cache }];
+        await WaitUntilAsync(() => clock.HasScheduledTimers);
+        clock.Advance(TimeSpan.FromSeconds(60));
+        await WaitUntilAsync(() => logger.Text.Contains("retaining the last known-good snapshot", StringComparison.Ordinal));
+        Assert.Equal((rotatedXtrace, rotatedCache), consumer.Last);
+        Assert.Equal(rotatedXtrace, service.Current.XTraceKey);
+        Assert.Equal(rotatedCache, service.Current.AccountCacheEncryptionKey);
+        Assert.DoesNotContain(xtrace, logger.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain(cache, logger.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain(rotatedXtrace, logger.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain(rotatedCache, logger.Text, StringComparison.Ordinal);
+        await service.DisposeAsync();
+    }
+
+    [Theory]
+    [InlineData(null, "2222222222222222222222222222222222222222222222222222222222222222", "xtracekey")]
+    [InlineData("", "2222222222222222222222222222222222222222222222222222222222222222", "xtracekey")]
+    [InlineData("not-a-key", "2222222222222222222222222222222222222222222222222222222222222222", "xtracekey")]
+    [InlineData("1111111111111111111111111111111111111111111111111111111111111111", null, "accountcacheencryptionkey")]
+    [InlineData("1111111111111111111111111111111111111111111111111111111111111111", "abcd", "accountcacheencryptionkey")]
+    public async Task Missing_or_malformed_central_keys_prevent_startup(
+        string? xtrace,
+        string? cache,
+        string column)
+    {
+        var previousXtrace = Environment.GetEnvironmentVariable("NNTPD__XTRACEKEY");
+        var previousCache = Environment.GetEnvironmentVariable("REDIS__ACCOUNTCACHEENCRYPTIONKEY");
+        Environment.SetEnvironmentVariable("NNTPD__XTRACEKEY", TestHostFactory.TestXTraceKey);
+        Environment.SetEnvironmentVariable("REDIS__ACCOUNTCACHEENCRYPTIONKEY", TestHostFactory.TestXTraceKey);
+        try
+        {
+            var factory = new FakeNntpDbConnectionFactory
+            {
+                SharedConfigurationRows = [ValidRow() with { XTraceKey = xtrace, AccountCacheEncryptionKey = cache }],
+            };
+            var consumer = new RecordingKeyConsumer();
+            await using var database = await StartDatabaseAsync(factory);
+            var service = new NntpSharedConfigurationService(
+                database,
+                Options.Create(new NntpdOptions { ServerId = 1, BindPortTls = 0 }),
+                NullLogger<NntpSharedConfigurationService>.Instance,
+                TimeProvider.System,
+                TimeSpan.FromHours(1),
+                keyConsumers: [consumer]);
+            var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => service.StartAsync(CancellationToken.None));
+            Assert.Contains("nntpsharedconfig." + column, failure.Message, StringComparison.Ordinal);
+            Assert.False(service.HasSnapshot);
+            Assert.Equal(0, consumer.Calls);
+            await service.DisposeAsync();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("NNTPD__XTRACEKEY", previousXtrace);
+            Environment.SetEnvironmentVariable("REDIS__ACCOUNTCACHEENCRYPTIONKEY", previousCache);
+        }
+    }
+
+    [Fact]
+    public async Task Absent_central_keys_leave_dependent_consumers_unbound()
+    {
+        var cipher = VectorNNTPD.ReaderService.Authentication.NntpAccountCacheCipher.CreateUnbound();
+        var protector = VectorNNTPD.ReaderService.Session.Commands.Posting.AesGcmPostingTraceProtector.CreateUnbound();
+        var factory = new FakeNntpDbConnectionFactory
+        {
+            SharedConfigurationRows =
+            [
+                ValidRow() with { XTraceKey = null, AccountCacheEncryptionKey = null },
+            ],
+        };
+        await using var database = await StartDatabaseAsync(factory);
+        var service = new NntpSharedConfigurationService(
+            database,
+            Options.Create(new NntpdOptions { ServerId = 1, BindPortTls = 0 }),
+            NullLogger<NntpSharedConfigurationService>.Instance,
+            TimeProvider.System,
+            TimeSpan.FromHours(1),
+            keyConsumers: [cipher, protector]);
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => service.StartAsync(CancellationToken.None));
+        Assert.Contains("nntpsharedconfig.xtracekey", failure.Message, StringComparison.Ordinal);
+        Assert.False(service.HasSnapshot);
+        Assert.Throws<InvalidOperationException>(() => cipher.Encrypt("k"u8, [1]));
+        Assert.Throws<InvalidOperationException>(() => protector.Protect(new VectorNNTPD.ReaderService.Session.Commands.Posting.PostingTracePayload(
+            System.Net.IPAddress.Loopback,
+            119,
+            DateTimeOffset.UnixEpoch,
+            Guid.Empty)));
+        Assert.Null(typeof(NntpdOptions).GetProperty("XTraceKey"));
+        Assert.Null(typeof(NntpdOptions).GetProperty("AccountCacheEncryptionKey"));
+        Assert.Null(typeof(RedisOptions).GetProperty("AccountCacheEncryptionKey"));
+        Assert.Null(typeof(RedisOptions).GetProperty("XTraceKey"));
+        await service.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Explicit_central_keys_bind_dependent_consumers_during_startup()
+    {
+        var cipher = VectorNNTPD.ReaderService.Authentication.NntpAccountCacheCipher.CreateUnbound();
+        var protector = VectorNNTPD.ReaderService.Session.Commands.Posting.AesGcmPostingTraceProtector.CreateUnbound();
+        var factory = new FakeNntpDbConnectionFactory
+        {
+            SharedConfigurationRows = [ValidRow()],
+        };
+        await using var database = await StartDatabaseAsync(factory);
+        var service = new NntpSharedConfigurationService(
+            database,
+            Options.Create(new NntpdOptions { ServerId = 1, BindPortTls = 0 }),
+            NullLogger<NntpSharedConfigurationService>.Instance,
+            TimeProvider.System,
+            TimeSpan.FromHours(1),
+            keyConsumers: [cipher, protector]);
+
+        await service.StartAsync(CancellationToken.None);
+        Assert.Equal(TestHostFactory.TestXTraceKey, service.Current.XTraceKey);
+        Assert.Equal(TestHostFactory.TestAccountCacheEncryptionKey, service.Current.AccountCacheEncryptionKey);
+        var envelope = cipher.Encrypt("k"u8, [1, 2, 3]);
+        Assert.True(cipher.TryDecrypt("k"u8, envelope, out _));
+        var token = protector.Protect(new VectorNNTPD.ReaderService.Session.Commands.Posting.PostingTracePayload(
+            System.Net.IPAddress.Loopback,
+            119,
+            DateTimeOffset.UnixEpoch,
+            Guid.Empty));
+        Assert.True(protector.TryUnprotect(token, out _));
+        await service.DisposeAsync();
+    }
+
+    [Fact]
     public async Task Open_before_startup_is_refused()
     {
         var database = new NntpDbService(
@@ -195,7 +358,9 @@ public sealed class NntpSharedConfigurationServiceTests
             14,
             "0123456789abcdef0123456789abcdef",
             "usenet.ninja",
-            RabbitMqConnectivity: NntpSharedRabbitMqConnectivity.Placeholder);
+            RabbitMqConnectivity: NntpSharedRabbitMqConnectivity.Placeholder,
+            XTraceKey: TestHostFactory.TestXTraceKey,
+            AccountCacheEncryptionKey: TestHostFactory.TestAccountCacheEncryptionKey);
 
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
@@ -214,6 +379,44 @@ public sealed class NntpSharedConfigurationServiceTests
             NullLogger<NntpDbService>.Instance);
         await database.StartAsync(CancellationToken.None);
         return database;
+    }
+
+    private sealed class RecordingKeyConsumer : INntpCentralKeyConsumer
+    {
+        private readonly object _gate = new();
+        private (string, string) _last;
+        private int _calls;
+
+        internal (string, string) Last
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _last;
+                }
+            }
+        }
+
+        internal int Calls
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _calls;
+                }
+            }
+        }
+
+        public void ApplyCentralKeys(string xtraceKey, string accountCacheEncryptionKey)
+        {
+            lock (_gate)
+            {
+                _last = (xtraceKey, accountCacheEncryptionKey);
+                _calls++;
+            }
+        }
     }
 
     private sealed class CaptureLogger<T> : ILogger<T>

@@ -59,8 +59,8 @@ namespace VectorNNTPD.StorageService.Storage.Smart.Linux
 
                 string? wwn = null;
                 string? serial = null;
-                string? model = ReadTrim(Path.Combine(entry, "device", "model"));
-                serial = ReadTrim(Path.Combine(entry, "device", "serial"));
+                string? model = ReadTrim(StorageRelativePath.CombineUnder(entry, "device", "model"));
+                serial = ReadTrim(StorageRelativePath.CombineUnder(entry, "device", "serial"));
                 ResolveById(name, ref wwn, ref serial);
 
                 var physical = (wwn is not null || serial is not null)

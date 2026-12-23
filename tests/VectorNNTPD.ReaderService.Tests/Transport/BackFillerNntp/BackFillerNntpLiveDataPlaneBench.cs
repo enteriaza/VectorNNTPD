@@ -431,7 +431,7 @@ public sealed class BackFillerNntpLiveDataPlaneBench
 
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
         {
-            var candidate = Path.Combine(directory.FullName, ".artifacts", "Articles");
+            var candidate = Path.Join(directory.FullName, ".artifacts", "Articles");
             if (Directory.Exists(candidate))
             {
                 return candidate;
@@ -450,11 +450,11 @@ public sealed class BackFillerNntpLiveDataPlaneBench
         var directory = Environment.GetEnvironmentVariable(OutputEnvironmentVariable);
         if (string.IsNullOrWhiteSpace(directory))
         {
-            directory = Path.Combine(Path.GetTempPath(), "vectornntp-backfiller-nntp-perf");
+            directory = Path.Join(Path.GetTempPath(), "vectornntp-backfiller-nntp-perf");
         }
 
         Directory.CreateDirectory(directory);
-        var path = Path.Combine(
+        var path = Path.Join(
             directory,
             "live-data-plane-" + DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture) + ".json");
         using var stream = File.Create(path);
@@ -744,7 +744,7 @@ public sealed class BackFillerNntpLiveDataPlaneBench
             $"lat p50={Latency.P50:F2} p95={Latency.P95:F2} p99={Latency.P99:F2} max={Latency.Max:F2} ms " +
             $"pre p50={PreTransfer.P50:F2} p99={PreTransfer.P99:F2} xfer p50={Transfer.P50:F2} p99={Transfer.P99:F2} " +
             $"est={Established} reused={Reused} hs={ServerHandshakes} art/s={ArticlesPerSecond:F0} MiB/s={CanonicalMiBps:F1} " +
-            $"alloc/art={AllocatedBytes / Math.Max(1, Requests) / 1024.0:F1}KiB cpu/art={CpuMs / Math.Max(1, Requests):F3}ms " +
+            $"alloc/art={AllocatedBytes / (double)Math.Max(1, Requests) / 1024.0:F1}KiB cpu/art={CpuMs / Math.Max(1, Requests):F3}ms " +
             $"gc={Gen0}/{Gen1}/{Gen2} wall={WallSeconds:F2}s maxElapsed={MaxElapsedMs:F1}ms");
 
         public void Write(Utf8JsonWriter json)

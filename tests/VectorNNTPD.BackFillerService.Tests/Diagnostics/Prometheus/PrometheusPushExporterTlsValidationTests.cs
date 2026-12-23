@@ -256,8 +256,8 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
         private static string LocateSource(string fileName)
         {
             // bin/x64/Release/net10.0 → project dir (five levels), then repo root (sixth).
-            var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", ".."));
-            return Path.Combine(
+            var root = Path.GetFullPath(Path.Join(AppContext.BaseDirectory, "..", "..", "..", "..", "..", ".."));
+            return Path.Join(
                 root,
                 "tests",
                 "VectorNNTPD.BackFillerService.Tests",
@@ -402,7 +402,9 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
                     AcmeDirectoryUrl: "https://acme.example/directory",
                     AcmeRenewalThresholdDays: 30,
                     CloudFlareZoneId: "zone",
-                    DnsSuffix: "example.test");
+                    DnsSuffix: "example.test",
+                    XTraceKey: SuccessfulNntpDbConnectionFactory.TestXTraceKey,
+                    AccountCacheEncryptionKey: SuccessfulNntpDbConnectionFactory.TestAccountCacheEncryptionKey);
         }
 
         private sealed class LoopbackHttpPushgateway : IAsyncDisposable
@@ -436,7 +438,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Diagnostics.Prometheus
 
             private static int GetFreePort()
             {
-                var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+                using var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
                 probe.Start();
                 var port = ((IPEndPoint)probe.LocalEndpoint).Port;
                 probe.Stop();

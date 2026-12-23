@@ -84,7 +84,7 @@ public sealed class Phase9CapacityBench
             Result = result,
         };
 
-        var path = Path.Combine(outDir, $"scenario-{scenario.ToLowerInvariant()}-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.json");
+        var path = Path.Join(outDir, $"scenario-{scenario.ToLowerInvariant()}-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.json");
         await File.WriteAllTextAsync(path, JsonSerializer.Serialize(envelope, JsonOptions));
         WriteCsv(outDir, scenario, result);
         _output.WriteLine("Wrote " + path);
@@ -535,7 +535,7 @@ public sealed class Phase9CapacityBench
         var knownPath = Environment.GetEnvironmentVariable(KnownGoodEnvironmentVariable);
         if (string.IsNullOrWhiteSpace(knownPath))
         {
-            knownPath = Path.Combine(
+            knownPath = Path.Join(
                 FindRepoRoot(),
                 ".artifacts",
                 "reports",
@@ -583,7 +583,7 @@ public sealed class Phase9CapacityBench
         var outDir = Environment.GetEnvironmentVariable(OutputEnvironmentVariable);
         if (string.IsNullOrWhiteSpace(outDir))
         {
-            return Path.Combine(
+            return Path.Join(
                 FindRepoRoot(),
                 ".artifacts",
                 "reports",
@@ -592,14 +592,14 @@ public sealed class Phase9CapacityBench
                 "raw");
         }
 
-        return Path.IsPathRooted(outDir) ? outDir : Path.GetFullPath(Path.Combine(FindRepoRoot(), outDir));
+        return Path.IsPathRooted(outDir) ? outDir : Path.GetFullPath(Path.Join(FindRepoRoot(), outDir));
     }
 
     private static string FindRepoRoot()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            if (File.Exists(Path.Combine(dir.FullName, "VectorNNTPD.slnx")))
+            if (File.Exists(Path.Join(dir.FullName, "VectorNNTPD.slnx")))
             {
                 return dir.FullName;
             }
@@ -637,7 +637,7 @@ public sealed class Phase9CapacityBench
                 return;
             }
 
-            var path = Path.Combine(outDir, $"scenario-{scenario.ToLowerInvariant()}-summary.csv");
+            var path = Path.Join(outDir, $"scenario-{scenario.ToLowerInvariant()}-summary.csv");
             using var writer = new StreamWriter(path);
             writer.WriteLine(
                 "concurrency,requests,success,temporary,notFound,deadline,completionsPerSec,peakInFlight,peakUnacked,peakReady,p50Ms,p95Ms,p99Ms,maxMs");

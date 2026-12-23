@@ -1344,7 +1344,7 @@ public sealed class ModeratedPostCommandTests
                 articleIngestion: queue,
                 historyDb: historyDb,
                 postingTraceProtector: AesGcmPostingTraceProtector.Create(
-                    new NntpdOptions { XTraceKey = TestHostFactory.TestXTraceKey }),
+                    TestHostFactory.TestXTraceKey),
                 newsgroupCatalogue: catalogue,
                 moderatorCatalogue: moderatorCatalogue,
                 moderatorAuthorization: authorization,

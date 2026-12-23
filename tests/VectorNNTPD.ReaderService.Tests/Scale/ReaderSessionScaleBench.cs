@@ -70,7 +70,7 @@ public sealed class ReaderSessionScaleBench
         var ct = budget.Token;
         var profile = Environment.GetEnvironmentVariable(ProfileEnvironmentVariable) ?? "full";
         var outDir = Environment.GetEnvironmentVariable(OutputEnvironmentVariable)
-            ?? Path.Combine(Path.GetTempPath(), "reader-session-scale");
+            ?? Path.Join(Path.GetTempPath(), "reader-session-scale");
         Directory.CreateDirectory(outDir);
 
         if (string.Equals(profile, "isolated-server", StringComparison.OrdinalIgnoreCase))
@@ -88,7 +88,7 @@ public sealed class ReaderSessionScaleBench
         var scenarios = BuildScenarios(profile);
         var results = new List<ScenarioResult>();
         var stamp = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'");
-        var path = Path.Combine(outDir, $"reader-session-scale-{stamp}.json");
+        var path = Path.Join(outDir, $"reader-session-scale-{stamp}.json");
         string? firstFailure = null;
         foreach (var scenario in scenarios)
         {
@@ -223,7 +223,7 @@ public sealed class ReaderSessionScaleBench
         await listener.StartAsync(ct);
         var endpoint = listener.LocalEndPoints[0];
         var endpointFile = Environment.GetEnvironmentVariable(EndpointFileEnvironmentVariable)
-            ?? Path.Combine(outDir, "isolated-endpoint.txt");
+            ?? Path.Join(outDir, "isolated-endpoint.txt");
         await File.WriteAllTextAsync(endpointFile, $"{endpoint.Address}:{endpoint.Port}", ct);
         _output.WriteLine($"ISOLATED_SERVER listening {endpoint} file={endpointFile}");
 
@@ -250,7 +250,7 @@ public sealed class ReaderSessionScaleBench
             await Task.Delay(1000, ct);
         }
 
-        var path = Path.Combine(outDir, $"isolated-server-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.json");
+        var path = Path.Join(outDir, $"isolated-server-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.json");
         await File.WriteAllTextAsync(
             path,
             JsonSerializer.Serialize(
@@ -329,7 +329,7 @@ public sealed class ReaderSessionScaleBench
 
         await DisposeClientsAsync(clients);
 
-        var path = Path.Combine(outDir, $"isolated-client-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.json");
+        var path = Path.Join(outDir, $"isolated-client-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.json");
         await File.WriteAllTextAsync(
             path,
             JsonSerializer.Serialize(
@@ -714,20 +714,25 @@ public sealed class ReaderSessionScaleBench
     {
         var end = Stopwatch.StartNew();
         var seriesPath = Environment.GetEnvironmentVariable(OutputEnvironmentVariable);
-        StreamWriter? series = null;
         if (!string.IsNullOrWhiteSpace(seriesPath))
         {
             Directory.CreateDirectory(seriesPath);
-            series = new StreamWriter(Path.Combine(seriesPath, $"soak-series-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.csv"), append: false)
+        }
+
+        await using StreamWriter? series = string.IsNullOrWhiteSpace(seriesPath)
+            ? null
+            : new StreamWriter(Path.Join(seriesPath, $"soak-series-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.csv"), append: false)
             {
                 AutoFlush = true,
             };
-            await series.WriteLineAsync("elapsedSec,workingSetMb,managedHeapMb,gen0,gen1,gen2,ok,temp,nf,other").ConfigureAwait(false);
-        }
-
         long ok = 0, temp = 0, nf = 0, other = 0;
         try
         {
+            if (series is not null)
+            {
+                await series.WriteLineAsync("elapsedSec,workingSetMb,managedHeapMb,gen0,gen1,gen2,ok,temp,nf,other").ConfigureAwait(false);
+            }
+
             while (end.Elapsed < hold && !ct.IsCancellationRequested)
             {
                 await RunBurstRetrievalAsync(
@@ -796,7 +801,7 @@ public sealed class ReaderSessionScaleBench
             }
 
             var record = created.Record;
-            var response = (byte[])
+            byte[] response =
             [
                 .. Encoding.ASCII.GetBytes($"220 0 {id} article follows\r\n"),
                 .. ScriptedCacheListener.ListenerWireImage(record),

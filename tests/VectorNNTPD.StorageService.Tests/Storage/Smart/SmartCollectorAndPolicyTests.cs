@@ -64,16 +64,16 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
         [Fact]
         public void Policy_MediaCritical_FailsVolume_AndExcludesCapacity()
         {
-            var inventory = Path.Combine(Path.GetTempPath(), "smart-pol-" + Guid.NewGuid().ToString("N"));
+            var inventory = Path.Join(Path.GetTempPath(), "smart-pol-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(inventory);
             try
             {
                 var spool = Options.Create(new StorageSpoolOptions
                 {
-                    RWCache = new StorageRWCacheOptions { Path = Path.Combine(inventory, "hot"), MaxBytes = 100 },
+                    RWCache = new StorageRWCacheOptions { Path = Path.Join(inventory, "hot"), MaxBytes = 100 },
                     ROCache = [new StorageROCacheOptions { Path = @"Z:\", VolumeId = "jbod-0000" }],
                                     });
-                var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Combine(inventory, "StorageMetadataDB.sqlite")));
+                var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Join(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);
                 var volumeId = new StorageVolumeId("jbod-0000");
                 Assert.True(registry.Transition(volumeId, StorageVolumeState.Discovering, DateTimeOffset.UtcNow));
@@ -112,11 +112,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
         [Fact]
         public void ObservationStore_RetainsLastSuccessful_OnFailure()
         {
-            var dir = Path.Combine(Path.GetTempPath(), "smart-hist-" + Guid.NewGuid().ToString("N"));
+            var dir = Path.Join(Path.GetTempPath(), "smart-hist-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
             try
             {
-                var store = new SqliteSmartObservationStore(Path.Combine(dir, "StorageMetadataDB.sqlite"), TimeSpan.FromDays(183));
+                var store = new SqliteSmartObservationStore(Path.Join(dir, "StorageMetadataDB.sqlite"), TimeSpan.FromDays(183));
                 store.Append(new SmartObservation
                 {
                     DeviceKey = "serial:x",
@@ -153,16 +153,16 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
         [Fact]
         public void Replacement_GenerationMismatch_DoesNotApplySmart()
         {
-            var inventory = Path.Combine(Path.GetTempPath(), "smart-gen-" + Guid.NewGuid().ToString("N"));
+            var inventory = Path.Join(Path.GetTempPath(), "smart-gen-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(inventory);
             try
             {
                 var spool = Options.Create(new StorageSpoolOptions
                 {
-                    RWCache = new StorageRWCacheOptions { Path = Path.Combine(inventory, "hot"), MaxBytes = 100 },
+                    RWCache = new StorageRWCacheOptions { Path = Path.Join(inventory, "hot"), MaxBytes = 100 },
                     ROCache = [new StorageROCacheOptions { Path = @"Y:\", VolumeId = "jbod-0001" }],
                                     });
-                var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Combine(inventory, "StorageMetadataDB.sqlite")));
+                var registry = new StorageVolumeRegistry(spool, new SqliteStorageVolumeInventoryStore(Path.Join(inventory, "StorageMetadataDB.sqlite")));
                 registry.InitializeFromConfiguration(spool.Value, DateTimeOffset.UtcNow);
                 var id = new StorageVolumeId("jbod-0001");
                 registry.Transition(id, StorageVolumeState.Discovering, DateTimeOffset.UtcNow);

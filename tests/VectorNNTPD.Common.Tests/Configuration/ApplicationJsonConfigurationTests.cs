@@ -24,6 +24,20 @@ namespace VectorNNTPD.Common.Tests.Configuration
         }
 
         /// <summary>
+        /// Asserts that an environment name containing a directory separator cannot produce an overlay file name.
+        /// </summary>
+        /// <param name="environmentName">Hostile environment name.</param>
+        [Theory]
+        [InlineData("Production/../../outside")]
+        [InlineData("Production\\..\\..\\outside")]
+        [InlineData("..")]
+        [InlineData(".")]
+        public void Environment_json_file_name_rejects_path_components(string environmentName)
+        {
+            Assert.Throws<ArgumentException>(() => ApplicationJsonConfiguration.EnvironmentJsonFileName(environmentName));
+        }
+
+        /// <summary>
         /// Asserts that a Development host loads the entry-assembly primary and environment JSON, keeps the primary probe and Development shared values, and does not retain <c>appsettings</c> or <c>.settings.</c> file sources.
         /// </summary>
         [Fact]

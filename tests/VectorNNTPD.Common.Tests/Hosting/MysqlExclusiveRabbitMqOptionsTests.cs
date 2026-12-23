@@ -5,6 +5,7 @@ using Microsoft.Extensions.Options;
 using VectorNNTPD.Common.Hosting;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 using VectorNNTPD.Common.NntpDb;
+using VectorNNTPD.Common.Tests.NntpDb;
 
 namespace VectorNNTPD.Common.Tests.Hosting
 {
@@ -118,7 +119,9 @@ namespace VectorNNTPD.Common.Tests.Hosting
                     {
                         ArticleWorkDeliveryLimit = 7,
                         WorkRequestMaxPayloadBytes = 2048,
-                    }),
+                    },
+                    XTraceKey: TestSharedCryptoKeys.XTraceKey,
+                    AccountCacheEncryptionKey: TestSharedCryptoKeys.AccountCacheEncryptionKey),
             ]);
 
             var published = RabbitMqSharedOptionsPublication.PublishFromShared(store, shared);

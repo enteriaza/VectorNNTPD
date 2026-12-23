@@ -454,9 +454,8 @@ namespace VectorNNTPD.StorageService.Storage.Volumes
             lock (_sync)
             {
                 var fs = _filesystem;
-                var include = StorageVolumeStateMachine.ContributesToAdvertisedCapacity(_state)
-                    && fs is { Available: true };
-                if (!include || fs is null)
+                if (fs is not { Available: true }
+                    || !StorageVolumeStateMachine.ContributesToAdvertisedCapacity(_state))
                 {
                     return new JbodSpoolCapacityStatus(
                         ConfiguredPath,

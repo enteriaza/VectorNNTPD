@@ -2875,7 +2875,6 @@
     "MaxArticleSize": 5242880,
     "ProxyHosts": [],
     "ServerId": 1,
-    "XTraceKey": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     "StartupTimeout": null,
     "StopHostOnUnexpectedServiceTermination": true,
     "Top1000": [

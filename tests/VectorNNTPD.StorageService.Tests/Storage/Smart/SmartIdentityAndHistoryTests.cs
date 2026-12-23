@@ -107,11 +107,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
         [Fact]
         public void ObservationStore_GenerationFilter_IgnoresPredecessor()
         {
-            var dir = Path.Combine(Path.GetTempPath(), "smart-id-" + Guid.NewGuid().ToString("N"));
+            var dir = Path.Join(Path.GetTempPath(), "smart-id-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
             try
             {
-                var store = new SqliteSmartObservationStore(Path.Combine(dir, "StorageMetadataDB.sqlite"), TimeSpan.FromDays(183));
+                var store = new SqliteSmartObservationStore(Path.Join(dir, "StorageMetadataDB.sqlite"), TimeSpan.FromDays(183));
                 store.Append(new SmartObservation
                 {
                     DeviceKey = "serial:x",
@@ -157,11 +157,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
         [Fact]
         public async Task ObservationStore_FailedCollection_IsNotLatestSuccessful()
         {
-            var dir = Path.Combine(Path.GetTempPath(), "smart-fail-" + Guid.NewGuid().ToString("N"));
+            var dir = Path.Join(Path.GetTempPath(), "smart-fail-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
             try
             {
-                var path = Path.Combine(dir, "StorageMetadataDB.sqlite");
+                var path = Path.Join(dir, "StorageMetadataDB.sqlite");
                 await using (var store = new SqliteSmartObservationStore(path, TimeSpan.FromDays(183)))
                 {
                     store.Append(new SmartObservation
@@ -207,13 +207,13 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Smart
         [Fact]
         public void ObservationStore_Retention_IsIndependentPerVolume()
         {
-            var dir = Path.Combine(Path.GetTempPath(), "smart-ret-" + Guid.NewGuid().ToString("N"));
+            var dir = Path.Join(Path.GetTempPath(), "smart-ret-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
             try
             {
                 var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-06-01T00:00:00Z"));
                 var store = new SqliteSmartObservationStore(
-                    Path.Combine(dir, "StorageMetadataDB.sqlite"),
+                    Path.Join(dir, "StorageMetadataDB.sqlite"),
                     TimeSpan.FromDays(183),
                     clock);
 

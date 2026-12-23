@@ -25,7 +25,7 @@ namespace VectorNNTPD.StorageService.Storage.Hot.Segments
         public HotSegmentMigrationIndex(string hotRootDirectory)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(hotRootDirectory);
-            _indexPath = Path.Combine(hotRootDirectory, "hot-segment-migration-index.json");
+            _indexPath = StorageRelativePath.CombineUnder(hotRootDirectory, "hot-segment-migration-index.json");
         }
 
         /// <summary>Absolute path of the durable JSON index file.</summary>

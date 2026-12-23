@@ -24,6 +24,20 @@ namespace VectorNNTPD.TransitService.Tests.Transit;
 [Collection(nameof(NntpCommandLoggerCollection))]
 public sealed class TransitReaderAdmissionReclassificationTests
 {
+    [Fact]
+    public async Task ValidatePassword_EmptyStoredPassword_IsRejected()
+    {
+        var users = new MemoryNntpUserRecordStore();
+        users.Add(MemoryNntpUserRecordStore.Create("alice", string.Empty));
+        var validator = new MySqlNntpCredentialValidator(users, NullLogger<MySqlNntpCredentialValidator>.Instance);
+
+        var empty = await validator.ValidatePasswordAsync("AUTHINFO PASS", "alice", string.Empty, IPAddress.Loopback);
+        Assert.False(empty.Succeeded);
+
+        var guessed = await validator.ValidatePasswordAsync("AUTHINFO PASS", "alice", "anything", IPAddress.Loopback);
+        Assert.False(guessed.Succeeded);
+    }
+
     private static readonly IPAddress AllowFromClient = IPAddress.Parse("198.18.0.70");
     private const string PeerId = "usenet-ninja";
 

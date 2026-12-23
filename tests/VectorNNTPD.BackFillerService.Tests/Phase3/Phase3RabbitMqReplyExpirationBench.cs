@@ -30,7 +30,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Phase3
 
             var options = StressHarnessOptions.FromEnvironment();
             var outDir = Environment.GetEnvironmentVariable(OutputEnvironmentVariable)
-                ?? Path.Combine(Path.GetTempPath(), "phase3-rabbit");
+                ?? Path.Join(Path.GetTempPath(), "phase3-rabbit");
             Directory.CreateDirectory(outDir);
 
             var factory = new ConnectionFactory
@@ -68,7 +68,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Phase3
             // Scenario E5: unknown correlation — publish Success-shaped body to a queue with no waiter map.
             results["E5_orphan_reply_survives_until_ttl"] = await RunOrphanReplyTtlAsync(connection);
 
-            var path = Path.Combine(outDir, $"phase3-rabbit-reply-expiration-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.json");
+            var path = Path.Join(outDir, $"phase3-rabbit-reply-expiration-{DateTime.UtcNow:yyyyMMddTHHmmssZ}.json");
             await File.WriteAllTextAsync(
                 path,
                 JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }),

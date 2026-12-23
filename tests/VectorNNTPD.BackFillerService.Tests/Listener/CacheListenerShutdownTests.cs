@@ -233,7 +233,7 @@ namespace VectorNNTPD.BackFillerService.Tests.Listener
             await using var harness = await ShutdownHarness.StartAsync(maxConnections: 4);
             var cooperativeCanceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var stuckForceClosed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var admitted = new CountdownEvent(2);
+            using var admitted = new CountdownEvent(2);
             var gate = new object();
             var assignStuck = true;
 

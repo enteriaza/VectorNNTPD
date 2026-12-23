@@ -17,8 +17,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         [Fact]
         public async Task OpenAsync_WithSqlite_LoadsArticlesWithoutOpeningHsgFiles()
         {
-            var root = Path.Combine(Path.GetTempPath(), "noscan-hot-" + Guid.NewGuid().ToString("N"));
-            var indexDir = Path.Combine(Path.GetTempPath(), "noscan-idx-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "noscan-hot-" + Guid.NewGuid().ToString("N"));
+            var indexDir = Path.Join(Path.GetTempPath(), "noscan-idx-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             Directory.CreateDirectory(indexDir);
             var id = HashedMessageId.FromMessageId("<noscan@example>"u8);
@@ -102,17 +102,17 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         [Fact]
         public async Task OpenAsync_DoesNotEnumerateColdForArticleIndex()
         {
-            var root = Path.Combine(Path.GetTempPath(), "noscan-coldhot-" + Guid.NewGuid().ToString("N"));
-            var jbod = Path.Combine(Path.GetTempPath(), "noscan-jbod-" + Guid.NewGuid().ToString("N"));
-            var indexDir = Path.Combine(Path.GetTempPath(), "noscan-cold-idx-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "noscan-coldhot-" + Guid.NewGuid().ToString("N"));
+            var jbod = Path.Join(Path.GetTempPath(), "noscan-jbod-" + Guid.NewGuid().ToString("N"));
+            var indexDir = Path.Join(Path.GetTempPath(), "noscan-cold-idx-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             Directory.CreateDirectory(jbod);
             Directory.CreateDirectory(indexDir);
 
             // Plant an unreadable decoy cold tree that would explode a content scan.
-            var decoyDir = Path.Combine(jbod, "aa");
+            var decoyDir = Path.Join(jbod, "aa");
             Directory.CreateDirectory(decoyDir);
-            var decoy = Path.Combine(decoyDir, "seg-00999999.hsg");
+            var decoy = Path.Join(decoyDir, "seg-00999999.hsg");
             await File.WriteAllBytesAsync(decoy, [1, 2, 3, 4]);
 
             try
@@ -149,11 +149,11 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         [Fact]
         public async Task CorruptSqlite_FailsOpen_WithoutScanningSegments()
         {
-            var root = Path.Combine(Path.GetTempPath(), "noscan-corrupt-" + Guid.NewGuid().ToString("N"));
-            var indexDir = Path.Combine(Path.GetTempPath(), "noscan-corrupt-idx-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "noscan-corrupt-" + Guid.NewGuid().ToString("N"));
+            var indexDir = Path.Join(Path.GetTempPath(), "noscan-corrupt-idx-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             Directory.CreateDirectory(indexDir);
-            var dbPath = Path.Combine(indexDir, "ArticlesDB.sqlite");
+            var dbPath = Path.Join(indexDir, "ArticlesDB.sqlite");
             await File.WriteAllTextAsync(dbPath, "not-a-sqlite-database");
 
             // Plant a valid-looking segment that must not be used as a fallback rebuild source.
@@ -193,8 +193,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         [Fact]
         public async Task ExplicitRebuild_ImportsFromSegmentFiles()
         {
-            var root = Path.Combine(Path.GetTempPath(), "rebuild-hot-" + Guid.NewGuid().ToString("N"));
-            var indexDir = Path.Combine(Path.GetTempPath(), "rebuild-idx-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "rebuild-hot-" + Guid.NewGuid().ToString("N"));
+            var indexDir = Path.Join(Path.GetTempPath(), "rebuild-idx-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             Directory.CreateDirectory(indexDir);
             var id = HashedMessageId.FromMessageId("<rebuild@example>"u8);
@@ -249,8 +249,8 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         [Fact]
         public async Task MissingSegmentFile_DoesNotTriggerFullRebuildOnOpen()
         {
-            var root = Path.Combine(Path.GetTempPath(), "noscan-missing-" + Guid.NewGuid().ToString("N"));
-            var indexDir = Path.Combine(Path.GetTempPath(), "noscan-missing-idx-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "noscan-missing-" + Guid.NewGuid().ToString("N"));
+            var indexDir = Path.Join(Path.GetTempPath(), "noscan-missing-idx-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             Directory.CreateDirectory(indexDir);
             var id = HashedMessageId.FromMessageId("<missing-seg@example>"u8);
@@ -300,7 +300,7 @@ namespace VectorNNTPD.StorageService.Tests.Storage.Index
         /// <param name="directory">Directory that holds the temporary index or inventory.</param>
         /// <returns>Result used by the surrounding StorageService test.</returns>
         private static StorageSqliteIndex CreateIndex(string directory, string fileName = "ArticlesDB.sqlite") =>
-            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Combine(directory, fileName));
+            new(Options.Create(new StorageIndexOptions { Enabled = true, Synchronous = "NORMAL", BusyTimeoutMs = 5_000 }), Path.Join(directory, fileName));
 
         /// <summary>
         /// Best-effort recursive delete that swallows cleanup failures.
