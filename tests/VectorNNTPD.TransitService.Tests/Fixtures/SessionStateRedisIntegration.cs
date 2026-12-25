@@ -3,10 +3,10 @@ using System.Globalization;
 using System.Net;
 using System.Text;
 using StackExchange.Redis;
-using VectorNNTPD.TransitService.Configuration;
-using VectorNNTPD.TransitService.Redis;
+using VectorNNTPD.Common.Redis;
 using VectorNNTPD.TransitService.SessionState;
 using VectorNNTPD.TransitService.SessionState.BytesAccounting;
+using VectorNNTPD.Common.Configuration;
 
 namespace VectorNNTPD.TransitService.Tests.Fixtures;
 
@@ -367,9 +367,18 @@ public sealed class SessionStateRedisIntegrationFixture : IAsyncLifetime
         public ValueTask SetAsync(
             ReadOnlyMemory<byte> key,
             ReadOnlyMemory<byte> value,
+            CancellationToken cancellationToken = default) =>
+            _database.SetAsync(key, value, cancellationToken);
+
+        public ValueTask SetAsync(
+            ReadOnlyMemory<byte> key,
+            ReadOnlyMemory<byte> value,
             TimeSpan expiry,
             CancellationToken cancellationToken = default) =>
             _database.SetAsync(key, value, expiry, cancellationToken);
+
+        public ValueTask<bool> KeyDeleteAsync(ReadOnlyMemory<byte> key, CancellationToken cancellationToken = default) =>
+            _database.KeyDeleteAsync(key, cancellationToken);
     }
 }
 

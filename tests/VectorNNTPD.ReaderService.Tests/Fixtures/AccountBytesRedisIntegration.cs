@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 using System.Text;
 using StackExchange.Redis;
 using VectorNNTPD.ReaderService.SessionState.BytesAccounting;
-using VectorNNTPD.ReaderService.Redis;
+using VectorNNTPD.Common.Redis;
 using VectorNNTPD.ReaderService.Tests.SessionState;
 
 namespace VectorNNTPD.ReaderService.Tests.Fixtures;
@@ -192,8 +192,17 @@ public sealed class AccountBytesRedisIntegrationFixture : IAsyncLifetime
         public ValueTask SetAsync(
             ReadOnlyMemory<byte> key,
             ReadOnlyMemory<byte> value,
+            CancellationToken cancellationToken = default) =>
+            _database.SetAsync(key, value, cancellationToken);
+
+        public ValueTask SetAsync(
+            ReadOnlyMemory<byte> key,
+            ReadOnlyMemory<byte> value,
             TimeSpan expiry,
             CancellationToken cancellationToken = default) =>
             _database.SetAsync(key, value, expiry, cancellationToken);
+
+        public ValueTask<bool> KeyDeleteAsync(ReadOnlyMemory<byte> key, CancellationToken cancellationToken = default) =>
+            _database.KeyDeleteAsync(key, cancellationToken);
     }
 }

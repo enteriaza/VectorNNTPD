@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using Microsoft.Extensions.Options;
 using VectorNNTPD.ReaderService.Configuration;
-using VectorNNTPD.ReaderService.Redis;
+using VectorNNTPD.Common.Redis;
 
 namespace VectorNNTPD.ReaderService.History
 {

@@ -1,5 +1,5 @@
 using VectorNNTPD.Common.Core;
-using VectorNNTPD.ReaderService.Redis;
+using VectorNNTPD.Common.Redis;
 
 namespace VectorNNTPD.ReaderService.History
 {

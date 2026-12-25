@@ -18,6 +18,7 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
         {
             ArgumentNullException.ThrowIfNull(item);
             cancellationToken.ThrowIfCancellationRequested();
+            item.NotifyConfirmed(true);
             return Task.CompletedTask;
         }
 

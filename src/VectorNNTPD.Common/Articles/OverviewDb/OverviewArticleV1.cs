@@ -10,16 +10,15 @@ namespace VectorNNTPD.Common.Articles.OverviewDb
     /// ingress remain application-owned.
     /// </para>
     /// <para>
-    /// Textual overview fields are raw header value octets (<see cref="byte"/>[]), matching
-    /// <c>ArticleRecord</c> ranges. CanonicalV1 admission requires US-ASCII header bodies; the
-    /// codec still preserves arbitrary octets already present on the overview wire (legacy payloads).
-    /// They are not UTF-8-decoded strings.
+    /// Textual overview fields are canonical header value octets (<see cref="byte"/>[]).
+    /// They are not UTF-8-decoded strings. Schema version 2 requires a non-zero
+    /// <see cref="ProducerId"/> and <see cref="ProducerSeq"/>.
     /// </para>
     /// </remarks>
     internal sealed class OverviewArticleV1
     {
         /// <summary>Current contract version encoded in every payload.</summary>
-        public const uint CurrentSchemaVersion = 1;
+        public const uint CurrentSchemaVersion = 2;
 
         /// <summary>Gets or sets the schema version. Must be <see cref="CurrentSchemaVersion"/>.</summary>
         internal uint SchemaVersion { get; set; }
@@ -27,22 +26,22 @@ namespace VectorNNTPD.Common.Articles.OverviewDb
         /// <summary>Gets or sets the 32-byte VectorNNTP <c>ArticleId</c> / ArtId digest.</summary>
         internal byte[] ArticleId { get; set; } = [];
 
-        /// <summary>Gets or sets the Message-ID header value octets, including angle brackets.</summary>
+        /// <summary>Gets or sets the canonical Message-ID octets, including angle brackets.</summary>
         internal byte[] MessageId { get; set; } = [];
 
-        /// <summary>Gets the newsgroup membership tokens in article header order.</summary>
+        /// <summary>Gets the canonical newsgroup membership tokens in article header order.</summary>
         internal List<byte[]> Newsgroups { get; } = [];
 
-        /// <summary>Gets or sets the Subject header value octets.</summary>
+        /// <summary>Gets or sets the canonical Subject octets.</summary>
         internal byte[] Subject { get; set; } = [];
 
-        /// <summary>Gets or sets the From header value octets.</summary>
+        /// <summary>Gets or sets the canonical From octets.</summary>
         internal byte[] From { get; set; } = [];
 
         /// <summary>Gets or sets the canonical Date header value octets from <c>ArticleRecord</c>.</summary>
         internal byte[] Date { get; set; } = [];
 
-        /// <summary>Gets or sets the References header value octets.</summary>
+        /// <summary>Gets or sets the canonical References octets.</summary>
         internal byte[] References { get; set; } = [];
 
         /// <summary>Gets or sets canonical article byte size (<c>ArticleRecord.ArtSize</c>).</summary>
@@ -50,5 +49,11 @@ namespace VectorNNTPD.Common.Articles.OverviewDb
 
         /// <summary>Gets or sets the overview line count (<c>ArticleRecord.ArtLines</c>).</summary>
         internal uint Lines { get; set; }
+
+        /// <summary>Gets or sets the stable publisher producer identity. Zero is invalid.</summary>
+        internal ulong ProducerId { get; set; }
+
+        /// <summary>Gets or sets the producer sequence assigned to this logical submission. Zero is invalid.</summary>
+        internal ulong ProducerSeq { get; set; }
     }
 }

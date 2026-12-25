@@ -1,4 +1,4 @@
-using VectorNNTPD.TransitService.Configuration;
+using VectorNNTPD.Common.Configuration;
 
 namespace VectorNNTPD.TransitService.Tests.Fixtures;
 

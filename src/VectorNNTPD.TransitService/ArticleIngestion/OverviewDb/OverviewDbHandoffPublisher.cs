@@ -26,7 +26,7 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
     /// only update outstanding state and must not publish.
     /// </para>
     /// <para>
-    /// Crash or shutdown loss of outstanding unconfirmed OverviewDB work is acceptable.
+    /// Crash or shutdown leaves unconfirmed work in the durable publisher journal for retry.
     /// </para>
     /// </remarks>
     internal sealed class OverviewDbHandoffPublisher : IOverviewDbHandoffPublisher, IAsyncDisposable
@@ -154,12 +154,13 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
         public void AbandonOutstanding()
         {
             // codeql[cs/linq/missed-where] ConcurrentDictionary iteration with TryRemove side effects.
-            using var loopEnumerator51 = (_outstanding).GetEnumerator();
-            while (loopEnumerator51.MoveNext())
+            using var loopEnumerator25 = (_outstanding).GetEnumerator();
+            while (loopEnumerator25.MoveNext())
             {
-                var pair = loopEnumerator51.Current;
-                if (_outstanding.TryRemove(pair.Key, out _))
+                var pair = loopEnumerator25.Current;
+                if (_outstanding.TryRemove(pair.Key, out var item))
                 {
+                    item.NotifyConfirmed(false);
                     _returned.TryRemove(pair.Key, out _);
                     ReleaseWindowSlot();
                 }
@@ -311,10 +312,10 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
             if (multiple)
             {
                 // codeql[cs/linq/missed-where] ConcurrentDictionary keys with SettleOne side effects.
-                using var loopEnumerator50 = (_outstanding.Keys).GetEnumerator();
-                while (loopEnumerator50.MoveNext())
+                using var loopEnumerator24 = (_outstanding.Keys).GetEnumerator();
+                while (loopEnumerator24.MoveNext())
                 {
-                    var key = loopEnumerator50.Current;
+                    var key = loopEnumerator24.Current;
                     if (key <= deliveryTag)
                     {
                         SettleOne(key, nack);
@@ -341,21 +342,27 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
 
             if (nack || wasReturned)
             {
+                item.NotifyConfirmed(false);
                 _ = _failures.Writer.TryWrite(item);
                 _pipeline?.RecordConfirmFailure();
+            }
+            else
+            {
+                item.NotifyConfirmed(true);
             }
         }
 
         private void FailOutstandingForChannelLoss()
         {
             // codeql[cs/linq/missed-where] ConcurrentDictionary iteration with TryRemove side effects.
-            using var loopEnumerator49 = (_outstanding).GetEnumerator();
-            while (loopEnumerator49.MoveNext())
+            using var loopEnumerator23 = (_outstanding).GetEnumerator();
+            while (loopEnumerator23.MoveNext())
             {
-                var pair = loopEnumerator49.Current;
+                var pair = loopEnumerator23.Current;
                 if (_outstanding.TryRemove(pair.Key, out var item))
                 {
                     _returned.TryRemove(pair.Key, out _);
+                    item.NotifyConfirmed(false);
                     _ = _failures.Writer.TryWrite(item);
                     ReleaseWindowSlot();
                     _pipeline?.RecordConfirmFailure();

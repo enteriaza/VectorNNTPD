@@ -2899,6 +2899,8 @@
     "HistoryTime": "02:00:00",
     "IdleTime": 300,
     "LogDir": "logs/",
+    "OverviewDbJournalDirectory": "overviewdb-journal",
+    "OverviewDbMembershipTimeoutSeconds": 30,
     "MailComplaintsTo": "abuse@usenet.ninja",
     "MaxArticleSize": 5242880,
     "ProxyHosts": [],

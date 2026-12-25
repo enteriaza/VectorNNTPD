@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using Microsoft.Extensions.Options;
 using VectorNNTPD.TransitService.Configuration;
-using VectorNNTPD.TransitService.Redis;
+using VectorNNTPD.Common.Redis;
 
 namespace VectorNNTPD.TransitService.History
 {

@@ -80,6 +80,17 @@ There is no application-level RabbitMQ connection pool. `MinConnections` and `Ma
 
 There is no `VECTOR__RABBITMQ__*` or `RabbitMQ__*` configuration path. Credentials and every other `RabbitMqOptions` field come only from `nntpsharedconfig`. Do not commit broker credentials.
 
+## Redis
+
+`AddRedisInfrastructure` binds the top-level `Redis` section. Hosts supply JSON or site overrides. Redis credentials are not stored in this section today; the existing client uses host and port only.
+
+| Key | Type | Default | Required? | Description |
+|-----|------|---------|-----------|-------------|
+| `Redis:Host` | string array | _(none)_ | **yes** | Redis hostnames or IP addresses used as multiplexer endpoints for one shared topology |
+| `Redis:Port` | int | `6379` | no | Redis TCP port applied to every configured host (`1–65535`) |
+
+Missing hosts, blank host entries, and an out-of-range port fail startup validation. Registration does not connect. Applications that treat Redis as a startup dependency add `RedisService` as an application service.
+
 ## NntpDB
 
 `ConnectionStrings:NntpDB` is the MySQL connection string bound by Common `NntpDbOptions`. `NntpDbService` performs a `SELECT 1` check during startup. There is no in-memory production fallback. MySqlConnector owns physical pooling. Callers open a logical connection, use it, and dispose it.

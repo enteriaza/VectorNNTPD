@@ -1,6 +1,6 @@
 # VectorNNTPD
 
-Standalone VectorNNTPD hosts extracted from VectorNNTP.NNTPD. This repository ships BackFiller, StorageService, NNTP ReaderService, NNTP TransitService, and shared `VectorNNTPD.Common`. Reader and Transit each embed their own NNTP server implementation (no shared NntpServer library).
+Standalone VectorNNTPD hosts extracted from VectorNNTP.NNTPD. This repository ships BackFiller, StorageService, NNTP ReaderService, NNTP TransitService, OverviewDbService, NumberingService, and shared `VectorNNTPD.Common`. Reader and Transit each embed their own NNTP server implementation (no shared NntpServer library). OverviewDB is a single-copy local storage service.
 
 ## Structure
 
@@ -8,11 +8,13 @@ Standalone VectorNNTPD hosts extracted from VectorNNTP.NNTPD. This repository sh
 - `src/VectorNNTPD.StorageService/` - StorageService / NNTP TAKETHIS feed host (net10.0)
 - `src/VectorNNTPD.ReaderService/` - NNTP reader-server host (`AddNntpReaderHosting`)
 - `src/VectorNNTPD.TransitService/` - NNTP transit-server host (`AddNntpTransitHosting`)
+- `src/VectorNNTPD.OverviewDbService/` - single-copy local OverviewDB storage service
+- `src/VectorNNTPD.NumberingService/` - article-number allocation authority
 - `src/VectorNNTPD.Common/` - shared library
-- `tests/VectorNNTPD.BackFillerService.Tests/` / `tests/VectorNNTPD.StorageService.Tests/` / `tests/VectorNNTPD.ReaderService.Tests/` / `tests/VectorNNTPD.TransitService.Tests/` / `tests/VectorNNTPD.Common.Tests/` - xUnit suites
+- `tests/VectorNNTPD.BackFillerService.Tests/` / `tests/VectorNNTPD.StorageService.Tests/` / `tests/VectorNNTPD.ReaderService.Tests/` / `tests/VectorNNTPD.TransitService.Tests/` / `tests/VectorNNTPD.Common.Tests/` / `tests/VectorNNTPD.OverviewDbService.Tests/` / `tests/VectorNNTPD.NumberingService.Tests/` - xUnit suites
 - `docs/nntpd-reader-transit.md` - Reader/Transit architecture and deployment notes
 - `VectorNNTPD.slnx` - solution including apps + tests
-- `tools/Publish-Release.ps1` - Native AOT release publish for BackFiller, StorageService, ReaderService, and TransitService
+- `tools/Publish-Release.ps1` - Native AOT release publish for BackFiller, StorageService, ReaderService, TransitService, and NumberingService
 - `tools/Invoke-CodeQlAnalysis.ps1` - local traced C# CodeQL analysis
 
 ## Documentation
@@ -26,9 +28,11 @@ Permanent docs live under [`docs/`](docs/). Start with [`docs/README.md`](docs/R
 | [docs/configuration.md](docs/configuration.md) | BackFiller options, RabbitMQ, NntpDB, secrets (BackFiller-focused) |
 | [docs/storage.md](docs/storage.md) | StorageService architecture and configuration |
 | [docs/storage-nntp-feed.md](docs/storage-nntp-feed.md) | Storage NNTP feed (ARTICLE / TAKETHIS / QUIT) |
-| [docs/logging.md](docs/logging.md) | Serilog for BackFiller and StorageService |
+| [docs/logging.md](docs/logging.md) | Serilog for BackFiller, StorageService, OverviewDbService, and NumberingService |
 | [docs/systemd.md](docs/systemd.md) | systemd notify/watchdog for BackFiller/Storage |
 | [docs/common/](docs/common/) | Shared library contracts (ArticleRecord, Common config, cache wire types) |
+| [docs/overviewdb/](docs/overviewdb/) | Single-copy OverviewDB architecture, storage, publisher journal, ingestion, recovery, and the proposed distributed design |
+| [docs/numbering/](docs/numbering/) | NumberingService architecture, configuration, operations, and tests |
 | [docs/standards/](docs/standards/) | Local RFC and protocol standards library |
 | [docs/schema/](docs/schema/) | Transit / PostFilter / account-art-type SQL (operator-applied; no migrator) |
 | [docs/reference/upstream-nntpd/](docs/reference/upstream-nntpd/) | Historical monolith NNTPD notes |
@@ -61,6 +65,7 @@ release/<platform>/backfiller/
 release/<platform>/storage/
 release/<platform>/reader/
 release/<platform>/transit/
+release/<platform>/numbering/
 ```
 
 Each package contains that host’s Native AOT executable and its primary JSON. RabbitMQ settings come from MySQL `nntpsharedconfig` (no `VectorNNTPD.RabbitMQ.json` in packages). Linux packages also include that role’s systemd unit, environment example, and `README.md`. Reader and Transit never share a package directory. CI writes the same package names under `.artifacts/win-x64/` and `.artifacts/linux-x64/`.
@@ -90,13 +95,15 @@ BackFiller references `VectorNNTPD.Common` for `IApplicationService`, NntpDB, AC
 
 ## Linux service
 
-`tools/Publish-Release.ps1 -Platform linux-64` writes per-service packages under `release/linux-64/{backfiller,storage,reader,transit}/`. The Linux CI job writes the same package names under `.artifacts/linux-x64/` and uploads that tree. Each package is independently installable (executable, host JSON, RabbitMQ JSON, that role’s systemd unit and environment example, and `README.md`).
+`tools/Publish-Release.ps1 -Platform linux-64` writes per-service packages under `release/linux-64/{backfiller,storage,reader,transit,numbering}/`. The Linux CI job writes the same package names under `.artifacts/linux-x64/` and uploads that tree. Each package is independently installable (executable, host JSON, RabbitMQ JSON, that role’s systemd unit and environment example, and `README.md`).
 
 Install BackFiller from `backfiller/` at `/opt/vectornntp/backfiller`. `deploy/systemd/vectornntp-backfiller.service` uses that path for `ExecStart`, `WorkingDirectory`, and `Documentation=`. `ReadWritePaths` lists only `logs/` and `certs/`. Under `ProtectSystem=strict` that re-opens those two directories for writing. It does not change Unix ownership or mode. The shipped JSON writes file logs under `logs/` and ACME state under `certs/`, and startup creates files inside directories that must already exist.
 
 Install StorageService from `storage/` at `/opt/vectornntp/storageservice` using `VectorNNTPD.StorageService`, `VectorNNTPD.StorageService.json`, `vectornntp-storageservice.service`, and `storageservice.env.example`. RabbitMQ comes from MySQL. That unit’s `ReadWritePaths` also include `db/` and `spool/` for the article index and segment-pool roots.
 
 Install ReaderService from `reader/` at `/opt/vectornntp/reader` and TransitService from `transit/` at `/opt/vectornntp/transit`. See `docs/nntpd-reader-transit.md` for the Reader/Transit deployment handoff (environment files, schema, peers, rollback).
+
+Install NumberingService from `numbering/` at `/opt/vectornntp/numbering` using `VectorNNTPD.NumberingService`, `VectorNNTPD.NumberingService.json`, `vectornntp-numbering.service`, and `numbering.env.example`. See `docs/numbering/deployment.md`. The site Redis host and port must be set in `/etc/vectornntp/numbering.env`; the shipped JSON host `198.18.0.70` is the lab default.
 
 Create the account and install the release as root-owned files. Run the following from the `backfiller/` package directory. This step copies the placeholder environment file and reloads systemd. It does not start the service.
 

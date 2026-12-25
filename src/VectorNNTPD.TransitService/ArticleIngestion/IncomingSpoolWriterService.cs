@@ -3,6 +3,10 @@ using System.Diagnostics;
 using Microsoft.Extensions.Options;
 using VectorNNTPD.Common.Articles;
 using VectorNNTPD.Common.Articles.OverviewDb;
+using VectorNNTPD.Common.Configuration;
+using VectorNNTPD.Common.Messaging.Numbering;
+using VectorNNTPD.Common.Messaging.RabbitMq;
+using VectorNNTPD.Common.Redis;
 using VectorNNTPD.TransitService.ArticleIngestion.OverviewDb;
 using VectorNNTPD.TransitService.Configuration;
 using VectorNNTPD.Common.Core;
@@ -19,19 +23,16 @@ namespace VectorNNTPD.TransitService.ArticleIngestion
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Article workers encode OverviewArticleV1, enqueue the owned bytes onto a bounded
-    /// in-process <see cref="IOverviewDbWorkQueue"/>, then write the news log and Path
-    /// survey. The article body is then discarded. StorageServer NNTP TAKETHIS placement remains
-    /// on this type and is temporarily not invoked.
-    /// Workers do <b>not</b> await RabbitMQ publication or publisher confirmation.
-    /// Successful enqueue is not durable RabbitMQ handoff; broker confirmation remains
-    /// owned by <see cref="OverviewDbPublisherPool"/> via asynchronous outstanding
-    /// confirms on <see cref="IOverviewDbHandoffPublisher"/>.
+    /// Article workers canonicalise and durably journal OverviewArticleV1, then schedule
+    /// publication from that journal. News log and Path survey still run after the
+    /// OverviewDB journal append is accepted. The article body is then discarded.
+    /// Workers do <b>not</b> await remote OverviewDB membership durability.
+    /// Durable journal acceptance is not OverviewDB ingestion; membership publication
+    /// remains owned by <see cref="OverviewDbPublisherPool"/>.
     /// </para>
     /// <para>
-    /// OverviewDB publisher workers scale independently from article workers based on
-    /// OverviewDB work-queue pressure. Publisher confirms, mandatory publishing,
-    /// persistent delivery, and the 2-second AMQP expiration are unchanged.
+    /// OverviewDB publication uses one ordered stream so producer sequences cannot
+    /// overtake each other. RabbitMQ confirmation is not OverviewDB membership durability.
     /// </para>
     /// </remarks>
     public sealed class IncomingSpoolWriterService : IApplicationService
@@ -52,6 +53,10 @@ namespace VectorNNTPD.TransitService.ArticleIngestion
         private readonly IPathSurveyWriter _pathSurvey;
         private readonly INewsgroupCatalogue? _catalogue;
         private readonly IOverviewDbHandoffPublisher _overviewHandoff;
+        private IOverviewDbMembershipSink? _overviewMembershipSink;
+        private readonly IRedisService? _redis;
+        private readonly IRabbitMqService? _rabbitMq;
+        private NumberingMembershipHandoff? _numberingHandoff;
         private readonly IOptions<NntpdOptions> _options;
         private readonly ILogger<IncomingSpoolWriterService> _logger;
         private readonly IFeedDiagnostics _feedDiagnostics;
@@ -67,6 +72,7 @@ namespace VectorNNTPD.TransitService.ArticleIngestion
         private IngestionWorkerPool? _pool;
         private OverviewDbWorkQueue? _overviewWorkQueue;
         private OverviewDbPublisherPool? _overviewPublisherPool;
+        private OverviewPublisherJournal? _overviewJournal;
         private Task? _overviewPublisherExecution;
 
         /// <summary>Initializes a new instance of the <see cref="IncomingSpoolWriterService"/> class.</summary>
@@ -83,7 +89,9 @@ namespace VectorNNTPD.TransitService.ArticleIngestion
             IPathSurveyWriter? pathSurvey = null,
             Func<IngestionPressureSnapshot>? samplePressure = null,
             IArticlePlacementClient? placement = null,
-            IStorageServerRegistry? placementRegistry = null)
+            IStorageServerRegistry? placementRegistry = null,
+            IRedisService? redis = null,
+            IRabbitMqService? rabbitMq = null)
         {
             ArgumentNullException.ThrowIfNull(queue);
             ArgumentNullException.ThrowIfNull(options);
@@ -101,6 +109,8 @@ namespace VectorNNTPD.TransitService.ArticleIngestion
             _samplePressure = samplePressure;
             _placement = placement;
             _placementRegistry = placementRegistry;
+            _redis = redis;
+            _rabbitMq = rabbitMq;
             PressureRetryDelay = (delay, cancellationToken) => Task.Delay(delay, _time, cancellationToken);
         }
 
@@ -125,6 +135,19 @@ namespace VectorNNTPD.TransitService.ArticleIngestion
         /// <summary>Gets the OverviewDB publisher pool (tests).</summary>
         internal OverviewDbPublisherPool? OverviewPublisherPool => _overviewPublisherPool;
 
+        /// <summary>Gets the durable OverviewDB publisher journal (tests).</summary>
+        internal OverviewPublisherJournal? OverviewJournal => _overviewJournal;
+
+        /// <summary>
+        /// Membership sink used for production OverviewDB publication.
+        /// Tests may replace this before <see cref="StartAsync"/>.
+        /// </summary>
+        internal IOverviewDbMembershipSink? OverviewMembershipSink
+        {
+            get => _overviewMembershipSink;
+            set => _overviewMembershipSink = value;
+        }
+
         /// <inheritdoc />
         public Task StartAsync(CancellationToken cancellationToken)
         {
@@ -139,14 +162,41 @@ namespace VectorNNTPD.TransitService.ArticleIngestion
                 _queue.MemoryLimitBytes,
                 _queue.MaxArticleBytes);
 
+            var journalDirectory = ApplicationLocalPath.ResolveApplicationLocalPath(
+                _options.Value.OverviewDbJournalDirectory,
+                AppContext.BaseDirectory);
+            _overviewJournal = OverviewPublisherJournal.Open(journalDirectory);
             _overviewWorkQueue = new OverviewDbWorkQueue(ingestion.OverviewDbWorkQueueMemoryLimit);
+            foreach (var pending in _overviewJournal.GetPending())
+            {
+                // Fail closed on a recovered payload that cannot be decoded.
+                _ = OverviewArticleV1Codec.Decode(pending.Payload);
+            }
+
+            if (_overviewMembershipSink is null)
+            {
+                throw new InvalidOperationException("OverviewDB membership sink is required for production publication.");
+            }
+
+            if (_redis is not null && _rabbitMq is not null)
+            {
+                _numberingHandoff = new NumberingMembershipHandoff(
+                    _overviewJournal,
+                    _overviewMembershipSink,
+                    _redis,
+                    _rabbitMq);
+            }
+
             _overviewPublisherPool = new OverviewDbPublisherPool(
                 _overviewWorkQueue,
                 _overviewHandoff,
                 ingestion,
                 _logger,
+                _overviewMembershipSink,
                 _pipeline,
-                _time);
+                _time,
+                _overviewJournal,
+                _numberingHandoff);
             _overviewPublisherExecution = Task.Run(
                 () => _overviewPublisherPool.RunAsync(_overviewRunCts.Token),
                 CancellationToken.None);
@@ -218,6 +268,14 @@ namespace VectorNNTPD.TransitService.ArticleIngestion
             }
 
             _overviewHandoff.AbandonOutstanding();
+            if (_numberingHandoff is not null)
+            {
+                await _numberingHandoff.DisposeAsync().ConfigureAwait(false);
+                _numberingHandoff = null;
+            }
+
+            _overviewJournal?.Dispose();
+            _overviewJournal = null;
 
             try
             {
@@ -283,7 +341,10 @@ namespace VectorNNTPD.TransitService.ArticleIngestion
                         ex,
                         article.MessageId,
                         article.Payload.Length);
-                    await RequeueAsync(article).ConfigureAwait(false);
+                    if (ex is not OverviewCanonicalisationException)
+                    {
+                        await RequeueAsync(article).ConfigureAwait(false);
+                    }
                 }
                 else
                 {
@@ -597,8 +658,8 @@ namespace VectorNNTPD.TransitService.ArticleIngestion
         }
 
         /// <summary>
-        /// Encodes OverviewArticleV1 and enqueues it onto the in-process OverviewDB work
-        /// queue. Does not call RabbitMQ.
+        /// Canonicalises, assigns a producer sequence, and durably journals the exact
+        /// protobuf payload before scheduling publication. Does not call RabbitMQ.
         /// </summary>
         private async Task EnqueueOverviewWorkAsync(
             InboundArticle article,
@@ -607,29 +668,27 @@ namespace VectorNNTPD.TransitService.ArticleIngestion
         {
             var workQueue = _overviewWorkQueue
                 ?? throw new InvalidOperationException("OverviewDB work queue is not started.");
+            var journal = _overviewJournal
+                ?? throw new InvalidOperationException("OverviewDB publisher journal is not started.");
 
-            var max = OverviewArticleV1Codec.GetMaxEncodedSize(article.Record);
-            var rented = ArrayPool<byte>.Shared.Rent(Math.Max(max, 1));
+            var encodeStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            var entry = journal.Append(article.Record);
+            _pipeline?.RecordEncode(encodeStart);
+            _pipeline?.RecordToPublishStart(itemStart);
+
+            var item = new OverviewDbWorkItem(entry.Payload, article.MessageId, entry.ProducerSeq);
             try
             {
-                var encodeStart = System.Diagnostics.Stopwatch.GetTimestamp();
-                var written = OverviewArticleV1Codec.Encode(article.Record, rented);
-                _pipeline?.RecordEncode(encodeStart);
-                _pipeline?.RecordToPublishStart(itemStart);
-
-                var owned = new byte[written];
-                rented.AsSpan(0, written).CopyTo(owned);
-                var item = new OverviewDbWorkItem(owned, article.MessageId);
                 var result = await workQueue.EnqueueAsync(item, cancellationToken).ConfigureAwait(false);
                 if (result != ArticleEnqueueResult.Accepted)
                 {
-                    throw new InvalidOperationException(
-                        $"OverviewDB work queue rejected handoff enqueue ({result}).");
+                    // Durable journal acceptance already succeeded. Publication is recovered from the journal.
+                    OverviewDbHandoffLogMessages.RequeueUnavailable(_logger, article.MessageId);
                 }
             }
-            finally
+            catch (OperationCanceledException)
             {
-                ArrayPool<byte>.Shared.Return(rented);
+                // Durable journal acceptance already succeeded. Cancellation must not allocate a new sequence.
             }
         }
 

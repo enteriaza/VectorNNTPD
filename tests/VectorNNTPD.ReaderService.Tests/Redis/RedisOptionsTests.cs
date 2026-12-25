@@ -1,5 +1,5 @@
 using Microsoft.Extensions.Configuration;
-using VectorNNTPD.ReaderService.Configuration;
+using VectorNNTPD.Common.Configuration;
 
 namespace VectorNNTPD.ReaderService.Tests.Redis;
 

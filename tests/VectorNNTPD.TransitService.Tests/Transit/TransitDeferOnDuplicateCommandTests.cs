@@ -8,7 +8,7 @@ using VectorNNTPD.TransitService.Configuration;
 using VectorNNTPD.TransitService.History;
 using VectorNNTPD.TransitService.Networking.Proxy;
 using VectorNNTPD.Common.Networking.Transport;
-using VectorNNTPD.TransitService.Redis;
+using VectorNNTPD.Common.Redis;
 using VectorNNTPD.TransitService.Session;
 using VectorNNTPD.TransitService.Session.CommandProcessor;
 using VectorNNTPD.TransitService.Transit;

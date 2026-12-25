@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Text;
-using VectorNNTPD.ReaderService.Redis;
+using VectorNNTPD.Common.Redis;
 
 namespace VectorNNTPD.ReaderService.Transit
 {

@@ -21,6 +21,7 @@ using VectorNNTPD.TransitService.Tests.Networking.Transport;
 using VectorNNTPD.TransitService.Tests.TestDoubles;
 using VectorNNTPD.TransitService.Tests.Transit;
 using VectorNNTPD.Common.Networking.Proxy;
+
 namespace VectorNNTPD.TransitService.Tests.Session;
 
 /// <summary>RFC 4644 TAKETHIS streaming / pipelining / ingestion contracts.</summary>
@@ -340,8 +341,10 @@ public sealed class TakeThisCommandTests
         var queue = new ArticleIngestionQueue(new ArticleIngestionOptions { QueueCapacity = 8 });
         var writer = new IncomingSpoolWriterService(
             queue,
-            Options.Create(new NntpdOptions { ArticleIngestion = new ArticleIngestionOptions() }),
+            Options.Create(new NntpdOptions { ArticleIngestion = new ArticleIngestionOptions(), OverviewDbJournalDirectory = OverviewDbJournalTestSupport.CreateDirectory() }),
             NullLogger<IncomingSpoolWriterService>.Instance);
+
+        writer.OverviewMembershipSink ??= new AutoCompleteOverviewDbMembershipSink();
 
         await writer.StartAsync(CancellationToken.None);
 
@@ -753,8 +756,9 @@ public sealed class TakeThisCommandTests
         var queue = new ArticleIngestionQueue(options);
         var writer = new IncomingSpoolWriterService(
             queue,
-            Options.Create(new NntpdOptions { ArticleIngestion = options }),
+            Options.Create(new NntpdOptions { ArticleIngestion = options, OverviewDbJournalDirectory = OverviewDbJournalTestSupport.CreateDirectory() }),
             NullLogger<IncomingSpoolWriterService>.Instance);
+        writer.OverviewMembershipSink ??= new AutoCompleteOverviewDbMembershipSink();
         await writer.StartAsync(CancellationToken.None);
 
         var article = CanonicalArticleText.CreateQueued("<spool@ex.com>", InboundArticleProducer.TakeThis);
@@ -773,8 +777,9 @@ public sealed class TakeThisCommandTests
         var queue = new ArticleIngestionQueue(options);
         var writer = new IncomingSpoolWriterService(
             queue,
-            Options.Create(new NntpdOptions { ArticleIngestion = options }),
+            Options.Create(new NntpdOptions { ArticleIngestion = options, OverviewDbJournalDirectory = OverviewDbJournalTestSupport.CreateDirectory() }),
             NullLogger<IncomingSpoolWriterService>.Instance);
+        writer.OverviewMembershipSink ??= new AutoCompleteOverviewDbMembershipSink();
         await writer.StartAsync(CancellationToken.None);
 
         for (var i = 0; i < 3; i++)
@@ -881,12 +886,14 @@ public sealed class TakeThisCommandTests
             {
                 ArticleIngestion = new ArticleIngestionOptions(),
                 Transit = new TransitOptions { WantTrash = true, LogTrash = true },
+                OverviewDbJournalDirectory = OverviewDbJournalTestSupport.CreateDirectory(),
             }),
             NullLogger<IncomingSpoolWriterService>.Instance,
             newsLog: throwing,
             catalogue: new StaticNewsgroupCatalogue(
                 NewsgroupSnapshot.Create(
                     [new NewsgroupDefinition("alt.test", string.Empty, 2, 1, NewsgroupPostingStatus.Allowed)])));
+        writer.OverviewMembershipSink ??= new AutoCompleteOverviewDbMembershipSink();
         await writer.StartAsync(CancellationToken.None);
 
         await using var duplex = await TakeThisDuplex.CreateAsync();

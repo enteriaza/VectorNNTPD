@@ -8,7 +8,7 @@ using VectorNNTPD.TransitService.Hosting;
 using VectorNNTPD.TransitService.Logging;
 using VectorNNTPD.TransitService.NntpDb;
 using VectorNNTPD.TransitService.RabbitMq;
-using VectorNNTPD.TransitService.Redis;
+using VectorNNTPD.Common.Redis;
 using VectorNNTPD.TransitService.Tests.Fixtures;
 using VectorNNTPD.TransitService.Tests.TestDoubles;
 using VectorNNTPD.Common.Messaging.RabbitMq;

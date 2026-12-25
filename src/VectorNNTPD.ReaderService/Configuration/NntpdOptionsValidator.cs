@@ -45,6 +45,7 @@ namespace VectorNNTPD.ReaderService.Configuration
             ValidateDnsSuffixAndServerId(options, failures);
             ValidateAcme(options, failures);
             ValidateLogDir(options, failures);
+            ValidateOverviewDbJournalDirectory(options, failures);
             ValidateArticleIngestion(options, failures);
             ValidateBackFillerNntp(options, failures);
             ValidateTransitQueueMemoryLimit(options, failures);
@@ -495,6 +496,19 @@ namespace VectorNNTPD.ReaderService.Configuration
             if (string.IsNullOrWhiteSpace(options.LogDir))
             {
                 failures.Add($"{nameof(NntpdOptions.LogDir)} must be a non-empty filesystem path.");
+            }
+        }
+
+        private static void ValidateOverviewDbJournalDirectory(NntpdOptions options, List<string> failures)
+        {
+            if (string.IsNullOrWhiteSpace(options.OverviewDbJournalDirectory))
+            {
+                failures.Add($"{nameof(NntpdOptions.OverviewDbJournalDirectory)} must be a non-empty filesystem path.");
+            }
+
+            if (options.OverviewDbMembershipTimeoutSeconds is < 1 or > 300)
+            {
+                failures.Add($"{nameof(NntpdOptions.OverviewDbMembershipTimeoutSeconds)} must be between 1 and 300.");
             }
         }
 

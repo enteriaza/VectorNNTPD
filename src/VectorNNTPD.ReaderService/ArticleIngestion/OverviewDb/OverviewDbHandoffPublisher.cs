@@ -26,7 +26,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion.OverviewDb
     /// only update outstanding state and must not publish.
     /// </para>
     /// <para>
-    /// Crash or shutdown loss of outstanding unconfirmed OverviewDB work is acceptable.
+    /// Crash or shutdown leaves unconfirmed work in the durable publisher journal for retry.
     /// </para>
     /// </remarks>
     internal sealed class OverviewDbHandoffPublisher : IOverviewDbHandoffPublisher, IAsyncDisposable
@@ -158,8 +158,9 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion.OverviewDb
             while (loopEnumerator25.MoveNext())
             {
                 var pair = loopEnumerator25.Current;
-                if (_outstanding.TryRemove(pair.Key, out _))
+                if (_outstanding.TryRemove(pair.Key, out var item))
                 {
+                    item.NotifyConfirmed(false);
                     _returned.TryRemove(pair.Key, out _);
                     ReleaseWindowSlot();
                 }
@@ -341,8 +342,13 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion.OverviewDb
 
             if (nack || wasReturned)
             {
+                item.NotifyConfirmed(false);
                 _ = _failures.Writer.TryWrite(item);
                 _pipeline?.RecordConfirmFailure();
+            }
+            else
+            {
+                item.NotifyConfirmed(true);
             }
         }
 
@@ -356,6 +362,7 @@ namespace VectorNNTPD.ReaderService.ArticleIngestion.OverviewDb
                 if (_outstanding.TryRemove(pair.Key, out var item))
                 {
                     _returned.TryRemove(pair.Key, out _);
+                    item.NotifyConfirmed(false);
                     _ = _failures.Writer.TryWrite(item);
                     ReleaseWindowSlot();
                     _pipeline?.RecordConfirmFailure();

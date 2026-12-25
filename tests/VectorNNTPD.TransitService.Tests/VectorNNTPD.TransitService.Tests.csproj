@@ -39,6 +39,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\VectorNNTPD.TransitService\VectorNNTPD.TransitService.csproj" />
+    <ProjectReference Include="..\..\src\VectorNNTPD.OverviewDbService\VectorNNTPD.OverviewDbService.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -17,6 +17,9 @@ internal sealed class RecordingOverviewDbHandoffPublisher : IOverviewDbHandoffPu
     /// <summary>Gets captured successfully confirmed payloads in publish order.</summary>
     public List<byte[]> Payloads { get; } = [];
 
+    /// <summary>Gets every publish-attempt payload, including nacks and returns.</summary>
+    public List<byte[]> AttemptPayloads { get; } = [];
+
     /// <summary>Gets the number of publish attempts, including nacks.</summary>
     public int AttemptCount => Volatile.Read(ref _attempts);
 
@@ -94,6 +97,10 @@ internal sealed class RecordingOverviewDbHandoffPublisher : IOverviewDbHandoffPu
         var attempt = Interlocked.Increment(ref _attempts);
         _firstAttempt.TrySetResult(attempt);
         Interlocked.Increment(ref _outstanding);
+        lock (_gate)
+        {
+            AttemptPayloads.Add(item.Payload.ToArray());
+        }
 
         if (RemainingFailures > 0)
         {
@@ -104,6 +111,7 @@ internal sealed class RecordingOverviewDbHandoffPublisher : IOverviewDbHandoffPu
             }
 
             Interlocked.Decrement(ref _outstanding);
+            item.NotifyConfirmed(false);
             if (TransientPublishException is not null || PublishException is not null)
             {
                 throw TransientPublishException
@@ -111,7 +119,6 @@ internal sealed class RecordingOverviewDbHandoffPublisher : IOverviewDbHandoffPu
                     ?? new InvalidOperationException("RabbitMQ negatively acknowledged the OverviewDB handoff.");
             }
 
-            EnqueueFailure(item);
             return;
         }
 
@@ -123,6 +130,7 @@ internal sealed class RecordingOverviewDbHandoffPublisher : IOverviewDbHandoffPu
             }
 
             Interlocked.Decrement(ref _outstanding);
+            item.NotifyConfirmed(false);
             throw PublishException;
         }
 
@@ -168,6 +176,7 @@ internal sealed class RecordingOverviewDbHandoffPublisher : IOverviewDbHandoffPu
             lock (_gate)
             {
                 Payloads.Add(item.Payload.ToArray());
+                item.NotifyConfirmed(true);
                 _confirmed.TrySetResult();
                 if (_confirmWait is not null && Payloads.Count >= _confirmWaitCount)
                 {

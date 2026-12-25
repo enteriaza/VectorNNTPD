@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Text;
-using VectorNNTPD.TransitService.Redis;
+using VectorNNTPD.Common.Redis;
 
 namespace VectorNNTPD.TransitService.PostFilter.Quota
 {

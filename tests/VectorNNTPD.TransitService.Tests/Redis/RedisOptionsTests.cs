@@ -1,5 +1,5 @@
 using Microsoft.Extensions.Configuration;
-using VectorNNTPD.TransitService.Configuration;
+using VectorNNTPD.Common.Configuration;
 
 namespace VectorNNTPD.TransitService.Tests.Redis;
 

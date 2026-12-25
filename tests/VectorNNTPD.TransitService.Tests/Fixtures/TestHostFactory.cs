@@ -6,7 +6,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using VectorNNTPD.Common.Cloudflare;
-using VectorNNTPD.TransitService.Redis;
+using VectorNNTPD.Common.Redis;
 using VectorNNTPD.TransitService.RabbitMq;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 using VectorNNTPD.TransitService.Configuration;
@@ -85,6 +85,7 @@ internal static class TestHostFactory
             CloudFlareZoneId = "5811a29d39a0732afb5f160c9b137c3d",
             DnsSuffix = "usenet.ninja",
             ServerId = 1,
+            OverviewDbJournalDirectory = OverviewDbJournalTestSupport.CreateDirectory(),
         };
     }
 
@@ -150,6 +151,8 @@ internal static class TestHostFactory
         builder.Services.AddSingleton<IRedisConnectionFactory, FakeRedisConnectionFactory>();
         builder.Services.AddSingleton<IRabbitMqConnectionFactory, FakeRabbitMqConnectionFactory>();
         builder.Services.AddSingleton<INntpDbConnectionFactory, FakeNntpDbConnectionFactory>();
+        builder.Services.AddSingleton<VectorNNTPD.Common.Articles.OverviewDb.IOverviewDbMembershipSink>(
+            new VectorNNTPD.TransitService.Tests.TestDoubles.AutoCompleteOverviewDbMembershipSink());
         PromoteSharedKeysToRoot(builder.Configuration);
         IsolateTransit(builder.Services);
 

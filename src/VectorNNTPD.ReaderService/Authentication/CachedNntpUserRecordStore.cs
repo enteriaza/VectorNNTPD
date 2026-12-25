@@ -1,5 +1,5 @@
 using System.Collections.Concurrent;
-using VectorNNTPD.ReaderService.Redis;
+using VectorNNTPD.Common.Redis;
 
 namespace VectorNNTPD.ReaderService.Authentication
 {

@@ -8,7 +8,7 @@ using VectorNNTPD.ReaderService.Configuration;
 using VectorNNTPD.ReaderService.History;
 using VectorNNTPD.ReaderService.Networking.Proxy;
 using VectorNNTPD.Common.Networking.Transport;
-using VectorNNTPD.ReaderService.Redis;
+using VectorNNTPD.Common.Redis;
 using VectorNNTPD.ReaderService.Session;
 using VectorNNTPD.ReaderService.Session.CommandProcessor;
 using VectorNNTPD.ReaderService.Transit;

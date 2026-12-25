@@ -395,7 +395,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
             Assert.Equal(record.CanonicalUtc, storedUtc);
             Assert.Equal("Fri, 23 Aug 2024 05:30:10 +0000", Encoding.ASCII.GetString(record.Date));
 
-            OverviewArticleV1 overview = OverviewArticleV1Codec.Decode(OverviewArticleV1Codec.Encode(record));
+            OverviewArticleV1 overview = OverviewArticleV1Codec.Decode(OverviewArticleV1Codec.Encode(record, 1UL, 1UL));
             Assert.True(record.Date.SequenceEqual(overview.Date));
         }
 
@@ -2576,7 +2576,7 @@ namespace VectorNNTPD.Common.Tests.Articles.Parsing
 
             ArticleRecordCreateResult created = ArticleRecordFactory.TryCreate(parser, article);
             Assert.True(created.IsAccepted);
-            OverviewArticleV1 overview = OverviewArticleV1Codec.Decode(OverviewArticleV1Codec.Encode(created.Record));
+            OverviewArticleV1 overview = OverviewArticleV1Codec.Decode(OverviewArticleV1Codec.Encode(created.Record, 1UL, 1UL));
             Assert.Equal(groups.Length, overview.Newsgroups.Count);
             for (int i = 0; i < groups.Length; i++)
             {

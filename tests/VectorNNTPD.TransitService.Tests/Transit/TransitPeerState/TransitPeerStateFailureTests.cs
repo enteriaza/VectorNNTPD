@@ -1,4 +1,4 @@
-using VectorNNTPD.TransitService.Redis;
+using VectorNNTPD.Common.Redis;
 using VectorNNTPD.TransitService.Transit;
 using VectorNNTPD.TransitService.Tests.TestDoubles;
 

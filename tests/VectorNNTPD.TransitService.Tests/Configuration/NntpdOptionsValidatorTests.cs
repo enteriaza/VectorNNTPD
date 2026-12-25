@@ -9,7 +9,7 @@ using Microsoft.Extensions.Options;
 using VectorNNTPD.Common.Cloudflare;
 using VectorNNTPD.TransitService.Configuration;
 using VectorNNTPD.TransitService.NntpDb;
-using VectorNNTPD.TransitService.Redis;
+using VectorNNTPD.Common.Redis;
 using VectorNNTPD.TransitService.RabbitMq;
 using VectorNNTPD.TransitService.Tests.TestDoubles;
 using VectorNNTPD.Common.Core;
@@ -593,6 +593,25 @@ public sealed class NntpdOptionsValidatorTests
         var result = CreateValidator().Validate(null, options);
         Assert.True(result.Failed);
         Assert.Contains(result.Failures!, f => f.Contains(nameof(NntpdOptions.LogDir), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void OverviewDbJournalDirectory_DefaultsToRelativeJournalName()
+    {
+        Assert.Equal("overviewdb-journal", NntpdOptions.DefaultOverviewDbJournalDirectory);
+        Assert.Equal(NntpdOptions.DefaultOverviewDbJournalDirectory, new NntpdOptions().OverviewDbJournalDirectory);
+    }
+
+    [Fact]
+    public void Validate_Fails_ForEmptyOverviewDbJournalDirectory()
+    {
+        var options = TestHostFactory.CreateValidOptions();
+        options.OverviewDbJournalDirectory = " ";
+        var result = CreateValidator().Validate(null, options);
+        Assert.True(result.Failed);
+        Assert.Contains(
+            result.Failures!,
+            f => f.Contains(nameof(NntpdOptions.OverviewDbJournalDirectory), StringComparison.Ordinal));
     }
 
     [Fact]

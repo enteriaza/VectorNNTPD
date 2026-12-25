@@ -273,6 +273,7 @@ jobs:
           publish_one storage src/VectorNNTPD.StorageService/VectorNNTPD.StorageService.csproj
           publish_one reader src/VectorNNTPD.ReaderService/VectorNNTPD.ReaderService.csproj
           publish_one transit src/VectorNNTPD.TransitService/VectorNNTPD.TransitService.csproj
+          publish_one numbering src/VectorNNTPD.NumberingService/VectorNNTPD.NumberingService.csproj
 
       - name: Add Linux deployment files
         shell: bash
@@ -287,6 +288,8 @@ jobs:
           test -f deploy/systemd/reader.env.example
           test -f deploy/systemd/vectornntp-transit.service
           test -f deploy/systemd/transit.env.example
+          test -f deploy/systemd/vectornntp-numbering.service
+          test -f deploy/systemd/numbering.env.example
           test -f README.md
           cp deploy/systemd/vectornntp-backfiller.service "$root/backfiller/vectornntp-backfiller.service"
           cp deploy/systemd/backfiller.env.example "$root/backfiller/backfiller.env.example"
@@ -300,6 +303,9 @@ jobs:
           cp deploy/systemd/vectornntp-transit.service "$root/transit/vectornntp-transit.service"
           cp deploy/systemd/transit.env.example "$root/transit/transit.env.example"
           cp README.md "$root/transit/README.md"
+          cp deploy/systemd/vectornntp-numbering.service "$root/numbering/vectornntp-numbering.service"
+          cp deploy/systemd/numbering.env.example "$root/numbering/numbering.env.example"
+          cp README.md "$root/numbering/README.md"
 
       - name: Validate linux-x64 Native AOT packages
         shell: bash
@@ -358,7 +364,8 @@ jobs:
               VectorNNTPD.BackFillerService \
               VectorNNTPD.StorageService \
               VectorNNTPD.ReaderService \
-              VectorNNTPD.TransitService
+              VectorNNTPD.TransitService \
+              VectorNNTPD.NumberingService
             do
               if [ "$foreign" = "$exe_name" ]; then
                 continue
@@ -373,9 +380,10 @@ jobs:
           validate_pkg storage VectorNNTPD.StorageService VectorNNTPD.StorageService.json vectornntp-storageservice.service storageservice.env.example
           validate_pkg reader VectorNNTPD.ReaderService VectorNNTPD.ReaderService.json vectornntp-reader.service reader.env.example
           validate_pkg transit VectorNNTPD.TransitService VectorNNTPD.TransitService.json vectornntp-transit.service transit.env.example
-          # Platform root must contain only the four package directories.
-          for unexpected in VectorNNTPD.BackFillerService VectorNNTPD.StorageService VectorNNTPD.ReaderService VectorNNTPD.TransitService \
-            VectorNNTPD.BackFillerService.json VectorNNTPD.StorageService.json VectorNNTPD.ReaderService.json VectorNNTPD.TransitService.json \
+          validate_pkg numbering VectorNNTPD.NumberingService VectorNNTPD.NumberingService.json vectornntp-numbering.service numbering.env.example
+          # Platform root must contain only the service package directories.
+          for unexpected in VectorNNTPD.BackFillerService VectorNNTPD.StorageService VectorNNTPD.ReaderService VectorNNTPD.TransitService VectorNNTPD.NumberingService \
+            VectorNNTPD.BackFillerService.json VectorNNTPD.StorageService.json VectorNNTPD.ReaderService.json VectorNNTPD.TransitService.json VectorNNTPD.NumberingService.json \
             VectorNNTPD.RabbitMQ.json README.md; do
             if [ -e "$root/$unexpected" ]; then
               echo "Loose file at platform root is not allowed: $root/$unexpected"
@@ -553,7 +561,8 @@ jobs:
             @{ Package = 'backfiller'; Project = 'src/VectorNNTPD.BackFillerService/VectorNNTPD.BackFillerService.csproj' },
             @{ Package = 'storage'; Project = 'src/VectorNNTPD.StorageService/VectorNNTPD.StorageService.csproj' },
             @{ Package = 'reader'; Project = 'src/VectorNNTPD.ReaderService/VectorNNTPD.ReaderService.csproj' },
-            @{ Package = 'transit'; Project = 'src/VectorNNTPD.TransitService/VectorNNTPD.TransitService.csproj' }
+            @{ Package = 'transit'; Project = 'src/VectorNNTPD.TransitService/VectorNNTPD.TransitService.csproj' },
+            @{ Package = 'numbering'; Project = 'src/VectorNNTPD.NumberingService/VectorNNTPD.NumberingService.csproj' }
           )
           foreach ($item in $packages) {
             $out = Join-Path $root $item.Package
@@ -604,9 +613,11 @@ jobs:
               'vectornntp-storageservice.service', 'storageservice.env.example',
               'vectornntp-reader.service', 'reader.env.example',
               'vectornntp-transit.service', 'transit.env.example',
+              'vectornntp-numbering.service', 'numbering.env.example',
               'appsettings.json', 'RabbitMq.json', 'VectorNNTP.RabbitMQ.json', 'VectorNNTPD.RabbitMQ.json', 'VectorNNTP.StorageServer.json',
               'VectorNNTPD.StorageService.Development.json', 'VectorNNTPD.BackFillerService.Development.json',
               'VectorNNTPD.ReaderService.Development.json', 'VectorNNTPD.TransitService.Development.json',
+              'VectorNNTPD.NumberingService.Development.json',
               'VectorNNTPD.NntpServer.dll', 'VectorNNTPD.NntpServer.exe'
             )) {
               $path = Join-Path $dir $forbidden
@@ -620,7 +631,8 @@ jobs:
               'VectorNNTPD.BackFillerService',
               'VectorNNTPD.StorageService',
               'VectorNNTPD.ReaderService',
-              'VectorNNTPD.TransitService'
+              'VectorNNTPD.TransitService',
+              'VectorNNTPD.NumberingService'
             )) {
               if ($foreign -eq $exeBase) { continue }
               if ((Test-Path -LiteralPath (Join-Path $dir ($foreign + '.exe'))) -or (Test-Path -LiteralPath (Join-Path $dir ($foreign + '.json')))) {
@@ -632,11 +644,14 @@ jobs:
           Test-WinPackage 'storage' 'VectorNNTPD.StorageService' 'VectorNNTPD.StorageService.json'
           Test-WinPackage 'reader' 'VectorNNTPD.ReaderService' 'VectorNNTPD.ReaderService.json'
           Test-WinPackage 'transit' 'VectorNNTPD.TransitService' 'VectorNNTPD.TransitService.json'
+          Test-WinPackage 'numbering' 'VectorNNTPD.NumberingService' 'VectorNNTPD.NumberingService.json'
           foreach ($loose in @(
             'VectorNNTPD.BackFillerService.exe', 'VectorNNTPD.StorageService.exe',
             'VectorNNTPD.ReaderService.exe', 'VectorNNTPD.TransitService.exe',
+            'VectorNNTPD.NumberingService.exe',
             'VectorNNTPD.BackFillerService.json', 'VectorNNTPD.StorageService.json',
             'VectorNNTPD.ReaderService.json', 'VectorNNTPD.TransitService.json',
+            'VectorNNTPD.NumberingService.json',
             'VectorNNTPD.RabbitMQ.json'
           )) {
             $path = Join-Path $root $loose

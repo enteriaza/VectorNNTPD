@@ -5,7 +5,8 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
     /// RabbitMQ publisher workers.
     /// </summary>
     /// <remarks>
-    /// This queue is not durable. Enqueue success does not imply RabbitMQ confirmation.
+    /// This queue is not durable. The publisher journal is authoritative. Enqueue success
+    /// does not imply RabbitMQ confirmation or OverviewDB ingestion.
     /// </remarks>
     internal interface IOverviewDbWorkQueue
     {

@@ -38,15 +38,11 @@ namespace VectorNNTPD.ReaderService.RabbitMq
                 [QueueTypeArgumentName] = QuorumQueueType,
             };
 
-        /// <summary>Per-message AMQP expiration in milliseconds (<c>expiration</c> shortstr).</summary>
-        /// <remarks>
-        /// The broker interprets this as milliseconds. RabbitMQ discards expired
-        /// messages when they reach the head of the queue; Ready counts can still
-        /// include expired messages queued behind a non-expired head. This is not a
-        /// queue-wide <c>x-message-ttl</c>. Value restored from the OverviewDB handoff
-        /// design: <c>2000</c>.
-        /// </remarks>
-        internal const string ExpirationMilliseconds = "2000";
+        /// <summary>
+        /// Empty expiration. OverviewDB handoffs omit AMQP expiration so a consumer
+        /// outage cannot discard queued submissions.
+        /// </summary>
+        internal const string ExpirationMilliseconds = "";
 
         /// <summary>
         /// AMQP mandatory flag. Unroutable publications are returned to the publisher

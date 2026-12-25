@@ -64,7 +64,7 @@ public sealed class OverviewDbHandoffPublisherTests
     }
 
     [Fact]
-    public void CreateHandoffProperties_SetsPerMessageExpirationAndSequenceHeader()
+    public void CreateHandoffProperties_OmitsPerMessageExpirationAndSetsSequenceHeader()
     {
         var properties = RabbitMqClientAsyncConfirmPublishChannel.CreateHandoffProperties(
             "11111111-1111-1111-1111-111111111111",
@@ -72,7 +72,7 @@ public sealed class OverviewDbHandoffPublisherTests
             OverviewDbTopology.ExpirationMilliseconds,
             publishSequenceNumber: 42);
 
-        Assert.Equal("2000", properties.Expiration);
+        Assert.True(string.IsNullOrEmpty(properties.Expiration));
         Assert.Equal("11111111-1111-1111-1111-111111111111", properties.MessageId);
         Assert.Equal("nntpd01.usenet.ninja", properties.AppId);
         Assert.Equal(DeliveryModes.Persistent, properties.DeliveryMode);

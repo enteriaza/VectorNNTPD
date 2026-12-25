@@ -11,6 +11,7 @@ using VectorNNTPD.ReaderService.Newsgroups;
 using VectorNNTPD.ReaderService.Tests.Fixtures;
 using VectorNNTPD.ReaderService.Tests.TestDoubles;
 using VectorNNTPD.Common.Networking.Proxy;
+
 namespace VectorNNTPD.ReaderService.Tests.ArticleIngestion;
 
 /// <summary>Post-queue news disposition and INN <c>news</c> writer contracts.</summary>
@@ -262,6 +263,7 @@ public sealed class IncomingSpoolNewsLogTests
         Assert.Equal(0, news.WriteCalls);
 
         var writer = CreateWriter(queue, news, Catalogue("alt.test"));
+        writer.OverviewMembershipSink ??= new AutoCompleteOverviewDbMembershipSink();
         await writer.StartAsync(CancellationToken.None);
         queue.Complete();
         await writer.StopAsync(CancellationToken.None);
@@ -284,10 +286,12 @@ public sealed class IncomingSpoolNewsLogTests
             {
                 LogDir = dir.Path,
                 Transit = new TransitOptions { WantTrash = true, LogTrash = true },
+                OverviewDbJournalDirectory = OverviewDbJournalTestSupport.CreateDirectory(),
             }),
             NullLogger<IncomingSpoolWriterService>.Instance,
             newsLog: news,
             catalogue: Catalogue("alt.test"));
+        writer.OverviewMembershipSink ??= new AutoCompleteOverviewDbMembershipSink();
         await writer.StartAsync(CancellationToken.None);
         var created = CreateRecord(CanonicalArticleText.Destuffed("<shutdown@example.com>"));
         Assert.Equal(
@@ -634,6 +638,7 @@ public sealed class IncomingSpoolNewsLogTests
     {
         var queue = new ArticleIngestionQueue(new ArticleIngestionOptions { QueueCapacity = 4 });
         var writer = CreateWriter(queue, news, catalogue, wantTrash, logTrash);
+        writer.OverviewMembershipSink ??= new AutoCompleteOverviewDbMembershipSink();
         await writer.StartAsync(CancellationToken.None);
         Assert.Equal(ArticleEnqueueResult.Accepted, await queue.EnqueueAsync(inbound, CancellationToken.None));
         queue.Complete();
@@ -652,6 +657,7 @@ public sealed class IncomingSpoolNewsLogTests
             {
                 ArticleIngestion = new ArticleIngestionOptions(),
                 Transit = new TransitOptions { WantTrash = wantTrash, LogTrash = logTrash },
+                OverviewDbJournalDirectory = OverviewDbJournalTestSupport.CreateDirectory(),
             }),
             NullLogger<IncomingSpoolWriterService>.Instance,
             newsLog: news,

@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Text;
-using VectorNNTPD.TransitService.Redis;
+using VectorNNTPD.Common.Redis;
 using VectorNNTPD.TransitService.SessionState.BytesAccounting;
 
 namespace VectorNNTPD.TransitService.SessionState

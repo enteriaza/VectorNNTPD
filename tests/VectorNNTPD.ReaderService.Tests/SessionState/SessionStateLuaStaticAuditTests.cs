@@ -1,5 +1,5 @@
 using System.Net;
-using VectorNNTPD.ReaderService.Redis;
+using VectorNNTPD.Common.Redis;
 using VectorNNTPD.ReaderService.SessionState;
 
 namespace VectorNNTPD.ReaderService.Tests.SessionState;
@@ -384,9 +384,18 @@ public sealed class SessionStateLuaStaticAuditTests
         public ValueTask SetAsync(
             ReadOnlyMemory<byte> key,
             ReadOnlyMemory<byte> value,
+            CancellationToken cancellationToken = default) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask SetAsync(
+            ReadOnlyMemory<byte> key,
+            ReadOnlyMemory<byte> value,
             TimeSpan expiry,
             CancellationToken cancellationToken = default) =>
             ValueTask.CompletedTask;
+
+        public ValueTask<bool> KeyDeleteAsync(ReadOnlyMemory<byte> key, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(false);
 
         private sealed class RecordingDatabase : IRedisDatabase
         {
@@ -409,9 +418,18 @@ public sealed class SessionStateLuaStaticAuditTests
             public ValueTask SetAsync(
                 ReadOnlyMemory<byte> key,
                 ReadOnlyMemory<byte> value,
+                CancellationToken cancellationToken = default) =>
+                ValueTask.CompletedTask;
+
+            public ValueTask SetAsync(
+                ReadOnlyMemory<byte> key,
+                ReadOnlyMemory<byte> value,
                 TimeSpan expiry,
                 CancellationToken cancellationToken = default) =>
                 ValueTask.CompletedTask;
+
+            public ValueTask<bool> KeyDeleteAsync(ReadOnlyMemory<byte> key, CancellationToken cancellationToken = default) =>
+                ValueTask.FromResult(false);
 
             public ValueTask<long> ScriptEvaluateAsync(
                 string script,

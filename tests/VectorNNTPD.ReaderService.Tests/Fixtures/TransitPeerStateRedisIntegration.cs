@@ -2,8 +2,9 @@ using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text;
 using StackExchange.Redis;
-using VectorNNTPD.ReaderService.Redis;
+using VectorNNTPD.Common.Redis;
 using VectorNNTPD.ReaderService.Transit;
+using VectorNNTPD.Common.Configuration;
 
 namespace VectorNNTPD.ReaderService.Tests.Fixtures;
 
@@ -26,7 +27,7 @@ internal static class TransitPeerStateRedisIntegration
         + "not use Redis:Host.";
 
     /// <summary>Parses the opt-in endpoint, or <see langword="null"/> when unset.</summary>
-    public static VectorNNTPD.ReaderService.Configuration.RedisOptions? TryGetOptions() =>
+    public static VectorNNTPD.Common.Configuration.RedisOptions? TryGetOptions() =>
         SessionStateRedisIntegration.TryGetOptions();
 }
 
@@ -263,9 +264,18 @@ public sealed class TransitPeerStateRedisIntegrationFixture : IAsyncLifetime
         public ValueTask SetAsync(
             ReadOnlyMemory<byte> key,
             ReadOnlyMemory<byte> value,
+            CancellationToken cancellationToken = default) =>
+            _database.SetAsync(key, value, cancellationToken);
+
+        public ValueTask SetAsync(
+            ReadOnlyMemory<byte> key,
+            ReadOnlyMemory<byte> value,
             TimeSpan expiry,
             CancellationToken cancellationToken = default) =>
             _database.SetAsync(key, value, expiry, cancellationToken);
+
+        public ValueTask<bool> KeyDeleteAsync(ReadOnlyMemory<byte> key, CancellationToken cancellationToken = default) =>
+            _database.KeyDeleteAsync(key, cancellationToken);
     }
 }
 
