@@ -1,9 +1,9 @@
 # NumberingService — In-memory allocation architecture
 
 **Date:** 2026-12-25  
-**Status:** Implemented NumberingService architecture. Primary allocation counters are in memory. Durable membership and replay identity live in `membership.sqlite`. Allocator coordination lives in independent `allocator.sqlite`. MySQL remains authoritative for `nntpgroups`. Production numbering still requires later OverviewDB and Reader/Transit work.  
+**Status:** Implemented NumberingService architecture. Primary allocation counters are in memory. Durable membership and replay identity live in `membership.sqlite`. Allocator coordination lives in independent `allocator.sqlite`. MySQL remains authoritative for `nntpgroups`. Transit and Reader workers publish NMIB. OverviewDB consumes numbered NMOB memberships and does not allocate article numbers.  
 **Service:** `VectorNNTPD.NumberingService` (in-memory allocator, SQLite reservation/fencing, SQLite membership index, Bloom accelerator, MySQL catalogue, partitioned checkpoints, batched RabbitMQ, development OverviewDB simulator)  
-**Revision:** Membership-index update. Heartbeat interval is 1,000 ms and Redis TTL is 2 seconds. Those timing values are settled. Future producer integration contracts are retained as interfaces.
+**Revision:** End-to-end numbering integration. Heartbeat interval is 1,000 ms and Redis TTL is 2 seconds. Those timing values are settled. Transit and Reader workers publish NMIB. OverviewDB consumes NMOB. Production IdentityRetention is permanent.
 
 Evidence classes:
 
@@ -17,7 +17,7 @@ Evidence classes:
 - **Decision requiring approval:** a product or operational choice that implementation must not invent.
 - **Settled product decision:** an explicit VectorNNTP rule that this document must not reopen.
 
-This revision changed only this document. It did not modify production code, tests, schemas, queues, OverviewDB, or Reader/Transit. Current Reader/Transit implementation details are future producer integration work, not NumberingService defects or NumberingService implementation blockers.
+This document records the NumberingService allocation architecture and the implemented end-to-end numbering path. Transit and Reader workers publish NMIB after heartbeat admission. OverviewDB consumes NMOB. `Xref` header writing remains later producer work.
 
 ---
 
@@ -53,14 +53,14 @@ The current implementation allocates in memory from a fenced SQLite reserved ran
 3. Groups are partitioned so allocation of different groups proceeds concurrently. One group has one serial allocator. There is no process-wide allocation lock.
 4. Range reservation is lazy and activity-driven. Inactive groups receive no reservation. Replenishment happens before exhaustion. Reservation and owner-generation fencing occur in one SQLite transaction.
 5. `count_high` continues to follow OverviewDB availability evidence. Reservation does not publish unused reserved numbers as `count_high`.
-6. Crash recovery uses partitioned checkpoint files plus SQLite `reserved_high`. If checkpoint state is uncertain, the remainder of the previously reserved range is abandoned and allocation resumes above the durable reserved high-water mark.
+6. Crash recovery uses partitioned checkpoint files plus SQLite `reserved_high`. If checkpoint state is uncertain, the remainder of the previously reserved range is abandoned and allocation resumes above the durable reserved high-water mark. If `membership.sqlite` stores a higher article number than the recovered cursor, recovery raises the cursor so a lagged checkpoint cannot reuse an exposed number.
 7. Producers and NumberingService exchange batched RabbitMQ messages. NumberingService returns the complete membership allocation for each article. Producer-side `Xref` header writing can follow later. NumberingService publishes membership batches to OverviewDB.
 8. NumberingService publishes a Redis heartbeat at least once per second with a 2-second key expiry, using the existing Redis client functionality. The heartbeat carries readiness, ownership, capacity, and acceptance state. Healthy is published only after ownership, recovery, RabbitMQ connectivity, and allocation readiness. Degraded or Unavailable appears in the next heartbeat publication immediately. Redis failure, publication failure, and unverifiable heartbeat are treated as not Healthy. Producers fail closed. Heartbeat publication is lightweight and does not block the allocation path.
 9. The accepted exceptional-failure trade-off is limited loss of recently accepted articles. Article-number uniqueness and non-reuse of exposed numbers remain protected. BackFiller is the expected recovery path for retrievable missing articles.
 
 **Do not assume** in-memory allocation is fast enough by itself, RabbitMQ delivery is exactly-once, OverviewDB commit order equals allocation order, BLAKE3 is collision-free, buffered checkpoint writes are durable, Redis unavailability means NumberingService is healthy, or that current OverviewDB already implements the numbering callback contract.
 
-Current OverviewDB still assigns article numbers locally, consumes membership over TCP RPC, and does not implement the numbering RabbitMQ callback contract. **Verified existing behaviour.** Production numbering remains blocked until a later OverviewDB task receives numbered membership batches and responds with durable callbacks. Reader/Transit producer integration is later work and is not a current NumberingService implementation blocker.
+OverviewDB production ingest stores the NumberingService article number from NMOB. Local article-number allocation is not a production OverviewDB path. Reader/Transit workers check `nntpd:numbering:hb` and publish NMIB. A numbered membership RPC remains available for catalogue lookup and test ingest; it does not allocate numbers.
 
 ---
 
@@ -92,7 +92,7 @@ These OverviewDB ownership statements are the required later contract. They are 
 
 ### 2.3 Future producer integration owns
 
-These responsibilities belong to later Reader/Transit integration. They are interface contracts, not current NumberingService implementation work.
+Reader and Transit workers own these producer responsibilities. NumberingService still does not speak NNTP and does not allocate from command handlers.
 
 - Publishing numbering input batches.
 - Receiving the complete membership allocation returned by NumberingService.
@@ -104,13 +104,13 @@ These responsibilities belong to later Reader/Transit integration. They are inte
 
 Current NumberingService allocates article numbers in memory from reserved ranges, records membership identity in `membership.sqlite`, publishes batched `NMIB`/`NMRB`/`NMOB`/`NMCB` contracts, returns memberships to producers, and does not reclaim or reuse an unconfirmed number. **Verified existing behaviour.**
 
-Current OverviewDB documentation and code assign article numbers locally. `OverviewPartition` keeps per-group next-article counters. Current membership publication is TCP RPC. Current OverviewDB does not consume `overviewdb.numbering.input`. **Verified existing behaviour.**
+Current OverviewDB production ingest stores the NumberingService article number from NMOB. Local article-number allocation is not a production OverviewDB path. OverviewDB consumes `overviewdb.numbering.input`. A numbered membership RPC remains available for catalogue lookup and test ingest; it does not allocate numbers. Reader `OVER` is not implemented. The current reader-facing catalogue lookup is OverviewDB membership/locator RPC. **Verified existing behaviour.**
 
-A later OverviewDB change must store the NumberingService-assigned number and allocation generation, compare those generations atomically with durable commit, consume numbered membership batches, treat duplicate `(group, Message-ID)` as the original membership, and emit the callback contract in section 6. Later producer integration publishes numbering input, consumes the membership result, and obeys heartbeat admission. Whether current producers already write `Xref`, spool accepted work, or admit by heartbeat is future producer integration work, not a NumberingService defect.
+OverviewDB stores the NumberingService-assigned number, consumes numbered membership batches, treats duplicate `(group, Message-ID)` as the original membership when the stored number matches, and fails closed on a conflicting number or occupied article number. Producer workers check `nntpd:numbering:hb`, publish NMIB, and settle journal work only after OverviewDB catalogue confirmation. `Xref` construction remains later work.
 
 ### 2.5 Current-stage boundary
 
-This documentation task does not change OverviewDB or Reader/Transit. NumberingService implementation against the development OverviewDB simulator remains the next NumberingService stage. Reader/Transit result consumption, `Xref` writing, heartbeat admission, and spooling are future producer integration. They are not current NumberingService implementation blockers. Production end-to-end confirmation still requires those later producer contracts and the later OverviewDB receive-and-respond contract.
+The OverviewDB simulator remains a NumberingService development path. Production catalogue commit is OverviewDB NMOB consumption. Production readiness is not established by NumberingService unit tests alone. The complete live crash and replay matrix, physical power-loss acceptance, and the measured complete-path floor remain outstanding.
 
 ---
 
@@ -177,7 +177,7 @@ Reuse `RabbitMqService`, `IRabbitMqManualAckChannel`, and `IRabbitMqAsyncConfirm
 
 The confirm-publish channel remains internal to Common. NumberingService already consumes it through `InternalsVisibleTo`. A public Common boundary remains a **decision requiring approval** only if a different boundary is wanted.
 
-NumberingService must not reuse `overviewdb.queue`. Producer publication to numbering input is future producer integration and is not required for the current NumberingService stage against the development simulator.
+NumberingService must not reuse `overviewdb.queue`. Producer workers publish NMIB to `numbering.input`. The development OverviewDB simulator remains available for NumberingService tests.
 
 AMQP already carries the body length. Numbering RabbitMQ frames do not add a second length prefix.
 
@@ -538,11 +538,11 @@ Accelerator key: `GroupHash[32] || MessageIdHash[32]`. Equality is the complete 
 
 The Bloom filter is a fixed-memory reconstructible accelerator. It never decides identity. A Bloom miss skips SQLite only while the filter is marked complete. A Bloom positive always verifies SQLite. A false positive cannot discard a new identity. Identities are added to the Bloom filter before the covering SQLite commit. After a rebuild scan, identities committed during the rebuild are added to the replacement filter before it becomes the serving filter.
 
-Shipped defaults are `BloomFilterMemoryBytes = 536870912`, `BloomFilterFalsePositiveRate = 0.01`, and `IdentityRetention = 24 hours`. Those values were not changed by the capacity investigation. Capacity consequences are documented in [configuration.md](configuration.md).
+Shipped defaults are `BloomFilterMemoryBytes = 536870912`, `BloomFilterFalsePositiveRate = 0.01`, and `IdentityRetention = 00:00:00`. Zero retains every committed identity for the lifetime of the OverviewDB catalogue. Finite expiry is rejected because replay and catalogue membership have no proven bound. Capacity consequences are documented in [configuration.md](configuration.md) and [operations.md](operations.md).
 
 ### 7.3 Retention and expiry
 
-Membership retention is independent of Redis HistoryDB. Expired rows are treated as misses even before physical deletion. After expiry, a replay allocates a new number and replaces any expired occupant that cleanup has not yet deleted. Cleanup deletes remaining expired rows in bounded batches. Bloom rebuild after expiry is interval-bounded because expired bits are false positives only. SQLite remains authoritative.
+Membership retention is independent of Redis HistoryDB. Production retention is permanent. A live identity returns the original article number. Test-only finite windows may still expire rows; production configuration rejects a positive `IdentityRetention`. SQLite remains authoritative.
 
 ### 7.4 Collision bounds
 
@@ -1004,7 +1004,7 @@ During graceful shutdown, NumberingService publishes Unavailable or removes the 
 
 ### 14.2 Producer-visible states
 
-The producer-visible admission contract is retained for later producer integration. Implementing that admission in Reader/Transit is future producer work and is not a current NumberingService blocker.
+Reader and Transit workers implement this admission contract. A missing, expired, malformed, Degraded, or Unavailable heartbeat leaves journal work pending.
 
 | State | Producer interpretation |
 |---|---|
@@ -1014,33 +1014,27 @@ The producer-visible admission contract is retained for later producer integrati
 
 Producers must treat a missing, expired, malformed, or unreadable heartbeat as Unavailable. Producers must fail closed when they cannot verify service availability. Redis unavailability is not proof that NumberingService is Healthy. Failure to verify the heartbeat is Unavailable.
 
-### 14.3 Future producer admission contract
+### 14.3 Producer admission contract
 
-This subsection is the future producer integration contract. It is not current NumberingService implementation work, and current Reader/Transit admission behaviour is not a NumberingService defect.
+TransitService and ReaderService workers stop forwarding real-time numbering work when NumberingService is Unavailable or Degraded, or when the heartbeat cannot be verified. TAKETHIS and IHAVE protocol admission is unchanged.
 
-TransitService and ReaderService, when that later work is authorised, must immediately stop forwarding real-time numbering work when NumberingService is Unavailable or Degraded, or when the heartbeat cannot be verified.
+TAKETHIS `239` remains ingestion-queue admission. IHAVE remains serial. Command handlers do not publish NMIB.
 
-They must either:
+Already accepted work is owned by the existing OverviewDB publisher journal:
 
-- stop accepting further articles where the command permits deferral or rejection; or
-- spool already accepted work in a bounded local NVMe spool.
+- journal acceptance appends OverviewArticleV1 with producer identity and sequence
+- missing, expired, malformed, Degraded, or Unavailable heartbeat leaves journal work pending
+- NMIB confirmation is not journal settlement
+- NMRB records the NumberingService article number
+- journal settlement waits for OverviewDB catalogue confirmation of that same `(newsgroup, Message-ID)` and article number
+- replay uses the same journal identity; NumberingService duplicate replay returns the original number
+- `Xref` header writing remains later work and is not required for journal settlement
 
-The future spool contract is additional durable local storage for accepted articles awaiting numbering:
-
-- append accepted CanonicalV1 articles with producer identity and sequence
-- fsync policy is a **tunable parameter**; do not claim buffered writes are durable
-- capacity limit is a **tunable parameter**
-- when the spool is full, stop accepting further articles
-- never silently discard accepted work
-- on recovery, replay unpublished numbering input
-- deduplicate replay by producer identity and sequence, and by Message-ID plus newsgroup set
-- after numbering result, write `Xref` and only then consider numbering complete
-
-When NumberingService returns to Healthy, later producer integration resumes forwarding in a controlled manner: drain the spool at a bounded rate, then resume live traffic. Resume rate is a **tunable parameter**.
+When NumberingService returns to Healthy, workers resume journal publication. Already accepted journal work is retried with the same identity.
 
 ### 14.4 Heartbeat versus systemd readiness
 
-systemd `READY=1` remains the process-lifecycle signal. The Redis heartbeat is the producer admission signal. A process can be systemd-ready and still Degraded for numbering admission. Later producer integration uses the Redis heartbeat, not systemd state.
+systemd `READY=1` remains the process-lifecycle signal. The Redis heartbeat is the producer admission signal. A process can be systemd-ready and still Degraded for numbering admission. Reader and Transit workers use the Redis heartbeat, not systemd state.
 
 ---
 
@@ -1102,7 +1096,7 @@ The retained JSON inventory, units, and validation live in [configuration.md](co
 | `Numbering:RangeSizeVeryBusy` | Tunable | Shipped 100000. |
 | `Numbering:RangeReplenishThreshold` | Tunable | Shipped 2000. |
 | `Numbering:AllocatorPartitionCount` | Tunable | Shipped 256. |
-| `Numbering:IdentityRetention` | Tunable | Shipped 24 hours. Independent of Redis HistoryDB. After expiry a replay can allocate a new number. |
+| `Numbering:IdentityRetention` | Required | Shipped `00:00:00`. Independent of Redis HistoryDB. A positive finite window is rejected. |
 | `Numbering:BloomFilterMemoryBytes` | Tunable | Shipped 512 MiB. Fixed Bloom budget. |
 | `Numbering:BloomFilterFalsePositiveRate` | Tunable | Shipped 0.01. Used to choose the probe count. |
 | `Numbering:MembershipCleanupBatchSize` | Tunable | Shipped 10,000 rows per expiry batch. |

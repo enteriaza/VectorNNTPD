@@ -378,5 +378,59 @@ namespace VectorNNTPD.NumberingService.Checkpoint
 
             return checkpoint.NextArticle == checkpoint.AllocatedHigh + 1;
         }
+
+        /// <summary>
+        /// Raises recovered cursors so they cannot allocate a number already stored in membership.
+        /// </summary>
+        /// <param name="recovered">Recovered per-group allocator state. Mutated in place.</param>
+        /// <param name="membershipAllocatedHigh">Highest membership article number keyed by uppercase hex group octets.</param>
+        /// <exception cref="InvalidOperationException">
+        /// Thrown when a membership article number exceeds the recovered reservation, or when membership
+        /// exists for a group that recovery did not restore.
+        /// </exception>
+        /// <remarks>
+        /// A checkpoint can be internally trustworthy and still lag durable membership after a crash
+        /// that occurred before the next checkpoint write. Those lagged numbers were already exposed
+        /// and must not be reused. An abandoned range whose allocated high-water is already at least
+        /// the membership high-water is left unchanged.
+        /// </remarks>
+        internal static void RaiseCursorsFromMembership(
+            IReadOnlyList<GroupAllocatorState> recovered,
+            IReadOnlyDictionary<string, ulong> membershipAllocatedHigh)
+        {
+            ArgumentNullException.ThrowIfNull(recovered);
+            ArgumentNullException.ThrowIfNull(membershipAllocatedHigh);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var group in recovered)
+            {
+                var key = Convert.ToHexString(group.GroupOctets);
+                seen.Add(key);
+                if (!membershipAllocatedHigh.TryGetValue(key, out var membershipHigh) || membershipHigh <= group.AllocatedHigh)
+                {
+                    continue;
+                }
+
+                if (membershipHigh > group.ReservedHigh)
+                {
+                    throw new InvalidOperationException("Membership article number exceeds the durable reservation high-water.");
+                }
+
+                group.AllocatedHigh = membershipHigh;
+                group.NextArticle = membershipHigh == ulong.MaxValue ? 0UL : membershipHigh + 1UL;
+                group.LastCheckpointAllocatedHigh = (long)membershipHigh;
+                if (group.NextAllocationGeneration <= membershipHigh)
+                {
+                    group.NextAllocationGeneration = membershipHigh == ulong.MaxValue ? ulong.MaxValue : membershipHigh + 1UL;
+                }
+            }
+
+            foreach (var pair in membershipAllocatedHigh)
+            {
+                if (!seen.Contains(pair.Key))
+                {
+                    throw new InvalidOperationException("Membership identity exists for a group without a recovered allocator reservation.");
+                }
+            }
+        }
     }
 }

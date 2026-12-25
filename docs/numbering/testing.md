@@ -15,7 +15,7 @@ The suite covers codec contracts, allocator identity, checkpoint durability, hea
 | Configuration | `Configuration/*` | Unit |
 | Heartbeat | `Heartbeat/NumberingHeartbeatTests.cs` | Unit plus opt-in live Redis |
 | SQLite allocator store | `Catalogue/SqliteAllocatorStoreTests.cs` | Unit reservation, ownership, schema, and recovery |
-| Backup and restore | `Catalogue/NumberingAllocatorBackupTests.cs` | Unit backup, restore, sidecar rewind detection, and stale-restore fail-closed |
+| Backup and restore | `Catalogue/NumberingAllocatorBackupTests.cs` | Unit backup, populated `membership.sqlite` restore, sidecar rewind detection, and incomplete-backup fail-closed |
 | MySQL catalogue | `Catalogue/NumberingMysqlCatalogueTests.cs` | Opt-in live MySQL plus SQLite fencing and watermark retry |
 | RabbitMQ path | `RabbitMq/*` | Opt-in live MySQL and RabbitMQ |
 | Fixtures | `Fixtures/*` | Live endpoint discovery, temp directories, overview encoding |

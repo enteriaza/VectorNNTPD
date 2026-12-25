@@ -191,11 +191,14 @@ namespace VectorNNTPD.Common.Messaging.Numbering
                     return;
                 }
 
+                // Catalogue identity is (newsgroup, Message-ID) plus the NumberingService article number.
+                // OverviewDB NMOB ingest assigns a partition-local producer sequence that is not the
+                // Transit journal sequence. Settlement keeps the frozen journal assignment.
                 _journal.RecordMembershipCommitted(
                     head.ProducerSeq,
                     membership.Newsgroup,
                     membership.ArticleNumber,
-                    lookup.Membership.ProducerSeq == 0 ? membership.ProducerSeq : lookup.Membership.ProducerSeq);
+                    membership.ProducerSeq);
             }
 
             if (Array.TrueForAll(_journal.GetMemberships(head.ProducerSeq), static membership => membership.IsComplete))

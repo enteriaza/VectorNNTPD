@@ -258,6 +258,34 @@ namespace VectorNNTPD.NumberingService.Allocation
             return (long)(command.ExecuteScalar() ?? 0L);
         }
 
+        /// <summary>
+        /// Returns the highest stored article number for every group that still has a membership row.
+        /// </summary>
+        /// <returns>
+        /// Map of uppercase hex group octets to the maximum article number. Expired rows are included
+        /// because an exposed number must not be reused after identity expiry.
+        /// </returns>
+        internal Dictionary<string, ulong> LoadAllocatedHighByGroup()
+        {
+            ThrowIfUnhealthy();
+            var highs = new Dictionary<string, ulong>(StringComparer.Ordinal);
+            using var connection = OpenPooledConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT group_octets, article_number FROM memberships;";
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                var key = Convert.ToHexString(ReadBlob(reader, 0));
+                var articleNumber = NumberingSqliteBinary.DecodeUInt64(ReadBlob(reader, 1));
+                if (!highs.TryGetValue(key, out var current) || articleNumber > current)
+                {
+                    highs[key] = articleNumber;
+                }
+            }
+
+            return highs;
+        }
+
         /// <summary>Invokes <paramref name="visitor"/> for every unexpired identity hash. Does not retain rows in memory.</summary>
         /// <param name="cutoffUnixMs">Identities allocated at or before this timestamp are skipped.</param>
         /// <param name="visitor">Receives each stored 64-byte identity.</param>

@@ -38,7 +38,7 @@ The process:
 1. Creates a bootstrap Serilog logger, builds the host, then writes a logging-initialized event.
 2. Starts NntpDB, loads `nntpsharedconfig`, connects RabbitMQ and Redis.
 3. Acquires `allocator.lock`, verifies SQLite schema version 1, takes ownership, and increments owner generation.
-4. Loads SQLite allocator rows and checkpoint files. A trustworthy checkpoint resumes the cursor. An unprovable range is abandoned and allocation resumes at `reserved_high + 1`.
+4. Loads SQLite allocator rows and checkpoint files. A trustworthy checkpoint resumes the cursor. An unprovable range is abandoned and allocation resumes at `reserved_high + 1`. If membership stores a higher article number than the recovered cursor, the cursor is raised so those exposed numbers are not reused.
 5. Declares numbering topology, starts consumers, requests group snapshots, then publishes Healthy after recovery and readiness are complete.
 
 Only one process may own allocation on that data directory. Owner generation is the fencing token for reservation and watermark writes.
@@ -115,8 +115,10 @@ On restart after a crash:
 
 - SQLite `reserved_high` is the durable reservation high-water mark.
 - Checkpoint files restore `NextArticle` and allocation counters only when the record matches group identity, `ReservedHigh`, and a contiguous cursor.
+- If durable membership stores a higher article number than the recovered checkpoint, recovery raises the cursor to that membership high-water. A checkpoint that lags membership is not treated as proof that later numbers were never exposed.
 - Corrupt partitions contribute no records. Recovery then abandons the unprovable remainder of that reservation.
 - Article numbers that might have been exposed are never reused. Gaps are acceptable.
+- Recovery fails closed when a membership article number exceeds `reserved_high`, or when membership exists for a group without a recovered reservation.
 
 ## Ownership conflicts
 
@@ -187,11 +189,21 @@ Membership identity is the exact `(newsgroup, Message-ID)` octet pair. Productio
 
 Replay is unbounded: Numbering RabbitMQ queues have no `x-message-ttl`; Transit journal work retries until OverviewDB catalogue confirmation; OverviewDB catalogue memberships have no matching expiry. Finite membership expiry can allocate a different article number for an identity that catalogue state or outstanding work still relies on. HistoryDB remains independent and is not the numbering authority.
 
-Permanent retention is therefore required while the catalogue and outstanding work can still reference the original allocation. Capacity consequences are in [configuration.md](configuration.md).
+Permanent retention is therefore required while the catalogue and outstanding work can still reference the original allocation.
+
+Local measurement stored about 450–488 bytes per identity. The 480-byte figure is an estimate. At that estimate:
+
+| Unique identities/sec | Population after 1 day | Estimated `membership.sqlite` | Bloom 512 MiB | Estimated rebuild at 420,000 ids/sec |
+|---|---|---|---|---|
+| 100 | 8.64 million | 3.9 GiB | shipped | 21 s |
+| 1,000 | 86.4 million | 38.6 GiB | shipped | 206 s |
+| 8,000 | 691.2 million | 309 GiB | shipped FPR rises | 1,646 s |
+
+Permanent retention replaces the daily window with catalogue lifetime. One year at 100 unique identities/sec is about 3.15 billion identities and about 1.4 TiB at 480 bytes. That exceeds a practical single-host SQLite membership database, the shipped 180-second start timeout, and the 512 MiB Bloom budget. Backup size tracks the membership database plus allocator and checkpoints. WAL can add extra space until checkpoint. Keep a disk reserve at least as large as the live membership database. A single local SQLite membership database becomes operationally impractical when retained identities push rebuild past `TimeoutStartSec`, Bloom false positives dominate lookups, or backup duration exceeds the maintenance window. Solving that requires an explicit architecture decision. This service does not introduce a distributed membership store.
 
 ## Membership disk and SQLite failure
 
-On an isolated full filesystem, membership insertion failed closed, the store became unhealthy, later allocation returned unsettled, and cleanup and Bloom rebuild also failed. After space returned, restart replayed the originally committed article number. A membership database that cannot be opened for write fails closed on startup. `membership.sqlite` uses WAL and `synchronous=NORMAL`; a process crash retains committed membership WAL pages. Power loss can drop the last NORMAL commits even while `allocator.sqlite` reservations remain durable.
+On an isolated full filesystem, membership insertion failed closed, the store became unhealthy, later allocation returned unsettled, and cleanup and Bloom rebuild also failed. After space returned, restart replayed the originally committed article number. A membership database that cannot be opened for write fails closed on startup. `membership.sqlite` uses WAL and `synchronous=NORMAL`; a process crash retains committed membership WAL pages. An isolated WAL-loss copy of the main database file, without the WAL, lost a committed identity that had not been checkpointed. That is a power-loss simulation, not a live-lab power cut. Allocator `synchronous=FULL` reservations can remain durable after such a loss. Recovery does not invent a missing membership, and a later replay of the same identity can allocate a new number while OverviewDB still stores the original catalogue membership. Production deployment must explicitly accept that `synchronous=NORMAL` risk or change membership durability; this service does not change the setting automatically.
 
 `--backup-allocator` includes `membership.sqlite`. Restore of allocator state without the matching membership database is refused.
 

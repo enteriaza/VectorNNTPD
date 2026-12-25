@@ -381,6 +381,7 @@ jobs:
           validate_pkg reader VectorNNTPD.ReaderService VectorNNTPD.ReaderService.json vectornntp-reader.service reader.env.example
           validate_pkg transit VectorNNTPD.TransitService VectorNNTPD.TransitService.json vectornntp-transit.service transit.env.example
           validate_pkg numbering VectorNNTPD.NumberingService VectorNNTPD.NumberingService.json vectornntp-numbering.service numbering.env.example
+          test -s "$root/numbering/libe_sqlite3.so"
           # Platform root must contain only the service package directories.
           for unexpected in VectorNNTPD.BackFillerService VectorNNTPD.StorageService VectorNNTPD.ReaderService VectorNNTPD.TransitService VectorNNTPD.NumberingService \
             VectorNNTPD.BackFillerService.json VectorNNTPD.StorageService.json VectorNNTPD.ReaderService.json VectorNNTPD.TransitService.json VectorNNTPD.NumberingService.json \

@@ -15,6 +15,7 @@ using VectorNNTPD.ReaderService.Tests.Fixtures;
 namespace VectorNNTPD.ReaderService.Tests.ArticleIngestion;
 
 /// <summary>Live Reader membership publication against MySQL and an independent OverviewDB production host.</summary>
+[Collection(OverviewDbLiveHostCollection.Name)]
 public sealed class OverviewDbLiveMysqlPublicationTests
 {
     [OverviewDbLiveMySqlFact]
@@ -41,6 +42,7 @@ public sealed class OverviewDbLiveMysqlPublicationTests
                 await OverviewDbPlacementSchema.EnsureCreatedAsync(session);
             }
 
+            await OverviewDbLiveMySql.RestoreLabLocatorShardSeedAsync(database);
             var catalogue = new MySqlOverviewDbPlacementCatalogue(database, 1);
             await catalogue.CreateNewsgroupWithTailAsync(newsgroupId, Encoding.ASCII.GetBytes(name), partitionId, 8);
             var port = AllocatePort();
@@ -57,6 +59,12 @@ public sealed class OverviewDbLiveMysqlPublicationTests
             {
                 var entry = journal.Append(CreateRecord("<reader-live@example.com>", name));
                 var publication = new OverviewMembershipPublication(journal, sink);
+                await publication.FreezePendingAsync();
+                foreach (var frozen in journal.GetMemberships(entry.ProducerSeq))
+                {
+                    journal.RecordMembershipAllocated(entry.ProducerSeq, frozen.Newsgroup, 7);
+                }
+
                 Assert.True(await publication.PublishLogicalAsync(entry.ProducerSeq));
                 membership = Assert.Single(journal.GetMemberships(entry.ProducerSeq));
                 Assert.True(membership.IsComplete);
@@ -72,9 +80,10 @@ public sealed class OverviewDbLiveMysqlPublicationTests
 
             using var recovered = OverviewPublisherJournal.Open(journalDirectory);
             Assert.Empty(recovered.GetPending());
-            var lookup = await sink.TryGetMembershipAsync(
-                Encoding.ASCII.GetBytes(name),
-                "<reader-live@example.com>"u8.ToArray(),
+            var lookup = await WaitForPresentAsync(
+                sink,
+                name,
+                "<reader-live@example.com>",
                 partitionId,
                 membership.Generation);
             Assert.Equal(OverviewMembershipLookupStatus.Present, lookup.Status);
@@ -190,6 +199,37 @@ public sealed class OverviewDbLiveMysqlPublicationTests
         start.Environment["ConnectionStrings__NntpDB"] = connectionString;
         var process = Process.Start(start) ?? throw new InvalidOperationException("OverviewDB production host failed to start.");
         return process;
+    }
+
+    private static async Task<OverviewMembershipLookupResult> WaitForPresentAsync(
+        IOverviewDbMembershipSink sink,
+        string group,
+        string messageId,
+        ulong partitionId,
+        ulong generation)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        OverviewMembershipLookupResult? last = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            last = await sink.TryGetMembershipAsync(
+                Encoding.ASCII.GetBytes(group),
+                Encoding.ASCII.GetBytes(messageId),
+                partitionId,
+                generation);
+            if (last.Status == OverviewMembershipLookupStatus.Present)
+            {
+                return last;
+            }
+
+            await Task.Delay(100);
+        }
+
+        throw new TimeoutException(
+            "OverviewDB did not expose the recovered membership. Last status="
+            + last?.Status
+            + " reason="
+            + last?.FailureReason);
     }
 
     private static async Task WaitForEndpointAsync(int port)

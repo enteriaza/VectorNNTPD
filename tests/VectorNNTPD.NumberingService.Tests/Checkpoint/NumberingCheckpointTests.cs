@@ -83,6 +83,73 @@ namespace VectorNNTPD.NumberingService.Tests.Checkpoint
         }
 
         /// <summary>
+        /// A trustworthy checkpoint that lags durable membership cannot reuse the later exposed article number.
+        /// </summary>
+        [Fact]
+        public void Recovery_RaisesCursorWhenMembershipIsAheadOfStaleCheckpoint()
+        {
+            var hash = HashGroup();
+            var allocator = CreateAllocator(hash, reservedHigh: 100);
+            var checkpoint = CreateRecord(nextArticle: 2, reservedHigh: 100, allocatedHigh: 1);
+            var recovered = NumberingRecovery.Recover(
+                [allocator],
+                new Dictionary<string, CheckpointRecord> { [Convert.ToHexString(hash)] = checkpoint },
+                7,
+                1);
+            NumberingRecovery.RaiseCursorsFromMembership(
+                recovered,
+                new Dictionary<string, ulong>(StringComparer.Ordinal)
+                {
+                    [Convert.ToHexString(allocator.GroupOctets)] = 2,
+                });
+            Assert.Equal(3UL, recovered[0].NextArticle);
+            Assert.Equal(2UL, recovered[0].AllocatedHigh);
+        }
+
+        /// <summary>
+        /// An abandoned reservation whose allocated high-water is already past membership is not rewound.
+        /// </summary>
+        [Fact]
+        public void Recovery_DoesNotRewindAbandonedRangeBelowMembership()
+        {
+            var hash = HashGroup();
+            var allocator = CreateAllocator(hash, reservedHigh: 100);
+            var recovered = NumberingRecovery.Recover([allocator], new Dictionary<string, CheckpointRecord>(), 7, 1);
+            NumberingRecovery.RaiseCursorsFromMembership(
+                recovered,
+                new Dictionary<string, ulong>(StringComparer.Ordinal)
+                {
+                    [Convert.ToHexString(allocator.GroupOctets)] = 2,
+                });
+            Assert.Equal(101UL, recovered[0].NextArticle);
+            Assert.Equal(100UL, recovered[0].AllocatedHigh);
+        }
+
+        /// <summary>
+        /// Membership that claims an article number beyond the durable reservation fails closed.
+        /// </summary>
+        [Fact]
+        public void Recovery_FailsWhenMembershipExceedsReservedHigh()
+        {
+            var hash = HashGroup();
+            var allocator = CreateAllocator(hash, reservedHigh: 100);
+            var checkpoint = CreateRecord(nextArticle: 2, reservedHigh: 100, allocatedHigh: 1);
+            var recovered = NumberingRecovery.Recover(
+                [allocator],
+                new Dictionary<string, CheckpointRecord> { [Convert.ToHexString(hash)] = checkpoint },
+                7,
+                1);
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                NumberingRecovery.RaiseCursorsFromMembership(
+                    recovered,
+                    new Dictionary<string, ulong>(StringComparer.Ordinal)
+                    {
+                        [Convert.ToHexString(allocator.GroupOctets)] = 101,
+                    }));
+            Assert.Contains("reservation", error.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
         /// A corrupted MANIFEST CRC makes every partition untrusted so recovery cannot resume from disk.
         /// </summary>
         [Fact]
@@ -122,6 +189,24 @@ namespace VectorNNTPD.NumberingService.Tests.Checkpoint
             Assert.Equal(1, corrupt);
             Assert.Empty(loaded);
         }
+
+        /// <summary>Builds a durable allocator row for <c>alt.test</c>.</summary>
+        /// <param name="hash">32-byte group hash.</param>
+        /// <param name="reservedHigh">Reserved high-water mark.</param>
+        /// <returns>An allocator checkpoint with empty availability watermarks.</returns>
+        private static AllocatorCheckpoint CreateAllocator(byte[] hash, ulong reservedHigh) =>
+            new()
+            {
+                GroupOctets = "alt.test"u8.ToArray(),
+                GroupHash = hash,
+                ReservedHigh = reservedHigh,
+                AllocatedHigh = 0,
+                PublishedHigh = 0,
+                AvailableHigh = 0,
+                NextAllocationGeneration = 1,
+                AvailabilityVersion = 0,
+                NextRangeSize = reservedHigh,
+            };
 
         /// <summary>Builds a checkpoint record for <c>alt.test</c> at owner generation 7.</summary>
         /// <param name="nextArticle">Next article cursor stored in the checkpoint.</param>

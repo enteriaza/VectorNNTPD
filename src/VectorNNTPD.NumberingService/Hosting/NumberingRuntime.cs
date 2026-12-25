@@ -478,8 +478,9 @@ namespace VectorNNTPD.NumberingService.Hosting
         }
 
         /// <summary>
-        /// Restores allocator state from durable reservation watermarks and checkpoint files.
+        /// Restores allocator state from durable reservation watermarks, checkpoint files, and membership article numbers.
         /// Unprovable ranges are abandoned; possibly exposed numbers are never reused.
+        /// A trustworthy checkpoint that lags membership is raised to the membership high-water.
         /// </summary>
         /// <param name="cancellationToken">Startup or recovery cancellation.</param>
         private async Task RecoverAsync(CancellationToken cancellationToken)
@@ -491,6 +492,7 @@ namespace VectorNNTPD.NumberingService.Hosting
                 loaded,
                 _lease.Generation,
                 _timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+            NumberingRecovery.RaiseCursorsFromMembership(recovered, _identities.LoadAllocatedHighByGroup());
             foreach (var group in recovered)
             {
                 _allocator.RestoreGroup(group);

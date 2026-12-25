@@ -138,6 +138,10 @@ namespace VectorNNTPD.NumberingService.Allocation
         /// <summary>Gets the on-disk membership database size in bytes.</summary>
         internal long DatabaseBytes => _store.DatabaseBytes();
 
+        /// <summary>Returns the highest stored article number for every group with a membership row.</summary>
+        /// <returns>Map of uppercase hex group octets to the maximum article number, including expired rows.</returns>
+        internal Dictionary<string, ulong> LoadAllocatedHighByGroup() => _store.LoadAllocatedHighByGroup();
+
         /// <summary>Looks up a live identity by exact group and Message-ID octets.</summary>
         /// <param name="identity">64-byte identity hash used only as the Bloom key.</param>
         /// <param name="groupOctets">Exact UTF-8 group octets.</param>
