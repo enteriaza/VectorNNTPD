@@ -5,7 +5,7 @@ using VectorNNTPD.Common.Hosting;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 using VectorNNTPD.ReaderService.Acme;
 using VectorNNTPD.ReaderService.History;
-using VectorNNTPD.ReaderService.Redis;
+using VectorNNTPD.Common.Redis;
 using VectorNNTPD.ReaderService.RabbitMq;
 using VectorNNTPD.ReaderService.RabbitMq.ArticleWork;
 using VectorNNTPD.ReaderService.RabbitMq.Management;
@@ -241,11 +241,7 @@ namespace VectorNNTPD.ReaderService.Hosting
             services.AddSingleton<IDnsPublicationLease, ListenerBoundDnsPublicationLease>();
             services.AddAcmeCloudflareInfrastructure();
 
-            services
-                .AddOptions<RedisOptions>()
-                .BindConfiguration(RedisOptions.SectionName)
-                .ValidateOnStart();
-            services.AddSingleton<IValidateOptions<RedisOptions>, RedisOptionsValidator>();
+            services.AddRedisInfrastructure();
 
             VectorNNTPD.Common.Hosting.RabbitMqOptionsServiceCollectionExtensions
                 .AddMysqlExclusiveRabbitMqOptions(services);
@@ -376,9 +372,6 @@ namespace VectorNNTPD.ReaderService.Hosting
             services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, CloudflareDnsReconciliationApplicationService>());
 
-            services.TryAddSingleton<IRedisConnectionFactory, StackExchangeRedisConnectionFactory>();
-            services.TryAddSingleton<RedisService>();
-            services.TryAddSingleton<IRedisService>(static sp => sp.GetRequiredService<RedisService>());
             services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, RedisService>(static sp =>
                     sp.GetRequiredService<RedisService>()));
@@ -508,7 +501,25 @@ namespace VectorNNTPD.ReaderService.Hosting
             services.TryAddSingleton<OverviewDbHandoffPublisher>();
             services.TryAddSingleton<IOverviewDbHandoffPublisher>(static sp =>
                 sp.GetRequiredService<OverviewDbHandoffPublisher>());
-            services.TryAddSingleton<IncomingSpoolWriterService>();
+            services.TryAddSingleton(static sp =>
+                new VectorNNTPD.Common.Articles.OverviewDb.OverviewDbPlacementReader(
+                    sp.GetRequiredService<VectorNNTPD.Common.NntpDb.NntpDbService>()));
+            services.TryAddSingleton(static sp =>
+            {
+                var options = sp.GetRequiredService<IOptions<NntpdOptions>>().Value;
+                return new VectorNNTPD.Common.Articles.OverviewDb.OverviewMembershipRpcClient(
+                    TimeSpan.FromSeconds(Math.Max(1, options.OverviewDbMembershipTimeoutSeconds)));
+            });
+            services.TryAddSingleton<VectorNNTPD.Common.Articles.OverviewDb.IOverviewDbMembershipSink>(static sp =>
+                new OverviewDbRemoteMembershipSink(
+                    sp.GetRequiredService<VectorNNTPD.Common.Articles.OverviewDb.OverviewDbPlacementReader>(),
+                    sp.GetRequiredService<VectorNNTPD.Common.Articles.OverviewDb.OverviewMembershipRpcClient>()));
+            services.TryAddSingleton(static sp =>
+            {
+                var writer = ActivatorUtilities.CreateInstance<IncomingSpoolWriterService>(sp);
+                writer.OverviewMembershipSink = sp.GetRequiredService<VectorNNTPD.Common.Articles.OverviewDb.IOverviewDbMembershipSink>();
+                return writer;
+            });
             services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IApplicationService, IncomingSpoolWriterService>(static sp =>
                     sp.GetRequiredService<IncomingSpoolWriterService>()));

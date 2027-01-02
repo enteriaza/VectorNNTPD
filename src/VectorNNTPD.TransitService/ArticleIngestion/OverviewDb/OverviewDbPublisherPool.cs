@@ -1,4 +1,6 @@
+using VectorNNTPD.Common.Articles.OverviewDb;
 using VectorNNTPD.Common.Core;
+using VectorNNTPD.Common.Messaging.Numbering;
 using VectorNNTPD.TransitService.ArticleIngestion;
 using VectorNNTPD.TransitService.Configuration;
 using VectorNNTPD.TransitService.Diagnostics;
@@ -6,18 +8,21 @@ using VectorNNTPD.TransitService.Diagnostics;
 namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
 {
     /// <summary>
-    /// Dynamically sized pool that drains <see cref="IOverviewDbWorkQueue"/> and
-    /// publishes through <see cref="IOverviewDbHandoffPublisher"/> with asynchronous confirms.
+    /// Single ordered OverviewDB publisher that drains pending journal submissions and
+    /// publishes frozen memberships through <see cref="IOverviewDbMembershipSink"/>.
     /// </summary>
     /// <remarks>
-    /// Workers do not await broker confirmation per message. They wait only for outstanding
-    /// confirmation-window capacity and the network write. Nack/return failures are drained
-    /// from the publisher and requeued in-process (bounded; abandoned on shutdown).
+    /// One worker preserves producer-sequence order. Publication identity and payload come
+    /// from the lowest pending journal sequence. RabbitMQ confirmation is not OverviewDB
+    /// membership durability and is not used to acknowledge a logical article.
     /// </remarks>
     internal sealed class OverviewDbPublisherPool
     {
         private readonly IOverviewDbWorkQueue _queue;
         private readonly IOverviewDbHandoffPublisher _publisher;
+        private readonly OverviewPublisherJournal? _journal;
+        private readonly IOverviewDbMembershipSink _membershipSink;
+        private readonly NumberingMembershipHandoff? _numbering;
         private readonly ArticleIngestionOptions _options;
         private readonly ILogger _logger;
         private readonly IngestionPipelineMetrics? _pipeline;
@@ -35,15 +40,22 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
             IOverviewDbHandoffPublisher publisher,
             ArticleIngestionOptions options,
             ILogger logger,
+            IOverviewDbMembershipSink membershipSink,
             IngestionPipelineMetrics? pipelineMetrics = null,
-            TimeProvider? timeProvider = null)
+            TimeProvider? timeProvider = null,
+            OverviewPublisherJournal? journal = null,
+            NumberingMembershipHandoff? numbering = null)
         {
             ArgumentNullException.ThrowIfNull(queue);
             ArgumentNullException.ThrowIfNull(publisher);
             ArgumentNullException.ThrowIfNull(options);
             ArgumentNullException.ThrowIfNull(logger);
+            ArgumentNullException.ThrowIfNull(membershipSink);
             _queue = queue;
             _publisher = publisher;
+            _journal = journal;
+            _membershipSink = membershipSink;
+            _numbering = numbering;
             _options = options;
             _logger = logger;
             _pipeline = pipelineMetrics;
@@ -73,14 +85,12 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
         {
             OverviewDbPublisherPoolLogMessages.PoolStarting(
                 _logger,
-                _options.OverviewDbMinPublisherWorkers,
-                _options.OverviewDbMaxPublisherWorkers,
+                1,
+                1,
                 _options.OverviewDbPublisherBatchSize);
 
-            for (var i = 0; i < _options.OverviewDbMinPublisherWorkers; i++)
-            {
-                AddWorker(cancellationToken);
-            }
+            // One ordered publisher stream preserves producer-sequence order.
+            AddWorker(cancellationToken);
 
             PublishPoolObservation();
 
@@ -220,7 +230,8 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
         {
             lock (_gate)
             {
-                if (_workers.Count >= _options.OverviewDbMaxPublisherWorkers)
+                // One ordered stream. Configured min/max cannot create a second publisher worker.
+                if (_workers.Count >= 1)
                 {
                     return false;
                 }
@@ -251,7 +262,7 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
             Worker? victim;
             lock (_gate)
             {
-                if (_workers.Count <= _options.OverviewDbMinPublisherWorkers)
+                if (_workers.Count <= 1)
                 {
                     return false;
                 }
@@ -295,6 +306,18 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
                 {
                     DrainPublishFailures();
 
+                    if (_journal is not null && _journal.GetPending().Length > 0)
+                    {
+                        if (_queue.Count > 0)
+                        {
+                            _ = await _queue.DequeueAsync(cancellationToken).ConfigureAwait(false);
+                        }
+
+                        await PublishJournalHeadAsync(cancellationToken).ConfigureAwait(false);
+                        DrainPublishFailures();
+                        continue;
+                    }
+
                     OverviewDbWorkItem? item;
                     try
                     {
@@ -314,6 +337,7 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
                     if (item is null)
                     {
                         DrainPublishFailures();
+                        await PublishRemainingJournalAsync(CancellationToken.None).ConfigureAwait(false);
                         break;
                     }
 
@@ -361,6 +385,22 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
                 await PublishAcceptedDuringDrainAsync(item).ConfigureAwait(false);
             }
 
+            var drainSeconds = Math.Max(1, _options.OverviewDbPublisherShutdownSeconds);
+            using var journalDrainCts = new CancellationTokenSource(TimeSpan.FromSeconds(drainSeconds));
+            try
+            {
+                await PublishRemainingJournalAsync(journalDrainCts.Token).ConfigureAwait(false);
+            }
+            // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
+            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+            {
+                OverviewDbHandoffLogMessages.PublishFailed(
+                    _logger,
+                    ex,
+                    "journal-drain",
+                    0);
+            }
+
             DrainPublishFailures();
         }
 
@@ -368,8 +408,7 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
         {
             try
             {
-                // Does not await broker confirmation — only outstanding-window capacity + write.
-                await _publisher.PublishAsync(item, cancellationToken).ConfigureAwait(false);
+                await PublishAndAwaitConfirmAsync(item, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested && _queue.IsAccepting)
             {
@@ -405,7 +444,7 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
             using var drainCts = new CancellationTokenSource(TimeSpan.FromSeconds(drainSeconds));
             try
             {
-                await _publisher.PublishAsync(item, drainCts.Token).ConfigureAwait(false);
+                await PublishAndAwaitConfirmAsync(item, drainCts.Token).ConfigureAwait(false);
             }
             // codeql[cs/catch-of-all-exceptions] Service/process boundary must observe every non-fatal failure without aborting the host.
             catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
@@ -427,6 +466,102 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
                     failed.ByteLength);
                 // Fire-and-forget requeue onto the in-process work queue while accepting.
                 _ = TryRequeueFailureAsync(failed);
+            }
+        }
+
+        private async Task PublishAndAwaitConfirmAsync(OverviewDbWorkItem item, CancellationToken cancellationToken)
+        {
+            _ = item;
+            if (_journal is not null)
+            {
+                var pending = _journal.GetPending();
+                if (pending.Length == 0)
+                {
+                    return;
+                }
+
+                var head = pending[0];
+                var decoded = OverviewArticleV1Codec.Decode(head.Payload);
+                var started = _time.GetTimestamp();
+                if (_numbering is not null)
+                {
+                    await _numbering.PublishPendingAsync(cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    var publication = new OverviewMembershipPublication(_journal, _membershipSink);
+                    await publication.PublishPendingAsync(cancellationToken).ConfigureAwait(false);
+                }
+                var complete = _journal.GetLogical(head.ProducerSeq) is null
+                    || Array.TrueForAll(_journal.GetMemberships(head.ProducerSeq), static membership => membership.IsComplete);
+                LogMembershipState(head, decoded);
+                _pipeline?.RecordOverviewDbMembershipAttempt(_time.GetElapsedTime(started));
+                if (!complete)
+                {
+                    _pipeline?.RecordOverviewDbMembershipFailure();
+                    await Task.Delay(TimeSpan.FromMilliseconds(250), _time, cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+
+                _pipeline?.RecordOverviewDbLogicalComplete();
+                return;
+            }
+
+            throw new InvalidOperationException("OverviewDB publisher journal is required.");
+        }
+
+        private void LogMembershipState(OverviewJournalEntry head, OverviewArticleV1 decoded)
+        {
+            var memberships = _journal!.GetMemberships(head.ProducerSeq);
+            for (var i = 0; i < memberships.Length; i++)
+            {
+                var membership = memberships[i];
+                OverviewDbPublisherPoolLogMessages.MembershipState(
+                    _logger,
+                    head.ProducerId,
+                    head.ProducerSeq,
+                    System.Text.Encoding.ASCII.GetString(decoded.MessageId),
+                    System.Text.Encoding.ASCII.GetString(membership.Newsgroup),
+                    membership.PartitionId,
+                    membership.ServerId,
+                    membership.Generation,
+                    membership.ArticleNumber,
+                    membership.ProducerSeq,
+                    membership.State.ToString(),
+                    membership.RetryCount,
+                    membership.LastFailure ?? string.Empty,
+                    membership.IsComplete);
+            }
+        }
+
+        private Task PublishJournalHeadAsync(CancellationToken cancellationToken)
+        {
+            var pending = _journal!.GetPending();
+            if (pending.Length == 0)
+            {
+                return Task.CompletedTask;
+            }
+
+            var head = pending[0];
+            var decoded = OverviewArticleV1Codec.Decode(head.Payload);
+            var item = new OverviewDbWorkItem(
+                head.Payload,
+                System.Text.Encoding.ASCII.GetString(decoded.MessageId),
+                head.ProducerSeq);
+            return PublishOneAsync(item, cancellationToken);
+        }
+
+        private async Task PublishRemainingJournalAsync(CancellationToken cancellationToken)
+        {
+            if (_journal is null)
+            {
+                return;
+            }
+
+            while (_journal.GetPending().Length > 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await PublishJournalHeadAsync(cancellationToken).ConfigureAwait(false);
             }
         }
 

@@ -175,6 +175,23 @@ namespace VectorNNTPD.TransitService.Configuration
         /// </summary>
         public string LogDir { get; set; } = DefaultLogDir;
 
+        /// <summary>Default relative OverviewDB publisher journal directory.</summary>
+        public const string DefaultOverviewDbJournalDirectory = "overviewdb-journal";
+
+        /// <summary>
+        /// Gets or sets the durable OverviewDB publisher journal directory.
+        /// Relative values resolve against the application base directory.
+        /// </summary>
+        public string OverviewDbJournalDirectory { get; set; } = DefaultOverviewDbJournalDirectory;
+
+        /// <summary>Default OverviewDB membership RPC timeout in seconds.</summary>
+        public const int DefaultOverviewDbMembershipTimeoutSeconds = 30;
+
+        /// <summary>
+        /// Gets or sets the OverviewDB membership RPC timeout in seconds.
+        /// </summary>
+        public int OverviewDbMembershipTimeoutSeconds { get; set; } = DefaultOverviewDbMembershipTimeoutSeconds;
+
         /// <summary>
         /// Gets or sets the numeric server identity used when generating <see cref="Fqdn"/>.
         /// </summary>

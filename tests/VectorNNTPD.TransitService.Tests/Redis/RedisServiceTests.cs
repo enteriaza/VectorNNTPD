@@ -1,8 +1,8 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using VectorNNTPD.TransitService.Configuration;
-using VectorNNTPD.TransitService.Redis;
+using VectorNNTPD.Common.Redis;
 using VectorNNTPD.TransitService.Tests.TestDoubles;
+using VectorNNTPD.Common.Configuration;
 
 namespace VectorNNTPD.TransitService.Tests.Redis;
 

@@ -6,7 +6,8 @@ namespace VectorNNTPD.TransitService.ArticleIngestion.OverviewDb
     /// <remarks>
     /// <see cref="PublishAsync"/> returns after the message is written into the outstanding
     /// confirmation window. Broker confirmation is not awaited on the publish path.
-    /// Crash loss of outstanding unconfirmed work is acceptable for OverviewDB.
+    /// Unconfirmed work remains in the durable publisher journal and is republished with
+    /// the original producer identity, sequence, and payload.
     /// </remarks>
     public interface IOverviewDbHandoffPublisher
     {

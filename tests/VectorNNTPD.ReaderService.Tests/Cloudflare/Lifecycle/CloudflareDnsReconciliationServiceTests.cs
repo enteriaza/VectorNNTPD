@@ -18,6 +18,8 @@ using VectorNNTPD.ReaderService.Networking.Listeners;
 using VectorNNTPD.Common.Messaging.RabbitMq;
 using VectorNNTPD.Common.Configuration;
 
+using VectorNNTPD.ReaderService.Tests.TestDoubles;
+
 namespace VectorNNTPD.ReaderService.Tests.Cloudflare.Lifecycle;
 
 [Collection(SerilogCollection.Name)]
@@ -142,8 +144,8 @@ public sealed class CloudflareDnsReconciliationServiceTests
             typeof(CloudflareDnsReconciliationService).Assembly,
             services.Single(static service => service.GetType() == typeof(CloudflareDnsReconciliationApplicationService)).GetType().Assembly);
 
-        AssertRegisteredBefore(services, typeof(CloudflareDnsReconciliationApplicationService), typeof(VectorNNTPD.ReaderService.Redis.RedisService));
-        AssertRegisteredBefore(services, typeof(VectorNNTPD.ReaderService.Redis.RedisService), typeof(VectorNNTPD.Common.Messaging.RabbitMq.RabbitMqService));
+        AssertRegisteredBefore(services, typeof(CloudflareDnsReconciliationApplicationService), typeof(VectorNNTPD.Common.Redis.RedisService));
+        AssertRegisteredBefore(services, typeof(VectorNNTPD.Common.Redis.RedisService), typeof(VectorNNTPD.Common.Messaging.RabbitMq.RabbitMqService));
         AssertRegisteredBefore(services, typeof(VectorNNTPD.Common.Messaging.RabbitMq.RabbitMqService), typeof(VectorNNTPD.ReaderService.RabbitMq.RabbitMqTopologyService));
         AssertRegisteredBefore(services, typeof(VectorNNTPD.ReaderService.RabbitMq.RabbitMqTopologyService), typeof(VectorNNTPD.ReaderService.RabbitMq.ArticleWork.ArticleWorkRpcService));
         AssertRegisteredBefore(services, typeof(NntpDbService), typeof(VectorNNTPD.ReaderService.Newsgroups.NewsgroupCatalogueService));

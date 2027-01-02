@@ -1,19 +1,18 @@
 syntax = "proto3";
 
-package vectornntp.overviewdb.v1;
+package vectornntp.overviewdb.v2;
 
 option csharp_namespace = "VectorNNTPD.Common.Articles.OverviewDb";
 
 // One-way NNTPD → OverviewDB ingest handoff. The article body is never included.
-// SchemaVersion must be 1. ArticleId is VectorNNTP's 32-byte BLAKE3 ArtId, not
-// the clear-text Message-ID and not BackFiller's MD5 identity.
-// RabbitMQ transport (queue, confirms, expiration, AppId) is application-owned.
+// SchemaVersion must be 2. ArticleId is VectorNNTP's 32-byte BLAKE3 ArtId of the
+// canonical Message-ID octets, not BackFiller's MD5 identity.
+// producer_id and producer_seq identify one logical submission. Retries reuse
+// the same identity, sequence, and exact serialized payload.
+// RabbitMQ transport (queue, confirms, AppId) is application-owned.
 //
-// Header fields are bytes, not UTF-8 strings. Encode copies CanonicalV1 header
-// value octets unchanged (Subject/From/Date/References/Message-ID and each
-// Newsgroups token). The article parser permits 0x80–0xFF in header values;
-// those octets must round-trip. Wire type is still length-delimited, so payloads
-// written when these fields were documented as string remain readable.
+// Header fields are bytes, not UTF-8 strings. Encode canonicalises CanonicalV1
+// header octets before serialization (unfold, HTAB-to-SP, newsgroup lowercase).
 message OverviewArticleV1 {
   uint32 schema_version = 1;
   bytes article_id = 2;
@@ -25,4 +24,6 @@ message OverviewArticleV1 {
   bytes references = 8;
   uint32 bytes = 9;
   uint32 lines = 10;
+  uint64 producer_id = 11;
+  uint64 producer_seq = 12;
 }

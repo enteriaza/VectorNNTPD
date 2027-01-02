@@ -1,4 +1,4 @@
-using VectorNNTPD.ReaderService.Redis;
+using VectorNNTPD.Common.Redis;
 using VectorNNTPD.ReaderService.Transit;
 using VectorNNTPD.ReaderService.Tests.TestDoubles;
 

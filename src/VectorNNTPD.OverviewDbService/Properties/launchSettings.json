@@ -1,0 +1,8 @@
+{
+  "profiles": {
+    "VectorNNTPD.OverviewDbService": {
+      "commandName": "Project",
+      "commandLineArgs": "--console --log-context"
+    }
+  }
+}

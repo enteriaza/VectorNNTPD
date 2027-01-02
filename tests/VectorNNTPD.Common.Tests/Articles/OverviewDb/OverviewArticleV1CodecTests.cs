@@ -27,7 +27,7 @@ namespace VectorNNTPD.Common.Tests.Articles.OverviewDb
                     from: "poster@example.test",
                     references: "<prev@example.test>"));
 
-            var payload = OverviewArticleV1Codec.Encode(record);
+            var payload = OverviewArticleV1Codec.Encode(record, 1UL, 1UL);
             var decoded = OverviewArticleV1Codec.Decode(payload);
 
             Span<byte> artId = stackalloc byte[ArticleId.Length];
@@ -56,7 +56,7 @@ namespace VectorNNTPD.Common.Tests.Articles.OverviewDb
                     from: "poster@example.test",
                     references: "<prev@example.test>"));
 
-            var payload = OverviewArticleV1Codec.Encode(record);
+            var payload = OverviewArticleV1Codec.Encode(record, 1UL, 1UL);
             var decoded = OverviewArticleV1Codec.Decode(payload);
 
             AssertAsciiEqual("overview-subject", decoded.Subject);
@@ -71,7 +71,7 @@ namespace VectorNNTPD.Common.Tests.Articles.OverviewDb
         }
 
         /// <summary>
-        /// The payload does not contain the unique body token or the full article, the record is 341 bytes, and the payload is 140 bytes.
+        /// The payload does not contain the unique body token or the full article, the record is 341 bytes, and the payload is 144 bytes.
         /// </summary>
         [Fact]
         public void Encode_DoesNotContainArticleBody_AndRemainsCompact()
@@ -82,12 +82,12 @@ namespace VectorNNTPD.Common.Tests.Articles.OverviewDb
                     body: UniqueBody,
                     newsgroups: "alt.test"));
 
-            var payload = OverviewArticleV1Codec.Encode(record);
+            var payload = OverviewArticleV1Codec.Encode(record, 1UL, 1UL);
 
             Assert.False(OverviewArticleV1Codec.ContainsCompleteArticle(payload, record.ArtData.Span));
             Assert.DoesNotContain(Encoding.ASCII.GetBytes("UNIQUE-OVERVIEW-BODY-TOKEN"), payload);
             Assert.Equal(341, record.ArtSize);
-            Assert.Equal(140, payload.Length);
+            Assert.Equal(144, payload.Length);
         }
 
         /// <summary>
@@ -101,7 +101,7 @@ namespace VectorNNTPD.Common.Tests.Articles.OverviewDb
                     "<order@example.test>",
                     newsgroups: "group.z,group.a,group.m"));
 
-            var decoded = OverviewArticleV1Codec.Decode(OverviewArticleV1Codec.Encode(record));
+            var decoded = OverviewArticleV1Codec.Decode(OverviewArticleV1Codec.Encode(record, 1UL, 1UL));
             AssertAsciiGroups(["group.z", "group.a", "group.m"], decoded.Newsgroups);
         }
 
@@ -121,7 +121,7 @@ namespace VectorNNTPD.Common.Tests.Articles.OverviewDb
                 "\r\n" +
                 "body\r\n";
             var record = CreateRecord(destuffed);
-            var payload = OverviewArticleV1Codec.Encode(record);
+            var payload = OverviewArticleV1Codec.Encode(record, 1UL, 1UL);
             var decoded = OverviewArticleV1Codec.Decode(payload);
 
             Assert.Equal(new DateTime(2024, 8, 23, 5, 30, 10, DateTimeKind.Utc), record.CanonicalUtc);
@@ -144,7 +144,7 @@ namespace VectorNNTPD.Common.Tests.Articles.OverviewDb
                     "<groups@example.test>",
                     newsgroups: "group.one, group.two, group.three"));
 
-            var decoded = OverviewArticleV1Codec.Decode(OverviewArticleV1Codec.Encode(record));
+            var decoded = OverviewArticleV1Codec.Decode(OverviewArticleV1Codec.Encode(record, 1UL, 1UL));
             AssertAsciiGroups(["group.one", "group.two", "group.three"], decoded.Newsgroups);
             Assert.Equal("group.one, group.two, group.three", Encoding.ASCII.GetString(record.Newsgroups));
         }
@@ -162,7 +162,7 @@ namespace VectorNNTPD.Common.Tests.Articles.OverviewDb
 
             Assert.False(record.Fields.References.IsPresent);
             Assert.True(record.References.IsEmpty);
-            var decoded = OverviewArticleV1Codec.Decode(OverviewArticleV1Codec.Encode(record));
+            var decoded = OverviewArticleV1Codec.Decode(OverviewArticleV1Codec.Encode(record, 1UL, 1UL));
             Assert.Empty(decoded.References);
             AssertAsciiEqual("ingress-test", decoded.Subject);
             AssertAsciiEqual("user@example.test", decoded.From);
@@ -183,9 +183,9 @@ namespace VectorNNTPD.Common.Tests.Articles.OverviewDb
                     from: "poster@example.test",
                     references: "<prev@example.test>"));
 
-            var first = OverviewArticleV1Codec.Encode(record);
+            var first = OverviewArticleV1Codec.Encode(record, 1UL, 1UL);
             var decoded = OverviewArticleV1Codec.Decode(first);
-            var second = OverviewArticleV1Codec.Encode(record);
+            var second = OverviewArticleV1Codec.Encode(record, 1UL, 1UL);
 
             Assert.Equal(first, second);
             Assert.Equal(OverviewArticleV1.CurrentSchemaVersion, decoded.SchemaVersion);
@@ -224,7 +224,7 @@ namespace VectorNNTPD.Common.Tests.Articles.OverviewDb
                 Encoding.ASCII.GetBytes(destuffed));
 
             Assert.True(created.IsAccepted);
-            var overview = OverviewArticleV1Codec.Decode(OverviewArticleV1Codec.Encode(created.Record));
+            var overview = OverviewArticleV1Codec.Decode(OverviewArticleV1Codec.Encode(created.Record, 1UL, 1UL));
             AssertAsciiGroups(["group.one", "group.two", "group.three"], overview.Newsgroups);
         }
 
@@ -236,7 +236,7 @@ namespace VectorNNTPD.Common.Tests.Articles.OverviewDb
         {
             var record = CreateRecord(
                 Destuffed("<ascii-subject@example.test>", subject: "plain-ascii-subject"));
-            var decoded = OverviewArticleV1Codec.Decode(OverviewArticleV1Codec.Encode(record));
+            var decoded = OverviewArticleV1Codec.Decode(OverviewArticleV1Codec.Encode(record, 1UL, 1UL));
 
             Assert.True(record.Subject.SequenceEqual(decoded.Subject));
             AssertAsciiEqual("plain-ascii-subject", decoded.Subject);
@@ -401,7 +401,7 @@ namespace VectorNNTPD.Common.Tests.Articles.OverviewDb
             Assert.Equal(asciiPlaceholderSubject.Length, replacementSubject.Length);
             var record = CreateRecord(
                 Destuffed(messageId, subject: Encoding.ASCII.GetString(asciiPlaceholderSubject)));
-            var payload = OverviewArticleV1Codec.Encode(record);
+            var payload = OverviewArticleV1Codec.Encode(record, 1UL, 1UL);
             var index = payload.AsSpan().IndexOf(asciiPlaceholderSubject);
             Assert.True(index >= 0, "ASCII placeholder Subject was not found in the overview payload.");
             replacementSubject.CopyTo(payload.AsSpan(index));
@@ -437,6 +437,61 @@ namespace VectorNNTPD.Common.Tests.Articles.OverviewDb
         /// <param name="actual">Decoded overview field octets.</param>
         private static void AssertAsciiEqual(string expected, byte[] actual)
             => Assert.Equal(Encoding.ASCII.GetBytes(expected), actual);
+
+        /// <summary>
+        /// Schema version 2 round-trips producer identity and sequence.
+        /// </summary>
+        [Fact]
+        public void EncodeDecode_SchemaVersion2_PreservesProducerIdentityAndSequence()
+        {
+            var record = CreateRecord(Destuffed("<producer@example.test>"));
+            var decoded = OverviewArticleV1Codec.Decode(OverviewArticleV1Codec.Encode(record, 42UL, 7UL));
+            Assert.Equal(2u, decoded.SchemaVersion);
+            Assert.Equal(42UL, decoded.ProducerId);
+            Assert.Equal(7UL, decoded.ProducerSeq);
+        }
+
+        /// <summary>Zero producer identity or sequence is rejected at encode and decode.</summary>
+        [Fact]
+        public void Encode_RejectsZeroProducerIdentityOrSequence()
+        {
+            var record = CreateRecord(Destuffed("<zero@example.test>"));
+            Assert.Throws<ArgumentException>(() => OverviewArticleV1Codec.Encode(record, 0UL, 1UL));
+            Assert.Throws<ArgumentException>(() => OverviewArticleV1Codec.Encode(record, 1UL, 0UL));
+        }
+
+        /// <summary>Unsupported schema versions are rejected.</summary>
+        [Fact]
+        public void Decode_RejectsUnsupportedSchemaVersion()
+        {
+            var record = CreateRecord(Destuffed("<version@example.test>"));
+            var payload = OverviewArticleV1Codec.Encode(record, 1UL, 1UL);
+            Assert.Equal(0x08, payload[0]);
+            Assert.Equal(0x02, payload[1]);
+            payload[1] = 0x01;
+            var ex = Assert.Throws<InvalidOperationException>(() => OverviewArticleV1Codec.Decode(payload));
+            Assert.Contains("schema version", ex.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>Zero producer identity or sequence on the wire is rejected.</summary>
+        [Fact]
+        public void Decode_RejectsZeroProducerIdentityOrSequence()
+        {
+            var record = CreateRecord(Destuffed("<zero-wire@example.test>"));
+            var payload = OverviewArticleV1Codec.Encode(record, 1UL, 1UL);
+            var producerIdIndex = payload.AsSpan().LastIndexOf(new byte[] { 0x58, 0x01 });
+            Assert.True(producerIdIndex >= 0);
+            payload[producerIdIndex + 1] = 0x00;
+            var zeroId = Assert.Throws<InvalidOperationException>(() => OverviewArticleV1Codec.Decode(payload));
+            Assert.Contains("producer", zeroId.Message, StringComparison.OrdinalIgnoreCase);
+
+            payload = OverviewArticleV1Codec.Encode(record, 1UL, 1UL);
+            var producerSeqIndex = payload.AsSpan().LastIndexOf(new byte[] { 0x60, 0x01 });
+            Assert.True(producerSeqIndex >= 0);
+            payload[producerSeqIndex + 1] = 0x00;
+            var zeroSeq = Assert.Throws<InvalidOperationException>(() => OverviewArticleV1Codec.Decode(payload));
+            Assert.Contains("producer", zeroSeq.Message, StringComparison.OrdinalIgnoreCase);
+        }
 
         /// <summary>Asserts decoded newsgroup tokens match ASCII group names in order.</summary>
         /// <param name="expected">Expected group names.</param>

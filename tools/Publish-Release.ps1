@@ -6,13 +6,15 @@
 .DESCRIPTION
     Resolves this standalone repository from the script file, not the caller's
     working directory. Publishes VectorNNTPD.BackFillerService, VectorNNTPD.StorageService,
-    VectorNNTPD.ReaderService, and VectorNNTPD.TransitService for win-x64, linux-x64,
-    or both into per-service package directories under release/win-64 or release/linux-64:
+    VectorNNTPD.ReaderService, VectorNNTPD.TransitService, and VectorNNTPD.NumberingService
+    for win-x64, linux-x64, or both into per-service package directories under
+    release/win-64 or release/linux-64:
 
       release/<platform>/backfiller/
       release/<platform>/storage/
       release/<platform>/reader/
       release/<platform>/transit/
+      release/<platform>/numbering/
 
     Each package contains that host's Native AOT executable, its primary JSON, and
     (linux-64 only) the matching systemd unit, environment example, and README.md.
@@ -74,6 +76,15 @@ $Applications = @(
         ConfigFile     = 'VectorNNTPD.TransitService.json'
         LinuxUnit      = 'vectornntp-transit.service'
         LinuxEnvExample = 'transit.env.example'
+    },
+    @{
+        Name           = 'VectorNNTPD.NumberingService'
+        Package        = 'numbering'
+        Project        = Join-Path $RepoRoot 'src\VectorNNTPD.NumberingService\VectorNNTPD.NumberingService.csproj'
+        Exe            = 'VectorNNTPD.NumberingService'
+        ConfigFile     = 'VectorNNTPD.NumberingService.json'
+        LinuxUnit      = 'vectornntp-numbering.service'
+        LinuxEnvExample = 'numbering.env.example'
     }
 )
 
@@ -283,6 +294,18 @@ function Test-ServicePackage {
             $path = Join-Path $PackageDir $name
             if (-not (Test-Path -LiteralPath $path)) {
                 Fail "Missing Linux package file in $($App.Package): $path"
+            }
+        }
+
+        if ($App.Package -eq 'numbering') {
+            $sqlite = Join-Path $PackageDir 'libe_sqlite3.so'
+            if (-not (Test-Path -LiteralPath $sqlite)) {
+                Fail "Linux numbering package is missing required native library: $sqlite"
+            }
+
+            $sqliteFile = Get-Item -LiteralPath $sqlite
+            if ($sqliteFile.Length -le 0) {
+                Fail "Linux numbering native SQLite library is empty: $sqlite"
             }
         }
 

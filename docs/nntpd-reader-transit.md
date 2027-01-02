@@ -6,7 +6,7 @@ This document describes the migrated NNTP server split in VectorNNTPD. It does n
 
 | Project | Role |
 |---------|------|
-| `VectorNNTPD.Common` | Shared connectivity and domain primitives (ACME, Cloudflare, NntpDB, articles, RabbitMQ connection lifecycle, cache-fleet wire types) **and** the authoritative high-performance listen/accept + `System.IO.Pipelines` duplex transport (`SocketAcceptListener`, `NntpConnection`, related pipe/rate-limit helpers). Not an NNTP session/command server library. |
+| `VectorNNTPD.Common` | Shared connectivity and domain primitives (ACME, Cloudflare, NntpDB, articles, RabbitMQ connection lifecycle, Redis connection lifecycle, cache-fleet wire types) **and** the authoritative high-performance listen/accept + `System.IO.Pipelines` duplex transport (`SocketAcceptListener`, `NntpConnection`, related pipe/rate-limit helpers). Not an NNTP session/command server library. |
 | `VectorNNTPD.ReaderService` | Reader executable **and** Reader NNTP implementation (session/commands, listeners, auth, PostFilter, moderation, email, Redis session state, ingestion, RabbitMQ topology) |
 | `VectorNNTPD.TransitService` | Transit executable **and** Transit NNTP implementation (peer DNS/auth, CHECK/TAKETHIS/IHAVE, transit peer state, shared plumbing duplicated for independence) |
 | `tests/VectorNNTPD.ReaderService.Tests` | Reader protocol, hosting, PostFilter, session-state, and related tests |
@@ -150,6 +150,8 @@ Mandatory site editing (do not invent production values here):
 
 - `Nntpd:ServerId`, DNS suffix / FQDN host label conventions (`reader` / `transit` prefixes).
 - Listener bind addresses and ports in the host JSON (and optional `Nntpd__*` environment overrides).
+- `Nntpd:OverviewDbJournalDirectory` (default `overviewdb-journal`). Relative values resolve against the application base directory. Each Reader or Transit installation keeps an independent producer identity in this directory.
+- `Nntpd:OverviewDbMembershipTimeoutSeconds` (default `30`, range `1`–`300`). Bounds one membership RPC connect and response wait used for catalogue lookup. Transport completion is not OverviewDB membership durability. Production workers check Redis `nntpd:numbering:hb`, publish NMIB, and settle journal work only after OverviewDB lookup confirms the NumberingService article number. Catalogue lookup uses the MySQL-recorded OverviewDB `QueryEndpoint`. That endpoint is plain TCP on a trusted private network; see [`overviewdb/OVERVIEWDB-D5-PRODUCTION-PUBLICATION.md`](overviewdb/OVERVIEWDB-D5-PRODUCTION-PUBLICATION.md) and [`numbering/README.md`](numbering/README.md).
 - Transit peer catalogue and related peer DNS/auth settings for Transit hosts only.
 - Cloudflare zone identifiers and related DNS publication settings when ACME/DNS features are enabled for the site.
 
@@ -161,7 +163,7 @@ Edit JSON as root after install, or supply overrides in the role environment fil
 |------------|------------------|-------|
 | MySQL (`ConnectionStrings:NntpDB`) | **Mandatory** in `/etc/vectornntp/<role>.env` as `ConnectionStrings__NntpDB` | Placeholder in the example fails at NntpDB startup check; a missing key fails validation earlier. |
 | POST `X-Trace` key | MySQL `nntpsharedconfig.xtracekey` only | Central 32-byte AES-256 key as 64 hex characters or Base64. Loaded through `NntpDb` at startup and refreshed with the shared-configuration snapshot. Never log the value. |
-| Redis (`Redis` section) | Host JSON / site overrides | Session state, transit peer state, PostFilter quotas/history as enabled for the role. Reader also stores a 10-second account-record cache here. |
+| Redis (`Redis` section) | Host JSON / site overrides | Bound by Common `AddRedisInfrastructure`. One shared connection. Session state, transit peer state, PostFilter quotas/history as enabled for the role. Reader also stores a 10-second account-record cache here. HistoryDB and session policy stay in the host. |
 | Redis account-cache encryption key | MySQL `nntpsharedconfig.accountcacheencryptionkey` only | Central 32-byte AES-256-GCM key for Redis account-cache values, as 64 hex characters or Base64. Loaded through `NntpDb` at startup and refreshed with the shared-configuration snapshot. Never log the value. |
 | RabbitMQ | MySQL `nntpsharedconfig` only (connectivity + workload columns) | Apply connectivity + exclusive DDL before deploy. Do not put broker passwords in Git. |
 | Cloudflare / ACME | Site policy via shared config / JSON | Certificate issuance and DNS publication when enabled. |

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using VectorNNTPD.Common.Articles.OverviewDb;
 using VectorNNTPD.TransitService.ArticleIngestion;
 using VectorNNTPD.TransitService.ArticleIngestion.OverviewDb;
 using VectorNNTPD.TransitService.Configuration;
@@ -12,8 +13,8 @@ namespace VectorNNTPD.TransitService.Tests.ArticleIngestion;
 
 /// <summary>
 /// Demonstrates that article workers are not serialized behind OverviewDB
-/// publisher-confirm latency after the intermediate work-queue handoff, and that
-/// the publisher stage itself pipelines confirms asynchronously.
+/// publisher-confirm latency after the durable journal handoff, and that the
+/// publisher stage waits for each confirm before the next producer sequence.
 /// </summary>
 public sealed class IngestionThroughputCeilingTests
 {
@@ -48,6 +49,7 @@ public sealed class IngestionThroughputCeilingTests
                     ScaleIntervalSeconds = 3600,
                 },
                 Transit = new TransitOptions { WantTrash = true, LogTrash = true },
+                OverviewDbJournalDirectory = OverviewDbJournalTestSupport.CreateDirectory(),
             }),
             NullLogger<IncomingSpoolWriterService>.Instance,
             catalogue: new StaticNewsgroupCatalogue(
@@ -57,6 +59,8 @@ public sealed class IngestionThroughputCeilingTests
                 ])),
             overviewHandoff: overview,
             pathSurvey: paths);
+
+        writer.OverviewMembershipSink ??= new AutoCompleteOverviewDbMembershipSink();
 
         await writer.StartAsync(CancellationToken.None);
         for (var i = 0; i < articleCount; i++)
@@ -79,8 +83,9 @@ public sealed class IngestionThroughputCeilingTests
             sw.Elapsed < TimeSpan.FromMilliseconds(articleCount * ConfirmLatency.TotalMilliseconds / 2),
             $"Article persist took {sw.Elapsed.TotalMilliseconds:F0} ms; expected well under serial confirm ceiling.");
 
+        var sink = (AutoCompleteOverviewDbMembershipSink)writer.OverviewMembershipSink!;
         using var confirmWait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        while (overview.Payloads.Count < articleCount)
+        while (writer.OverviewJournal!.GetPending().Length > 0 || sink.PublishCount < articleCount)
         {
             confirmWait.Token.ThrowIfCancellationRequested();
             await Task.Delay(10, confirmWait.Token);
@@ -88,19 +93,25 @@ public sealed class IngestionThroughputCeilingTests
 
         queue.Complete();
         await writer.StopAsync(CancellationToken.None);
-        Assert.Equal(articleCount, overview.Payloads.Count);
+        Assert.Equal(articleCount, sink.PublishCount);
+        Assert.Empty(overview.Payloads);
         Assert.Equal(articleCount, paths.WriteCalls);
     }
 
     [Fact]
-    public async Task PublisherStage_PipelinesConfirms_WithOutstandingWindow()
+    public async Task PublisherStage_WaitsForDurableMembership_BeforePublishingTheNextItem()
     {
-        var work = new OverviewDbWorkQueue(memoryLimitBytes: 16 * 1024 * 1024);
-        var overview = new RecordingOverviewDbHandoffPublisher
+        var journalDir = OverviewDbJournalTestSupport.CreateDirectory();
+        using var journal = OverviewPublisherJournal.Open(journalDir);
+        const int count = 8;
+        for (var i = 0; i < count; i++)
         {
-            ConfirmDelay = ConfirmLatency,
-            OutstandingWindow = 100,
-        };
+            journal.Append(CanonicalArticleText.CreateQueued($"<order-{i}@test>", InboundArticleProducer.TakeThis).Record);
+        }
+
+        var work = new OverviewDbWorkQueue(memoryLimitBytes: 16 * 1024 * 1024);
+        var overview = new RecordingOverviewDbHandoffPublisher();
+        var sink = new AutoCompleteOverviewDbMembershipSink();
         var options = new ArticleIngestionOptions
         {
             OverviewDbMinPublisherWorkers = 1,
@@ -111,31 +122,18 @@ public sealed class IngestionThroughputCeilingTests
         };
 
         using var cts = new CancellationTokenSource();
-        var pool = new OverviewDbPublisherPool(work, overview, options, NullLogger.Instance);
+        var pool = new OverviewDbPublisherPool(work, overview, options, NullLogger.Instance, sink, journal: journal);
         var run = pool.RunAsync(cts.Token);
 
-        const int count = 40;
-        var sw = Stopwatch.StartNew();
-        for (var i = 0; i < count; i++)
-        {
-            Assert.Equal(
-                ArticleEnqueueResult.Accepted,
-                await work.EnqueueAsync(
-                    new OverviewDbWorkItem([(byte)i], $"<pipe-{i}@test>"),
-                    CancellationToken.None));
-        }
-
         using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        while (overview.Payloads.Count < count)
+        while (journal.GetPending().Length > 0)
         {
             wait.Token.ThrowIfCancellationRequested();
             await Task.Delay(10, wait.Token);
         }
 
-        sw.Stop();
-        Assert.True(
-            sw.Elapsed < TimeSpan.FromMilliseconds(count * ConfirmLatency.TotalMilliseconds / 2),
-            $"Publisher stage took {sw.Elapsed.TotalMilliseconds:F0} ms; expected pipelined throughput.");
+        Assert.Equal(count, sink.PublishCount);
+        Assert.Empty(overview.Payloads);
 
         work.Complete();
         await cts.CancelAsync();

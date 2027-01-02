@@ -1,0 +1,8 @@
+{
+  "profiles": {
+    "VectorNNTPD.NumberingService": {
+      "commandLineArgs": "--console --log-context",
+      "commandName": "Project"
+    }
+  }
+}

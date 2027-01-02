@@ -5,7 +5,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using VectorNNTPD.ReaderService.Authentication;
 using VectorNNTPD.ReaderService.NntpDb;
-using VectorNNTPD.ReaderService.Redis;
+using VectorNNTPD.Common.Redis;
 using VectorNNTPD.ReaderService.Session.Authentication;
 using VectorNNTPD.ReaderService.Tests.TestDoubles;
 

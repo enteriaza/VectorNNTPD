@@ -15,7 +15,7 @@
     <Copyright>©2026 Chris Knipe &lt;cknipe@opticnetworks.net&gt;</Copyright>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'VectorNNTPD.ReaderService' OR '$(MSBuildProjectName)' == 'VectorNNTPD.TransitService'">
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'VectorNNTPD.ReaderService' OR '$(MSBuildProjectName)' == 'VectorNNTPD.TransitService' OR '$(MSBuildProjectName)' == 'VectorNNTPD.NumberingService'">
     <Copyright>© 2026 Chris Knipe &lt;cknipe@opticnetworks.net&gt;</Copyright>
   </PropertyGroup>
 
@@ -25,7 +25,7 @@
     Libraries and tools are left on the SDK default version.
   -->
   <PropertyGroup>
-    <_IsProductionExecutable Condition="'$(MSBuildProjectName)' == 'VectorNNTPD.BackFillerService' OR '$(MSBuildProjectName)' == 'VectorNNTPD.StorageService' OR '$(MSBuildProjectName)' == 'VectorNNTPD.ReaderService' OR '$(MSBuildProjectName)' == 'VectorNNTPD.TransitService'">true</_IsProductionExecutable>
+    <_IsProductionExecutable Condition="'$(MSBuildProjectName)' == 'VectorNNTPD.BackFillerService' OR '$(MSBuildProjectName)' == 'VectorNNTPD.StorageService' OR '$(MSBuildProjectName)' == 'VectorNNTPD.ReaderService' OR '$(MSBuildProjectName)' == 'VectorNNTPD.TransitService' OR '$(MSBuildProjectName)' == 'VectorNNTPD.NumberingService'">true</_IsProductionExecutable>
   </PropertyGroup>
 
   <Target Name="ApplyDateTimeApplicationVersion"

@@ -30,11 +30,17 @@ Shared ACME, Cloudflare DNS, and bind-address implementations live under `Vector
 
 RabbitMQ connectivity (options, connection factory, `RabbitMqService`, channel adapters, reconnect and generation lifecycle) lives in `VectorNNTPD.Common.Messaging.RabbitMq`. Applications bind the top-level `RabbitMQ` section, call `AddRabbitMqInfrastructure()`, supply `IRabbitMqConnectionNameProvider`, and register `RabbitMqService` when the broker is a startup dependency.
 
-Common does not declare exchanges, queues, or bindings. It does not own Management HTTP, Article Work, or OverviewDB publishing. The OverviewDB protobuf schema and codec (`OverviewArticleV1`, `OverviewArticleV1Codec`) are Common types. Publishing those bytes is application-owned.
+Common does not declare exchanges, queues, or bindings. It does not own Management HTTP, Article Work, or OverviewDB publishing. The OverviewDB protobuf schema, codec, canonicaliser, and publisher journal (`OverviewArticleV1`, `OverviewArticleV1Codec`, `OverviewPublisherJournal`) are Common types. Publishing those bytes is application-owned.
 
 `RabbitMqService` owns one process-wide AMQP connection and a monotonic connection generation. Client automatic recovery is disabled. Callers use `TryGetCurrent` for a non-owning snapshot (`RabbitMqConnectionHandle`). The handle does not pin the connection. Callers must not dispose it. After start, reconnect continues until a new generation is installed or shutdown cancels the loop. Shutdown disposes the current connection once. A manual-ack channel has one consumer. A second registration is rejected. A failed or cancelled registration detaches its handler before the error propagates. Disposal waits for in-flight registration, marks the channel closed, then closes the client channel. Expected close failures are written to the Serilog self-log. Any other close failure propagates after the client channel is disposed.
 
 `ApplicationJsonConfiguration` owns the shared JSON source replacement. It removes Generic Host `appsettings` and `*.settings.json` sources and registers `{entry assembly}.json` and `{entry assembly}.{environment}.json`. RabbitMQ settings are not loaded from JSON; MySQL `nntpsharedconfig` is the exclusive RabbitMQ authority via `AddMysqlExclusiveRabbitMqOptions`.
+
+## Redis connectivity
+
+Redis connectivity (options, connection factory, `RedisService`, GET/SET, native TTL, cooldown circuit, and recovery probe) lives in `VectorNNTPD.Common.Redis`. Applications call `AddRedisInfrastructure()`, which binds the top-level `Redis` section, and register `RedisService` as an application service when Redis is a startup dependency. One process uses one shared connection. Common does not own HistoryDB, session-state, quota, or heartbeat key policy.
+
+`RedisService` starts with `AbortOnConnectFail`. After a successful start, callers use `TryBeginOperation` / `CompleteOperation` / `AbandonOperation` around Redis work. A failure opens a 1-second cooldown. After cooldown, exactly one recovery probe may restore health. Caller cancellation abandons the grant and does not open or close the cooldown. Runtime Redis failure does not stop unrelated Common services. Startup connect failure still fails `RedisService.StartAsync`. Shutdown disposes the shared connection once.
 
 ## Stream write completion vs peer receipt
 

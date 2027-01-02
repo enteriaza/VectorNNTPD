@@ -58,6 +58,10 @@ namespace VectorNNTPD.ReaderService.Diagnostics
         private int _overviewWorkWaiting;
         private long _overviewPublisherScaleUps;
         private long _overviewPublisherScaleDowns;
+        private long _overviewMembershipAttempts;
+        private long _overviewMembershipFailures;
+        private long _overviewLogicalCompletions;
+        private long _overviewMembershipWaitMilliseconds;
 
         /// <summary>Records time spent blocked in <c>DequeueAsync</c>.</summary>
         public void RecordDequeueWait(long startTimestamp) => _dequeueWait.Record(startTimestamp);
@@ -215,6 +219,34 @@ namespace VectorNNTPD.ReaderService.Diagnostics
         /// <summary>Records one OverviewDB publisher scale-down.</summary>
         public void RecordOverviewDbPublisherScaleDown() =>
             Interlocked.Increment(ref _overviewPublisherScaleDowns);
+
+        /// <summary>Records one membership publication attempt and the time spent waiting for durable commit.</summary>
+        /// <param name="elapsed">Time spent publishing unfinished memberships of one logical article.</param>
+        public void RecordOverviewDbMembershipAttempt(TimeSpan elapsed)
+        {
+            Interlocked.Increment(ref _overviewMembershipAttempts);
+            Interlocked.Add(ref _overviewMembershipWaitMilliseconds, Math.Max(0, (long)elapsed.TotalMilliseconds));
+        }
+
+        /// <summary>Gets membership publication attempts recorded since process start.</summary>
+        public long OverviewDbMembershipAttempts => Volatile.Read(ref _overviewMembershipAttempts);
+
+        /// <summary>Gets the cumulative milliseconds spent waiting for remote membership delivery and durable commit.</summary>
+        public long OverviewDbMembershipWaitMilliseconds => Volatile.Read(ref _overviewMembershipWaitMilliseconds);
+
+        /// <summary>Gets incomplete logical publications recorded since process start.</summary>
+        public long OverviewDbMembershipFailures => Volatile.Read(ref _overviewMembershipFailures);
+
+        /// <summary>Gets logical articles completed after every frozen membership became durable.</summary>
+        public long OverviewDbLogicalCompletions => Volatile.Read(ref _overviewLogicalCompletions);
+
+        /// <summary>Records one incomplete logical publication that remains retryable.</summary>
+        public void RecordOverviewDbMembershipFailure() =>
+            Interlocked.Increment(ref _overviewMembershipFailures);
+
+        /// <summary>Records one logical article whose frozen memberships are all durable.</summary>
+        public void RecordOverviewDbLogicalComplete() =>
+            Interlocked.Increment(ref _overviewLogicalCompletions);
 
         /// <summary>
         /// Captures OverviewDB work-queue / publisher-pool gauges and interval scale counters.

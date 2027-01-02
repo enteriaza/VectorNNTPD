@@ -59,18 +59,13 @@ public sealed class IncomingSpoolOverviewHandoffTests
     public async Task PublishSuccess_CompletesWorkerAndPersistsArticle()
     {
         var overview = new RecordingOverviewDbHandoffPublisher();
+        var sink = new AutoCompleteOverviewDbMembershipSink();
         var inbound = CreateArticle();
-        await RunWorkerAsync(inbound, overview);
+        await RunWorkerAsync(inbound, overview, sink);
 
-        Assert.Equal(1, overview.AttemptCount);
-        var payload = Assert.Single(overview.Payloads);
-        var decoded = OverviewArticleV1Codec.Decode(payload);
-        Assert.True(Encoding.ASCII.GetBytes(inbound.MessageId).AsSpan().SequenceEqual(decoded.MessageId));
-        Assert.Equal(2, decoded.Newsgroups.Count);
-        Assert.True(Encoding.ASCII.GetBytes("alt.test").AsSpan().SequenceEqual(decoded.Newsgroups[0]));
-        Assert.True(Encoding.ASCII.GetBytes("rec.test").AsSpan().SequenceEqual(decoded.Newsgroups[1]));
-        Assert.Equal((uint)inbound.Record.ArtSize, decoded.Bytes);
-        Assert.Equal((uint)inbound.Record.ArtLines, decoded.Lines);
+        Assert.True(sink.PublishCount >= 2);
+        Assert.Empty(overview.Payloads);
+        Assert.True(sink.Completed.Task.IsCompleted);
     }
 
     [Fact]
@@ -79,7 +74,7 @@ public sealed class IncomingSpoolOverviewHandoffTests
         var overview = new RecordingOverviewDbHandoffPublisher();
         var pipeline = new IngestionPipelineMetrics();
         var inbound = CreateArticle();
-        await RunWorkerAsync(inbound, overview, pipeline);
+        await RunWorkerAsync(inbound, overview, new AutoCompleteOverviewDbMembershipSink(), pipeline);
 
         var snapshot = pipeline.CaptureInterval();
         Assert.Equal(1, snapshot.WorkerItems);
@@ -90,69 +85,64 @@ public sealed class IncomingSpoolOverviewHandoffTests
     }
 
     [Fact]
-    public async Task PublishFailure_RequeuesUntilConfirm_ThenCompletes()
+    public async Task PublishFailure_RequeuesUntilDurableMembership_ThenCompletes()
     {
-        var overview = new RecordingOverviewDbHandoffPublisher { RemainingFailures = 1 };
+        var overview = new RecordingOverviewDbHandoffPublisher();
+        var sink = new AutoCompleteOverviewDbMembershipSink { FailuresRemaining = 1 };
         var inbound = CreateArticle();
-        await RunWorkerAsync(inbound, overview);
+        await RunWorkerAsync(inbound, overview, sink);
 
-        Assert.Equal(2, overview.AttemptCount);
-        Assert.Single(overview.Payloads);
+        Assert.True(sink.PublishCount >= 3);
+        Assert.True(sink.Completed.Task.IsCompleted);
+        Assert.Empty(overview.Payloads);
     }
 
     [Fact]
-    public async Task UnroutableReturn_RequeuesSameInboundArticle_UntilConfirm()
+    public async Task RabbitMqConfirm_IsNotMembershipDurability()
     {
-        var overview = new RecordingOverviewDbHandoffPublisher
-        {
-            RemainingFailures = 1,
-            TransientPublishException = new InvalidOperationException(
-                "RabbitMQ returned the OverviewDB handoff as unroutable."),
-        };
+        var overview = new RecordingOverviewDbHandoffPublisher();
+        var sink = new AutoCompleteOverviewDbMembershipSink { FailGroup = "rec.test" };
         var inbound = CreateArticle();
-        await RunWorkerAsync(inbound, overview);
+        var queue = new ArticleIngestionQueue(new ArticleIngestionOptions { QueueCapacity = 4 });
+        var writer = CreateWriter(queue, overview);
+        writer.OverviewMembershipSink = sink;
+        await writer.StartAsync(CancellationToken.None);
+        Assert.Equal(ArticleEnqueueResult.Accepted, await queue.EnqueueAsync(inbound, CancellationToken.None));
 
-        Assert.Equal(2, overview.AttemptCount);
-        Assert.Single(overview.Payloads);
+        using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (sink.PublishCount < 2)
+        {
+            wait.Token.ThrowIfCancellationRequested();
+            await Task.Delay(10, wait.Token);
+        }
+
+        Assert.Empty(overview.Payloads);
+        Assert.NotEmpty(writer.OverviewJournal!.GetPending());
+        queue.Complete();
+        await writer.StopAsync(CancellationToken.None);
     }
 
     [Fact]
-    public async Task PublishFailure_ArticlePersistsBeforeConfirm_AndWorkItemRetries()
+    public async Task PublishFailure_ArticlePathContinuesBeforeMembershipDurability()
     {
-        var block = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var overview = new RecordingOverviewDbHandoffPublisher
-        {
-            RemainingFailures = 1,
-            BlockOnFailure = block,
-        };
+        var overview = new RecordingOverviewDbHandoffPublisher();
+        var sink = new AutoCompleteOverviewDbMembershipSink { FailGroup = "rec.test" };
         var diagnostics = new SignalingFeedDiagnostics();
         var queue = new ArticleIngestionQueue(new ArticleIngestionOptions { QueueCapacity = 4 });
         var writer = CreateWriter(queue, overview, diagnostics);
+        writer.OverviewMembershipSink = sink;
         await writer.StartAsync(CancellationToken.None);
         var inbound = CreateArticle();
         Assert.Equal(ArticleEnqueueResult.Accepted, await queue.EnqueueAsync(inbound, CancellationToken.None));
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var end = await diagnostics.Ended.Task.WaitAsync(cts.Token);
-
-        // Article path continues after OverviewDB work enqueue; Rabbit confirm is background.
         Assert.False(end.Persisted);
-        await overview.FirstAttempt.WaitAsync(cts.Token);
-        Assert.Equal(1, overview.AttemptCount);
-        Assert.Empty(overview.Payloads);
-
-        block.TrySetResult();
-        using var retryWait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        while (overview.AttemptCount < 2 || overview.Payloads.Count < 1)
-        {
-            retryWait.Token.ThrowIfCancellationRequested();
-            await Task.Delay(10, retryWait.Token);
-        }
+        Assert.NotEmpty(writer.OverviewJournal!.GetPending());
 
         queue.Complete();
         await writer.StopAsync(CancellationToken.None);
-        Assert.Equal(2, overview.AttemptCount);
-        Assert.Single(overview.Payloads);
+        Assert.Empty(overview.Payloads);
     }
 
     [Fact]
@@ -180,6 +170,7 @@ public sealed class IncomingSpoolOverviewHandoffTests
         using var host = builder.Build();
         var publisher = host.Services.GetRequiredService<IOverviewDbHandoffPublisher>();
         Assert.IsType<OverviewDbHandoffPublisher>(publisher);
+        Assert.IsAssignableFrom<IOverviewDbMembershipSink>(host.Services.GetRequiredService<IOverviewDbMembershipSink>());
         Assert.Same(IngestionPipelineMetrics.Shared, host.Services.GetRequiredService<IngestionPipelineMetrics>());
         Assert.IsNotType<ArticleWorkRpcService>(publisher);
         var services = host.Services.GetServices<IApplicationService>().Select(static s => s.GetType()).ToArray();
@@ -190,14 +181,21 @@ public sealed class IncomingSpoolOverviewHandoffTests
     private static async Task RunWorkerAsync(
         InboundArticle inbound,
         RecordingOverviewDbHandoffPublisher overview,
+        AutoCompleteOverviewDbMembershipSink sink,
         IngestionPipelineMetrics? pipelineMetrics = null)
     {
         var queue = new ArticleIngestionQueue(new ArticleIngestionOptions { QueueCapacity = 4 });
         var writer = CreateWriter(queue, overview, pipelineMetrics: pipelineMetrics);
+        writer.OverviewMembershipSink = sink;
         await writer.StartAsync(CancellationToken.None);
         Assert.Equal(ArticleEnqueueResult.Accepted, await queue.EnqueueAsync(inbound, CancellationToken.None));
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await overview.Confirmed.WaitAsync(cts.Token);
+        while (!sink.Completed.Task.IsCompleted || writer.OverviewJournal!.GetPending().Length > 0)
+        {
+            cts.Token.ThrowIfCancellationRequested();
+            await Task.Delay(10, cts.Token);
+        }
+
         queue.Complete();
         await writer.StopAsync(CancellationToken.None);
     }
@@ -221,6 +219,7 @@ public sealed class IncomingSpoolOverviewHandoffTests
                     ScaleIntervalSeconds = 3600,
                 },
                 Transit = new TransitOptions { WantTrash = true, LogTrash = true },
+                OverviewDbJournalDirectory = OverviewDbJournalTestSupport.CreateDirectory(),
             }),
             NullLogger<IncomingSpoolWriterService>.Instance,
             feedDiagnostics: feedDiagnostics,

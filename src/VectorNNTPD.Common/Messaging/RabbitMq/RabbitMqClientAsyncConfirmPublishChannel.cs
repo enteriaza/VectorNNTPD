@@ -74,7 +74,7 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
             ArgumentException.ThrowIfNullOrWhiteSpace(routingKey);
             ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
             ArgumentException.ThrowIfNullOrWhiteSpace(appId);
-            ArgumentException.ThrowIfNullOrWhiteSpace(expiration);
+            ArgumentNullException.ThrowIfNull(expiration);
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
             if (!_channel.IsOpen)
             {
@@ -125,7 +125,7 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
         /// </summary>
         /// <param name="messageId">AMQP <c>message-id</c>.</param>
         /// <param name="appId">AMQP <c>app-id</c>.</param>
-        /// <param name="expiration">Per-message TTL in milliseconds, as an AMQP short string.</param>
+        /// <param name="expiration">Per-message TTL in milliseconds, or empty to omit expiration.</param>
         /// <param name="publishSequenceNumber">
         /// Value written to <see cref="Constants.PublishSequenceNumberHeader"/> as invariant decimal digits.
         /// A <see cref="ulong"/> table value is rejected by RabbitMQ.Client 7.2.2 wire formatting.
@@ -137,11 +137,10 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
             string expiration,
             ulong publishSequenceNumber)
         {
-            return new BasicProperties
+            var properties = new BasicProperties
             {
                 MessageId = messageId,
                 AppId = appId,
-                Expiration = expiration,
                 DeliveryMode = DeliveryModes.Persistent,
                 Persistent = true,
                 Headers = new Dictionary<string, object?>
@@ -154,6 +153,12 @@ namespace VectorNNTPD.Common.Messaging.RabbitMq
                         FormatPublishSequenceNumberHeader(publishSequenceNumber),
                 },
             };
+            if (!string.IsNullOrWhiteSpace(expiration))
+            {
+                properties.Expiration = expiration;
+            }
+
+            return properties;
         }
 
         /// <summary>

@@ -1,0 +1,52 @@
+[Unit]
+Description=VectorNNTP NumberingService
+# Install VectorNNTPD.NumberingService, VectorNNTPD.NumberingService.json,
+# libe_sqlite3.so, and this unit. RabbitMQ comes from MySQL nntpsharedconfig. Create user/group vectornntp,
+# create logs/ and numbering/ owned by that account, and install
+# /etc/vectornntp/numbering.env before enable.
+# Deploy exactly one NumberingService host and one local data directory.
+# This unit is not a template. Do not run a second host with its own SQLite database.
+# SQLite locking does not fence another machine.
+Documentation=file:///opt/vectornntp/numbering/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+
+User=vectornntp
+Group=vectornntp
+
+# Configuration root is the executable directory (not the process CWD alone).
+WorkingDirectory=/opt/vectornntp/numbering
+ExecStart=/opt/vectornntp/numbering/VectorNNTPD.NumberingService
+
+# Align TimeoutStopSec above Numbering graceful shutdown (shipped default 30s).
+TimeoutStartSec=180
+TimeoutStopSec=60
+
+Restart=on-failure
+RestartSec=5
+
+# Requires ConnectionStrings__NntpDB and a site Redis host. RabbitMQ comes from
+# nntpsharedconfig. This unit does not set those values and does not start the
+# OverviewDB simulator.
+EnvironmentFile=-/etc/vectornntp/numbering.env
+Environment=DOTNET_ENVIRONMENT=Production
+
+# WatchdogSec example (enable only after readiness is verified):
+# WatchdogSec=30
+# Restart=on-watchdog
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/vectornntp/numbering/logs /opt/vectornntp/numbering/numbering
+
+KillSignal=SIGTERM
+SendSIGKILL=yes
+
+[Install]
+WantedBy=multi-user.target

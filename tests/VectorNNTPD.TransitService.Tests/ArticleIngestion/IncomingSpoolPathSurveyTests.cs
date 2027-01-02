@@ -11,6 +11,7 @@ using VectorNNTPD.TransitService.Newsgroups;
 using VectorNNTPD.TransitService.Tests.Fixtures;
 using VectorNNTPD.TransitService.Tests.TestDoubles;
 using VectorNNTPD.Common.Networking.Proxy;
+
 namespace VectorNNTPD.TransitService.Tests.ArticleIngestion;
 
 /// <summary>Post-queue Path-survey capture from canonical ArticleRecord.Path.</summary>
@@ -44,6 +45,7 @@ public sealed class IncomingSpoolPathSurveyTests
         var second = CanonicalArticleText.CreateQueued("<two@example.com>", InboundArticleProducer.TakeThis);
         var queue = new ArticleIngestionQueue(new ArticleIngestionOptions { QueueCapacity = 4 });
         var writer = CreateWriter(queue, new RecordingNewsLogWriter(), paths, Catalogue("alt.test"));
+        writer.OverviewMembershipSink ??= new AutoCompleteOverviewDbMembershipSink();
         await writer.StartAsync(CancellationToken.None);
         Assert.Equal(ArticleEnqueueResult.Accepted, await queue.EnqueueAsync(first, CancellationToken.None));
         Assert.Equal(ArticleEnqueueResult.Accepted, await queue.EnqueueAsync(second, CancellationToken.None));
@@ -129,6 +131,7 @@ public sealed class IncomingSpoolPathSurveyTests
         Assert.Equal(0, news.WriteCalls);
 
         var writer = CreateWriter(queue, news, paths, Catalogue("alt.test"));
+        writer.OverviewMembershipSink ??= new AutoCompleteOverviewDbMembershipSink();
         await writer.StartAsync(CancellationToken.None);
         queue.Complete();
         await writer.StopAsync(CancellationToken.None);
@@ -143,6 +146,7 @@ public sealed class IncomingSpoolPathSurveyTests
         var paths = new CountingPathSurveyWriter();
         var queue = new ArticleIngestionQueue(new ArticleIngestionOptions { QueueCapacity = 64 });
         var writer = CreateWriter(queue, new RecordingNewsLogWriter(), paths, Catalogue("alt.test"));
+        writer.OverviewMembershipSink ??= new AutoCompleteOverviewDbMembershipSink();
         await writer.StartAsync(CancellationToken.None);
         const int count = 32;
         long expectedBytes = 0;
@@ -178,6 +182,7 @@ public sealed class IncomingSpoolPathSurveyTests
             DateTimeOffset.UtcNow,
             InboundArticleProducer.TakeThis);
         var writer = CreateWriter(queue, new RecordingNewsLogWriter(), paths, Catalogue("alt.test"));
+        writer.OverviewMembershipSink ??= new AutoCompleteOverviewDbMembershipSink();
         await writer.StartAsync(CancellationToken.None);
         Assert.Equal(ArticleEnqueueResult.Accepted, await queue.EnqueueAsync(inbound, CancellationToken.None));
         queue.Complete();
@@ -222,6 +227,7 @@ public sealed class IncomingSpoolPathSurveyTests
     {
         var queue = new ArticleIngestionQueue(new ArticleIngestionOptions { QueueCapacity = 4 });
         var writer = CreateWriter(queue, news, paths, catalogue, wantTrash, logTrash);
+        writer.OverviewMembershipSink ??= new AutoCompleteOverviewDbMembershipSink();
         await writer.StartAsync(CancellationToken.None);
         Assert.Equal(ArticleEnqueueResult.Accepted, await queue.EnqueueAsync(inbound, CancellationToken.None));
         queue.Complete();
@@ -241,6 +247,7 @@ public sealed class IncomingSpoolPathSurveyTests
             {
                 ArticleIngestion = new ArticleIngestionOptions(),
                 Transit = new TransitOptions { WantTrash = wantTrash, LogTrash = logTrash },
+                OverviewDbJournalDirectory = OverviewDbJournalTestSupport.CreateDirectory(),
             }),
             NullLogger<IncomingSpoolWriterService>.Instance,
             newsLog: news,

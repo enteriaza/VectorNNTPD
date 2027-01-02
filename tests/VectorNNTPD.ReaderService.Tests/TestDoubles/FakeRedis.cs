@@ -5,8 +5,8 @@ using VectorNNTPD.ReaderService.SessionState.BytesAccounting;
 using VectorNNTPD.ReaderService.SessionState;
 using VectorNNTPD.ReaderService.PostFilter.Quota;
 using VectorNNTPD.ReaderService.Transit;
-using VectorNNTPD.ReaderService.Configuration;
-using VectorNNTPD.ReaderService.Redis;
+using VectorNNTPD.Common.Redis;
+using VectorNNTPD.Common.Configuration;
 
 namespace VectorNNTPD.ReaderService.Tests.TestDoubles;
 
@@ -175,6 +175,12 @@ internal sealed class FakeRedisDatabase : IRedisDatabase
         return ValueTask.FromResult<byte[]?>(entry.Value);
     }
 
+    public ValueTask SetAsync(
+        ReadOnlyMemory<byte> key,
+        ReadOnlyMemory<byte> value,
+        CancellationToken cancellationToken = default) =>
+        SetAsync(key, value, TimeSpan.MaxValue, cancellationToken);
+
     public async ValueTask SetAsync(
         ReadOnlyMemory<byte> key,
         ReadOnlyMemory<byte> value,
@@ -194,8 +200,17 @@ internal sealed class FakeRedisDatabase : IRedisDatabase
         }
 
         LastSetExpiry = expiry;
-        _keys[ToKey(key)] = (value.ToArray(), DateTimeOffset.UtcNow.Add(expiry));
+        var expiresAt = expiry == TimeSpan.MaxValue
+            ? DateTimeOffset.MaxValue
+            : DateTimeOffset.UtcNow.Add(expiry);
+        _keys[ToKey(key)] = (value.ToArray(), expiresAt);
         SetCount++;
+    }
+
+    public ValueTask<bool> KeyDeleteAsync(ReadOnlyMemory<byte> key, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return ValueTask.FromResult(_keys.TryRemove(ToKey(key), out _));
     }
 
     public async ValueTask<long> ScriptEvaluateAsync(
@@ -530,7 +545,16 @@ internal sealed class FakeRedisService : IRedisService
     public ValueTask SetAsync(
         ReadOnlyMemory<byte> key,
         ReadOnlyMemory<byte> value,
+        CancellationToken cancellationToken = default) =>
+        Database.SetAsync(key, value, cancellationToken);
+
+    public ValueTask SetAsync(
+        ReadOnlyMemory<byte> key,
+        ReadOnlyMemory<byte> value,
         TimeSpan expiry,
         CancellationToken cancellationToken = default) =>
         Database.SetAsync(key, value, expiry, cancellationToken);
+
+    public ValueTask<bool> KeyDeleteAsync(ReadOnlyMemory<byte> key, CancellationToken cancellationToken = default) =>
+        Database.KeyDeleteAsync(key, cancellationToken);
 }

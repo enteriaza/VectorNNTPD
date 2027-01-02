@@ -4,13 +4,12 @@ namespace VectorNNTPD.Common.Articles.OverviewDb
     /// Compact protobuf encoder/decoder for <see cref="OverviewArticleV1"/>.
     /// </summary>
     /// <remarks>
-    /// Encodes from <see cref="ArticleRecord"/> field ranges without copying
-    /// <see cref="ArticleRecord.ArtData"/> or reparsing the article. Header fields
-    /// are the canonical value octets already stored in ArtData, written as protobuf
-    /// length-delimited <c>bytes</c> (not UTF-8-decoded). Decode copies those octets
-    /// unchanged so values with <c>0x80</c>–<c>0xFF</c> round-trip. Newsgroups are
-    /// tokenized from the Newsgroups value range only (comma-separated, SP/HTAB/CR/LF
-    /// skipped). RabbitMQ transport is not this type's responsibility.
+    /// Canonicalises <see cref="ArticleRecord"/> overview fields, then encodes schema
+    /// version 2 with producer identity. The article body is not copied. Header fields
+    /// are written as protobuf length-delimited <c>bytes</c> (not UTF-8-decoded).
+    /// Decode copies those octets unchanged so values with <c>0x80</c>–<c>0xFF</c>
+    /// round-trip. Retries must republish journal-stored bytes rather than encoding
+    /// again. RabbitMQ transport is not this type's responsibility.
     /// </remarks>
     internal static class OverviewArticleV1Codec
     {
@@ -50,6 +49,12 @@ namespace VectorNNTPD.Common.Articles.OverviewDb
         /// <summary>Field number 10. Varint body line count. Negative <see cref="ArticleRecord.ArtLines"/> is written as 0.</summary>
         private const int FieldLines = 10;
 
+        /// <summary>Field number 11. Varint stable producer identity.</summary>
+        private const int FieldProducerId = 11;
+
+        /// <summary>Field number 12. Varint producer sequence.</summary>
+        private const int FieldProducerSeq = 12;
+
         /// <summary>
         /// Per comma-separated Newsgroups piece added by <see cref="GetMaxEncodedSize"/>.
         /// Slack for that token's key and length varint, not a measured tag size.
@@ -59,13 +64,13 @@ namespace VectorNNTPD.Common.Articles.OverviewDb
         /// <summary>
         /// Fixed slack in <see cref="GetMaxEncodedSize"/> for the scalar keys, varints, and article-id framing.
         /// </summary>
-        private const int FixedScalarOverhead = 64;
+        private const int FixedScalarOverhead = 128;
 
         /// <summary>
         /// Upper bound of the encoded payload for <paramref name="record"/>.
         /// </summary>
         /// <param name="record">Canonical article whose overview fields will be encoded.</param>
-        /// <returns>A rent size large enough for <see cref="Encode(in ArticleRecord, Span{byte})"/>.</returns>
+        /// <returns>A rent size large enough for <see cref="Encode(in ArticleRecord, ulong, ulong, Span{byte})"/>.</returns>
         internal static int GetMaxEncodedSize(in ArticleRecord record)
         {
             var newsgroups = record.Newsgroups;
@@ -90,41 +95,66 @@ namespace VectorNNTPD.Common.Articles.OverviewDb
         }
 
         /// <summary>
-        /// Encodes overview metadata from <paramref name="record"/> into <paramref name="destination"/>.
+        /// Canonicalises <paramref name="record"/> and encodes schema version 2 with producer identity.
         /// </summary>
         /// <param name="record">CanonicalV1 article. The body is not copied.</param>
+        /// <param name="producerId">Non-zero producer identity.</param>
+        /// <param name="producerSeq">Non-zero producer sequence assigned to this submission.</param>
         /// <param name="destination">Caller-provided buffer; see <see cref="GetMaxEncodedSize"/>.</param>
         /// <returns>The number of bytes written.</returns>
-        /// <exception cref="ArgumentException">Thrown when the destination is too small.</exception>
-        internal static int Encode(in ArticleRecord record, Span<byte> destination)
+        /// <exception cref="ArgumentException">Thrown when the destination is too small or producer fields are zero.</exception>
+        /// <exception cref="OverviewCanonicalisationException">Thrown when metadata cannot be canonicalised.</exception>
+        internal static int Encode(in ArticleRecord record, ulong producerId, ulong producerSeq, Span<byte> destination)
         {
+            var canonical = OverviewArticleCanonicaliser.Canonicalise(record);
+            return Encode(canonical, producerId, producerSeq, destination);
+        }
+
+        /// <summary>
+        /// Encodes already canonical overview fields with producer identity.
+        /// </summary>
+        internal static int Encode(OverviewCanonicalArticle canonical, ulong producerId, ulong producerSeq, Span<byte> destination)
+        {
+            ArgumentNullException.ThrowIfNull(canonical);
+            if (producerId == 0 || producerSeq == 0)
+            {
+                throw new ArgumentException("OverviewDB producer identity and sequence must be non-zero.");
+            }
+
             var written = 0;
             written += WriteVarintField(destination[written..], FieldSchemaVersion, OverviewArticleV1.CurrentSchemaVersion);
+            written += WriteBytesField(destination[written..], FieldArticleId, canonical.ArticleId);
+            written += WriteBytesField(destination[written..], FieldMessageId, canonical.MessageId);
+            foreach (var group in canonical.Newsgroups)
+            {
+                written += WriteBytesField(destination[written..], FieldNewsgroups, group);
+            }
 
-            Span<byte> artId = stackalloc byte[ArticleId.Length];
-            record.ArtId.CopyTo(artId);
-            written += WriteBytesField(destination[written..], FieldArticleId, artId);
-
-            written += WriteBytesField(destination[written..], FieldMessageId, record.MessageId);
-            written += WriteNewsgroups(destination[written..], record.Newsgroups);
-            written += WriteBytesField(destination[written..], FieldSubject, record.Subject);
-            written += WriteBytesField(destination[written..], FieldFrom, record.From);
-            written += WriteBytesField(destination[written..], FieldDate, record.Date);
-            written += WriteBytesField(destination[written..], FieldReferences, record.References);
-            written += WriteVarintField(destination[written..], FieldBytes, (uint)Math.Max(record.ArtSize, 0));
-            written += WriteVarintField(destination[written..], FieldLines, (uint)Math.Max(record.ArtLines, 0));
+            written += WriteBytesField(destination[written..], FieldSubject, canonical.Subject);
+            written += WriteBytesField(destination[written..], FieldFrom, canonical.From);
+            written += WriteBytesField(destination[written..], FieldDate, canonical.Date);
+            written += WriteBytesField(destination[written..], FieldReferences, canonical.References);
+            written += WriteVarintField(destination[written..], FieldBytes, canonical.Bytes);
+            written += WriteVarintField(destination[written..], FieldLines, canonical.Lines);
+            written += WriteVarintField64(destination[written..], FieldProducerId, producerId);
+            written += WriteVarintField64(destination[written..], FieldProducerSeq, producerSeq);
             return written;
         }
 
         /// <summary>
         /// Allocates a compact encoded payload for tests and diagnostics.
         /// </summary>
-        /// <param name="record">Canonical article to encode.</param>
-        /// <returns>The protobuf bytes, sized exactly to the encoded length.</returns>
-        internal static byte[] Encode(in ArticleRecord record)
+        internal static byte[] Encode(OverviewCanonicalArticle canonical, ulong producerId, ulong producerSeq)
         {
-            var buffer = new byte[GetMaxEncodedSize(record)];
-            var written = Encode(record, buffer);
+            var buffer = new byte[FixedScalarOverhead
+                + canonical.ArticleId.Length
+                + canonical.MessageId.Length
+                + canonical.Subject.Length
+                + canonical.From.Length
+                + canonical.Date.Length
+                + canonical.References.Length
+                + canonical.Newsgroups.Sum(static group => group.Length + TagOverhead)];
+            var written = Encode(canonical, producerId, producerSeq, buffer);
             if (written == buffer.Length)
             {
                 return buffer;
@@ -136,7 +166,28 @@ namespace VectorNNTPD.Common.Articles.OverviewDb
         }
 
         /// <summary>
-        /// Decodes a protobuf payload produced by <see cref="Encode(in ArticleRecord, Span{byte})"/>.
+        /// Allocates a compact encoded payload for tests and diagnostics.
+        /// </summary>
+        /// <param name="record">Canonical article to encode.</param>
+        /// <param name="producerId">Non-zero producer identity.</param>
+        /// <param name="producerSeq">Non-zero producer sequence.</param>
+        /// <returns>The protobuf bytes, sized exactly to the encoded length.</returns>
+        internal static byte[] Encode(in ArticleRecord record, ulong producerId, ulong producerSeq)
+        {
+            var buffer = new byte[GetMaxEncodedSize(record)];
+            var written = Encode(record, producerId, producerSeq, buffer);
+            if (written == buffer.Length)
+            {
+                return buffer;
+            }
+
+            var exact = new byte[written];
+            buffer.AsSpan(0, written).CopyTo(exact);
+            return exact;
+        }
+
+        /// <summary>
+        /// Decodes a protobuf payload produced by <see cref="Encode(in ArticleRecord, ulong, ulong, Span{byte})"/>.
         /// </summary>
         /// <param name="payload">OverviewDB handoff bytes.</param>
         /// <returns>The decoded message.</returns>
@@ -164,6 +215,12 @@ namespace VectorNNTPD.Common.Articles.OverviewDb
                                 break;
                             case FieldLines:
                                 message.Lines = (uint)number;
+                                break;
+                            case FieldProducerId:
+                                message.ProducerId = number;
+                                break;
+                            case FieldProducerSeq:
+                                message.ProducerSeq = number;
                                 break;
                         }
 
@@ -208,7 +265,29 @@ namespace VectorNNTPD.Common.Articles.OverviewDb
                 }
             }
 
+            ValidateDecoded(message);
             return message;
+        }
+
+        /// <summary>Rejects unsupported schema versions and missing producer identity.</summary>
+        /// <param name="message">Decoded message.</param>
+        internal static void ValidateDecoded(OverviewArticleV1 message)
+        {
+            ArgumentNullException.ThrowIfNull(message);
+            if (message.SchemaVersion != OverviewArticleV1.CurrentSchemaVersion)
+            {
+                throw new InvalidOperationException($"Unsupported OverviewDB schema version {message.SchemaVersion}.");
+            }
+
+            if (message.ProducerId == 0 || message.ProducerSeq == 0)
+            {
+                throw new InvalidOperationException("OverviewDB producer identity and sequence are required.");
+            }
+
+            if (message.ArticleId.Length != ArticleId.Length)
+            {
+                throw new InvalidOperationException("OverviewDB article identity must be 32 bytes.");
+            }
         }
 
         /// <summary>
@@ -227,58 +306,6 @@ namespace VectorNNTPD.Common.Articles.OverviewDb
         /// <returns>Owned copy of <paramref name="slice"/>, or an empty array when the field length is zero.</returns>
         private static byte[] CopyFieldBytes(ReadOnlySpan<byte> slice)
             => slice.IsEmpty ? [] : slice.ToArray();
-
-        /// <summary>
-        /// Writes each non-empty comma-separated token as a repeated <see cref="FieldNewsgroups"/> length-delimited field.
-        /// </summary>
-        /// <param name="destination">Remaining encode buffer.</param>
-        /// <param name="newsgroups">Newsgroups header value bytes. SP, HTAB, CR, and LF around each token are omitted.</param>
-        /// <returns>Bytes written. Empty tokens, including a trailing comma, are skipped.</returns>
-        /// <exception cref="ArgumentException">Thrown when <paramref name="destination"/> cannot hold a token.</exception>
-        private static int WriteNewsgroups(Span<byte> destination, ReadOnlySpan<byte> newsgroups)
-        {
-            var written = 0;
-            var remaining = newsgroups;
-            while (!remaining.IsEmpty)
-            {
-                var comma = remaining.IndexOf((byte)',');
-                var token = comma < 0 ? remaining : remaining[..comma];
-                remaining = comma < 0 ? default : remaining[(comma + 1)..];
-                token = TrimHeaderToken(token);
-                if (token.IsEmpty)
-                {
-                    continue;
-                }
-
-                written += WriteBytesField(destination[written..], FieldNewsgroups, token);
-            }
-
-            return written;
-        }
-
-        /// <summary>Drops leading and trailing SP, HTAB, CR, and LF from one newsgroup token.</summary>
-        /// <param name="value">Bytes between commas, or the whole value when there is no comma.</param>
-        /// <returns>A slice of <paramref name="value"/>.</returns>
-        private static ReadOnlySpan<byte> TrimHeaderToken(ReadOnlySpan<byte> value)
-        {
-            while (!value.IsEmpty && IsHeaderWhitespace(value[0]))
-            {
-                value = value[1..];
-            }
-
-            while (!value.IsEmpty && IsHeaderWhitespace(value[^1]))
-            {
-                value = value[..^1];
-            }
-
-            return value;
-        }
-
-        /// <summary>Returns whether <paramref name="value"/> is SP, HTAB, CR, or LF.</summary>
-        /// <param name="value">Byte to test.</param>
-        /// <returns><see langword="true"/> for those four bytes only.</returns>
-        private static bool IsHeaderWhitespace(byte value) =>
-            value is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n';
 
         /// <summary>Writes a protobuf key with wire type <see cref="WireVarint"/> and then <paramref name="value"/>.</summary>
         /// <param name="destination">Remaining encode buffer.</param>
@@ -314,6 +341,14 @@ namespace VectorNNTPD.Common.Articles.OverviewDb
             return written + value.Length;
         }
 
+        /// <summary>Writes a 64-bit varint field.</summary>
+        private static int WriteVarintField64(Span<byte> destination, int fieldNumber, ulong value)
+        {
+            var written = WriteKey(destination, fieldNumber, WireVarint);
+            written += WriteVarint64(destination[written..], value);
+            return written;
+        }
+
         /// <summary>Writes <c>(fieldNumber &lt;&lt; 3) | wireType</c> as a varint.</summary>
         /// <param name="destination">Remaining encode buffer.</param>
         /// <param name="fieldNumber">Protobuf field number.</param>
@@ -331,6 +366,30 @@ namespace VectorNNTPD.Common.Articles.OverviewDb
         /// <returns>Bytes written.</returns>
         /// <exception cref="ArgumentException">Thrown when a continuation or final byte would pass the end of <paramref name="destination"/>.</exception>
         private static int WriteVarint(Span<byte> destination, uint value)
+        {
+            var written = 0;
+            while (value >= 0x80)
+            {
+                if (written >= destination.Length)
+                {
+                    throw new ArgumentException("OverviewDB protobuf destination is too small.", nameof(destination));
+                }
+
+                destination[written++] = (byte)(value | 0x80);
+                value >>= 7;
+            }
+
+            if (written >= destination.Length)
+            {
+                throw new ArgumentException("OverviewDB protobuf destination is too small.", nameof(destination));
+            }
+
+            destination[written++] = (byte)value;
+            return written;
+        }
+
+        /// <summary>Writes an unsigned 64-bit protobuf varint.</summary>
+        private static int WriteVarint64(Span<byte> destination, ulong value)
         {
             var written = 0;
             while (value >= 0x80)

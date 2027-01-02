@@ -1,5 +1,5 @@
 using VectorNNTPD.Common.Core;
-using VectorNNTPD.TransitService.Redis;
+using VectorNNTPD.Common.Redis;
 
 namespace VectorNNTPD.TransitService.History
 {

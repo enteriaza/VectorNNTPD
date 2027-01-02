@@ -12,6 +12,8 @@ using VectorNNTPD.TransitService.Configuration;
 using VectorNNTPD.TransitService.Storage;
 using VectorNNTPD.TransitService.Tests.Fixtures;
 
+using VectorNNTPD.TransitService.Tests.TestDoubles;
+
 namespace VectorNNTPD.TransitService.Tests.Storage;
 
 public sealed class ArticlePlacementTests
@@ -599,6 +601,7 @@ public sealed class ArticlePlacementTests
             timeProvider: new FixedTime(Now),
             placement: client,
             placementRegistry: registry);
+        writer.OverviewMembershipSink ??= new AutoCompleteOverviewDbMembershipSink();
         await writer.StartAsync(CancellationToken.None);
         Assert.Equal(ArticleEnqueueResult.Accepted, await queue.EnqueueAsync(article, CancellationToken.None));
         queue.Complete();
@@ -619,6 +622,7 @@ public sealed class ArticlePlacementTests
             timeProvider: new FixedTime(Now),
             placement: client,
             placementRegistry: registry);
+        writer.OverviewMembershipSink ??= new AutoCompleteOverviewDbMembershipSink();
         await writer.StartAsync(CancellationToken.None);
         foreach (var article in articles)
         {
@@ -644,6 +648,7 @@ public sealed class ArticlePlacementTests
             timeProvider: new FixedTime(time ?? Now),
             placement: client,
             placementRegistry: registry);
+        writer.OverviewMembershipSink ??= new AutoCompleteOverviewDbMembershipSink();
         await writer.StartAsync(CancellationToken.None);
         Assert.Equal(ArticleEnqueueResult.Accepted, await queue.EnqueueAsync(article, CancellationToken.None));
         queue.Complete();
@@ -749,6 +754,7 @@ public sealed class ArticlePlacementTests
                 OverviewDbMinPublisherWorkers = 1,
                 OverviewDbMaxPublisherWorkers = 1,
             },
+            OverviewDbJournalDirectory = OverviewDbJournalTestSupport.CreateDirectory(),
         };
 
     private static StorageServerRegistry TwoTargets()

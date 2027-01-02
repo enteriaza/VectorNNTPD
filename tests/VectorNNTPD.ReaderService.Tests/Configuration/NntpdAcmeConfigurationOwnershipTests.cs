@@ -9,7 +9,7 @@ using VectorNNTPD.ReaderService.Hosting;
 using VectorNNTPD.ReaderService.Logging;
 using VectorNNTPD.ReaderService.NntpDb;
 using VectorNNTPD.ReaderService.RabbitMq;
-using VectorNNTPD.ReaderService.Redis;
+using VectorNNTPD.Common.Redis;
 using VectorNNTPD.ReaderService.Tests.Fixtures;
 using VectorNNTPD.ReaderService.Tests.TestDoubles;
 using VectorNNTPD.Common.Messaging.RabbitMq;

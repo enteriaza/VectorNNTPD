@@ -1,0 +1,71 @@
+{
+  "Numbering": {
+    "AllocatorPartitionCount": 256,
+    "BatchLingerMs": 2,
+    "BloomFilterFalsePositiveRate": 0.01,
+    "BloomFilterMemoryBytes": 536870912,
+    "CallbackBacklogLimit": 100000,
+    "CheckpointCompactionIntervalMs": 10000,
+    "CheckpointIntervalMs": 1000,
+    "CheckpointPartitionCount": 256,
+    "DataDirectory": "numbering",
+    "GracefulShutdownTimeout": "00:00:30",
+    "IdentityRetention": "00:00:00",
+    "LeaseSeconds": 15,
+    "Logging": {
+      "File": {
+        "Enabled": true,
+        "LogDir": "logs"
+      },
+      "Json": false,
+      "LogLevel": "Information",
+      "LogRetentionDays": 14,
+      "RabbitMQ": {
+        "Enabled": false,
+        "Exchange": "logs",
+        "RoutingKey": "numbering"
+      },
+      "Syslog": {
+        "Enabled": false,
+        "Host": "",
+        "Port": 514,
+        "Protocol": "Udp"
+      }
+    },
+    "MaxBatchRecords": 2048,
+    "MaxInFlight": 1024,
+    "MaxNmcbBodyBytes": 2097152,
+    "MaxNmibBodyBytes": 2097152,
+    "MaxNmobBodyBytes": 2097152,
+    "MembershipCleanupBatchSize": 10000,
+    "Prefetch": 256,
+    "PublicationTombstoneLimit": 256,
+    "PublishConfirmTimeout": "00:00:05",
+    "PublishConfirmWindow": 64,
+    "RangeReplenishThreshold": 2000,
+    "RangeSizeBusy": 50000,
+    "RangeSizeModerate": 25000,
+    "RangeSizeOrdinary": 10000,
+    "RangeSizeVeryBusy": 100000,
+    "StopHostOnUnexpectedServiceTermination": true
+  },
+  "OverviewDbSimulator": {
+    "BatchLingerMs": 2,
+    "CallbackDelayMs": 0,
+    "CommitDelayMs": 0,
+    "DataDirectory": "overviewdb-simulator",
+    "FailAfterCommitBeforeCallback": false,
+    "FailBeforeCommit": false,
+    "MaxBatchRecords": 2048,
+    "MaxConcurrentProcessing": 32,
+    "MaxNmcbBodyBytes": 2097152,
+    "MaxNmobBodyBytes": 2097152,
+    "Prefetch": 256,
+    "PublicationTombstoneLimit": 256,
+    "PublishConfirmTimeout": "00:00:05"
+  },
+  "Redis": {
+    "Host": [ "198.18.0.70" ],
+    "Port": 6379
+  }
+}

@@ -9,6 +9,12 @@
     <Project Path="src/VectorNNTPD.Common/VectorNNTPD.Common.csproj">
       <Platform Project="x64" />
     </Project>
+    <Project Path="src/VectorNNTPD.NumberingService/VectorNNTPD.NumberingService.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/VectorNNTPD.OverviewDbService/VectorNNTPD.OverviewDbService.csproj">
+      <Platform Project="x64" />
+    </Project>
     <Project Path="src/VectorNNTPD.ReaderService/VectorNNTPD.ReaderService.csproj">
       <Platform Project="x64" />
     </Project>
@@ -27,6 +33,12 @@
       <Platform Project="x64" />
     </Project>
     <Project Path="tests/VectorNNTPD.Common.Tests/VectorNNTPD.Common.Tests.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="tests/VectorNNTPD.NumberingService.Tests/VectorNNTPD.NumberingService.Tests.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="tests/VectorNNTPD.OverviewDbService.Tests/VectorNNTPD.OverviewDbService.Tests.csproj">
       <Platform Project="x64" />
     </Project>
     <Project Path="tests/VectorNNTPD.ReaderService.Tests/VectorNNTPD.ReaderService.Tests.csproj">

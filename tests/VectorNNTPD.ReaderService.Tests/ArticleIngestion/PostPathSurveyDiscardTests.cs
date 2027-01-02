@@ -32,7 +32,8 @@ public sealed class PostPathSurveyDiscardTests
         Assert.Equal(0, observed.Registry.ActiveCalls);
         Assert.Equal(0, observed.Placement.Calls);
         Assert.Equal(1, observed.Paths.WriteCalls);
-        Assert.Single(observed.Overview.Payloads);
+        Assert.Empty(observed.Overview.Payloads);
+        Assert.True(observed.Sink.Completed.Task.IsCompleted);
         Assert.Equal(0, observed.Queue.Count);
     }
 
@@ -46,7 +47,8 @@ public sealed class PostPathSurveyDiscardTests
         Assert.Equal(0, observed.Registry.ActiveCalls);
         Assert.Equal(0, observed.Placement.Calls);
         Assert.Equal(2, observed.Paths.WriteCalls);
-        Assert.Equal(2, observed.Overview.Payloads.Count);
+        Assert.Empty(observed.Overview.Payloads);
+        Assert.True(observed.Sink.Completed.Task.IsCompleted);
         Assert.Equal(0, observed.Queue.Count);
     }
 
@@ -57,6 +59,7 @@ public sealed class PostPathSurveyDiscardTests
         var registry = new CountingRegistry(EligibleRegistry());
         var paths = new CountingPathSurveyWriter();
         var overview = new RecordingOverviewDbHandoffPublisher();
+        var sink = new AutoCompleteOverviewDbMembershipSink();
         var writer = new IncomingSpoolWriterService(
             queue,
             Options.Create(new NntpdOptions
@@ -69,6 +72,7 @@ public sealed class PostPathSurveyDiscardTests
                     OverviewDbMaxPublisherWorkers = 1,
                     ScaleIntervalSeconds = 3600,
                 },
+                OverviewDbJournalDirectory = OverviewDbJournalTestSupport.CreateDirectory(),
             }),
             NullLogger<IncomingSpoolWriterService>.Instance,
             overviewHandoff: overview,
@@ -76,22 +80,27 @@ public sealed class PostPathSurveyDiscardTests
             placement: placement,
             placementRegistry: registry);
 
+        writer.OverviewMembershipSink = sink;
+
         await writer.StartAsync(CancellationToken.None);
         foreach (var article in articles)
         {
             Assert.Equal(ArticleEnqueueResult.Accepted, await queue.EnqueueAsync(article, CancellationToken.None));
         }
 
-        queue.Complete();
-        // Confirms are recorded after PublishAsync returns, while the worker is still
-        // running. Waiting here, before StopAsync, observes that signal. StopAsync's
-        // own budget must not be the observation window: once it expires, StopAsync
-        // abandons outstanding OverviewDB work and the confirm never arrives.
         using var confirmed = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await overview.WaitUntilConfirmedAsync(articles.Length, confirmed.Token);
+        while (paths.WriteCalls < articles.Length
+            || !sink.Completed.Task.IsCompleted
+            || writer.OverviewJournal!.GetPending().Length > 0)
+        {
+            confirmed.Token.ThrowIfCancellationRequested();
+            await Task.Delay(10, confirmed.Token);
+        }
+
+        queue.Complete();
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await writer.StopAsync(stop.Token);
-        return new Observed(queue, placement, registry, paths, overview);
+        return new Observed(queue, placement, registry, paths, overview, sink);
     }
 
     private static StorageServerRegistry EligibleRegistry()
@@ -108,7 +117,8 @@ public sealed class PostPathSurveyDiscardTests
         CountingPlacement Placement,
         CountingRegistry Registry,
         CountingPathSurveyWriter Paths,
-        RecordingOverviewDbHandoffPublisher Overview);
+        RecordingOverviewDbHandoffPublisher Overview,
+        AutoCompleteOverviewDbMembershipSink Sink);
 
     private sealed class CountingPlacement : IArticlePlacementClient
     {

@@ -10,10 +10,10 @@ This document describes the **current** implementation. It does not invent APIs,
 | Tests | `tests/VectorNNTPD.Common.Tests/Articles/` |
 | ArticleId hashing | `src/VectorNNTPD.Common/Articles/ArticleId.cs` |
 | OverviewDB protobuf + codec | `src/VectorNNTPD.Common/Articles/OverviewDb/` |
-| History identity reuse (same bytes, not a second hash) | `src/VectorNNTP.NNTPD/History/HistoryDigest.cs` |
-| OverviewDB RabbitMQ transport | `src/VectorNNTP.NNTPD/` (topology, confirms, expiration, AppId) |
+| History identity reuse (same bytes, not a second hash) | Reader and Transit history stores |
+| OverviewDB RabbitMQ transport | `src/VectorNNTPD.ReaderService/` and `src/VectorNNTPD.TransitService/` (topology, confirms, AppId) |
 
-NNTPD TAKETHIS, POST, and IHAVE construct an ArticleRecord before queue admission. NNTPD ingestion workers encode a compact protobuf OverviewDB handoff (`OverviewArticleV1` in `VectorNNTPD.Common`) and publish those bytes to RabbitMQ `overviewdb.queue`. RabbitMQ remains application-owned. ArticleRecord is **not** a serialization protocol of its own and is not wired into BackFiller ingestion, article-work RPC JSON, retention, storage, or transit.
+Reader and Transit TAKETHIS, POST, and IHAVE construct an ArticleRecord before queue admission. Ingestion workers canonicalise overview metadata, assign a durable producer sequence, and journal the compact protobuf OverviewDB handoff (`OverviewArticleV1` schema version 2 in `VectorNNTPD.Common`). RabbitMQ publication remains application-owned. ArticleRecord is **not** a serialization protocol of its own and is not wired into BackFiller ingestion, article-work RPC JSON, retention, storage, or transit.
 
 ---
 
@@ -605,9 +605,9 @@ It is **not** used by:
 - A serialized envelope of the full ArticleRecord / ArtData
 - Transit `MessageTypes` policy matching
 
-NNTPD ingestion encodes the Common OverviewDB protobuf subset (`OverviewArticleV1`) from CanonicalV1 field ranges and publishes those bytes on `overviewdb.queue`. That handoff does not serialize ArtData. RabbitMQ transport stays in NNTPD.
+Reader and Transit ingestion canonicalise the Common OverviewDB protobuf subset (`OverviewArticleV1` schema version 2), assign a durable producer sequence, journal the exact payload, and publish those bytes on `overviewdb.queue`. That handoff does not serialize ArtData. RabbitMQ transport stays in the publisher hosts.
 
-Overview header fields (`message_id`, `newsgroups`, `subject`, `from`, `date`, `references`) are protobuf **`bytes`**, not UTF-8 `string`. The codec copies the same ArtData octets the parser accepted (including `0x80`–`0xFF`). Decode must not run those fields through `Encoding.UTF8.GetString`, which would replace malformed UTF-8 with U+FFFD and break byte-for-byte round-trips. Length-delimited wire encoding is unchanged from when the schema labeled those fields `string`, so schema version stays `1` and existing payloads remain readable; consumers that UTF-8-decoded the old `string` labeling already corrupted non-UTF-8 values.
+Overview header fields (`message_id`, `newsgroups`, `subject`, `from`, `date`, `references`) are protobuf **`bytes`**, not UTF-8 `string`. Encode canonicalises CanonicalV1 metadata once: Message-ID is unfolded without rewriting, Subject/From/References are unfolded and remaining HTAB becomes SP, and newsgroup names are ASCII-lowercased. Decode must not run those fields through `Encoding.UTF8.GetString`, which would replace malformed UTF-8 with U+FFFD and break byte-for-byte round-trips. Schema version 2 adds `producer_id` and `producer_seq`. Unsupported schema versions are rejected.
 
 ### Future scope (not implemented)
 
@@ -624,7 +624,7 @@ Overview header fields (`message_id`, `newsgroups`, `subject`, `from`, `date`, `
 |---|---|---|
 | Record / factory | `Articles/ArticleRecord.cs`, `ArticleRecordFactory.cs` | `Articles/ArticleRecordTests.cs` |
 | ArtId | `Articles/ArticleId.cs` | `Articles/ArticleIdTests.cs`, NNTPD `History/HistoryDbTests.cs` |
-| OverviewDB protobuf | `Articles/OverviewDb/OverviewArticleV1.proto`, `OverviewArticleV1.cs`, `OverviewArticleV1Codec.cs` | `Articles/OverviewDb/OverviewArticleV1CodecTests.cs` |
+| OverviewDB protobuf | `Articles/OverviewDb/OverviewArticleV1.proto`, `OverviewArticleV1.cs`, `OverviewArticleV1Codec.cs`, `OverviewArticleCanonicaliser.cs`, `OverviewPublisherJournal.cs` | `Articles/OverviewDb/OverviewArticleV1CodecTests.cs`, `OverviewArticleCanonicaliserTests.cs`, `OverviewPublisherJournalTests.cs` |
 | ArtHash | `System.IO.Hashing.XxHash3` via factory | `Articles/ArticleRecordArtHashTests.cs` |
 | ArtType | `Articles/ArticleType.cs`, `ArticleTypeClassifier.cs` | `Articles/ArticleTypeClassifierTests.cs`, NNTPD classifier/IHAVE tests |
 | Parse / lines / References | `Articles/Parsing/NntpArticleParser.cs`, `NntpArticleParserContracts.cs` | `Articles/Parsing/NntpArticleParserTests.cs` |

@@ -1,7 +1,7 @@
 using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using VectorNNTPD.ReaderService.History;
-using VectorNNTPD.ReaderService.Redis;
+using VectorNNTPD.Common.Redis;
 using VectorNNTPD.ReaderService.Tests.TestDoubles;
 
 namespace VectorNNTPD.ReaderService.Tests.History;

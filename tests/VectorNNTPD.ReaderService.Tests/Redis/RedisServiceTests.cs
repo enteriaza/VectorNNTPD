@@ -1,8 +1,8 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using VectorNNTPD.ReaderService.Configuration;
-using VectorNNTPD.ReaderService.Redis;
+using VectorNNTPD.Common.Redis;
 using VectorNNTPD.ReaderService.Tests.TestDoubles;
+using VectorNNTPD.Common.Configuration;
 
 namespace VectorNNTPD.ReaderService.Tests.Redis;
 

@@ -10,6 +10,9 @@ using VectorNNTPD.TransitService.Networking.Proxy;
 using VectorNNTPD.TransitService.Session.Framing;
 using VectorNNTPD.TransitService.Tests.Fixtures;
 using VectorNNTPD.Common.Networking.Proxy;
+
+using VectorNNTPD.TransitService.Tests.TestDoubles;
+
 namespace VectorNNTPD.TransitService.Tests.ArticleIngestion;
 
 public sealed class IhaveArticleInterpreterTests
@@ -59,8 +62,9 @@ public sealed class IhaveArticleInterpreterTests
         var queue = new ArticleIngestionQueue(new ArticleIngestionOptions { QueueCapacity = 4 });
         var writer = new IncomingSpoolWriterService(
             queue,
-            Options.Create(new NntpdOptions { ArticleIngestion = new ArticleIngestionOptions() }),
+            Options.Create(new NntpdOptions { ArticleIngestion = new ArticleIngestionOptions(), OverviewDbJournalDirectory = OverviewDbJournalTestSupport.CreateDirectory() }),
             NullLogger<IncomingSpoolWriterService>.Instance);
+        writer.OverviewMembershipSink ??= new AutoCompleteOverviewDbMembershipSink();
         await writer.StartAsync(CancellationToken.None);
 
         var ihave = CanonicalArticleText.CreateQueued("<ihave@example.com>", InboundArticleProducer.IHave, ".foo\r\n");
@@ -87,8 +91,9 @@ public sealed class IhaveArticleInterpreterTests
         var queue = new ArticleIngestionQueue(new ArticleIngestionOptions { QueueCapacity = 4 });
         var writer = new IncomingSpoolWriterService(
             queue,
-            Options.Create(new NntpdOptions { ArticleIngestion = new ArticleIngestionOptions() }),
+            Options.Create(new NntpdOptions { ArticleIngestion = new ArticleIngestionOptions(), OverviewDbJournalDirectory = OverviewDbJournalTestSupport.CreateDirectory() }),
             NullLogger<IncomingSpoolWriterService>.Instance);
+        writer.OverviewMembershipSink ??= new AutoCompleteOverviewDbMembershipSink();
         await writer.StartAsync(CancellationToken.None);
 
         var created = ArticleRecordIngress.TryCreateFromDestuffed(
