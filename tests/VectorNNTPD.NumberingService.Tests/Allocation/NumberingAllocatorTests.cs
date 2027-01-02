@@ -87,7 +87,27 @@ namespace VectorNNTPD.NumberingService.Tests.Allocation
             }
         }
 
-        /// <summary>Concurrent allocations on one group produce the unique sequence 1 through 32.</summary>
+        /// <summary>Concurrent allocations of the same identity return one article number.</summary>
+        [Fact]
+        public async Task ConcurrentDuplicateAllocations_ReturnTheSameNumber()
+        {
+            var (_, _, allocator, identities) = await NumberingTestSupport.OpenAllocatorAsync(1_000, "alt.test");
+            try
+            {
+                var tasks = Enumerable.Range(0, 16)
+                    .Select(_ => NumberingTestSupport.AllocateAsync(allocator, "<concurrent-dup@example.test>", 1, "alt.test"))
+                    .ToArray();
+                var results = await Task.WhenAll(tasks);
+                var numbers = results.Select(static result => result.Allocations[0].ArticleNumber).Distinct().ToArray();
+                Assert.Single(numbers);
+                Assert.Equal(1, identities.Count);
+            }
+            finally
+            {
+                identities.Dispose();
+            }
+        }
+
         /// <summary>Concurrent allocations of distinct identities in one group produce 32 unique numbers from 1 through 32.</summary>
         [Fact]
         public async Task ConcurrentAllocations_RemainUnique()

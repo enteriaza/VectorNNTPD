@@ -9,7 +9,7 @@ The suite covers codec contracts, allocator identity, checkpoint durability, hea
 | Area | Files | Kind |
 |---|---|---|
 | Codecs and identity | `Contracts/*`, `Identity/GroupNameTests.cs` | Unit |
-| Allocator and membership index | `Allocation/*`, `Callbacks/*` | Unit |
+| Allocator and membership index | `Allocation/*`, `Callbacks/*` | Unit, including incomplete producer-sequence reuse rejection |
 | Checkpoints | `Checkpoint/NumberingCheckpointTests.cs` | Unit, including durable flush and recovery |
 | Publication settlement | `Publication/*` | Unit |
 | Configuration | `Configuration/*` | Unit |
@@ -37,6 +37,11 @@ Live tests skip by default. They are not Windows-only.
 | `VECTORNNTP_NUMBERING_BENCH_WARMUP_SECONDS` | Benchmark warmup. Default `10`. |
 | `VECTORNNTP_NUMBERING_BENCH_SECONDS` | Benchmark measure window. Default `30`. |
 | `VECTORNNTP_NUMBERING_BENCH_INFLIGHT` | Producer inflight. Default depends on the selected benchmark method. |
+| `VECTORNNTP_NUMBERING_SOAK` | Set to `1` to run the standalone NumberingService process soak. |
+| `VECTORNNTP_NUMBERING_SOAK_WARMUP_SECONDS` | Standalone soak warmup. Default `10`. |
+| `VECTORNNTP_NUMBERING_SOAK_SECONDS` | Standalone soak measure window. Default `1800`. |
+
+The standalone soak records membership and allocator WAL-index `mxFrame`, backfilled frames, and remaining frames from the SHM files, plus dead-letter queue depth. Those SHM reads do not issue a checkpoint. After the measure window the process is stopped, `membership.sqlite` is reopened, and a PASSIVE checkpoint records busy/log/checkpointed frames.
 
 Never print connection strings or passwords from these variables.
 
@@ -66,6 +71,10 @@ Use the same `-p:Platform=x64` on a `--no-build` test as on the preceding build.
 `NumberingCheckpointTests` write partitioned checkpoint files, compact them, and reload latest records. Recovery tests combine checkpoint state with durable `reserved_high` and require that an unprovable range is abandoned rather than reused.
 
 Live recovery tests abort the numbering broker connection and require the next article to keep a unique number.
+
+Live settlement tests publish a valid article, a malformed NMIB envelope, and a malformed NMCB envelope, then compare process-local ACK, NACK-with-requeue, reject-without-requeue, and dead-letter queue state with broker observations. A lost-ownership case requires input NACK with requeue. A blocked membership writer requires callback NACK with requeue.
+
+Membership WAL tests read `membership.sqlite-shm` for `mxFrame` and backfilled frames without issuing a checkpoint, confirm the writer still uses `synchronous=FULL` and the SQLite default `wal_autocheckpoint` of 1000, then run a PASSIVE checkpoint and reopen after dispose.
 
 ## Benchmark
 

@@ -472,6 +472,13 @@ namespace VectorNNTPD.NumberingService.Catalogue
             {
                 throw new InvalidOperationException("Numbering membership SQLite schema is incomplete.");
             }
+
+            using var articles = connection.CreateCommand();
+            articles.CommandText = "SELECT COUNT(*) FROM pragma_table_info('article_operations');";
+            if (articles.ExecuteScalar() is not long articleColumns || articleColumns != 5)
+            {
+                throw new InvalidOperationException("Numbering membership SQLite article-operation schema is incomplete.");
+            }
         }
 
         /// <summary>

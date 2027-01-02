@@ -10,6 +10,91 @@ namespace VectorNNTPD.NumberingService.Tests.Allocation
     /// <summary>Exact membership identity, Bloom acceleration, restart recovery, and retention behaviour.</summary>
     public sealed class MembershipIndexTests
     {
+        /// <summary>Permanent retention keeps the insert-maintained count across the cleanup tick.</summary>
+        [Fact]
+        public async Task PermanentRetention_ExpireKeepsInsertCount()
+        {
+            var (_, _, allocator, identities) = await NumberingTestSupport.OpenAllocatorAsync(100, "alt.test");
+            try
+            {
+                await NumberingTestSupport.AllocateAsync(allocator, "<permanent-count@example.test>", 1, "alt.test");
+                Assert.Equal(1, identities.Count);
+                Assert.Equal(0, identities.Expire());
+                Assert.Equal(1, identities.Count);
+            }
+            finally
+            {
+                identities.Dispose();
+            }
+        }
+
+        /// <summary>Membership writes use <c>synchronous=FULL</c> so a successful commit is fsynced before acknowledgement.</summary>
+        [Fact]
+        public void MembershipStore_OpensWithSynchronousFull()
+        {
+            var directory = NumberingTestSupport.CreateTempDirectory();
+            using var store = new MembershipStore(Path.Combine(directory, MembershipIndex.DatabaseFileName));
+            Assert.Equal(2, store.QuerySynchronous());
+        }
+
+        /// <summary>
+        /// WAL autocheckpoint stays at the SQLite default, SHM observation reports remaining frames,
+        /// PASSIVE checkpoint copies those frames, and dispose truncates the WAL for recovery.
+        /// </summary>
+        [Fact]
+        public async Task MembershipWal_CheckpointProgressIsObservableAndSurvivesReopen()
+        {
+            var directory = NumberingTestSupport.CreateTempDirectory();
+            var databasePath = Path.Combine(directory, MembershipIndex.DatabaseFileName);
+            var identities = NumberingTestSupport.OpenMembershipIndex(directory);
+            try
+            {
+                var catalogue = new VectorNNTPD.NumberingService.Catalogue.InMemoryNumberingCatalogue();
+                catalogue.AddGroup("wal.test");
+                var lease = await catalogue.TakeOwnershipAsync(Guid.NewGuid(), TimeSpan.FromMinutes(5), CancellationToken.None);
+                var allocator = new NumberingAllocator(catalogue, NumberingTestSupport.CreateAllocatorOptions(100), TimeProvider.System, identities);
+                allocator.SetLease(lease);
+
+                for (var i = 1; i <= 32; i++)
+                {
+                    await NumberingTestSupport.AllocateAsync(allocator, "<wal-" + i + "@example.test>", (ulong)i, "wal.test");
+                }
+
+                Assert.True(SqliteWalIndexSnapshot.TryRead(databasePath, out var before), "Membership WAL index was not readable.");
+                Assert.True(before.MxFrame > 0);
+                var checkpoint = identities.CheckpointPassive();
+                Assert.Equal(0, checkpoint.Busy);
+                Assert.True(checkpoint.LogPages >= 0);
+                Assert.Equal(checkpoint.LogPages, checkpoint.CheckpointedPages);
+                Assert.True(SqliteWalIndexSnapshot.TryRead(databasePath, out var after), "Membership WAL index was not readable after checkpoint.");
+                Assert.Equal(0u, after.RemainingFrames);
+                Assert.Equal(32, identities.Count);
+            }
+            finally
+            {
+                identities.Dispose();
+            }
+
+            using (var store = new MembershipStore(databasePath))
+            {
+                Assert.Equal(2, store.QuerySynchronous());
+                Assert.Equal(1000, store.QueryWalAutocheckpoint());
+            }
+
+            var walPath = databasePath + "-wal";
+            Assert.True(!File.Exists(walPath) || new FileInfo(walPath).Length <= 32);
+
+            var restored = NumberingTestSupport.OpenMembershipIndex(directory);
+            try
+            {
+                Assert.Equal(32, restored.Count);
+            }
+            finally
+            {
+                restored.Dispose();
+            }
+        }
+
         /// <summary>A new identity is stored and a later lookup returns the original article number.</summary>
         [Fact]
         public async Task NewIdentity_IsInsertedAndLookedUpExactly()
@@ -410,7 +495,7 @@ namespace VectorNNTPD.NumberingService.Tests.Allocation
                       schema_name TEXT NOT NULL PRIMARY KEY,
                       schema_version INTEGER NOT NULL
                     );
-                    INSERT INTO membership_schema(schema_name, schema_version) VALUES ('membership', 1);
+                    INSERT INTO membership_schema(schema_name, schema_version) VALUES ('membership', 2);
                     CREATE TABLE memberships (
                       group_octets BLOB NOT NULL,
                       message_id_octets BLOB NOT NULL,
@@ -539,6 +624,30 @@ namespace VectorNNTPD.NumberingService.Tests.Allocation
                 Assert.Equal(1, identities.Count);
                 Assert.True(identities.TryGet(record.Identity, record.GroupOctets, record.MessageIdOctets, out var found));
                 Assert.Equal(4UL, found!.ArticleNumber);
+                Assert.Equal(1, identities.CountIncompleteArticles());
+            }
+            finally
+            {
+                identities.Dispose();
+            }
+        }
+
+        /// <summary>An incomplete producer sequence cannot accept a different identity on insert.</summary>
+        [Fact]
+        public void IncompleteProducerSeq_InsertOfDifferentIdentity_FailsClosed()
+        {
+            var identities = NumberingTestSupport.OpenMembershipIndex(NumberingTestSupport.CreateTempDirectory());
+            try
+            {
+                var original = CreateRecord("<seq-store-original@example.test>", 4, 9);
+                identities.Insert([original]);
+                var reused = CreateRecord("<seq-store-reused@example.test>", 5, 9);
+                var error = Assert.Throws<InvalidOperationException>(() => identities.Insert([reused]));
+                Assert.Equal("Producer sequence is still incomplete.", error.Message);
+                Assert.True(identities.TryGet(original.Identity, original.GroupOctets, original.MessageIdOctets, out var stored));
+                Assert.Equal(4UL, stored!.ArticleNumber);
+                Assert.False(identities.TryGet(reused.Identity, reused.GroupOctets, reused.MessageIdOctets, out _));
+                Assert.Equal(1, identities.CountIncompleteArticles());
             }
             finally
             {

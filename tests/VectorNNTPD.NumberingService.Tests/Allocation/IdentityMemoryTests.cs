@@ -399,6 +399,201 @@ namespace VectorNNTPD.NumberingService.Tests.Allocation
             }
         }
 
+        /// <summary>
+        /// Measures retained managed memory for the membership index and the in-process OverviewDB simulator.
+        /// Skips unless <c>VECTORNNTP_NUMBERING_MEMORY=1</c>. Writes local evidence under <c>.artifacts/numbering-bench</c>.
+        /// </summary>
+        [Fact]
+        public void MembershipAndSimulatorMemory_ReportsRetainedBytesByComponent()
+        {
+            if (!string.Equals(Environment.GetEnvironmentVariable("VECTORNNTP_NUMBERING_MEMORY"), "1", StringComparison.Ordinal))
+            {
+                Assert.Skip("Set VECTORNNTP_NUMBERING_MEMORY=1 to run membership and simulator memory measurements.");
+            }
+
+            const int count = 200_000;
+            var reportDirectory = Path.Combine(FindRepositoryRoot(), ".artifacts", "numbering-bench");
+            Directory.CreateDirectory(reportDirectory);
+            var membership = MeasureMembershipIndexMemory(count);
+            var simulator = MeasureSimulatorMemory(count);
+            File.WriteAllText(
+                Path.Combine(reportDirectory, "memory-breakdown.txt"),
+                membership + Environment.NewLine + simulator + Environment.NewLine);
+        }
+
+        /// <summary>Inserts memberships and records managed heap, working set, SQLite cache, and database bytes.</summary>
+        private static string MeasureMembershipIndexMemory(int count)
+        {
+            var directory = NumberingTestSupport.CreateTempDirectory();
+            var identities = NumberingTestSupport.OpenMembershipIndex(directory, bloomMemoryBytes: 8L * 1024 * 1024);
+            try
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                var heapBefore = GC.GetTotalMemory(forceFullCollection: true);
+                var workingBefore = Process.GetCurrentProcess().WorkingSet64;
+                const int batchSize = 256;
+                var batch = new List<VectorNNTPD.NumberingService.Allocation.AllocationRecord>(batchSize);
+                var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                for (var i = 0; i < count; i++)
+                {
+                    batch.Add(CreateMemoryRecord(i, now));
+                    if (batch.Count == batchSize)
+                    {
+                        identities.Insert(batch);
+                        batch.Clear();
+                    }
+                }
+
+                if (batch.Count > 0)
+                {
+                    identities.Insert(batch);
+                }
+
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                var heapAfter = GC.GetTotalMemory(forceFullCollection: true);
+                var process = Process.GetCurrentProcess();
+                process.Refresh();
+                var sqlite = ReadMembershipSqliteMemory(identities.DatabasePath);
+                return string.Join(
+                    ';',
+                    "component=membership_index",
+                    $"count={identities.Count}",
+                    $"bloom_bytes={identities.Bloom.MemoryBytes}",
+                    $"database_bytes={identities.DatabaseBytes}",
+                    $"bytes_per_identity_disk={identities.DatabaseBytes / (double)Math.Max(1, identities.Count):F1}",
+                    $"heap_before={heapBefore}",
+                    $"heap_after_forced={heapAfter}",
+                    $"heap_delta={heapAfter - heapBefore}",
+                    $"heap_bytes_per_identity={(heapAfter - heapBefore) / (double)count:F1}",
+                    $"working_set_before={workingBefore}",
+                    $"working_set_after={process.WorkingSet64}",
+                    sqlite);
+            }
+            finally
+            {
+                identities.Dispose();
+            }
+        }
+
+        /// <summary>Commits simulator memberships and records retained managed heap per membership.</summary>
+        private static string MeasureSimulatorMemory(int count)
+        {
+            var directory = NumberingTestSupport.CreateTempDirectory();
+            using var store = new VectorNNTPD.NumberingService.Simulator.SimulatorStore(directory);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            var heapBefore = GC.GetTotalMemory(forceFullCollection: true);
+            var workingBefore = Process.GetCurrentProcess().WorkingSet64;
+            for (var i = 0; i < count; i++)
+            {
+                store.Commit(CreateSimulatorNmob((ulong)i + 1, $"<sim{i}@example.test>"));
+                if ((i + 1) % 1024 == 0)
+                {
+                    store.MarkDispatched(store.LoadPending(1024).ConvertAll(static row => row.Id));
+                }
+            }
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            var heapAfter = GC.GetTotalMemory(forceFullCollection: true);
+            var process = Process.GetCurrentProcess();
+            process.Refresh();
+            var logBytes = new FileInfo(Path.Combine(directory, "simulator.log")).Length;
+            return string.Join(
+                ';',
+                "component=overviewdb_simulator",
+                $"count={store.MembershipCount}",
+                $"log_bytes={logBytes}",
+                $"heap_before={heapBefore}",
+                $"heap_after_forced={heapAfter}",
+                $"heap_delta={heapAfter - heapBefore}",
+                $"heap_bytes_per_membership={(heapAfter - heapBefore) / (double)count:F1}",
+                $"working_set_before={workingBefore}",
+                $"working_set_after={process.WorkingSet64}");
+        }
+
+        /// <summary>Reads SQLite page and cache pragmas from the membership database.</summary>
+        private static string ReadMembershipSqliteMemory(string databasePath)
+        {
+            using var connection = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            {
+                DataSource = databasePath,
+                Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadOnly,
+                Pooling = false,
+            }.ConnectionString);
+            connection.Open();
+            return string.Join(
+                ';',
+                $"sqlite_page_size={Scalar(connection, "PRAGMA page_size;")}",
+                $"sqlite_page_count={Scalar(connection, "PRAGMA page_count;")}",
+                $"sqlite_cache_size={Scalar(connection, "PRAGMA cache_size;")}",
+                $"sqlite_mmap_size={Scalar(connection, "PRAGMA mmap_size;")}",
+                $"sqlite_freelist_count={Scalar(connection, "PRAGMA freelist_count;")}");
+        }
+
+        /// <summary>Executes one scalar SQLite pragma.</summary>
+        private static object Scalar(Microsoft.Data.Sqlite.SqliteConnection connection, string sql)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            return command.ExecuteScalar() ?? 0;
+        }
+
+        /// <summary>Creates a membership record for the memory measurement.</summary>
+        private static VectorNNTPD.NumberingService.Allocation.AllocationRecord CreateMemoryRecord(int index, long allocatedUnixMs)
+        {
+            var group = "alt.test"u8.ToArray();
+            var messageIdOctets = System.Text.Encoding.ASCII.GetBytes($"<memcap{index}@example.test>");
+            var groupHash = new byte[VectorNNTPD.Common.Messaging.Numbering.NumberingLimits.HashLength];
+            var messageHash = new byte[VectorNNTPD.Common.Messaging.Numbering.NumberingLimits.HashLength];
+            var identity = new byte[VectorNNTPD.Common.Messaging.Numbering.NumberingLimits.IdentityLength];
+            VectorNNTPD.Common.Messaging.Numbering.NumberingIdentity.HashGroup(group, groupHash);
+            VectorNNTPD.Common.Messaging.Numbering.NumberingIdentity.HashMessageId(messageIdOctets, messageHash);
+            VectorNNTPD.Common.Messaging.Numbering.NumberingIdentity.WriteIdentity(groupHash, messageHash, identity);
+            return new VectorNNTPD.NumberingService.Allocation.AllocationRecord
+            {
+                Identity = identity,
+                ArticleNumber = (ulong)index + 1,
+                AllocationGeneration = (ulong)index + 1,
+                OwnerGeneration = 1,
+                ProducerId = 1,
+                ProducerSeq = (ulong)index + 1,
+                AllocatedUnixMs = allocatedUnixMs,
+                State = VectorNNTPD.NumberingService.Allocation.AllocationState.Allocated,
+                GroupOctets = group,
+                MessageIdOctets = messageIdOctets,
+                GroupHash = groupHash,
+                MessageIdHash = messageHash,
+                OverviewPayload = NumberingTestSupport.EncodeOverview($"<memcap{index}@example.test>", "alt.test"),
+            };
+        }
+
+        /// <summary>Builds one simulator NMOB record for <c>alt.test</c>.</summary>
+        private static VectorNNTPD.Common.Messaging.Numbering.NmobRecord CreateSimulatorNmob(ulong article, string messageId)
+        {
+            var payload = NumberingTestSupport.EncodeOverview(messageId, article, "alt.test");
+            var groupHash = new byte[32];
+            var messageHash = new byte[32];
+            VectorNNTPD.Common.Messaging.Numbering.NumberingIdentity.HashGroup("alt.test"u8, groupHash);
+            VectorNNTPD.Common.Messaging.Numbering.NumberingIdentity.HashMessageId(System.Text.Encoding.ASCII.GetBytes(messageId), messageHash);
+            return new VectorNNTPD.Common.Messaging.Numbering.NmobRecord
+            {
+                OwnerGeneration = 1,
+                AllocationGeneration = article,
+                ArticleNumber = article,
+                GroupHash = groupHash,
+                MessageIdHash = messageHash,
+                GroupOctets = "alt.test"u8.ToArray(),
+                OverviewPayload = payload,
+            };
+        }
+
         /// <summary>Walks parents of the test output directory until <c>VectorNNTPD.slnx</c> is found.</summary>
         /// <returns>The repository root that contains <c>VectorNNTPD.slnx</c>.</returns>
         /// <exception cref="InvalidOperationException">The solution file was not found above the test output directory.</exception>

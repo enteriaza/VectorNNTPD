@@ -9,21 +9,25 @@ namespace VectorNNTPD.NumberingService.Allocation
     /// </summary>
     /// <remarks>
     /// Identity is the complete group octets and Message-ID octets. Hashes are stored only as
-    /// accelerators and replay metadata. WAL with <c>synchronous=NORMAL</c> is used because this
-    /// database is not allocator coordination state. Concurrent inserts are group-committed so the
-    /// allocation path does not open one durable transaction per article.
-    /// A process crash retains committed WAL pages. Power loss can drop the last NORMAL commits.
+    /// accelerators and replay metadata. WAL with <c>synchronous=FULL</c> fsyncs each membership
+    /// commit before the caller continues. Input acknowledgement follows membership publication, and
+    /// callback acknowledgement follows confirmation commit, so membership durability must survive
+    /// power loss as well as process crash. Concurrent inserts are group-committed so the allocation
+    /// path does not open one durable transaction per article.
     /// </remarks>
     internal sealed class MembershipStore : IDisposable
     {
         /// <summary>Required schema version for this implementation.</summary>
-        internal const int SchemaVersion = 1;
+        internal const int SchemaVersion = 2;
 
         /// <summary>Busy wait applied to SQLite lock contention.</summary>
         internal const int BusyTimeoutMs = 5_000;
 
         /// <summary>Maximum insert batches combined into one writer commit.</summary>
         private const int MaxCommitBatch = 128;
+
+        /// <summary>Maximum confirmation marks combined into one confirmation commit.</summary>
+        private const int MaxConfirmCommitMarks = 4_096;
 
         /// <summary>Absolute database path.</summary>
         private readonly string _databasePath;
@@ -40,8 +44,20 @@ namespace VectorNNTPD.NumberingService.Allocation
         /// <summary>1 while a caller is committing the pending insert queue.</summary>
         private int _committing;
 
+        /// <summary>Pending confirmation requests waiting for the next group commit.</summary>
+        private readonly Queue<PendingConfirm> _pendingConfirm = new();
+
+        /// <summary>1 while a caller is committing the pending confirmation queue.</summary>
+        private int _confirming;
+
         /// <summary>Open writer connection. Null after dispose.</summary>
         private SqliteConnection? _writerConnection;
+
+        /// <summary>
+        /// Dedicated confirmation connection. Kept off the insert writer lock so callback confirmation
+        /// does not serialize behind membership group-commit bookkeeping.
+        /// </summary>
+        private SqliteConnection? _confirmConnection;
 
         /// <summary>Prepared insert command owned by the writer connection.</summary>
         private SqliteCommand? _insertCommand;
@@ -52,11 +68,35 @@ namespace VectorNNTPD.NumberingService.Allocation
         /// <summary>Prepared expired-row replacement command owned by the writer connection.</summary>
         private SqliteCommand? _replaceCommand;
 
+        /// <summary>Prepared first-confirmation command owned by the confirmation connection.</summary>
+        private SqliteCommand? _confirmCommand;
+
+        /// <summary>Prepared article-operation insert owned by the writer connection.</summary>
+        private SqliteCommand? _articleInsertCommand;
+
+        /// <summary>Prepared article-operation lookup owned by the writer connection.</summary>
+        private SqliteCommand? _articleLookupCommand;
+
+        /// <summary>Prepared article-operation confirmation update owned by the confirmation connection.</summary>
+        private SqliteCommand? _articleConfirmCommand;
+
         /// <summary>1 after dispose begins.</summary>
         private int _disposed;
 
         /// <summary>1 while the store is usable.</summary>
         private int _healthy = 1;
+
+        /// <summary>Completed insert group-commit transactions.</summary>
+        private long _insertCommits;
+
+        /// <summary>Insert requests covered by completed group-commit transactions.</summary>
+        private long _insertCommitRequests;
+
+        /// <summary>Completed confirmation group-commit transactions.</summary>
+        private long _confirmCommits;
+
+        /// <summary>Confirmation marks covered by completed group-commit transactions.</summary>
+        private long _confirmCommitMarks;
 
         /// <summary>Opens or creates the membership database, verifies schema, and starts the writer.</summary>
         /// <param name="databasePath">Absolute path of <c>membership.sqlite</c>.</param>
@@ -81,6 +121,44 @@ namespace VectorNNTPD.NumberingService.Allocation
 
         /// <summary>Gets whether the store is still usable after open and subsequent operations.</summary>
         internal bool IsHealthy => Volatile.Read(ref _healthy) == 1 && Volatile.Read(ref _disposed) == 0;
+
+        /// <summary>Gets completed insert group-commit transactions.</summary>
+        internal long InsertCommits => Interlocked.Read(ref _insertCommits);
+
+        /// <summary>Gets insert requests covered by completed group-commit transactions.</summary>
+        internal long InsertCommitRequests => Interlocked.Read(ref _insertCommitRequests);
+
+        /// <summary>Gets completed confirmation group-commit transactions.</summary>
+        internal long ConfirmCommits => Interlocked.Read(ref _confirmCommits);
+
+        /// <summary>Gets confirmation marks covered by completed group-commit transactions.</summary>
+        internal long ConfirmCommitMarks => Interlocked.Read(ref _confirmCommitMarks);
+
+        /// <summary>Reads the writer-connection <c>PRAGMA synchronous</c> value. FULL is 2.</summary>
+        /// <returns>The SQLite synchronous mode currently applied to membership writes.</returns>
+        internal int QuerySynchronous()
+        {
+            ThrowIfUnhealthy();
+            lock (_writeGate)
+            {
+                using var command = Writer.CreateCommand();
+                command.CommandText = "PRAGMA synchronous;";
+                return Convert.ToInt32(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
+            }
+        }
+
+        /// <summary>Reads the writer-connection <c>PRAGMA wal_autocheckpoint</c> value. SQLite default is 1000 pages.</summary>
+        /// <returns>The autocheckpoint threshold in WAL frames.</returns>
+        internal int QueryWalAutocheckpoint()
+        {
+            ThrowIfUnhealthy();
+            lock (_writeGate)
+            {
+                using var command = Writer.CreateCommand();
+                command.CommandText = "PRAGMA wal_autocheckpoint;";
+                return Convert.ToInt32(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
+            }
+        }
 
         /// <summary>Looks up one unexpired identity by exact group and Message-ID octets.</summary>
         /// <param name="groupOctets">Exact UTF-8 group octets.</param>
@@ -115,28 +193,25 @@ namespace VectorNNTPD.NumberingService.Allocation
             return true;
         }
 
-        /// <summary>Looks up article number and generation for callback confirmation without loading the overview payload.</summary>
+        /// <summary>Looks up confirmation fields without loading the overview payload.</summary>
         /// <param name="groupOctets">Exact UTF-8 group octets.</param>
         /// <param name="messageIdOctets">Exact Message-ID octets.</param>
         /// <param name="cutoffUnixMs">Identities allocated at or before this timestamp are treated as expired.</param>
-        /// <param name="articleNumber">Stored article number when lookup succeeds.</param>
-        /// <param name="allocationGeneration">Stored allocation generation when lookup succeeds.</param>
+        /// <param name="confirmation">Stored confirmation fields when lookup succeeds.</param>
         /// <returns><see langword="true"/> when an unexpired exact identity is present.</returns>
         internal bool TryGetConfirmation(
             ReadOnlySpan<byte> groupOctets,
             ReadOnlySpan<byte> messageIdOctets,
             long cutoffUnixMs,
-            out ulong articleNumber,
-            out ulong allocationGeneration)
+            out MembershipConfirmation confirmation)
         {
-            articleNumber = 0;
-            allocationGeneration = 0;
+            confirmation = default;
             ThrowIfUnhealthy();
             using var connection = OpenPooledConnection();
             using var command = connection.CreateCommand();
             command.CommandText =
                 """
-                SELECT article_number, allocation_generation
+                SELECT article_number, allocation_generation, allocation_state, allocated_unix_ms, producer_id, producer_seq
                 FROM memberships
                 WHERE group_octets = $group AND message_id_octets = $msgid AND allocated_unix_ms > $cutoff;
                 """;
@@ -149,16 +224,250 @@ namespace VectorNNTPD.NumberingService.Allocation
                 return false;
             }
 
-            articleNumber = NumberingSqliteBinary.DecodeUInt64(ReadBlob(reader, 0));
-            allocationGeneration = NumberingSqliteBinary.DecodeUInt64(ReadBlob(reader, 1));
+            confirmation = new MembershipConfirmation(
+                NumberingSqliteBinary.DecodeUInt64(ReadBlob(reader, 0)),
+                NumberingSqliteBinary.DecodeUInt64(ReadBlob(reader, 1)),
+                (AllocationState)reader.GetInt32(2),
+                reader.GetInt64(3),
+                NumberingSqliteBinary.DecodeUInt64(ReadBlob(reader, 4)),
+                NumberingSqliteBinary.DecodeUInt64(ReadBlob(reader, 5)));
             return true;
+        }
+
+        /// <summary>
+        /// Marks matching memberships <see cref="AllocationState.Confirmed"/> and reports first membership
+        /// confirmation plus article-operation completion.
+        /// </summary>
+        /// <param name="marks">Matched identities from one callback batch. Duplicate keys in one batch confirm once.</param>
+        /// <returns>
+        /// Outcomes aligned with <paramref name="marks"/>. A membership is first-confirmed only when that identity
+        /// changed from a non-confirmed state to <see cref="AllocationState.Confirmed"/>. An article completes only
+        /// when that first confirmation makes the durable confirmed count equal the allocated membership count.
+        /// </returns>
+        /// <remarks>
+        /// Confirmation is durable membership and article-operation state. Redelivered callbacks that match an
+        /// already confirmed identity leave both rows unchanged. Membership confirmation and article completion
+        /// commit in one transaction so a crash cannot persist one without the other. Concurrent confirmation
+        /// requests are group-committed so <c>synchronous=FULL</c> does not fsync once per callback delivery.
+        /// </remarks>
+        internal MembershipConfirmOutcome[] MarkConfirmed(IReadOnlyList<MembershipConfirmMark> marks)
+        {
+            ArgumentNullException.ThrowIfNull(marks);
+            if (marks.Count == 0)
+            {
+                return [];
+            }
+
+            ThrowIfUnhealthy();
+            var pending = new PendingConfirm(marks);
+            lock (_pendingConfirm)
+            {
+                ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
+                _pendingConfirm.Enqueue(pending);
+            }
+
+            if (Interlocked.CompareExchange(ref _confirming, 1, 0) == 0)
+            {
+                CommitPendingConfirms();
+            }
+
+            pending.Wait();
+            try
+            {
+                if (pending.Error is not null)
+                {
+                    throw pending.Error;
+                }
+
+                return pending.Outcomes;
+            }
+            finally
+            {
+                pending.Dispose();
+            }
+        }
+
+        /// <summary>Commits queued confirmation requests until the pending queue is empty.</summary>
+        private void CommitPendingConfirms()
+        {
+            while (true)
+            {
+                while (TryDequeueConfirmBatch(out var batch))
+                {
+                    ConfirmBatch(batch);
+                }
+
+                lock (_pendingConfirm)
+                {
+                    if (_pendingConfirm.Count == 0)
+                    {
+                        Volatile.Write(ref _confirming, 0);
+                        return;
+                    }
+                }
+            }
+        }
+
+        /// <summary>Collects pending confirmation requests up to <see cref="MaxConfirmCommitMarks"/>.</summary>
+        /// <param name="batch">The dequeued requests.</param>
+        /// <returns><see langword="true"/> when at least one request was dequeued.</returns>
+        private bool TryDequeueConfirmBatch(out List<PendingConfirm> batch)
+        {
+            batch = [];
+            var marks = 0;
+            lock (_pendingConfirm)
+            {
+                while (_pendingConfirm.Count > 0)
+                {
+                    var next = _pendingConfirm.Peek();
+                    if (batch.Count > 0 && marks + next.Marks.Count > MaxConfirmCommitMarks)
+                    {
+                        break;
+                    }
+
+                    batch.Add(_pendingConfirm.Dequeue());
+                    marks += next.Marks.Count;
+                    if (marks >= MaxConfirmCommitMarks)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            return batch.Count > 0;
+        }
+
+        /// <summary>Confirms every mark in <paramref name="batch"/> in one transaction and completes the waiters.</summary>
+        /// <param name="batch">Confirmation requests covered by one commit.</param>
+        private void ConfirmBatch(List<PendingConfirm> batch)
+        {
+            Exception? error = null;
+            try
+            {
+                var combined = new List<MembershipConfirmMark>();
+                foreach (var pending in batch)
+                {
+                    combined.AddRange(pending.Marks);
+                }
+
+                var outcomes = ConfirmUnlocked(combined);
+                var offset = 0;
+                foreach (var pending in batch)
+                {
+                    var slice = new MembershipConfirmOutcome[pending.Marks.Count];
+                    Array.Copy(outcomes, offset, slice, 0, slice.Length);
+                    pending.Outcomes = slice;
+                    offset += slice.Length;
+                }
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                error = ex;
+            }
+
+            foreach (var pending in batch)
+            {
+                pending.Complete(error);
+            }
+        }
+
+        /// <summary>Runs one confirmation transaction for the combined marks.</summary>
+        /// <param name="marks">Marks covered by one confirmation commit.</param>
+        /// <returns>Outcomes aligned with <paramref name="marks"/>.</returns>
+        private MembershipConfirmOutcome[] ConfirmUnlocked(List<MembershipConfirmMark> marks)
+        {
+            var outcomes = new MembershipConfirmOutcome[marks.Count];
+            var confirm = _confirmCommand ?? throw new ObjectDisposedException(nameof(MembershipStore));
+            var articleConfirm = _articleConfirmCommand ?? throw new ObjectDisposedException(nameof(MembershipStore));
+            var connection = _confirmConnection ?? throw new ObjectDisposedException(nameof(MembershipStore));
+            try
+            {
+                Execute(connection, "BEGIN IMMEDIATE;");
+                try
+                {
+                    for (var i = 0; i < marks.Count; i++)
+                    {
+                        confirm.Parameters["$group"].Value = marks[i].GroupOctets;
+                        confirm.Parameters["$msgid"].Value = marks[i].MessageIdOctets;
+                        var firstConfirmed = confirm.ExecuteNonQuery() == 1;
+                        var articleCompleted = false;
+                        if (firstConfirmed)
+                        {
+                            articleCompleted = CompleteArticleIfReady(articleConfirm, marks[i].ProducerId, marks[i].ProducerSeq);
+                        }
+
+                        outcomes[i] = new MembershipConfirmOutcome(firstConfirmed, articleCompleted);
+                    }
+
+                    Execute(connection, "COMMIT;");
+                    Interlocked.Increment(ref _confirmCommits);
+                    Interlocked.Add(ref _confirmCommitMarks, marks.Count);
+                }
+                catch
+                {
+                    try
+                    {
+                        Execute(connection, "ROLLBACK;");
+                    }
+                    catch (SqliteException)
+                    {
+                    }
+
+                    throw;
+                }
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                if (ex is SqliteException or IOException)
+                {
+                    MarkUnhealthy();
+                }
+
+                throw ex is InvalidOperationException
+                    ? ex
+                    : new InvalidOperationException("Numbering membership confirmation write failed.", ex);
+            }
+
+            return outcomes;
+        }
+
+        /// <summary>Counts article operations that have been accepted and are not yet fully confirmed.</summary>
+        /// <returns>The number of incomplete durable article operations.</returns>
+        internal long CountIncompleteArticles()
+        {
+            ThrowIfUnhealthy();
+            using var connection = OpenPooledConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM article_operations WHERE completed = 0;";
+            return (long)(command.ExecuteScalar() ?? 0L);
+        }
+
+        /// <summary>Returns whether <paramref name="producerId"/> and <paramref name="producerSeq"/> still have an incomplete remainder.</summary>
+        /// <param name="producerId">Producer identifier.</param>
+        /// <param name="producerSeq">Producer sequence.</param>
+        /// <returns><see langword="true"/> when a durable remainder exists and is not yet complete.</returns>
+        internal bool HasIncompleteArticleOperation(ulong producerId, ulong producerSeq)
+        {
+            ThrowIfUnhealthy();
+            using var connection = OpenPooledConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                SELECT completed
+                FROM article_operations
+                WHERE producer_id = $producer AND producer_seq = $seq;
+                """;
+            command.Parameters.AddWithValue("$producer", NumberingSqliteBinary.EncodeUInt64(producerId));
+            command.Parameters.AddWithValue("$seq", NumberingSqliteBinary.EncodeUInt64(producerSeq));
+            var completed = command.ExecuteScalar();
+            return completed is not null && Convert.ToInt64(completed, System.Globalization.CultureInfo.InvariantCulture) == 0;
         }
 
         /// <summary>Durably inserts memberships and waits for the covering group commit.</summary>
         /// <param name="records">Newly allocated memberships. A cross-post is committed as one batch.</param>
         /// <exception cref="InvalidOperationException">
         /// The store is unhealthy, an identity is already associated with a different article number,
-        /// or the writer failed.
+        /// a producer sequence is still incomplete for a different identity, or the writer failed.
         /// </exception>
         /// <remarks>
         /// This overload never replaces an existing row, including an expired occupant. Production
@@ -177,11 +486,13 @@ namespace VectorNNTPD.NumberingService.Allocation
         /// </returns>
         /// <exception cref="InvalidOperationException">
         /// The store is unhealthy, a live identity is already associated with a different article number,
-        /// or the writer failed.
+        /// a producer sequence is still incomplete for a different identity, or the writer failed.
         /// </exception>
         /// <remarks>
         /// Lookup treats an expired row as a miss even before physical deletion. Insert must therefore
         /// replace that occupant; otherwise a replay after expiry would fail closed until cleanup ran.
+        /// An incomplete producer sequence cannot be reused for a different identity; the original
+        /// remainder and memberships stay unchanged when that insert is rejected.
         /// </remarks>
         internal int Insert(IReadOnlyList<AllocationRecord> records, long cutoffUnixMs)
         {
@@ -304,6 +615,31 @@ namespace VectorNNTPD.NumberingService.Allocation
             }
         }
 
+        /// <summary>
+        /// Runs <c>PRAGMA wal_checkpoint(PASSIVE)</c> on the writer connection.
+        /// </summary>
+        /// <returns>Busy flag and WAL page counts. A busy result means a reader or writer prevented a full checkpoint.</returns>
+        /// <remarks>
+        /// PASSIVE does not truncate the WAL file. File length can remain at the high-water mark after frames
+        /// have been copied into the main database.
+        /// </remarks>
+        internal MembershipWalCheckpointResult CheckpointPassive()
+        {
+            ThrowIfUnhealthy();
+            lock (_writeGate)
+            {
+                using var command = Writer.CreateCommand();
+                command.CommandText = "PRAGMA wal_checkpoint(PASSIVE);";
+                using var reader = command.ExecuteReader();
+                if (!reader.Read())
+                {
+                    throw new InvalidOperationException("Membership WAL checkpoint did not return a result.");
+                }
+
+                return new MembershipWalCheckpointResult(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt32(2));
+            }
+        }
+
         /// <summary>Gets the main database file size in bytes, including WAL and SHM when present.</summary>
         /// <returns>The combined on-disk size, or 0 when the files cannot be read.</returns>
         internal long DatabaseBytes()
@@ -345,10 +681,22 @@ namespace VectorNNTPD.NumberingService.Allocation
                 _conflictCommand = null;
                 _replaceCommand?.Dispose();
                 _replaceCommand = null;
+                _confirmCommand?.Dispose();
+                _confirmCommand = null;
+                _articleInsertCommand?.Dispose();
+                _articleInsertCommand = null;
+                _articleLookupCommand?.Dispose();
+                _articleLookupCommand = null;
                 _writerConnection?.Dispose();
                 _writerConnection = null;
             }
 
+            _confirmCommand?.Dispose();
+            _confirmCommand = null;
+            _articleConfirmCommand?.Dispose();
+            _articleConfirmCommand = null;
+            _confirmConnection?.Dispose();
+            _confirmConnection = null;
             SqliteConnection.ClearAllPools();
         }
 
@@ -361,6 +709,8 @@ namespace VectorNNTPD.NumberingService.Allocation
                 EnsureSchema();
                 VerifyIntegrity();
                 PrepareWriterCommands();
+                _confirmConnection = OpenConnection(_connectionString);
+                PrepareConfirmCommand();
             }
             catch (InvalidOperationException)
             {
@@ -382,14 +732,14 @@ namespace VectorNNTPD.NumberingService.Allocation
             var connection = new SqliteConnection(connectionString);
             connection.Open();
             Execute(connection, "PRAGMA journal_mode=WAL;");
-            Execute(connection, "PRAGMA synchronous=NORMAL;");
+            Execute(connection, "PRAGMA synchronous=FULL;");
             Execute(connection, "PRAGMA busy_timeout=" + BusyTimeoutMs.ToString(System.Globalization.CultureInfo.InvariantCulture) + ";");
             Execute(connection, "PRAGMA temp_store=MEMORY;");
             Execute(connection, "PRAGMA foreign_keys=ON;");
             return connection;
         }
 
-        /// <summary>Creates schema version 1 on an empty database, or fails closed on any other version.</summary>
+        /// <summary>Creates schema version 2 on an empty database, or fails closed on any other version.</summary>
         private void EnsureSchema()
         {
             using (var exists = Writer.CreateCommand())
@@ -429,6 +779,18 @@ namespace VectorNNTPD.NumberingService.Allocation
                             ) WITHOUT ROWID;
                             """);
                         Execute(Writer, "CREATE INDEX ix_memberships_allocated ON memberships(allocated_unix_ms);");
+                        Execute(
+                            Writer,
+                            """
+                            CREATE TABLE article_operations (
+                              producer_id BLOB NOT NULL,
+                              producer_seq BLOB NOT NULL,
+                              membership_count INTEGER NOT NULL,
+                              confirmed_count INTEGER NOT NULL,
+                              completed INTEGER NOT NULL,
+                              PRIMARY KEY (producer_id, producer_seq)
+                            ) WITHOUT ROWID;
+                            """);
                         using (var schema = Writer.CreateCommand())
                         {
                             schema.CommandText = "INSERT INTO membership_schema(schema_name, schema_version) VALUES ('membership', $version);";
@@ -459,6 +821,13 @@ namespace VectorNNTPD.NumberingService.Allocation
             if (columns.ExecuteScalar() is not long columnCount || columnCount != 13)
             {
                 throw new InvalidOperationException("Numbering membership SQLite schema is incomplete.");
+            }
+
+            using var articles = Writer.CreateCommand();
+            articles.CommandText = "SELECT COUNT(*) FROM pragma_table_info('article_operations');";
+            if (articles.ExecuteScalar() is not long articleColumns || articleColumns != 5)
+            {
+                throw new InvalidOperationException("Numbering membership SQLite article-operation schema is incomplete.");
             }
         }
 
@@ -526,6 +895,7 @@ namespace VectorNNTPD.NumberingService.Allocation
                     {
                         foreach (var pending in batch)
                         {
+                            EnsureProducerSequencesAcceptInsertUnlocked(pending.Records);
                             var liveAdds = 0;
                             foreach (var record in pending.Records)
                             {
@@ -536,9 +906,12 @@ namespace VectorNNTPD.NumberingService.Allocation
                             }
 
                             pending.LiveAdds = liveAdds;
+                            InsertArticleOperationUnlocked(pending.Records);
                         }
 
                         Execute(Writer, "COMMIT;");
+                        Interlocked.Increment(ref _insertCommits);
+                        Interlocked.Add(ref _insertCommitRequests, batch.Count);
                     }
                     catch
                     {
@@ -714,6 +1087,224 @@ namespace VectorNNTPD.NumberingService.Allocation
             _replaceCommand.Parameters.Add("$payload", SqliteType.Blob);
             _replaceCommand.Parameters.Add("$state", SqliteType.Integer);
             _replaceCommand.Prepare();
+
+            _articleInsertCommand = Writer.CreateCommand();
+            _articleInsertCommand.CommandText =
+                """
+                INSERT INTO article_operations(producer_id, producer_seq, membership_count, confirmed_count, completed)
+                VALUES ($producer, $seq, $count, 0, 0)
+                ON CONFLICT(producer_id, producer_seq) DO UPDATE SET
+                  membership_count = excluded.membership_count,
+                  confirmed_count = 0,
+                  completed = 0
+                WHERE article_operations.completed = 1;
+                """;
+            _articleInsertCommand.Parameters.Add("$producer", SqliteType.Blob);
+            _articleInsertCommand.Parameters.Add("$seq", SqliteType.Blob);
+            _articleInsertCommand.Parameters.Add("$count", SqliteType.Integer);
+            _articleInsertCommand.Prepare();
+
+            _articleLookupCommand = Writer.CreateCommand();
+            _articleLookupCommand.CommandText =
+                """
+                SELECT membership_count, confirmed_count, completed
+                FROM article_operations
+                WHERE producer_id = $producer AND producer_seq = $seq;
+                """;
+            _articleLookupCommand.Parameters.Add("$producer", SqliteType.Blob);
+            _articleLookupCommand.Parameters.Add("$seq", SqliteType.Blob);
+            _articleLookupCommand.Prepare();
+        }
+
+        /// <summary>Creates the prepared confirmation command on the dedicated confirmation connection.</summary>
+        private void PrepareConfirmCommand()
+        {
+            var connection = _confirmConnection ?? throw new ObjectDisposedException(nameof(MembershipStore));
+            _confirmCommand = connection.CreateCommand();
+            _confirmCommand.CommandText =
+                """
+                UPDATE memberships
+                SET allocation_state = $confirmed
+                WHERE group_octets = $group AND message_id_octets = $msgid AND allocation_state <> $confirmed;
+                """;
+            _confirmCommand.Parameters.Add("$confirmed", SqliteType.Integer).Value = (int)AllocationState.Confirmed;
+            _confirmCommand.Parameters.Add("$group", SqliteType.Blob);
+            _confirmCommand.Parameters.Add("$msgid", SqliteType.Blob);
+            _confirmCommand.Prepare();
+
+            _articleConfirmCommand = connection.CreateCommand();
+            _articleConfirmCommand.CommandText =
+                """
+                UPDATE article_operations
+                SET confirmed_count = confirmed_count + 1,
+                    completed = CASE WHEN confirmed_count + 1 >= membership_count THEN 1 ELSE completed END
+                WHERE producer_id = $producer AND producer_seq = $seq AND completed = 0
+                RETURNING completed;
+                """;
+            _articleConfirmCommand.Parameters.Add("$producer", SqliteType.Blob);
+            _articleConfirmCommand.Parameters.Add("$seq", SqliteType.Blob);
+            _articleConfirmCommand.Prepare();
+        }
+
+        /// <summary>
+        /// Records the durable article operation for one insert batch.
+        /// </summary>
+        /// <param name="records">Memberships committed in one insert batch. Empty batches are ignored.</param>
+        /// <remarks>
+        /// Consecutive memberships that share a producer identity and sequence form one article remainder.
+        /// An incomplete remainder for the same producer identity and sequence is left unchanged so
+        /// insert retry cannot reset confirmation progress. A completed remainder is replaced when a
+        /// later fresh allocation reuses that producer sequence for a new article. Reuse of an
+        /// incomplete sequence for a different identity is rejected before memberships are written.
+        /// </remarks>
+        private void InsertArticleOperationUnlocked(IReadOnlyList<AllocationRecord> records)
+        {
+            if (records.Count == 0)
+            {
+                return;
+            }
+
+            var insert = _articleInsertCommand ?? throw new ObjectDisposedException(nameof(MembershipStore));
+            var start = 0;
+            while (start < records.Count)
+            {
+                var producerId = records[start].ProducerId;
+                var producerSeq = records[start].ProducerSeq;
+                var count = 1;
+                while (start + count < records.Count
+                    && records[start + count].ProducerId == producerId
+                    && records[start + count].ProducerSeq == producerSeq)
+                {
+                    count++;
+                }
+
+                insert.Parameters["$producer"].Value = NumberingSqliteBinary.EncodeUInt64(producerId);
+                insert.Parameters["$seq"].Value = NumberingSqliteBinary.EncodeUInt64(producerSeq);
+                insert.Parameters["$count"].Value = count;
+                insert.ExecuteNonQuery();
+                start += count;
+            }
+        }
+
+        /// <summary>
+        /// Rejects an insert that would attach new memberships to an incomplete producer sequence.
+        /// </summary>
+        /// <param name="records">Memberships about to be committed in the current writer transaction.</param>
+        /// <exception cref="InvalidOperationException">
+        /// An incomplete remainder already exists for a producer identity and sequence, and the incoming
+        /// memberships are not an idempotent retry of that original article.
+        /// </exception>
+        /// <remarks>
+        /// A valid retry of the original incomplete article leaves the remainder unchanged. A completed
+        /// remainder may be reused. The original incomplete remainder and its memberships stay intact
+        /// when this method throws, because the covering transaction has not yet inserted the new rows.
+        /// </remarks>
+        private void EnsureProducerSequencesAcceptInsertUnlocked(IReadOnlyList<AllocationRecord> records)
+        {
+            if (records.Count == 0)
+            {
+                return;
+            }
+
+            var lookup = _articleLookupCommand ?? throw new ObjectDisposedException(nameof(MembershipStore));
+            var start = 0;
+            while (start < records.Count)
+            {
+                var producerId = records[start].ProducerId;
+                var producerSeq = records[start].ProducerSeq;
+                var count = 1;
+                while (start + count < records.Count
+                    && records[start + count].ProducerId == producerId
+                    && records[start + count].ProducerSeq == producerSeq)
+                {
+                    count++;
+                }
+
+                lookup.Parameters["$producer"].Value = NumberingSqliteBinary.EncodeUInt64(producerId);
+                lookup.Parameters["$seq"].Value = NumberingSqliteBinary.EncodeUInt64(producerSeq);
+                long membershipCount;
+                long completed;
+                using (var reader = lookup.ExecuteReader())
+                {
+                    if (!reader.Read())
+                    {
+                        start += count;
+                        continue;
+                    }
+
+                    membershipCount = reader.GetInt64(0);
+                    completed = reader.GetInt64(2);
+                }
+
+                if (completed == 0 && !IsIdempotentIncompleteRetryUnlocked(records, start, count, membershipCount))
+                {
+                    throw new InvalidOperationException("Producer sequence is still incomplete.");
+                }
+
+                start += count;
+            }
+        }
+
+        /// <summary>
+        /// Returns whether the incoming memberships are an insert retry of the original incomplete article.
+        /// </summary>
+        /// <param name="records">Insert batch.</param>
+        /// <param name="start">Index of the first membership in the producer-sequence group.</param>
+        /// <param name="count">Memberships in the producer-sequence group.</param>
+        /// <param name="membershipCount">Durable remainder membership count.</param>
+        /// <returns><see langword="true"/> when every incoming identity is already stored with the original article number.</returns>
+        private bool IsIdempotentIncompleteRetryUnlocked(
+            IReadOnlyList<AllocationRecord> records,
+            int start,
+            int count,
+            long membershipCount)
+        {
+            if (membershipCount != count)
+            {
+                return false;
+            }
+
+            var existing = _conflictCommand ?? throw new ObjectDisposedException(nameof(MembershipStore));
+            for (var i = 0; i < count; i++)
+            {
+                var record = records[start + i];
+                existing.Parameters["$group"].Value = record.GroupOctets;
+                existing.Parameters["$msgid"].Value = record.MessageIdOctets;
+                using var reader = existing.ExecuteReader();
+                if (!reader.Read())
+                {
+                    return false;
+                }
+
+                var articleNumber = NumberingSqliteBinary.DecodeUInt64(ReadBlob(reader, 0));
+                if (articleNumber != record.ArticleNumber)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Increments the durable confirmed count for one article and reports whether that increment completed it.
+        /// </summary>
+        /// <param name="command">Prepared confirmation-connection command.</param>
+        /// <param name="producerId">Producer identifier stored with the membership.</param>
+        /// <param name="producerSeq">Producer sequence stored with the membership.</param>
+        /// <returns><see langword="true"/> when this increment completed the article operation.</returns>
+        /// <exception cref="InvalidOperationException">The durable article operation is missing.</exception>
+        private static bool CompleteArticleIfReady(SqliteCommand command, ulong producerId, ulong producerSeq)
+        {
+            command.Parameters["$producer"].Value = NumberingSqliteBinary.EncodeUInt64(producerId);
+            command.Parameters["$seq"].Value = NumberingSqliteBinary.EncodeUInt64(producerSeq);
+            var completed = command.ExecuteScalar();
+            if (completed is null)
+            {
+                throw new InvalidOperationException("Membership confirmation could not find the durable article operation.");
+            }
+
+            return Convert.ToInt64(completed, System.Globalization.CultureInfo.InvariantCulture) == 1;
         }
 
         /// <summary>Opens a pooled lookup connection.</summary>
@@ -723,6 +1314,7 @@ namespace VectorNNTPD.NumberingService.Allocation
             var connection = new SqliteConnection(_connectionString);
             connection.Open();
             Execute(connection, "PRAGMA busy_timeout=" + BusyTimeoutMs.ToString(System.Globalization.CultureInfo.InvariantCulture) + ";");
+            Execute(connection, "PRAGMA synchronous=FULL;");
             return connection;
         }
 
@@ -779,6 +1371,16 @@ namespace VectorNNTPD.NumberingService.Allocation
             _conflictCommand = null;
             _replaceCommand?.Dispose();
             _replaceCommand = null;
+            _confirmCommand?.Dispose();
+            _confirmCommand = null;
+            _articleInsertCommand?.Dispose();
+            _articleInsertCommand = null;
+            _articleLookupCommand?.Dispose();
+            _articleLookupCommand = null;
+            _articleConfirmCommand?.Dispose();
+            _articleConfirmCommand = null;
+            _confirmConnection?.Dispose();
+            _confirmConnection = null;
             _writerConnection?.Dispose();
             _writerConnection = null;
         }
@@ -823,6 +1425,44 @@ namespace VectorNNTPD.NumberingService.Allocation
 
             /// <summary>Gets or sets the number of identities that became newly live.</summary>
             internal int LiveAdds { get; set; }
+
+            /// <summary>Gets the commit failure, if any.</summary>
+            internal Exception? Error { get; private set; }
+
+            /// <summary>Blocks until the covering commit completes.</summary>
+            internal void Wait() => _done.Wait();
+
+            /// <summary>Records the commit outcome and releases waiters.</summary>
+            /// <param name="error">Commit failure, or <see langword="null"/> on success.</param>
+            internal void Complete(Exception? error)
+            {
+                Error = error;
+                _done.Set();
+            }
+
+            /// <summary>Releases the completion signal.</summary>
+            public void Dispose() => _done.Dispose();
+        }
+
+        /// <summary>One confirmation request waiting for group commit.</summary>
+        private sealed class PendingConfirm : IDisposable
+        {
+            /// <summary>Completion signal set after commit or failure.</summary>
+            private readonly ManualResetEventSlim _done = new(false);
+
+            /// <summary>Creates a waiter for <paramref name="marks"/>.</summary>
+            /// <param name="marks">Matched identities from one callback delivery.</param>
+            internal PendingConfirm(IReadOnlyList<MembershipConfirmMark> marks)
+            {
+                Marks = marks;
+                Outcomes = [];
+            }
+
+            /// <summary>Gets the marks to confirm.</summary>
+            internal IReadOnlyList<MembershipConfirmMark> Marks { get; }
+
+            /// <summary>Gets or sets outcomes aligned with <see cref="Marks"/>.</summary>
+            internal MembershipConfirmOutcome[] Outcomes { get; set; }
 
             /// <summary>Gets the commit failure, if any.</summary>
             internal Exception? Error { get; private set; }

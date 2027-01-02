@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using VectorNNTPD.Common.Messaging.Numbering;
 using VectorNNTPD.NumberingService.Diagnostics;
@@ -42,6 +43,18 @@ namespace VectorNNTPD.NumberingService.Allocation
         /// <summary>Optional membership metrics.</summary>
         private readonly NumberingMetrics? _metrics;
 
+        /// <summary>
+        /// Identities whose article numbers are assigned and whose covering SQLite insert has not finished.
+        /// Lookups wait for that insert so a concurrent replay cannot allocate a second number.
+        /// </summary>
+        private readonly ConcurrentDictionary<IdentityKey, TaskCompletionSource> _inflight = new(IdentityKeyComparer.Instance);
+
+        /// <summary>
+        /// Producer sequences whose fresh assignment has not yet finished persisting.
+        /// A second incomplete use of the same sequence is rejected while the first assignment is in flight.
+        /// </summary>
+        private readonly ConcurrentDictionary<ProducerOperationKey, byte> _inflightOperations = new();
+
         /// <summary>Serving Bloom filter. Replaced atomically during rebuild.</summary>
         private BloomFilter _bloom;
 
@@ -59,8 +72,10 @@ namespace VectorNNTPD.NumberingService.Allocation
 
         /// <summary>Unexpired membership count maintained from insert, expiry, and rebuild.</summary>
         /// <remarks>
-        /// Restart rebuild counts only unexpired rows. Leftover expired rows deleted later must not
-        /// drive this count negative, so cleanup recounts unexpired identities from SQLite.
+        /// Restart rebuild counts only unexpired rows. Finite-retention cleanup recounts unexpired
+        /// identities from SQLite so leftover expired rows cannot drive this count negative.
+        /// Permanent retention does not recount: a full-table <c>COUNT(*)</c> is a long-lived reader
+        /// that prevents WAL checkpoint progress.
         /// </remarks>
         private long _count;
 
@@ -106,15 +121,21 @@ namespace VectorNNTPD.NumberingService.Allocation
             PublishGauges();
         }
 
-        /// <summary>Publishes current membership gauges without changing durable state.</summary>
+        /// <summary>Publishes current membership gauges without changing durable state or stating database files.</summary>
         internal void PublishGauges()
         {
             _metrics?.SetMembershipCount(Count);
-            _metrics?.SetMembershipDatabaseBytes(DatabaseBytes);
             _metrics?.SetBloomMemoryBytes(_bloom.MemoryBytes);
             _metrics?.SetBloomComplete(BloomComplete);
             _metrics?.SetMembershipStoreHealthy(IsHealthy);
         }
+
+        /// <summary>Publishes membership database size from the exporter sample path.</summary>
+        /// <remarks>
+        /// File-length checks stay off membership insert, lookup, expiry, and rebuild so the allocation
+        /// path does not perform filesystem I/O merely to refresh gauges.
+        /// </remarks>
+        internal void PublishFilesystemGauges() => _metrics?.SetMembershipDatabaseBytes(DatabaseBytes);
 
         /// <summary>Gets whether new allocation must fail closed.</summary>
         /// <value><see langword="true"/> when the SQLite store is unhealthy.</value>
@@ -135,6 +156,9 @@ namespace VectorNNTPD.NumberingService.Allocation
         /// <summary>Gets the Bloom filter currently serving lookups.</summary>
         internal BloomFilter Bloom => Volatile.Read(ref _bloom);
 
+        /// <summary>Gets the absolute membership database path.</summary>
+        internal string DatabasePath => _store.DatabasePath;
+
         /// <summary>Gets the on-disk membership database size in bytes.</summary>
         internal long DatabaseBytes => _store.DatabaseBytes();
 
@@ -154,58 +178,66 @@ namespace VectorNNTPD.NumberingService.Allocation
         /// </remarks>
         internal bool TryGet(ReadOnlySpan<byte> identity, ReadOnlySpan<byte> groupOctets, ReadOnlySpan<byte> messageIdOctets, out AllocationRecord? record)
         {
-            record = null;
-            var bloom = Volatile.Read(ref _bloom);
-            var maybePresent = !BloomComplete || bloom.MayContain(identity);
-            if (!maybePresent)
-            {
-                _metrics?.RecordBloomNegative();
-                return false;
-            }
-
-            if (BloomComplete)
-            {
-                _metrics?.RecordBloomPositive();
-            }
-
-            _metrics?.RecordSqliteLookup();
-            if (!_store.TryGet(groupOctets, messageIdOctets, CutoffUnixMs(), out record) || record is null)
-            {
-                if (BloomComplete)
-                {
-                    _metrics?.RecordBloomFalsePositive();
-                }
-
-                return false;
-            }
-
-            if (!record.GroupOctets.AsSpan().SequenceEqual(groupOctets)
-                || !record.MessageIdOctets.AsSpan().SequenceEqual(messageIdOctets))
+            var lookupStart = _metrics is null ? 0 : Stopwatch.GetTimestamp();
+            try
             {
                 record = null;
-                return false;
-            }
+                var bloom = Volatile.Read(ref _bloom);
+                var maybePresent = !BloomComplete || bloom.MayContain(identity);
+                if (!maybePresent)
+                {
+                    _metrics?.RecordBloomNegative();
+                    return false;
+                }
 
-            _metrics?.RecordDuplicateHit();
-            return true;
+                if (BloomComplete)
+                {
+                    _metrics?.RecordBloomPositive();
+                }
+
+                _metrics?.RecordSqliteLookup();
+                if (!_store.TryGet(groupOctets, messageIdOctets, CutoffUnixMs(), out record) || record is null)
+                {
+                    if (BloomComplete)
+                    {
+                        _metrics?.RecordBloomFalsePositive();
+                    }
+
+                    return false;
+                }
+
+                if (!record.GroupOctets.AsSpan().SequenceEqual(groupOctets)
+                    || !record.MessageIdOctets.AsSpan().SequenceEqual(messageIdOctets))
+                {
+                    record = null;
+                    return false;
+                }
+
+                _metrics?.RecordDuplicateHit();
+                return true;
+            }
+            finally
+            {
+                if (_metrics is not null)
+                {
+                    _metrics.RecordMembershipLookupDuration(Stopwatch.GetTimestamp() - lookupStart);
+                }
+            }
         }
 
-        /// <summary>Looks up article number and generation for callback confirmation.</summary>
+        /// <summary>Looks up confirmation fields for callback confirmation.</summary>
         /// <param name="identity">64-byte identity hash used only as the Bloom key.</param>
         /// <param name="groupOctets">Exact UTF-8 group octets.</param>
         /// <param name="messageIdOctets">Exact Message-ID octets.</param>
-        /// <param name="articleNumber">Stored article number when lookup succeeds.</param>
-        /// <param name="allocationGeneration">Stored allocation generation when lookup succeeds.</param>
+        /// <param name="confirmation">Stored confirmation fields when lookup succeeds.</param>
         /// <returns><see langword="true"/> when SQLite confirms an unexpired exact identity.</returns>
         internal bool TryGetConfirmation(
             ReadOnlySpan<byte> identity,
             ReadOnlySpan<byte> groupOctets,
             ReadOnlySpan<byte> messageIdOctets,
-            out ulong articleNumber,
-            out ulong allocationGeneration)
+            out MembershipConfirmation confirmation)
         {
-            articleNumber = 0;
-            allocationGeneration = 0;
+            confirmation = default;
             var bloom = Volatile.Read(ref _bloom);
             if (BloomComplete && !bloom.MayContain(identity))
             {
@@ -219,7 +251,178 @@ namespace VectorNNTPD.NumberingService.Allocation
             }
 
             _metrics?.RecordSqliteLookup();
-            return _store.TryGetConfirmation(groupOctets, messageIdOctets, CutoffUnixMs(), out articleNumber, out allocationGeneration);
+            return _store.TryGetConfirmation(groupOctets, messageIdOctets, CutoffUnixMs(), out confirmation);
+        }
+
+        /// <summary>
+        /// Persists the first catalogue confirmation of each matched membership and the durable article remainder.
+        /// </summary>
+        /// <param name="marks">Matched identities from one callback batch.</param>
+        /// <returns>
+        /// Outcomes aligned with <paramref name="marks"/>. Redelivery of an already confirmed identity does not
+        /// complete the article again.
+        /// </returns>
+        internal MembershipConfirmOutcome[] MarkConfirmed(IReadOnlyList<MembershipConfirmMark> marks)
+        {
+            var confirmStart = _metrics is null ? 0 : Stopwatch.GetTimestamp();
+            try
+            {
+                return _store.MarkConfirmed(marks);
+            }
+            finally
+            {
+                if (_metrics is not null)
+                {
+                    _metrics.RecordMembershipConfirmDuration(Stopwatch.GetTimestamp() - confirmStart);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Runs a PASSIVE WAL checkpoint on the membership writer and reports SQLite checkpoint progress.
+        /// </summary>
+        /// <returns>Busy flag and WAL page counts from <c>PRAGMA wal_checkpoint(PASSIVE)</c>.</returns>
+        internal MembershipWalCheckpointResult CheckpointPassive() => _store.CheckpointPassive();
+
+        /// <summary>Counts durable article operations that are not yet fully confirmed.</summary>
+        /// <returns>The incomplete article-operation count reconstructed from SQLite.</returns>
+        internal long CountIncompleteArticles() => _store.CountIncompleteArticles();
+
+        /// <summary>
+        /// Reserves <paramref name="producerId"/> and <paramref name="producerSeq"/> for one fresh assignment.
+        /// </summary>
+        /// <param name="producerId">Producer identifier.</param>
+        /// <param name="producerSeq">Producer sequence.</param>
+        /// <returns>
+        /// <see langword="true"/> when the sequence is free. <see langword="false"/> when the sequence is
+        /// already in flight or still has an incomplete durable remainder.
+        /// </returns>
+        /// <remarks>
+        /// The reservation is process-local. Durable incomplete remainders remain after persist until
+        /// every membership is confirmed. Call <see cref="ReleaseProducerSequences"/> after persist,
+        /// abandon, or a failed assignment so a later valid retry of the same identity can proceed.
+        /// </remarks>
+        internal bool TryReserveProducerSequence(ulong producerId, ulong producerSeq)
+        {
+            var key = new ProducerOperationKey(producerId, producerSeq);
+            if (!_inflightOperations.TryAdd(key, 0))
+            {
+                return false;
+            }
+
+            try
+            {
+                if (_store.HasIncompleteArticleOperation(producerId, producerSeq))
+                {
+                    _inflightOperations.TryRemove(key, out _);
+                    return false;
+                }
+
+                return true;
+            }
+            catch
+            {
+                _inflightOperations.TryRemove(key, out _);
+                throw;
+            }
+        }
+
+        /// <summary>Releases producer-sequence reservations held by <paramref name="records"/>.</summary>
+        /// <param name="records">Fresh memberships whose covering insert or abandon has finished.</param>
+        internal void ReleaseProducerSequences(IReadOnlyList<AllocationRecord> records)
+        {
+            ulong? producerId = null;
+            ulong? producerSeq = null;
+            foreach (var record in records)
+            {
+                if (producerId == record.ProducerId && producerSeq == record.ProducerSeq)
+                {
+                    continue;
+                }
+
+                if (producerId is not null)
+                {
+                    _inflightOperations.TryRemove(new ProducerOperationKey(producerId.Value, producerSeq!.Value), out _);
+                }
+
+                producerId = record.ProducerId;
+                producerSeq = record.ProducerSeq;
+            }
+
+            if (producerId is not null)
+            {
+                _inflightOperations.TryRemove(new ProducerOperationKey(producerId.Value, producerSeq!.Value), out _);
+            }
+        }
+
+        /// <summary>Releases one producer-sequence reservation after a failed assignment.</summary>
+        /// <param name="producerId">Producer identifier.</param>
+        /// <param name="producerSeq">Producer sequence.</param>
+        internal void ReleaseProducerSequence(ulong producerId, ulong producerSeq) =>
+            _inflightOperations.TryRemove(new ProducerOperationKey(producerId, producerSeq), out _);
+
+        /// <summary>Gets completed insert group-commit transactions.</summary>
+        internal long InsertCommits => _store.InsertCommits;
+
+        /// <summary>Gets insert requests covered by completed group-commit transactions.</summary>
+        internal long InsertCommitRequests => _store.InsertCommitRequests;
+
+        /// <summary>Gets completed confirmation group-commit transactions.</summary>
+        internal long ConfirmCommits => _store.ConfirmCommits;
+
+        /// <summary>Gets confirmation marks covered by completed group-commit transactions.</summary>
+        internal long ConfirmCommitMarks => _store.ConfirmCommitMarks;
+
+        /// <summary>Returns whether <paramref name="identity"/> is assigned and waiting for its covering insert.</summary>
+        /// <param name="identity">64-byte identity hash.</param>
+        /// <returns><see langword="true"/> when a concurrent allocation has not yet finished inserting the identity.</returns>
+        internal bool IsInflight(ReadOnlySpan<byte> identity) => _inflight.ContainsKey(new IdentityKey(identity));
+
+        /// <summary>Waits until the covering insert for <paramref name="identity"/> finishes, if it is in flight.</summary>
+        /// <param name="identity">64-byte identity hash.</param>
+        /// <param name="cancellationToken">Cancels the wait.</param>
+        /// <returns>A task that completes when the identity is no longer in flight.</returns>
+        internal async Task WaitForInflightAsync(ReadOnlyMemory<byte> identity, CancellationToken cancellationToken)
+        {
+            if (_inflight.TryGetValue(new IdentityKey(identity.Span), out var completion))
+            {
+                await completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>Registers assigned identities before the covering insert so concurrent lookups wait.</summary>
+        /// <param name="records">Newly allocated memberships that are not yet durable.</param>
+        internal void RegisterInflight(IReadOnlyList<AllocationRecord> records)
+        {
+            foreach (var record in records)
+            {
+                var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (!_inflight.TryAdd(new IdentityKey(record.Identity), completion))
+                {
+                    throw new InvalidOperationException("Membership identity is already being inserted.");
+                }
+            }
+        }
+
+        /// <summary>Completes in-flight identity waits after the covering insert succeeds or fails.</summary>
+        /// <param name="records">Memberships whose insert attempt has finished.</param>
+        /// <param name="error">Insert failure, or <see langword="null"/> on success.</param>
+        internal void CompleteInflight(IReadOnlyList<AllocationRecord> records, Exception? error)
+        {
+            foreach (var record in records)
+            {
+                if (_inflight.TryRemove(new IdentityKey(record.Identity), out var completion))
+                {
+                    if (error is null)
+                    {
+                        completion.TrySetResult();
+                    }
+                    else
+                    {
+                        completion.TrySetException(error);
+                    }
+                }
+            }
         }
 
         /// <summary>Adds identities to the Bloom filter and waits for the durable SQLite commit.</summary>
@@ -231,7 +434,12 @@ namespace VectorNNTPD.NumberingService.Allocation
                 AddToBloom(record.Identity);
             }
 
+            var insertStart = _metrics is null ? 0 : Stopwatch.GetTimestamp();
             var liveAdds = _store.Insert(records, CutoffUnixMs());
+            if (_metrics is not null)
+            {
+                _metrics.RecordMembershipInsertDuration(Stopwatch.GetTimestamp() - insertStart);
+            }
             lock (_bloomGate)
             {
                 foreach (var record in records)
@@ -253,12 +461,12 @@ namespace VectorNNTPD.NumberingService.Allocation
         /// Expired identities that remain in the Bloom filter are false-positive candidates only.
         /// SQLite lookup still applies the retention cutoff, so a stale Bloom bit cannot replay an expired identity.
         /// Rebuilding after every cleanup would scan the entire retained population and is not required for correctness.
+        /// Permanent retention leaves membership rows in place and does not scan the table to refresh the count.
         /// </remarks>
         internal int Expire()
         {
             if (_retention <= TimeSpan.Zero)
             {
-                Interlocked.Exchange(ref _count, _store.CountUnexpired(long.MinValue));
                 if (!BloomComplete)
                 {
                     RebuildBloom();
@@ -378,5 +586,49 @@ namespace VectorNNTPD.NumberingService.Allocation
             _retention <= TimeSpan.Zero
                 ? long.MinValue
                 : _timeProvider.GetUtcNow().ToUnixTimeMilliseconds() - (long)_retention.TotalMilliseconds;
+
+        /// <summary>Producer identity and sequence used as an in-flight operation key.</summary>
+        private readonly record struct ProducerOperationKey(ulong ProducerId, ulong ProducerSeq);
+
+        /// <summary>Owned 64-byte identity used as an in-flight dictionary key.</summary>
+        private readonly struct IdentityKey : IEquatable<IdentityKey>
+        {
+            /// <summary>Owned identity bytes.</summary>
+            private readonly byte[] _bytes;
+
+            /// <summary>Copies <paramref name="identity"/> into an owned key.</summary>
+            /// <param name="identity">64-byte identity hash.</param>
+            public IdentityKey(ReadOnlySpan<byte> identity)
+            {
+                _bytes = identity.ToArray();
+            }
+
+            /// <inheritdoc />
+            public bool Equals(IdentityKey other) => _bytes.AsSpan().SequenceEqual(other._bytes);
+
+            /// <inheritdoc />
+            public override bool Equals(object? obj) => obj is IdentityKey other && Equals(other);
+
+            /// <inheritdoc />
+            public override int GetHashCode()
+            {
+                var hash = default(HashCode);
+                hash.AddBytes(_bytes);
+                return hash.ToHashCode();
+            }
+        }
+
+        /// <summary>Compares owned identity keys by exact bytes.</summary>
+        private sealed class IdentityKeyComparer : IEqualityComparer<IdentityKey>
+        {
+            /// <summary>Shared comparer instance.</summary>
+            internal static readonly IdentityKeyComparer Instance = new();
+
+            /// <inheritdoc />
+            public bool Equals(IdentityKey x, IdentityKey y) => x.Equals(y);
+
+            /// <inheritdoc />
+            public int GetHashCode(IdentityKey obj) => obj.GetHashCode();
+        }
     }
 }

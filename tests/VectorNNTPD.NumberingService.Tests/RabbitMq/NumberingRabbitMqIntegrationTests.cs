@@ -40,6 +40,14 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
             Assert.Single(result.Memberships);
             Assert.True(result.Memberships[0].ArticleNumber >= 1);
             Assert.True(await fixture.WaitForConfirmedAsync(TimeSpan.FromSeconds(30)));
+            var completedDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (DateTime.UtcNow < completedDeadline && fixture.Metrics.OperationsCompleted < 1)
+            {
+                await Task.Delay(50);
+            }
+
+            Assert.Equal(1, fixture.Metrics.OperationsCompleted);
+            Assert.Equal(0, fixture.Allocator.Identities.CountIncompleteArticles());
             var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
             (ulong CountLow, ulong CountHigh) watermarks = (1, 0);
             while (DateTime.UtcNow < deadline)
@@ -55,6 +63,51 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
 
             Assert.Equal(0UL, watermarks.CountLow);
             Assert.True(watermarks.CountHigh >= 1);
+        }
+
+        /// <summary>A burst of live articles completes once each after catalogue confirmation.</summary>
+        [NumberingLiveRabbitMqFact]
+        public async Task EndToEnd_BurstCompletesEveryArticleOnce()
+        {
+            await using var fixture = await LiveNumberingFixture.StartAsync();
+            const int count = 32;
+            for (var i = 0; i < count; i++)
+            {
+                var result = await fixture.PublishAndWaitForResultAsync($"<burst{i}@example.test>", (ulong)i + 1);
+                Assert.Equal(NmrbStatus.Allocated, result.Status);
+            }
+
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+            while (DateTime.UtcNow < deadline && fixture.Metrics.OperationsCompleted < count)
+            {
+                await Task.Delay(50);
+            }
+
+            Assert.Equal(count, fixture.Metrics.OperationsCompleted);
+            Assert.Equal(0, fixture.Allocator.Identities.CountIncompleteArticles());
+            Assert.Equal(0, fixture.Metrics.CallbackNacks);
+        }
+
+        /// <summary>Prefetch 256 and the shipped Bloom budget still complete a live article burst.</summary>
+        [NumberingLiveRabbitMqFact]
+        public async Task EndToEnd_Prefetch256BurstCompletesEveryArticleOnce()
+        {
+            await using var fixture = await LiveNumberingFixture.StartAsync(prefetch: 256, confirmWindow: 64, bloomFilterMemoryBytes: 536_870_912);
+            const int count = 32;
+            for (var i = 0; i < count; i++)
+            {
+                var result = await fixture.PublishAndWaitForResultAsync($"<burst256{i}@example.test>", (ulong)i + 1);
+                Assert.Equal(NmrbStatus.Allocated, result.Status);
+            }
+
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+            while (DateTime.UtcNow < deadline && fixture.Metrics.OperationsCompleted < count)
+            {
+                await Task.Delay(50);
+            }
+
+            Assert.Equal(count, fixture.Metrics.OperationsCompleted);
+            Assert.Equal(0, fixture.Allocator.Identities.CountIncompleteArticles());
         }
 
         /// <summary>
@@ -182,6 +235,47 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
             Assert.True(fixture.Runtime.IsReady);
             _ = await fixture.PublishAndWaitForResultAsync("<reconnect2@example.test>", 2);
             Assert.True(await fixture.WaitForConfirmedAsync(TimeSpan.FromSeconds(30), minAvailable: 2));
+            var completedDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (DateTime.UtcNow < completedDeadline && fixture.Metrics.OperationsCompleted < 2)
+            {
+                await Task.Delay(50);
+            }
+
+            Assert.Equal(2, fixture.Metrics.OperationsCompleted);
+            Assert.Equal(0, fixture.Allocator.Identities.CountIncompleteArticles());
+        }
+
+        /// <summary>
+        /// Durable article remainders survive membership-index reopen, and Bloom rebuild restores a complete filter.
+        /// </summary>
+        [NumberingLiveRabbitMqFact]
+        public async Task MembershipReopen_RestoresIncompleteRemainderAndBloom()
+        {
+            await using var fixture = await LiveNumberingFixture.StartAsync(startSimulator: false);
+            _ = await fixture.PublishAndWaitForResultAsync("<reopen-incomplete@example.test>", 1);
+            Assert.Equal(1, fixture.Allocator.Identities.CountIncompleteArticles());
+
+            var restored = NumberingTestSupport.OpenMembershipIndex(fixture.DataDirectory);
+            try
+            {
+                Assert.Equal(1, restored.Count);
+                Assert.Equal(1, restored.CountIncompleteArticles());
+                Assert.True(restored.BloomComplete);
+            }
+            finally
+            {
+                restored.Dispose();
+            }
+
+            await fixture.StartSimulatorAsync();
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+            while (DateTime.UtcNow < deadline && fixture.Metrics.OperationsCompleted < 1)
+            {
+                await Task.Delay(50);
+            }
+
+            Assert.Equal(1, fixture.Metrics.OperationsCompleted);
+            Assert.Equal(0, fixture.Allocator.Identities.CountIncompleteArticles());
         }
 
         /// <summary>
@@ -217,8 +311,8 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
                 await using var rabbit = await StartRabbitMqAsync(endpoints);
                 var options = CreateNumberingOptions(directory);
                 catalogue.ExpireOwnershipForTests();
-                var firstNumber = await AllocateOneAsync(catalogue, rabbit, options, directory, groupName, "<restart1@example.test>");
-                var secondNumber = await AllocateOneAsync(catalogue, rabbit, options, directory, groupName, "<restart2@example.test>");
+                var firstNumber = await AllocateOneAsync(catalogue, rabbit, options, directory, groupName, "<restart1@example.test>", 1);
+                var secondNumber = await AllocateOneAsync(catalogue, rabbit, options, directory, groupName, "<restart2@example.test>", 2);
                 Assert.True(secondNumber > firstNumber);
                 var checkpoint = await catalogue.TryGetCheckpointAsync(Encoding.UTF8.GetBytes(groupName), CancellationToken.None);
                 Assert.NotNull(checkpoint);
@@ -384,16 +478,39 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
             ProducerRun measurement;
             double ops;
             string reportPath;
-            await using (var fixture = await LiveNumberingFixture.StartAsync(prefetch: 256, confirmWindow: 64))
+            var bloomBytes = long.TryParse(Environment.GetEnvironmentVariable("VECTORNNTP_NUMBERING_BENCH_BLOOM_BYTES"), out var parsedBloom)
+                ? parsedBloom
+                : 8L * 1024 * 1024;
+            await using (var fixture = await LiveNumberingFixture.StartAsync(prefetch: 256, confirmWindow: 64, bloomFilterMemoryBytes: bloomBytes))
             {
-                await RunProducerAsync(fixture, warmupSeconds, 524_288, collectLatencies: false);
+                var warmup = await RunProducerAsync(fixture, warmupSeconds, 524_288, collectLatencies: false);
                 var process = Process.GetCurrentProcess();
                 process.Refresh();
                 var cpuBefore = process.TotalProcessorTime;
                 var memoryBefore = process.WorkingSet64;
-                measurement = await RunProducerAsync(fixture, durationSeconds, 524_288, collectLatencies: true);
+                var intervalPath = Path.Combine(reportDirectory, "end-to-end-intervals.csv");
+                using var intervalCts = new CancellationTokenSource();
+                var intervalTask = RecordBenchIntervalsAsync(fixture, intervalPath, intervalCts.Token);
+                try
+                {
+                    measurement = await RunProducerAsync(fixture, durationSeconds, 524_288, collectLatencies: true, sequenceBase: warmup.Published);
+                }
+                finally
+                {
+                    await intervalCts.CancelAsync();
+                    try
+                    {
+                        await intervalTask.ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+                }
                 process.Refresh();
                 measurement.Latencies.Sort();
+                var checkpointStart = Stopwatch.GetTimestamp();
+                var checkpoint = fixture.Allocator.Identities.CheckpointPassive();
+                var checkpointMs = Stopwatch.GetElapsedTime(checkpointStart).TotalMilliseconds;
                 ops = measurement.Completed / Math.Max(measurement.ElapsedSeconds, 0.001);
                 reportPath = Path.Combine(reportDirectory, "end-to-end.txt");
                 await File.WriteAllTextAsync(
@@ -409,7 +526,16 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
                     $"p99_ms={Percentile(measurement.Latencies, 0.99):F2}{Environment.NewLine}" +
                     $"input_acks={fixture.Metrics.InputAcks}{Environment.NewLine}" +
                     $"callbacks_applied={fixture.Metrics.CallbacksApplied}{Environment.NewLine}" +
+                    $"callback_batches={fixture.Metrics.CallbackBatches}{Environment.NewLine}" +
+                    $"avg_callback_batch_records={(fixture.Metrics.CallbackBatches <= 0 ? 0 : (double)fixture.Metrics.CallbacksApplied / fixture.Metrics.CallbackBatches):F1}{Environment.NewLine}" +
+                    $"simulator_callbacks_published={fixture.SimulatorMetrics.CallbacksPublished}{Environment.NewLine}" +
+                    $"operations_received={fixture.Metrics.OperationsReceived}{Environment.NewLine}" +
+                    $"operations_completed={fixture.Metrics.OperationsCompleted}{Environment.NewLine}" +
+                    $"operations_failed={fixture.Metrics.OperationsFailed}{Environment.NewLine}" +
+                    $"operations_rejected={fixture.Metrics.OperationsRejected}{Environment.NewLine}" +
+                    $"callbacks_confirmed={fixture.Metrics.CallbacksConfirmed}{Environment.NewLine}" +
                     $"publication_success={fixture.Metrics.PublicationSuccess}{Environment.NewLine}" +
+
                     $"input_nacks={fixture.Metrics.InputNacks}{Environment.NewLine}" +
                     $"checkpoints={fixture.Metrics.Checkpoints}{Environment.NewLine}" +
                     $"reservations={fixture.Metrics.Reservations}{Environment.NewLine}" +
@@ -424,6 +550,8 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
                     $"outbound_membership_flushes={fixture.Metrics.OutboundMembershipFlushes}{Environment.NewLine}" +
                     $"outbound_membership_records={fixture.Metrics.OutboundMembershipRecords}{Environment.NewLine}" +
                     $"producer_inflight={Environment.GetEnvironmentVariable("VECTORNNTP_NUMBERING_BENCH_INFLIGHT") ?? "8192"}{Environment.NewLine}" +
+                    $"bloom_bytes={bloomBytes}{Environment.NewLine}" +
+                    $"bloom_false_positives={fixture.Metrics.BloomFalsePositives}{Environment.NewLine}" +
                     $"cpu_ms={(process.TotalProcessorTime - cpuBefore).TotalMilliseconds:F1}{Environment.NewLine}" +
                 $"working_set={process.WorkingSet64}{Environment.NewLine}" +
                 $"working_set_delta={process.WorkingSet64 - memoryBefore}{Environment.NewLine}" +
@@ -457,6 +585,21 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
                 $"avg_simulator_persist_ms={AverageMs(fixture.SimulatorMetrics.PersistTicks, fixture.SimulatorMetrics.PersistBatches):F3}{Environment.NewLine}" +
                 $"avg_checkpoint_ms={AverageMs(fixture.Metrics.CheckpointTicks, fixture.Metrics.CheckpointDurationSamples):F3}{Environment.NewLine}" +
                 $"avg_linger_wait_ms={AverageMs(fixture.Metrics.LingerWaitTicks, fixture.Metrics.LingerWaitSamples):F3}{Environment.NewLine}" +
+                $"avg_membership_insert_ms={HistogramMeanMs(fixture.Metrics.MembershipInsertDuration.Snapshot()):F3}{Environment.NewLine}" +
+                $"avg_membership_lookup_ms={HistogramMeanMs(fixture.Metrics.MembershipLookupDuration.Snapshot()):F3}{Environment.NewLine}" +
+                $"avg_membership_confirm_ms={HistogramMeanMs(fixture.Metrics.MembershipConfirmDuration.Snapshot()):F3}{Environment.NewLine}" +
+                $"membership_insert_commits={fixture.Allocator.Identities.InsertCommits}{Environment.NewLine}" +
+                $"membership_insert_commit_requests={fixture.Allocator.Identities.InsertCommitRequests}{Environment.NewLine}" +
+                $"avg_membership_insert_commit_requests={(fixture.Allocator.Identities.InsertCommits <= 0 ? 0 : (double)fixture.Allocator.Identities.InsertCommitRequests / fixture.Allocator.Identities.InsertCommits):F2}{Environment.NewLine}" +
+                $"membership_confirm_commits={fixture.Allocator.Identities.ConfirmCommits}{Environment.NewLine}" +
+                $"membership_confirm_commit_marks={fixture.Allocator.Identities.ConfirmCommitMarks}{Environment.NewLine}" +
+                $"avg_membership_confirm_commit_marks={(fixture.Allocator.Identities.ConfirmCommits <= 0 ? 0 : (double)fixture.Allocator.Identities.ConfirmCommitMarks / fixture.Allocator.Identities.ConfirmCommits):F1}{Environment.NewLine}" +
+                $"wal_checkpoint_busy={checkpoint.Busy}{Environment.NewLine}" +
+                $"wal_checkpoint_log_pages={checkpoint.LogPages}{Environment.NewLine}" +
+                $"wal_checkpointed_pages={checkpoint.CheckpointedPages}{Environment.NewLine}" +
+                $"wal_checkpoint_ms={checkpointMs:F3}{Environment.NewLine}" +
+                $"membership_wal_bytes={FileLength(fixture.Allocator.Identities.DatabasePath + "-wal")}{Environment.NewLine}" +
+                $"membership_main_bytes={FileLength(fixture.Allocator.Identities.DatabasePath)}{Environment.NewLine}" +
                 $"reused_allocations={fixture.Metrics.ReusedAllocations}{Environment.NewLine}" +
                 $"outstanding_confirms={fixture.Runtime.OutstandingConfirms}{Environment.NewLine}" +
                 $"gc_loh_bytes={GC.GetGCMemoryInfo().GenerationInfo[3].SizeAfterBytes}{Environment.NewLine}" +
@@ -544,17 +687,19 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
         /// <param name="durationSeconds">Publish window in seconds.</param>
         /// <param name="maxBatchBytes">Maximum NMIB body bytes per publish.</param>
         /// <param name="collectLatencies"><see langword="true"/> to record per-article completion latency.</param>
+        /// <param name="sequenceBase">Producer sequence already used on this fixture. Measurement continues after warmup.</param>
         /// <returns>Publish counts, elapsed time, and optional latencies.</returns>
         private static async Task<ProducerRun> RunProducerAsync(
             LiveNumberingFixture fixture,
             int durationSeconds,
             int maxBatchBytes,
-            bool collectLatencies)
+            bool collectLatencies,
+            int sequenceBase = 0)
         {
             var latencies = collectLatencies ? new List<double>(65_536) : [];
             var started = Stopwatch.StartNew();
             var published = 0;
-            var completedAtStart = fixture.Metrics.CallbacksApplied;
+            var completedAtStart = fixture.Metrics.OperationsCompleted;
             var publisher = fixture.CreatePublisher();
             await using (publisher.Connection)
             await using (publisher.Channel)
@@ -569,7 +714,7 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
                 {
                     while (started.Elapsed < TimeSpan.FromSeconds(durationSeconds) && inflight.Count < producerInflight)
                     {
-                        var seq = (ulong)published + 1;
+                        var seq = (ulong)sequenceBase + (ulong)published + 1;
                         var payload = NumberingTestSupport.EncodeOverview($"<bench{published}-{started.ElapsedTicks}@example.test>", seq, fixture.GroupName);
                         var record = new NmibRecord
                         {
@@ -603,7 +748,7 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
                         batchBytes = NumberingLimits.BatchHeaderLength + NumberingLimits.CrcLength;
                     }
 
-                    var completed = (int)(fixture.Metrics.CallbacksApplied - completedAtStart);
+                    var completed = (int)(fixture.Metrics.OperationsCompleted - completedAtStart);
                     while (inflight.Count > 0 && inflight.Peek().Id < completed)
                     {
                         var item = inflight.Dequeue();
@@ -614,7 +759,7 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
                     }
 
                     if (started.Elapsed >= TimeSpan.FromSeconds(durationSeconds)
-                        && fixture.Metrics.CallbacksApplied >= completedAtStart + published
+                        && fixture.Metrics.OperationsCompleted >= completedAtStart + published
                         && batch.Count == 0)
                     {
                         break;
@@ -622,7 +767,18 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
 
                     if (started.Elapsed >= TimeSpan.FromSeconds(durationSeconds + 60))
                     {
-                        throw new TimeoutException("Numbering benchmark drain exceeded 60 seconds.");
+                        throw new TimeoutException(
+                            "Numbering benchmark drain exceeded 60 seconds." +
+                            $" published={published}" +
+                            $" completed={fixture.Metrics.OperationsCompleted - completedAtStart}" +
+                            $" callbacks_confirmed={fixture.Metrics.CallbacksConfirmed}" +
+                            $" callbacks_applied={fixture.Metrics.CallbacksApplied}" +
+                            $" callback_nacks={fixture.Metrics.CallbackNacks}" +
+                            $" input_nacks={fixture.Metrics.InputNacks}" +
+                            $" incomplete={fixture.Allocator.Identities.CountIncompleteArticles()}" +
+                            $" unsettled={fixture.Metrics.OperationsUnsettled}" +
+                            $" inflight={fixture.Metrics.OperationsInflight}" +
+                            $" callback_backlog={fixture.Metrics.CallbackBacklog}.");
                     }
 
                     await Task.Delay(TimeSpan.FromMilliseconds(1));
@@ -632,15 +788,144 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
             started.Stop();
             return new ProducerRun(
                 published,
-                fixture.Metrics.CallbacksApplied - completedAtStart,
+                fixture.Metrics.OperationsCompleted - completedAtStart,
                 started.ElapsedMilliseconds,
                 started.Elapsed.TotalSeconds,
                 latencies);
         }
 
+        /// <summary>Writes five-second workload samples for sustained-load review.</summary>
+        /// <param name="fixture">Live numbering fixture under measurement.</param>
+        /// <param name="path">CSV destination under <c>.artifacts/numbering-bench</c>.</param>
+        /// <param name="cancellationToken">Cancelled when the measurement window ends.</param>
+        private static async Task RecordBenchIntervalsAsync(
+            LiveNumberingFixture fixture,
+            string path,
+            CancellationToken cancellationToken)
+        {
+            var started = Stopwatch.StartNew();
+            var process = Process.GetCurrentProcess();
+            var previousCpu = process.TotalProcessorTime;
+            var previousCompleted = fixture.Metrics.OperationsCompleted;
+            var previousReceived = fixture.Metrics.OperationsReceived;
+            var previousAllocated = fixture.Metrics.AllocationRequests;
+            var previousInserts = fixture.Metrics.MembershipInserts;
+            var previousPublished = fixture.Metrics.PublicationSuccess;
+            var previousConfirmed = fixture.Metrics.CallbacksConfirmed;
+            var previousFailed = fixture.Metrics.OperationsFailed;
+            var previousRejected = fixture.Metrics.OperationsRejected;
+            await using var writer = new StreamWriter(path, append: false);
+            var previousBloomPositives = fixture.Metrics.BloomPositives;
+            var previousBloomNegatives = fixture.Metrics.BloomNegatives;
+            var previousBloomFalsePositives = fixture.Metrics.BloomFalsePositives;
+            var previousSqliteLookups = fixture.Metrics.SqliteLookups;
+            var previousBloomRebuilds = fixture.Metrics.BloomRebuildSuccess;
+            var previousAllocate = fixture.Metrics.AllocateDuration.Snapshot();
+            var previousInsertDuration = fixture.Metrics.MembershipInsertDuration.Snapshot();
+            var previousLookupDuration = fixture.Metrics.MembershipLookupDuration.Snapshot();
+            var previousCallbackDuration = fixture.Metrics.CallbackApplyDuration.Snapshot();
+            var previousConfirmDuration = fixture.Metrics.MembershipConfirmDuration.Snapshot();
+            var previousPause = GC.GetTotalPauseDuration();
+            var previousGen0 = GC.CollectionCount(0);
+            var previousGen1 = GC.CollectionCount(1);
+            var previousGen2 = GC.CollectionCount(2);
+            var previousTimestamp = Stopwatch.GetTimestamp();
+            await writer.WriteLineAsync(
+                "elapsed_s,interval_s,completed_ops_s,received_ops_s,allocation_ops_s,membership_inserts_s,publication_ops_s,callback_confirm_s,failed_ops_s,rejected_ops_s,input_queue,callback_backlog,outstanding_confirms,inflight,unsettled,working_set,gc_heap,cpu_ms,membership_db,membership_wal,allocator_db,allocator_wal,disk_free,op_p50_s,op_p95_s,op_p99_s,identity_count,bloom_bytes,bloom_positives,bloom_negatives,bloom_false_positives,sqlite_lookups,bloom_rebuild_success,bloom_complete,allocate_mean_ms,insert_mean_ms,lookup_mean_ms,callback_mean_ms,confirm_mean_ms,gc_pause_ms,gc_gen0,gc_gen1,gc_gen2,threadpool_threads,threadpool_pending,membership_main,wal_checkpoint_busy,wal_checkpoint_log_pages,wal_checkpointed_pages,wal_checkpoint_ms");
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+            {
+                process.Refresh();
+                var timestamp = Stopwatch.GetTimestamp();
+                var intervalSeconds = (timestamp - previousTimestamp) / (double)Stopwatch.Frequency;
+                if (intervalSeconds <= 0)
+                {
+                    intervalSeconds = 0.001;
+                }
+
+                var cpu = process.TotalProcessorTime;
+                var completed = fixture.Metrics.OperationsCompleted;
+                var received = fixture.Metrics.OperationsReceived;
+                var allocated = fixture.Metrics.AllocationRequests;
+                var inserts = fixture.Metrics.MembershipInserts;
+                var published = fixture.Metrics.PublicationSuccess;
+                var confirmed = fixture.Metrics.CallbacksConfirmed;
+                var failed = fixture.Metrics.OperationsFailed;
+                var rejected = fixture.Metrics.OperationsRejected;
+                var membershipPath = fixture.Allocator.Identities.DatabasePath;
+                var directory = Path.GetDirectoryName(membershipPath) ?? string.Empty;
+                var allocatorPath = Path.Combine(directory, NumberingCatalogue.DatabaseFileName);
+                var root = Path.GetPathRoot(Path.GetFullPath(directory));
+                var diskFree = string.IsNullOrEmpty(root) ? 0 : new DriveInfo(root).AvailableFreeSpace;
+                var duration = fixture.Metrics.OperationDuration.Snapshot();
+                var allocate = fixture.Metrics.AllocateDuration.Snapshot();
+                var insertDuration = fixture.Metrics.MembershipInsertDuration.Snapshot();
+                var lookupDuration = fixture.Metrics.MembershipLookupDuration.Snapshot();
+                var callbackDuration = fixture.Metrics.CallbackApplyDuration.Snapshot();
+                var confirmDuration = fixture.Metrics.MembershipConfirmDuration.Snapshot();
+                var pause = GC.GetTotalPauseDuration();
+                var gen0 = GC.CollectionCount(0);
+                var gen1 = GC.CollectionCount(1);
+                var gen2 = GC.CollectionCount(2);
+                var checkpointStart = Stopwatch.GetTimestamp();
+                var checkpoint = fixture.Allocator.Identities.CheckpointPassive();
+                var checkpointMs = Stopwatch.GetElapsedTime(checkpointStart).TotalMilliseconds;
+                await writer.WriteLineAsync(
+                    string.Create(
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        $"{started.Elapsed.TotalSeconds:F1},{intervalSeconds:F3},{(completed - previousCompleted) / intervalSeconds:F1},{(received - previousReceived) / intervalSeconds:F1},{(allocated - previousAllocated) / intervalSeconds:F1},{(inserts - previousInserts) / intervalSeconds:F1},{(published - previousPublished) / intervalSeconds:F1},{(confirmed - previousConfirmed) / intervalSeconds:F1},{(failed - previousFailed) / intervalSeconds:F1},{(rejected - previousRejected) / intervalSeconds:F1},{fixture.Runtime.InputQueueDepth},{fixture.Metrics.CallbackBacklog},{fixture.Runtime.OutstandingConfirms},{fixture.Metrics.OperationsInflight},{fixture.Metrics.OperationsUnsettled},{process.WorkingSet64},{GC.GetTotalMemory(false)},{(cpu - previousCpu).TotalMilliseconds:F1},{FileLength(membershipPath) + FileLength(membershipPath + "-wal") + FileLength(membershipPath + "-shm")},{FileLength(membershipPath + "-wal")},{FileLength(allocatorPath) + FileLength(allocatorPath + "-wal") + FileLength(allocatorPath + "-shm")},{FileLength(allocatorPath + "-wal")},{diskFree},{duration.EstimateQuantile(0.50):F4},{duration.EstimateQuantile(0.95):F4},{duration.EstimateQuantile(0.99):F4},{fixture.Allocator.Identities.Count},{fixture.Allocator.Identities.Bloom.MemoryBytes},{fixture.Metrics.BloomPositives - previousBloomPositives},{fixture.Metrics.BloomNegatives - previousBloomNegatives},{fixture.Metrics.BloomFalsePositives - previousBloomFalsePositives},{fixture.Metrics.SqliteLookups - previousSqliteLookups},{fixture.Metrics.BloomRebuildSuccess - previousBloomRebuilds},{(fixture.Allocator.Identities.BloomComplete ? 1 : 0)},{IntervalMeanMs(allocate, previousAllocate):F3},{IntervalMeanMs(insertDuration, previousInsertDuration):F3},{IntervalMeanMs(lookupDuration, previousLookupDuration):F3},{IntervalMeanMs(callbackDuration, previousCallbackDuration):F3},{IntervalMeanMs(confirmDuration, previousConfirmDuration):F3},{(pause - previousPause).TotalMilliseconds:F1},{gen0 - previousGen0},{gen1 - previousGen1},{gen2 - previousGen2},{ThreadPool.ThreadCount},{ThreadPool.PendingWorkItemCount},{FileLength(membershipPath)},{checkpoint.Busy},{checkpoint.LogPages},{checkpoint.CheckpointedPages},{checkpointMs:F3}"));
+                await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+                previousTimestamp = timestamp;
+                previousCpu = cpu;
+                previousCompleted = completed;
+                previousReceived = received;
+                previousAllocated = allocated;
+                previousInserts = inserts;
+                previousPublished = published;
+                previousConfirmed = confirmed;
+                previousFailed = failed;
+                previousRejected = rejected;
+                previousBloomPositives = fixture.Metrics.BloomPositives;
+                previousBloomNegatives = fixture.Metrics.BloomNegatives;
+                previousBloomFalsePositives = fixture.Metrics.BloomFalsePositives;
+                previousSqliteLookups = fixture.Metrics.SqliteLookups;
+                previousBloomRebuilds = fixture.Metrics.BloomRebuildSuccess;
+                previousAllocate = allocate;
+                previousInsertDuration = insertDuration;
+                previousLookupDuration = lookupDuration;
+                previousCallbackDuration = callbackDuration;
+                previousConfirmDuration = confirmDuration;
+                previousPause = pause;
+                previousGen0 = gen0;
+                previousGen1 = gen1;
+                previousGen2 = gen2;
+            }
+        }
+
+        /// <summary>Computes the mean duration of observations added since <paramref name="previous"/>.</summary>
+        /// <param name="current">Histogram snapshot at the end of the interval.</param>
+        /// <param name="previous">Histogram snapshot at the start of the interval.</param>
+        /// <returns>Mean duration in milliseconds, or 0 when the interval recorded no observations.</returns>
+        private static double IntervalMeanMs(
+            NumberingDurationHistogramSnapshot current,
+            NumberingDurationHistogramSnapshot previous)
+        {
+            var count = current.Count - previous.Count;
+            return count <= 0 ? 0 : (current.SumSeconds - previous.SumSeconds) * 1000.0 / count;
+        }
+
+        /// <summary>Computes the mean duration of every observation in <paramref name="snapshot"/>.</summary>
+        /// <param name="snapshot">Histogram snapshot.</param>
+        /// <returns>Mean duration in milliseconds, or 0 when the histogram is empty.</returns>
+        private static double HistogramMeanMs(NumberingDurationHistogramSnapshot snapshot) =>
+            snapshot.Count <= 0 ? 0 : snapshot.SumSeconds * 1000.0 / snapshot.Count;
+
+        /// <summary>Returns a file length, or 0 when the file is absent.</summary>
+        private static long FileLength(string path) => File.Exists(path) ? new FileInfo(path).Length : 0;
+
         /// <summary>One producer measurement window.</summary>
         /// <param name="Published">NMIB records published.</param>
-        /// <param name="Completed">Callbacks applied during the window.</param>
+        /// <param name="Completed">Article operations completed during the window.</param>
         /// <param name="ElapsedMilliseconds">Elapsed milliseconds including drain.</param>
         /// <param name="ElapsedSeconds">Elapsed seconds used for ops/sec.</param>
         /// <param name="Latencies">Optional per-completion latencies in milliseconds.</param>
@@ -699,6 +984,7 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
         /// <param name="directory">Data directory containing SQLite and checkpoints.</param>
         /// <param name="groupName">Test group name.</param>
         /// <param name="messageId">ASCII Message-ID to allocate.</param>
+        /// <param name="producerSeq">Producer sequence for this article. Distinct articles need distinct sequences while the previous remainder is incomplete.</param>
         /// <returns>The allocated article number.</returns>
         private static async Task<ulong> AllocateOneAsync(
             NumberingCatalogue catalogue,
@@ -706,7 +992,8 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
             NumberingOptions options,
             string directory,
             string groupName,
-            string messageId)
+            string messageId,
+            ulong producerSeq)
         {
             var identities = NumberingTestSupport.OpenMembershipIndex(directory, options.IdentityRetention, bloomMemoryBytes: options.BloomFilterMemoryBytes);
             var allocator = new NumberingAllocator(catalogue, options, TimeProvider.System, identities);
@@ -724,7 +1011,7 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
             await runtime.StartAsync(CancellationToken.None);
             try
             {
-                var batch = await NumberingTestSupport.AllocateAsync(allocator, messageId, groupName);
+                var batch = await NumberingTestSupport.AllocateAsync(allocator, messageId, producerSeq, groupName);
                 Assert.False(batch.Rejected);
                 Assert.False(batch.Unsettled);
                 Assert.NotEmpty(batch.Allocations);
@@ -846,6 +1133,30 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
             }
         }
 
+        /// <summary>Purges one queue when it already exists. Missing topology is ignored.</summary>
+        /// <param name="endpoints">Live broker endpoints. Password is not logged.</param>
+        /// <param name="queue">Queue name to purge.</param>
+        internal static async Task PurgeQueueIfPresentAsync(NumberingLiveEndpoints endpoints, string queue)
+        {
+            var factory = new ConnectionFactory
+            {
+                HostName = endpoints.RabbitHost,
+                Port = endpoints.RabbitPort,
+                UserName = endpoints.Username,
+                Password = endpoints.Password,
+                VirtualHost = endpoints.VirtualHost,
+            };
+            await using var connection = await factory.CreateConnectionAsync();
+            await using var channel = await connection.CreateChannelAsync();
+            try
+            {
+                await channel.QueuePurgeAsync(queue);
+            }
+            catch (RabbitMQ.Client.Exceptions.OperationInterruptedException)
+            {
+            }
+        }
+
     }
 
     /// <summary>
@@ -938,6 +1249,9 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
         /// <summary>Simulator durable store. Present even when the simulator is not started.</summary>
         internal SimulatorStore SimulatorStore { get; }
 
+        /// <summary>Isolated temporary numbering data directory used by this fixture.</summary>
+        internal string DataDirectory => _directory;
+
         /// <summary>Started numbering runtime.</summary>
         internal NumberingRuntime Runtime { get; }
 
@@ -981,6 +1295,8 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
             var groupName = "vector.numbering.live." + Guid.NewGuid().ToString("N");
             await NumberingLiveMySql.DeleteLeftoverTestGroupsAsync(endpoints.ConnectionString);
             await NumberingRabbitMqIntegrationTests.PurgeNumberingInputAsync(endpoints);
+            await NumberingRabbitMqIntegrationTests.PurgeQueueIfPresentAsync(endpoints, NumberingTopology.DeadLetterQueue);
+            await NumberingRabbitMqIntegrationTests.PurgeQueueIfPresentAsync(endpoints, NumberingTopology.CallbackQueue);
             await NumberingLiveMySql.InsertGroupAsync(endpoints.ConnectionString, groupName);
             var directory = NumberingTestSupport.CreateTempDirectory();
             var database = await NumberingLiveMySql.StartDatabaseAsync(endpoints);
@@ -1124,6 +1440,9 @@ namespace VectorNNTPD.NumberingService.Tests.RabbitMq
 
             await StartSimulatorAsync();
         }
+
+        /// <summary>Expires the SQLite owner lease so the next renewal fails closed.</summary>
+        internal void ExpireOwnershipForTests() => _catalogue.ExpireOwnershipForTests();
 
         /// <summary>Aborts the numbering service broker connection so recovery can be observed.</summary>
         internal async Task AbortNumberingBrokerConnectionAsync()

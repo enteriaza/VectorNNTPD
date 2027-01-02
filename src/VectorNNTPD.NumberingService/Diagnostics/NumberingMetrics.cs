@@ -1,7 +1,7 @@
 namespace VectorNNTPD.NumberingService.Diagnostics
 {
     /// <summary>
-    /// Process-local numbering counters used by tests and benchmark reports.
+    /// Process-local numbering counters used by tests, benchmark reports, and Prometheus export.
     /// Counters are updated with interlocked operations and may be read concurrently.
     /// </summary>
     internal sealed class NumberingMetrics
@@ -20,6 +20,7 @@ namespace VectorNNTPD.NumberingService.Diagnostics
 
         /// <summary>Applied OverviewDB callbacks.</summary>
         private long _callbacksApplied;
+        private long _callbackBatches;
 
         /// <summary>Dead-lettered malformed input batches.</summary>
         private long _deadLetters;
@@ -36,7 +37,7 @@ namespace VectorNNTPD.NumberingService.Diagnostics
         /// <summary>Compacted checkpoint partitions.</summary>
         private long _compactions;
 
-        /// <summary>Nacked or requeued input deliveries.</summary>
+        /// <summary>Input deliveries NACKed with requeue after a retryable settlement failure.</summary>
         private long _inputNacks;
 
         /// <summary>Accumulated allocation stopwatch ticks.</summary>
@@ -144,6 +145,123 @@ namespace VectorNNTPD.NumberingService.Diagnostics
         /// <summary>1 when the membership SQLite store is usable.</summary>
         private long _membershipStoreHealthy = 1;
 
+        /// <summary>Decoded NMIB article records received, including redeliveries.</summary>
+        private long _operationsReceived;
+
+        /// <summary>Article operations whose memberships have all been catalogue-confirmed.</summary>
+        private long _operationsCompleted;
+
+        /// <summary>Decoded article operations that nacked after allocation or publication failure.</summary>
+        private long _operationsFailed;
+
+        /// <summary>Decoded article operations permanently rejected.</summary>
+        private long _operationsRejected;
+
+        /// <summary>Article records currently being processed by input workers.</summary>
+        private long _operationsInflight;
+
+        /// <summary>Accepted article operations not yet catalogue-confirmed or rejected.</summary>
+        private long _operationsUnsettled;
+
+        /// <summary>NMIB deliveries copied onto the input work channel.</summary>
+        private long _inputBatchesReceived;
+
+        /// <summary>NMIB records decoded from accepted input batches.</summary>
+        private long _inputRecordsReceived;
+
+        /// <summary>Allocation attempts for accepted input records.</summary>
+        private long _allocationRequests;
+
+        /// <summary>Retryable unsettled allocation outcomes.</summary>
+        private long _allocationUnsettled;
+
+        /// <summary>Permanent allocation rejects, including invalid input records.</summary>
+        private long _allocationRejected;
+
+        /// <summary>Allocation exceptions that nacked the input delivery.</summary>
+        private long _allocationFailures;
+
+        /// <summary>Publication failures that nacked the input delivery.</summary>
+        private long _publicationFailures;
+
+        /// <summary>Failed durable range reservations.</summary>
+        private long _reservationFailures;
+
+        /// <summary>Failed checkpoint writes that marked the checkpoint directory unwritable.</summary>
+        private long _checkpointWriteFailures;
+
+        /// <summary>Successful Redis heartbeat publications.</summary>
+        private long _heartbeatPublishSuccess;
+
+        /// <summary>Failed Redis heartbeat publications, including cooldown rejections.</summary>
+        private long _heartbeatPublishFailures;
+
+        /// <summary>Catalogue callbacks whose identity, generation, and article number matched.</summary>
+        private long _callbacksConfirmed;
+
+        /// <summary>Committed or duplicate callbacks that did not match a live identity.</summary>
+        private long _callbacksUnmatched;
+
+        /// <summary>Acknowledged callback deliveries.</summary>
+        private long _callbackAcks;
+
+        /// <summary>Nacked callback deliveries, including both requeue and no-requeue settlements.</summary>
+        private long _callbackNacks;
+
+        /// <summary>Callback deliveries NACKed with requeue after apply or settlement failure.</summary>
+        private long _callbackNackRequeues;
+
+        /// <summary>Callback deliveries NACKed without requeue after an invalid envelope.</summary>
+        private long _callbackNackNoRequeues;
+
+        /// <summary>Successful startup recoveries.</summary>
+        private long _recoverySuccess;
+
+        /// <summary>Failed startup recoveries.</summary>
+        private long _recoveryFailures;
+
+        /// <summary>Last recovery duration in stopwatch ticks.</summary>
+        private long _recoveryTicks;
+
+        /// <summary>Unix milliseconds of the last successful checkpoint flush, or 0 when none has completed.</summary>
+        private long _lastCheckpointUnixMs;
+
+        /// <summary>Allocation-duration histogram.</summary>
+        private readonly NumberingDurationHistogram _allocateDuration = new();
+
+        /// <summary>Reservation-duration histogram.</summary>
+        private readonly NumberingDurationHistogram _reservationDuration = new();
+
+        /// <summary>Publication-wait histogram.</summary>
+        private readonly NumberingDurationHistogram _publishWaitDuration = new();
+
+        /// <summary>Callback-apply duration histogram.</summary>
+        private readonly NumberingDurationHistogram _callbackApplyDuration = new();
+
+        /// <summary>Checkpoint-duration histogram.</summary>
+        private readonly NumberingDurationHistogram _checkpointDuration = new();
+
+        /// <summary>Membership-insert duration histogram.</summary>
+        private readonly NumberingDurationHistogram _membershipInsertDuration = new();
+
+        /// <summary>Membership-lookup duration histogram.</summary>
+        private readonly NumberingDurationHistogram _membershipLookupDuration = new();
+
+        /// <summary>Durable membership-confirmation transaction duration histogram.</summary>
+        private readonly NumberingDurationHistogram _membershipConfirmDuration = new();
+
+        /// <summary>Input-queue wait histogram.</summary>
+        private readonly NumberingDurationHistogram _inputQueueWaitDuration = new();
+
+        /// <summary>Linger-wait histogram.</summary>
+        private readonly NumberingDurationHistogram _lingerWaitDuration = new();
+
+        /// <summary>Callback-queue wait histogram.</summary>
+        private readonly NumberingDurationHistogram _callbackQueueWaitDuration = new();
+
+        /// <summary>Allocation-to-confirm duration histogram for completed article operations.</summary>
+        private readonly NumberingDurationHistogram _operationDuration = new();
+
         /// <summary>Records one newly allocated article identity.</summary>
         internal void RecordFresh() => Interlocked.Increment(ref _freshAllocations);
 
@@ -158,6 +276,9 @@ namespace VectorNNTPD.NumberingService.Diagnostics
 
         /// <summary>Records one applied OverviewDB callback.</summary>
         internal void RecordCallbackApplied() => Interlocked.Increment(ref _callbacksApplied);
+
+        /// <summary>Records one decoded callback delivery.</summary>
+        internal void RecordCallbackBatch() => Interlocked.Increment(ref _callbackBatches);
 
         /// <summary>Records one dead-lettered malformed input batch.</summary>
         internal void RecordDeadLetter() => Interlocked.Increment(ref _deadLetters);
@@ -175,7 +296,7 @@ namespace VectorNNTPD.NumberingService.Diagnostics
         /// <summary>Records one compacted checkpoint partition.</summary>
         internal void RecordCompaction() => Interlocked.Increment(ref _compactions);
 
-        /// <summary>Records one nacked or requeued input delivery.</summary>
+        /// <summary>Records one input delivery NACKed with requeue.</summary>
         internal void RecordInputNack() => Interlocked.Increment(ref _inputNacks);
 
         /// <summary>Records allocation duration for one input record.</summary>
@@ -184,18 +305,27 @@ namespace VectorNNTPD.NumberingService.Diagnostics
         {
             Interlocked.Add(ref _allocateTicks, allocateTicks);
             Interlocked.Increment(ref _stageSamples);
+            _allocateDuration.ObserveTicks(allocateTicks);
         }
 
         /// <summary>Records callback-apply duration.</summary>
         /// <param name="ticks">Stopwatch ticks spent applying one callback batch.</param>
-        internal void RecordCallbackApply(long ticks) => Interlocked.Add(ref _callbackApplyTicks, ticks);
+        internal void RecordCallbackApply(long ticks)
+        {
+            Interlocked.Add(ref _callbackApplyTicks, ticks);
+            _callbackApplyDuration.ObserveTicks(ticks);
+        }
 
         /// <summary>Records one durable range reservation.</summary>
         internal void RecordReservation() => Interlocked.Increment(ref _reservations);
 
         /// <summary>Adds reservation latency.</summary>
         /// <param name="ticks">Stopwatch ticks spent reserving one range.</param>
-        internal void RecordReservationLatency(long ticks) => Interlocked.Add(ref _reservationTicks, ticks);
+        internal void RecordReservationLatency(long ticks)
+        {
+            Interlocked.Add(ref _reservationTicks, ticks);
+            _reservationDuration.ObserveTicks(ticks);
+        }
 
         /// <summary>Records one outbound batch flush.</summary>
         /// <param name="membership"><see langword="true"/> for an NMOB membership flush; otherwise an NMRB result flush.</param>
@@ -220,6 +350,7 @@ namespace VectorNNTPD.NumberingService.Diagnostics
         {
             Interlocked.Add(ref _inputQueueWaitTicks, ticks);
             Interlocked.Increment(ref _inputQueueSamples);
+            _inputQueueWaitDuration.ObserveTicks(ticks);
         }
 
         /// <summary>Adds publication wait time for one input batch.</summary>
@@ -228,6 +359,7 @@ namespace VectorNNTPD.NumberingService.Diagnostics
         {
             Interlocked.Add(ref _publishWaitTicks, ticks);
             Interlocked.Increment(ref _publishWaitSamples);
+            _publishWaitDuration.ObserveTicks(ticks);
         }
 
         /// <summary>Adds callback-queue wait time.</summary>
@@ -236,7 +368,50 @@ namespace VectorNNTPD.NumberingService.Diagnostics
         {
             Interlocked.Add(ref _callbackQueueWaitTicks, ticks);
             Interlocked.Increment(ref _callbackQueueSamples);
+            _callbackQueueWaitDuration.ObserveTicks(ticks);
         }
+
+        /// <summary>Records decoded article operations received from accepted input batches.</summary>
+        /// <param name="records">Decoded NMIB record count, including redeliveries.</param>
+        internal void RecordOperationsReceived(int records)
+        {
+            if (records > 0)
+            {
+                Interlocked.Add(ref _operationsReceived, records);
+            }
+        }
+
+        /// <summary>Records one article operation whose memberships have all been catalogue-confirmed.</summary>
+        internal void RecordOperationCompleted() => Interlocked.Increment(ref _operationsCompleted);
+
+        /// <summary>Records decoded article operations whose input delivery nacked after a processing failure.</summary>
+        /// <param name="records">Decoded records on the nacked delivery.</param>
+        internal void RecordOperationsFailed(int records)
+        {
+            if (records > 0)
+            {
+                Interlocked.Add(ref _operationsFailed, records);
+            }
+        }
+
+        /// <summary>Records one permanently rejected article operation.</summary>
+        internal void RecordOperationRejected() => Interlocked.Increment(ref _operationsRejected);
+
+        /// <summary>Adds article records currently being processed by input workers.</summary>
+        /// <param name="delta">Positive when records enter a worker; negative when the worker finishes the delivery.</param>
+        internal void AddOperationsInflight(int delta) => Interlocked.Add(ref _operationsInflight, delta);
+
+        /// <summary>Adds accepted article operations that are not yet catalogue-confirmed.</summary>
+        /// <param name="delta">Positive when an article is accepted; negative when it completes.</param>
+        internal void AddOperationsUnsettled(int delta) => Interlocked.Add(ref _operationsUnsettled, delta);
+
+        /// <summary>Replaces the unsettled article-operation gauge from durable membership state.</summary>
+        /// <param name="value">Incomplete durable article operations after recovery.</param>
+        internal void SetOperationsUnsettled(long value) => Interlocked.Exchange(ref _operationsUnsettled, value);
+
+        /// <summary>Records allocation-to-confirm duration for one completed article operation.</summary>
+        /// <param name="seconds">Seconds from membership allocation timestamp to first article completion.</param>
+        internal void RecordOperationDuration(double seconds) => _operationDuration.ObserveSeconds(seconds);
 
         /// <summary>Adds checkpoint write duration.</summary>
         /// <param name="ticks">Stopwatch ticks spent writing the current checkpoint set.</param>
@@ -244,6 +419,7 @@ namespace VectorNNTPD.NumberingService.Diagnostics
         {
             Interlocked.Add(ref _checkpointTicks, ticks);
             Interlocked.Increment(ref _checkpointDurationSamples);
+            _checkpointDuration.ObserveTicks(ticks);
         }
 
         /// <summary>Adds outbound linger wait time.</summary>
@@ -252,7 +428,106 @@ namespace VectorNNTPD.NumberingService.Diagnostics
         {
             Interlocked.Add(ref _lingerWaitTicks, ticks);
             Interlocked.Increment(ref _lingerWaitSamples);
+            _lingerWaitDuration.ObserveTicks(ticks);
         }
+
+        /// <summary>Records one NMIB delivery copied onto the input work channel.</summary>
+        internal void RecordInputBatchReceived() => Interlocked.Increment(ref _inputBatchesReceived);
+
+        /// <summary>Records decoded NMIB records from one accepted input batch.</summary>
+        /// <param name="records">Record count in the decoded batch.</param>
+        internal void RecordInputRecords(int records)
+        {
+            if (records > 0)
+            {
+                Interlocked.Add(ref _inputRecordsReceived, records);
+            }
+        }
+
+        /// <summary>Records one allocation attempt for an accepted input record.</summary>
+        internal void RecordAllocationRequested() => Interlocked.Increment(ref _allocationRequests);
+
+        /// <summary>Records one retryable unsettled allocation outcome.</summary>
+        internal void RecordAllocationUnsettled() => Interlocked.Increment(ref _allocationUnsettled);
+
+        /// <summary>Records one permanent allocation reject.</summary>
+        internal void RecordAllocationRejected() => Interlocked.Increment(ref _allocationRejected);
+
+        /// <summary>Records one allocation exception that nacked the input delivery.</summary>
+        internal void RecordAllocationFailure() => Interlocked.Increment(ref _allocationFailures);
+
+        /// <summary>Records one publication failure that nacked the input delivery.</summary>
+        internal void RecordPublicationFailure() => Interlocked.Increment(ref _publicationFailures);
+
+        /// <summary>Records one failed durable range reservation.</summary>
+        internal void RecordReservationFailure() => Interlocked.Increment(ref _reservationFailures);
+
+        /// <summary>Records one checkpoint write failure that stopped further checkpoint writes.</summary>
+        internal void RecordCheckpointWriteFailure() => Interlocked.Increment(ref _checkpointWriteFailures);
+
+        /// <summary>Records one successful Redis heartbeat publication.</summary>
+        internal void RecordHeartbeatPublishSuccess() => Interlocked.Increment(ref _heartbeatPublishSuccess);
+
+        /// <summary>Records one failed Redis heartbeat publication.</summary>
+        internal void RecordHeartbeatPublishFailure() => Interlocked.Increment(ref _heartbeatPublishFailures);
+
+        /// <summary>Records one catalogue callback whose identity, generation, and article number matched.</summary>
+        internal void RecordCallbackConfirmed() => Interlocked.Increment(ref _callbacksConfirmed);
+
+        /// <summary>Records one committed or duplicate callback that did not match a live identity.</summary>
+        internal void RecordCallbackUnmatched() => Interlocked.Increment(ref _callbacksUnmatched);
+
+        /// <summary>Records one acknowledged callback delivery.</summary>
+        internal void RecordCallbackAck() => Interlocked.Increment(ref _callbackAcks);
+
+        /// <summary>Records one callback delivery NACKed with requeue.</summary>
+        internal void RecordCallbackNackRequeue()
+        {
+            Interlocked.Increment(ref _callbackNacks);
+            Interlocked.Increment(ref _callbackNackRequeues);
+        }
+
+        /// <summary>Records one callback delivery NACKed without requeue.</summary>
+        internal void RecordCallbackNackNoRequeue()
+        {
+            Interlocked.Increment(ref _callbackNacks);
+            Interlocked.Increment(ref _callbackNackNoRequeues);
+        }
+
+        /// <summary>Records one nacked callback delivery. Prefer the requeue or no-requeue methods.</summary>
+        internal void RecordCallbackNack() => Interlocked.Increment(ref _callbackNacks);
+
+        /// <summary>Records startup recovery duration and outcome.</summary>
+        /// <param name="ticks">Stopwatch ticks spent recovering allocator state.</param>
+        /// <param name="success"><see langword="true"/> when recovery completed.</param>
+        internal void RecordRecovery(long ticks, bool success)
+        {
+            Interlocked.Exchange(ref _recoveryTicks, ticks);
+            if (success)
+            {
+                Interlocked.Increment(ref _recoverySuccess);
+            }
+            else
+            {
+                Interlocked.Increment(ref _recoveryFailures);
+            }
+        }
+
+        /// <summary>Records the Unix-millisecond timestamp of a successful checkpoint flush.</summary>
+        /// <param name="unixMs">UTC Unix milliseconds of the completed flush.</param>
+        internal void SetLastCheckpointUnixMs(long unixMs) => Interlocked.Exchange(ref _lastCheckpointUnixMs, unixMs);
+
+        /// <summary>Records membership insert duration.</summary>
+        /// <param name="ticks">Stopwatch ticks spent committing one insert batch.</param>
+        internal void RecordMembershipInsertDuration(long ticks) => _membershipInsertDuration.ObserveTicks(ticks);
+
+        /// <summary>Records membership lookup duration.</summary>
+        /// <param name="ticks">Stopwatch ticks spent looking up one identity.</param>
+        internal void RecordMembershipLookupDuration(long ticks) => _membershipLookupDuration.ObserveTicks(ticks);
+
+        /// <summary>Records one durable confirmation transaction duration.</summary>
+        /// <param name="ticks">Stopwatch ticks spent committing one confirmation batch.</param>
+        internal void RecordMembershipConfirmDuration(long ticks) => _membershipConfirmDuration.ObserveTicks(ticks);
 
         /// <summary>Gets newly allocated article identities.</summary>
         internal long FreshAllocations => Interlocked.Read(ref _freshAllocations);
@@ -269,6 +544,9 @@ namespace VectorNNTPD.NumberingService.Diagnostics
         /// <summary>Gets applied OverviewDB callbacks.</summary>
         internal long CallbacksApplied => Interlocked.Read(ref _callbacksApplied);
 
+        /// <summary>Gets decoded callback deliveries.</summary>
+        internal long CallbackBatches => Interlocked.Read(ref _callbackBatches);
+
         /// <summary>Gets dead-lettered input batches.</summary>
         internal long DeadLetters => Interlocked.Read(ref _deadLetters);
 
@@ -284,7 +562,7 @@ namespace VectorNNTPD.NumberingService.Diagnostics
         /// <summary>Gets compacted checkpoint partitions.</summary>
         internal long Compactions => Interlocked.Read(ref _compactions);
 
-        /// <summary>Gets nacked or requeued input deliveries.</summary>
+        /// <summary>Gets input deliveries NACKed with requeue.</summary>
         internal long InputNacks => Interlocked.Read(ref _inputNacks);
 
         /// <summary>Gets accumulated allocation ticks.</summary>
@@ -343,6 +621,99 @@ namespace VectorNNTPD.NumberingService.Diagnostics
 
         /// <summary>Gets linger-wait samples.</summary>
         internal long LingerWaitSamples => Interlocked.Read(ref _lingerWaitSamples);
+
+        /// <summary>Gets NMIB deliveries copied onto the input work channel.</summary>
+        internal long InputBatchesReceived => Interlocked.Read(ref _inputBatchesReceived);
+
+        /// <summary>Gets decoded NMIB records.</summary>
+        internal long InputRecordsReceived => Interlocked.Read(ref _inputRecordsReceived);
+
+        /// <summary>Gets allocation attempts.</summary>
+        internal long AllocationRequests => Interlocked.Read(ref _allocationRequests);
+
+        /// <summary>Gets retryable unsettled allocation outcomes.</summary>
+        internal long AllocationUnsettled => Interlocked.Read(ref _allocationUnsettled);
+
+        /// <summary>Gets permanent allocation rejects.</summary>
+        internal long AllocationRejected => Interlocked.Read(ref _allocationRejected);
+
+        /// <summary>Gets allocation exceptions.</summary>
+        internal long AllocationFailures => Interlocked.Read(ref _allocationFailures);
+
+        /// <summary>Gets publication failures.</summary>
+        internal long PublicationFailures => Interlocked.Read(ref _publicationFailures);
+
+        /// <summary>Gets failed range reservations.</summary>
+        internal long ReservationFailures => Interlocked.Read(ref _reservationFailures);
+
+        /// <summary>Gets checkpoint write failures.</summary>
+        internal long CheckpointWriteFailures => Interlocked.Read(ref _checkpointWriteFailures);
+
+        /// <summary>Gets successful Redis heartbeat publications.</summary>
+        internal long HeartbeatPublishSuccess => Interlocked.Read(ref _heartbeatPublishSuccess);
+
+        /// <summary>Gets failed Redis heartbeat publications.</summary>
+        internal long HeartbeatPublishFailures => Interlocked.Read(ref _heartbeatPublishFailures);
+
+        /// <summary>Gets matched catalogue confirmations.</summary>
+        internal long CallbacksConfirmed => Interlocked.Read(ref _callbacksConfirmed);
+
+        /// <summary>Gets unmatched catalogue callbacks.</summary>
+        internal long CallbacksUnmatched => Interlocked.Read(ref _callbacksUnmatched);
+
+        /// <summary>Gets acknowledged callback deliveries.</summary>
+        internal long CallbackAcks => Interlocked.Read(ref _callbackAcks);
+
+        /// <summary>Gets nacked callback deliveries, including both requeue and no-requeue settlements.</summary>
+        internal long CallbackNacks => Interlocked.Read(ref _callbackNacks);
+
+        /// <summary>Gets callback deliveries NACKed with requeue.</summary>
+        internal long CallbackNackRequeues => Interlocked.Read(ref _callbackNackRequeues);
+
+        /// <summary>Gets callback deliveries NACKed without requeue.</summary>
+        internal long CallbackNackNoRequeues => Interlocked.Read(ref _callbackNackNoRequeues);
+
+        /// <summary>Gets successful startup recoveries.</summary>
+        internal long RecoverySuccess => Interlocked.Read(ref _recoverySuccess);
+
+        /// <summary>Gets failed startup recoveries.</summary>
+        internal long RecoveryFailures => Interlocked.Read(ref _recoveryFailures);
+
+        /// <summary>Gets the last recovery duration in stopwatch ticks.</summary>
+        internal long RecoveryTicks => Interlocked.Read(ref _recoveryTicks);
+
+        /// <summary>Gets the Unix milliseconds of the last successful checkpoint flush.</summary>
+        internal long LastCheckpointUnixMs => Interlocked.Read(ref _lastCheckpointUnixMs);
+
+        /// <summary>Gets the allocation-duration histogram.</summary>
+        internal NumberingDurationHistogram AllocateDuration => _allocateDuration;
+
+        /// <summary>Gets the reservation-duration histogram.</summary>
+        internal NumberingDurationHistogram ReservationDuration => _reservationDuration;
+
+        /// <summary>Gets the publication-wait histogram.</summary>
+        internal NumberingDurationHistogram PublishWaitDuration => _publishWaitDuration;
+
+        /// <summary>Gets the callback-apply duration histogram.</summary>
+        internal NumberingDurationHistogram CallbackApplyDuration => _callbackApplyDuration;
+
+        /// <summary>Gets the checkpoint-duration histogram.</summary>
+        internal NumberingDurationHistogram CheckpointDuration => _checkpointDuration;
+
+        /// <summary>Gets the membership-insert duration histogram.</summary>
+        internal NumberingDurationHistogram MembershipInsertDuration => _membershipInsertDuration;
+
+        /// <summary>Gets the membership-lookup duration histogram.</summary>
+        internal NumberingDurationHistogram MembershipLookupDuration => _membershipLookupDuration;
+
+        /// <summary>Gets the durable confirmation-transaction duration histogram.</summary>
+        internal NumberingDurationHistogram MembershipConfirmDuration => _membershipConfirmDuration;
+
+        /// <summary>Gets the input-queue wait histogram.</summary>
+        internal NumberingDurationHistogram InputQueueWaitDuration => _inputQueueWaitDuration;
+
+        /// <summary>Gets the linger-wait histogram.</summary>
+        internal NumberingDurationHistogram LingerWaitDuration => _lingerWaitDuration;
 
         /// <summary>Sets the current unexpired membership count.</summary>
         /// <param name="value">Unexpired membership rows.</param>
@@ -460,5 +831,29 @@ namespace VectorNNTPD.NumberingService.Diagnostics
 
         /// <summary>Gets whether the membership SQLite store is usable.</summary>
         internal bool MembershipStoreHealthy => Interlocked.Read(ref _membershipStoreHealthy) == 1;
+
+        /// <summary>Gets decoded article operations received, including redeliveries.</summary>
+        internal long OperationsReceived => Interlocked.Read(ref _operationsReceived);
+
+        /// <summary>Gets completed article operations.</summary>
+        internal long OperationsCompleted => Interlocked.Read(ref _operationsCompleted);
+
+        /// <summary>Gets decoded article operations that nacked after a processing failure.</summary>
+        internal long OperationsFailed => Interlocked.Read(ref _operationsFailed);
+
+        /// <summary>Gets permanently rejected article operations.</summary>
+        internal long OperationsRejected => Interlocked.Read(ref _operationsRejected);
+
+        /// <summary>Gets article records currently being processed by input workers.</summary>
+        internal long OperationsInflight => Interlocked.Read(ref _operationsInflight);
+
+        /// <summary>Gets accepted article operations not yet catalogue-confirmed.</summary>
+        internal long OperationsUnsettled => Interlocked.Read(ref _operationsUnsettled);
+
+        /// <summary>Gets the callback-queue wait histogram.</summary>
+        internal NumberingDurationHistogram CallbackQueueWaitDuration => _callbackQueueWaitDuration;
+
+        /// <summary>Gets the allocation-to-confirm duration histogram.</summary>
+        internal NumberingDurationHistogram OperationDuration => _operationDuration;
     }
 }

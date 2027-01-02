@@ -74,6 +74,7 @@ namespace VectorNNTPD.NumberingService.Hosting
         /// <summary>Process-local counters used by tests and benchmarks.</summary>
         private readonly NumberingMetrics _metrics = metrics;
 
+
         /// <summary>Structured runtime logger. Message-IDs and payloads are never written.</summary>
         private readonly ILogger<NumberingRuntime> _logger = logger;
 
@@ -193,6 +194,21 @@ namespace VectorNNTPD.NumberingService.Hosting
 
         /// <summary>Gets outstanding publisher confirms across the current numbering publish pool.</summary>
         internal int OutstandingConfirms => _publisher?.OutstandingCount ?? 0;
+
+        /// <summary>Gets NMIB deliveries currently queued for input workers.</summary>
+        internal int InputQueueDepth => _inputWork?.Reader.Count ?? 0;
+
+        /// <summary>Gets the started input worker count, or 0 before work queues start.</summary>
+        internal int InputWorkerCount => _inputWorkers?.Length ?? 0;
+
+        /// <summary>Gets the started callback worker count, or 0 before work queues start.</summary>
+        internal int CallbackWorkerCount => _callbackWorkers?.Length ?? 0;
+
+        /// <summary>Gets whether callback backlog currently pauses input admission.</summary>
+        internal bool CallbacksStalled => _callbacksStalled;
+
+        /// <summary>Snapshots remaining reserved capacity for background metrics.</summary>
+        internal ReservationCapacity ReservationCapacity => _allocator.SnapshotCapacity();
 
         /// <summary>Gets whether allocation and publication are currently ready.</summary>
         internal bool IsReady => CurrentReadiness().Heartbeat == NumberingHeartbeatReadiness.Healthy;
@@ -485,24 +501,35 @@ namespace VectorNNTPD.NumberingService.Hosting
         /// <param name="cancellationToken">Startup or recovery cancellation.</param>
         private async Task RecoverAsync(CancellationToken cancellationToken)
         {
-            var durable = await _catalogue.LoadAllCheckpointsAsync(cancellationToken).ConfigureAwait(false);
-            var loaded = _checkpoints.LoadLatest(out var corruptPartitions);
-            var recovered = NumberingRecovery.Recover(
-                durable,
-                loaded,
-                _lease.Generation,
-                _timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
-            NumberingRecovery.RaiseCursorsFromMembership(recovered, _identities.LoadAllocatedHighByGroup());
-            foreach (var group in recovered)
+            var recoveryStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            try
             {
-                _allocator.RestoreGroup(group);
+                var durable = await _catalogue.LoadAllCheckpointsAsync(cancellationToken).ConfigureAwait(false);
+                var loaded = _checkpoints.LoadLatest(out var corruptPartitions);
+                var recovered = NumberingRecovery.Recover(
+                    durable,
+                    loaded,
+                    _lease.Generation,
+                    _timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+                NumberingRecovery.RaiseCursorsFromMembership(recovered, _identities.LoadAllocatedHighByGroup());
+                foreach (var group in recovered)
+                {
+                    _allocator.RestoreGroup(group);
+                }
+
+                await _allocator.ReserveExhaustedGroupsAsync(cancellationToken).ConfigureAwait(false);
+                await _catalogue.RewriteAvailabilityWatermarksAsync(cancellationToken).ConfigureAwait(false);
+                _identities.RebuildBloom();
+                _metrics.SetOperationsUnsettled(_identities.CountIncompleteArticles());
+
+                NumberingLogMessages.JournalLossRecovered(_logger, recovered.Count, loaded.Count, corruptPartitions);
+                _metrics.RecordRecovery(System.Diagnostics.Stopwatch.GetTimestamp() - recoveryStart, success: true);
             }
-
-            await _allocator.ReserveExhaustedGroupsAsync(cancellationToken).ConfigureAwait(false);
-            await _catalogue.RewriteAvailabilityWatermarksAsync(cancellationToken).ConfigureAwait(false);
-            _identities.RebuildBloom();
-
-            NumberingLogMessages.JournalLossRecovered(_logger, recovered.Count, loaded.Count, corruptPartitions);
+            catch
+            {
+                _metrics.RecordRecovery(System.Diagnostics.Stopwatch.GetTimestamp() - recoveryStart, success: false);
+                throw;
+            }
         }
 
         /// <summary>Publishes an NMSR group-snapshot request for every recovered group and waits for confirm settlement.</summary>
@@ -608,6 +635,7 @@ namespace VectorNNTPD.NumberingService.Hosting
             }
 
             await _inputWork.Writer.WriteAsync(new InputWork(channel, delivery.DeliveryTag, delivery.Body.ToArray(), System.Diagnostics.Stopwatch.GetTimestamp())).ConfigureAwait(false);
+            _metrics.RecordInputBatchReceived();
         }
 
         /// <summary>
@@ -661,9 +689,9 @@ namespace VectorNNTPD.NumberingService.Hosting
         }
 
         /// <summary>
-        /// Decodes one NMIB batch, allocates or rejects each record, publishes NMRB/NMOB results,
-        /// and acknowledges the input delivery only after publication settlement.
-        /// Allocation or publication failure requeues the delivery.
+        /// Decodes one NMIB batch, allocates or rejects each record, persists the assigned memberships,
+        /// publishes NMRB/NMOB results, and acknowledges the input delivery only after publication settlement.
+        /// Allocation, membership persist, or publication failure requeues the delivery.
         /// </summary>
         /// <param name="work">Copied input delivery, including the channel that must settle it.</param>
         private async Task ProcessInputAsync(InputWork work)
@@ -687,74 +715,134 @@ namespace VectorNNTPD.NumberingService.Hosting
                 }
 
                 NumberingLogMessages.InputBatchAccepted(_logger, batch.Records.Count);
-
-                var publications = new List<Task>();
-                foreach (var record in batch.Records)
+                _metrics.RecordInputRecords(batch.Records.Count);
+                _metrics.RecordOperationsReceived(batch.Records.Count);
+                _metrics.AddOperationsInflight(batch.Records.Count);
+                try
                 {
-                    if (!record.IsValid)
-                    {
-                        NumberingLogMessages.InputRejected(_logger, record.Error ?? "rejected");
-                        publications.Add(PublishRejectionAsync(record, record.Error ?? "rejected"));
-                        continue;
-                    }
-
-                    var allocateStart = System.Diagnostics.Stopwatch.GetTimestamp();
-                    AllocationBatch allocated;
+                    var publications = new List<Task>();
+                    var assigned = new List<(NmibRecord Record, AllocationBatch Allocated)>();
+                    var pendingMemberships = new List<AllocationRecord>();
                     try
                     {
-                        allocated = await _allocator.AllocateAsync(
-                                record.ProducerId,
-                                record.ProducerSeq,
-                                record.OverviewPayload,
-                                record.Overview!.Newsgroups,
-                                record.Overview.MessageId,
-                                CancellationToken.None)
-                            .ConfigureAwait(false);
+                        foreach (var record in batch.Records)
+                        {
+                            if (!record.IsValid)
+                            {
+                                NumberingLogMessages.InputRejected(_logger, record.Error ?? "rejected");
+                                _metrics.RecordAllocationRejected();
+                                _metrics.RecordOperationRejected();
+                                publications.Add(PublishRejectionAsync(record, record.Error ?? "rejected"));
+                                continue;
+                            }
+
+                            var allocateStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                            AllocationBatch allocated;
+                            _metrics.RecordAllocationRequested();
+                            try
+                            {
+                                allocated = await _allocator.AllocateAsync(
+                                        record.ProducerId,
+                                        record.ProducerSeq,
+                                        record.OverviewPayload,
+                                        record.Overview!.Newsgroups,
+                                        record.Overview.MessageId,
+                                        CancellationToken.None,
+                                        persistMembership: false)
+                                    .ConfigureAwait(false);
+                            }
+                            catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                            {
+                                NumberingLogMessages.AllocationFailed(_logger, ex, "Allocate");
+                                _metrics.RecordAllocationFailure();
+                                _metrics.RecordOperationsFailed(batch.Records.Count);
+                                AbandonPending(pendingMemberships, ex);
+                                await SettleInputAsync(work, ack: false, requeue: true, reject: false).ConfigureAwait(false);
+                                _metrics.RecordInputNack();
+                                NotifyReadiness();
+                                return;
+                            }
+
+                            _metrics.RecordAllocate(System.Diagnostics.Stopwatch.GetTimestamp() - allocateStart);
+                            if (allocated.Unsettled)
+                            {
+                                _metrics.RecordAllocationUnsettled();
+                                _metrics.RecordOperationsFailed(batch.Records.Count);
+                                AbandonPending(pendingMemberships, new InvalidOperationException(allocated.RejectReason ?? "unsettled"));
+                                await SettleInputAsync(work, ack: false, requeue: true, reject: false).ConfigureAwait(false);
+                                _metrics.RecordInputNack();
+                                NotifyReadiness();
+                                return;
+                            }
+
+                            if (allocated.Rejected)
+                            {
+                                NumberingLogMessages.InputRejected(_logger, allocated.RejectReason ?? "rejected");
+                                _metrics.RecordAllocationRejected();
+                                _metrics.RecordOperationRejected();
+                                publications.Add(PublishRejectionAsync(record, allocated.RejectReason ?? "rejected"));
+                                continue;
+                            }
+
+                            if (!allocated.Duplicate)
+                            {
+                                pendingMemberships.AddRange(allocated.Allocations);
+                                _metrics.AddOperationsUnsettled(1);
+                            }
+
+                            assigned.Add((record, allocated));
+                        }
+
+                        try
+                        {
+                            _allocator.PersistAssigned(pendingMemberships);
+                            pendingMemberships.Clear();
+                        }
+                        catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                        {
+                            NumberingLogMessages.AllocationFailed(_logger, ex, "Persist");
+                            _metrics.RecordAllocationFailure();
+                            _metrics.RecordOperationsFailed(batch.Records.Count);
+                            await SettleInputAsync(work, ack: false, requeue: true, reject: false).ConfigureAwait(false);
+                            _metrics.RecordInputNack();
+                            NotifyReadiness();
+                            return;
+                        }
+
+                        foreach (var item in assigned)
+                        {
+                            publications.Add(PublishArticleAsync(item.Record, item.Allocated));
+                        }
                     }
                     catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
                     {
-                        NumberingLogMessages.AllocationFailed(_logger, ex, "Allocate");
+                        AbandonPending(pendingMemberships, ex);
+                        throw;
+                    }
+
+                    try
+                    {
+                        var publishStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                        await Task.WhenAll(publications).ConfigureAwait(false);
+                        _metrics.RecordPublishWait(System.Diagnostics.Stopwatch.GetTimestamp() - publishStart);
+                    }
+                    catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
+                    {
+                        NumberingLogMessages.PublicationUnsuccessful(_logger, ex.Message);
+                        _metrics.RecordPublicationFailure();
+                        _metrics.RecordOperationsFailed(batch.Records.Count);
                         await SettleInputAsync(work, ack: false, requeue: true, reject: false).ConfigureAwait(false);
                         _metrics.RecordInputNack();
-                        NotifyReadiness();
                         return;
                     }
 
-                    _metrics.RecordAllocate(System.Diagnostics.Stopwatch.GetTimestamp() - allocateStart);
-                    if (allocated.Unsettled)
-                    {
-                        await SettleInputAsync(work, ack: false, requeue: true, reject: false).ConfigureAwait(false);
-                        _metrics.RecordInputNack();
-                        NotifyReadiness();
-                        return;
-                    }
-
-                    if (allocated.Rejected)
-                    {
-                        NumberingLogMessages.InputRejected(_logger, allocated.RejectReason ?? "rejected");
-                        publications.Add(PublishRejectionAsync(record, allocated.RejectReason ?? "rejected"));
-                        continue;
-                    }
-
-                    publications.Add(PublishArticleAsync(record, allocated));
+                    await SettleInputAsync(work, ack: true, requeue: false, reject: false).ConfigureAwait(false);
+                    _metrics.RecordInputAck();
                 }
-
-                try
+                finally
                 {
-                    var publishStart = System.Diagnostics.Stopwatch.GetTimestamp();
-                    await Task.WhenAll(publications).ConfigureAwait(false);
-                    _metrics.RecordPublishWait(System.Diagnostics.Stopwatch.GetTimestamp() - publishStart);
+                    _metrics.AddOperationsInflight(-batch.Records.Count);
                 }
-                catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
-                {
-                    NumberingLogMessages.PublicationUnsuccessful(_logger, ex.Message);
-                    await SettleInputAsync(work, ack: false, requeue: true, reject: false).ConfigureAwait(false);
-                    _metrics.RecordInputNack();
-                    return;
-                }
-
-                await SettleInputAsync(work, ack: true, requeue: false, reject: false).ConfigureAwait(false);
-                _metrics.RecordInputAck();
             }
             catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
             {
@@ -769,6 +857,20 @@ namespace VectorNNTPD.NumberingService.Hosting
                     NumberingLogMessages.RuntimeFailed(_logger, nackEx);
                 }
             }
+        }
+
+        /// <summary>Completes in-flight membership waits when a deferred input-batch insert will not run.</summary>
+        /// <param name="records">Fresh memberships assigned with <c>persistMembership: false</c>.</param>
+        /// <param name="error">Failure that prevented the covering insert.</param>
+        private void AbandonPending(List<AllocationRecord> records, Exception error)
+        {
+            if (records.Count == 0)
+            {
+                return;
+            }
+
+            _allocator.AbandonAssigned(records, error);
+            records.Clear();
         }
 
         /// <summary>
@@ -847,9 +949,9 @@ namespace VectorNNTPD.NumberingService.Hosting
         }
 
         /// <summary>
-        /// Applies every NMCB record in one callback batch and ACKs after in-memory apply.
+        /// Applies every NMCB record in one callback batch and ACKs after durable confirmation.
         /// Invalid batches are NACKed without requeue. Apply or settlement failure NACKs with requeue.
-        /// Callback ACK does not wait for a checkpoint flush.
+        /// Callback ACK follows the membership confirmation commit. It does not wait for a WAL checkpoint.
         /// </summary>
         /// <param name="work">Copied callback delivery, including the channel that must settle it.</param>
         private async Task ProcessCallbackAsync(CallbackWork work)
@@ -859,23 +961,54 @@ namespace VectorNNTPD.NumberingService.Hosting
             {
                 if (!NmcbCodec.TryDecode(work.Body, _options.MaxNmcbBodyBytes!.Value, out var batch, out _) || batch is null)
                 {
+                    _metrics.RecordCallbackNackNoRequeue();
                     await SettleCallbackAsync(work, ack: false, requeue: false).ConfigureAwait(false);
                     return;
                 }
 
-                foreach (var callback in batch.Records)
+                _metrics.RecordCallbackBatch();
+                var callbackStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                var applied = _callbacks.ApplyBatch(batch.Records);
+                var applyTicks = System.Diagnostics.Stopwatch.GetTimestamp() - callbackStart;
+                var nowUnixMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+                foreach (var result in applied)
                 {
-                    var callbackStart = System.Diagnostics.Stopwatch.GetTimestamp();
-                    _callbacks.TryApply(callback);
-                    _metrics.RecordCallbackApply(System.Diagnostics.Stopwatch.GetTimestamp() - callbackStart);
+                    _metrics.RecordCallbackApply(applyTicks / Math.Max(1, applied.Length));
                     _metrics.RecordCallbackApplied();
+                    if (!result.LookedUpIdentity)
+                    {
+                        continue;
+                    }
+
+                    if (result.Confirmed)
+                    {
+                        _metrics.RecordCallbackConfirmed();
+                    }
+                    else
+                    {
+                        _metrics.RecordCallbackUnmatched();
+                    }
+
+                    if (!result.ArticleCompleted)
+                    {
+                        continue;
+                    }
+
+                    _metrics.RecordOperationCompleted();
+                    _metrics.AddOperationsUnsettled(-1);
+                    if (result.AllocatedUnixMs > 0)
+                    {
+                        _metrics.RecordOperationDuration(Math.Max(0, (nowUnixMs - result.AllocatedUnixMs) / 1000.0));
+                    }
                 }
 
                 await SettleCallbackAsync(work, ack: true, requeue: false).ConfigureAwait(false);
+                _metrics.RecordCallbackAck();
             }
             catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
             {
                 NumberingLogMessages.RuntimeFailed(_logger, ex);
+                _metrics.RecordCallbackNackRequeue();
                 await SettleCallbackAsync(work, ack: false, requeue: true).ConfigureAwait(false);
             }
             finally
@@ -931,7 +1064,7 @@ namespace VectorNNTPD.NumberingService.Hosting
 
         /// <summary>
         /// Settles one callback delivery under <see cref="_callbackSettle"/>.
-        /// ACK follows successful decode and in-memory apply. Invalid batches NACK without requeue.
+        /// ACK follows successful decode and durable confirmation apply. Invalid batches NACK without requeue.
         /// </summary>
         /// <param name="work">Delivery to settle on its originating channel.</param>
         /// <param name="ack">When true, acknowledges the delivery.</param>
@@ -1006,6 +1139,7 @@ namespace VectorNNTPD.NumberingService.Hosting
                     var groupCount = await WriteCheckpointsAsync(cancellationToken).ConfigureAwait(false);
                     var elapsed = System.Diagnostics.Stopwatch.GetTimestamp() - checkpointStart;
                     _metrics.RecordCheckpointDuration(elapsed);
+                    _metrics.SetLastCheckpointUnixMs(_timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
                     NumberingLogMessages.CheckpointFlushed(
                         _logger,
                         groupCount,
@@ -1023,6 +1157,7 @@ namespace VectorNNTPD.NumberingService.Hosting
             catch (Exception ex) when (!ExceptionHelpers.IsFatal(ex))
             {
                 NumberingLogMessages.CheckpointWriteFailed(_logger, ex);
+                _metrics.RecordCheckpointWriteFailure();
                 _checkpointWritable = false;
                 NotifyReadiness();
             }

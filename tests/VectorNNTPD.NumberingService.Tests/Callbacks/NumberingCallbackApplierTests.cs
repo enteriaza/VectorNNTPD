@@ -47,10 +47,16 @@ namespace VectorNNTPD.NumberingService.Tests.Callbacks
                     StoredMessageIdOctets = [],
                 };
 
-                Assert.True(applier.TryApply(callback));
+                var first = applier.Apply(callback);
+                Assert.True(first.Confirmed);
+                Assert.True(first.FirstConfirmed);
+                var second = applier.Apply(callback);
+                Assert.True(second.Confirmed);
+                Assert.False(second.FirstConfirmed);
                 Assert.True(applier.TryApply(callback));
                 Assert.True(identities.TryGet(allocation.Identity, allocation.GroupOctets, allocation.MessageIdOctets, out var confirmed));
                 Assert.Equal(allocation.ArticleNumber, confirmed!.ArticleNumber);
+                Assert.Equal(AllocationState.Confirmed, confirmed.State);
                 var group = allocator.TryGetGroupByHash(groupHash);
                 Assert.NotNull(group);
                 Assert.Equal(1UL, group.AvailableHigh);

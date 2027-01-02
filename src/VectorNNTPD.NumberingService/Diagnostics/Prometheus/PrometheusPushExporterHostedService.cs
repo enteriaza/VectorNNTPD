@@ -199,7 +199,7 @@ namespace VectorNNTPD.NumberingService.Diagnostics.Prometheus
             try
             {
                 await using var stream = new MemoryStream();
-                await _metrics.Registry.CollectAndExportAsTextAsync(stream, cancellationToken).ConfigureAwait(false);
+                await _metrics.ExportAsync(stream, _counters, cancellationToken).ConfigureAwait(false);
                 using var content = new ByteArrayContent(stream.ToArray());
                 content.Headers.ContentType = new MediaTypeHeaderValue("text/plain")
                 {

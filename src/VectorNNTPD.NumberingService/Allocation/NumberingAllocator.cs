@@ -32,7 +32,9 @@ namespace VectorNNTPD.NumberingService.Allocation
 
     /// <summary>
     /// Partitioned in-memory allocator. One group is serial; different partitions allocate concurrently.
-    /// Steady-state allocation does not wait for reservation I/O, disk flush, or OverviewDB.
+    /// Steady-state allocation does not wait for reservation I/O or OverviewDB. Membership insert
+    /// waits for the covering SQLite commit after the group lock is released so concurrent inserts
+    /// can group-commit.
     /// </summary>
     /// <remarks>
     /// Numbers are assigned only from the in-memory reserved range. Article number 0 is never allocated.
@@ -112,6 +114,41 @@ namespace VectorNNTPD.NumberingService.Allocation
         /// <summary>Gets the number of groups that cannot replenish.</summary>
         /// <value>The count of groups currently marked reservation-blocked after a failed reservation.</value>
         internal int ReservationBlockedGroups => _blockedGroups.Count;
+
+        /// <summary>Snapshots remaining reserved capacity across active groups for background metrics.</summary>
+        /// <returns>Minimum remaining reserved numbers and blocked, exhausted, and active group counts.</returns>
+        /// <remarks>
+        /// Each group is inspected under its own gate. The walk is not a single allocator-wide snapshot
+        /// and is not used by the allocation hot path.
+        /// </remarks>
+        internal ReservationCapacity SnapshotCapacity()
+        {
+            ulong minRemaining = ulong.MaxValue;
+            var exhausted = 0;
+            var active = 0;
+            foreach (var partition in _partitions)
+            {
+                foreach (var pair in partition)
+                {
+                    lock (pair.Value.Gate)
+                    {
+                        active++;
+                        var remaining = pair.Value.Remaining;
+                        if (remaining < minRemaining)
+                        {
+                            minRemaining = remaining;
+                        }
+
+                        if (remaining == 0)
+                        {
+                            exhausted++;
+                        }
+                    }
+                }
+            }
+
+            return new ReservationCapacity(active == 0 ? 0 : minRemaining, _blockedGroups.Count, exhausted, active);
+        }
 
         /// <summary>Gets whether any active group currently lacks a remaining reserved number.</summary>
         /// <value>
@@ -265,6 +302,10 @@ namespace VectorNNTPD.NumberingService.Allocation
         /// <param name="groupOctets">Exact UTF-8 group octets named by the article. Duplicate names are collapsed by exact octets.</param>
         /// <param name="messageIdOctets">Exact Message-ID octets used for identity hashing and verification.</param>
         /// <param name="cancellationToken">Cancels waiting for an in-flight range reservation.</param>
+        /// <param name="persistMembership">
+        /// <see langword="true"/> to insert the assigned memberships before returning.
+        /// <see langword="false"/> to leave a fresh assignment in flight so the caller can persist a larger batch.
+        /// </param>
         /// <returns>
         /// A batch that is a fresh allocation, a live duplicate replay, a permanent reject,
         /// or an unsettled retryable failure.
@@ -273,6 +314,11 @@ namespace VectorNNTPD.NumberingService.Allocation
         /// Groups are locked in group-hash order to avoid deadlock. Identity lookup uses exact group
         /// and Message-ID octets. A partial live identity set is rejected. Article number 0 is never assigned.
         /// Catalogue reservation started from this path uses <see cref="CancellationToken.None"/>.
+        /// When <paramref name="persistMembership"/> is <see langword="false"/>, a fresh assignment remains
+        /// in flight until the caller invokes <see cref="PersistAssigned"/> or <see cref="AbandonAssigned"/>.
+        /// A live identity replay is returned even when the producer sequence is still incomplete.
+        /// A fresh allocation that reuses an incomplete producer sequence for a different Message-ID is
+        /// rejected without assigning numbers or changing the original remainder.
         /// </remarks>
         /// <exception cref="InvalidOperationException">
         /// Thrown when an exhausted group cannot obtain a reserved range, or when a newly allocated
@@ -284,7 +330,8 @@ namespace VectorNNTPD.NumberingService.Allocation
             ReadOnlyMemory<byte> overviewPayload,
             IReadOnlyList<byte[]> groupOctets,
             ReadOnlyMemory<byte> messageIdOctets,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            bool persistMembership = true)
         {
             if (Volatile.Read(ref _accepting) == 0)
             {
@@ -302,29 +349,6 @@ namespace VectorNNTPD.NumberingService.Allocation
                 return Reject("Article names no newsgroup.");
             }
 
-            var probe = ProbeLiveIdentities(groups, messageIdOctets.Span);
-            if (probe.Rejected)
-            {
-                return Reject(probe.RejectReason!);
-            }
-
-            if (probe.AllLive)
-            {
-                _metrics?.RecordReuse();
-                return new AllocationBatch
-                {
-                    Allocations = probe.Live,
-                    Duplicate = true,
-                    Rejected = false,
-                    Unsettled = false,
-                };
-            }
-
-            if (probe.AnyLive)
-            {
-                return Reject("Partial live identity set cannot be allocated.");
-            }
-
             var lookups = new List<(byte[] Group, byte[] Identity, byte[] GroupHash, byte[] MessageIdHash)>(groups.Count);
             var retainedMessageIdHash = new byte[NumberingLimits.HashLength];
             NumberingIdentity.HashMessageId(messageIdOctets.Span, retainedMessageIdHash);
@@ -337,124 +361,281 @@ namespace VectorNNTPD.NumberingService.Allocation
                 lookups.Add((group, storedIdentity, storedGroupHash, retainedMessageIdHash));
             }
 
-            var states = new GroupAllocatorState[lookups.Count];
-            for (var i = 0; i < lookups.Count; i++)
+            while (true)
             {
-                states[i] = await GetOrCreateGroupAsync(lookups[i].Group, lookups[i].GroupHash, cancellationToken).ConfigureAwait(false);
-            }
-
-            var order = Enumerable.Range(0, states.Length)
-                .OrderBy(i => states[i].GroupHash, ByteArrayComparer.Instance)
-                .ToArray();
-            var locked = new List<GroupAllocatorState>(states.Length);
-            try
-            {
-                foreach (var index in order)
-                {
-                    Monitor.Enter(states[index].Gate);
-                    locked.Add(states[index]);
-                }
-
-                var replay = new List<AllocationRecord>(lookups.Count);
-                var replayAll = true;
+                cancellationToken.ThrowIfCancellationRequested();
                 foreach (var lookup in lookups)
                 {
-                    if (_identities.TryGet(lookup.Identity, lookup.Group, messageIdOctets.Span, out var existing))
+                    try
                     {
-                        replay.Add(existing!);
+                        await _identities.WaitForInflightAsync(lookup.Identity, cancellationToken).ConfigureAwait(false);
                     }
-                    else
+                    catch (InvalidOperationException)
                     {
-                        replayAll = false;
                     }
                 }
 
-                if (replayAll)
+                var probe = ProbeLiveIdentities(groups, messageIdOctets.Span);
+                if (probe.Rejected)
+                {
+                    return Reject(probe.RejectReason!);
+                }
+
+                if (probe.AllLive)
                 {
                     _metrics?.RecordReuse();
                     return new AllocationBatch
                     {
-                        Allocations = replay,
+                        Allocations = probe.Live,
                         Duplicate = true,
                         Rejected = false,
                         Unsettled = false,
                     };
                 }
 
-                foreach (var state in states)
+                if (probe.AnyLive)
                 {
-                    if (state.NextArticle == 0 || state.NextArticle > state.ReservedHigh)
-                    {
-                        return Unsettled("Reserved range is exhausted.");
-                    }
-
-                    if (state.NextArticle == ulong.MaxValue && state.AllocatedHigh == ulong.MaxValue)
-                    {
-                        return Reject("Article-number range is exhausted.");
-                    }
+                    return Reject("Partial live identity set cannot be allocated.");
                 }
 
-                var received = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-                var allocations = new List<AllocationRecord>(lookups.Count);
-                var retainedMessageId = messageIdOctets.ToArray();
-                var retainedPayload = overviewPayload.ToArray();
+                var states = new GroupAllocatorState[lookups.Count];
                 for (var i = 0; i < lookups.Count; i++)
                 {
-                    var state = states[i];
-                    var articleNumber = state.NextArticle;
-                    if (articleNumber == 0)
-                    {
-                        return Reject("Article number 0 is never allocated.");
-                    }
-
-                    state.NextArticle = articleNumber == ulong.MaxValue ? 0 : articleNumber + 1;
-                    if (articleNumber > state.AllocatedHigh)
-                    {
-                        state.AllocatedHigh = articleNumber;
-                    }
-
-                    var generation = state.NextAllocationGeneration;
-                    state.NextAllocationGeneration++;
-                    state.UpdatedUnixMs = received;
-                    state.AllocationCount++;
-                    var record = new AllocationRecord
-                    {
-                        Identity = lookups[i].Identity,
-                        ArticleNumber = articleNumber,
-                        AllocationGeneration = generation,
-                        OwnerGeneration = _lease.Generation,
-                        ProducerId = producerId,
-                        ProducerSeq = producerSeq,
-                        AllocatedUnixMs = received,
-                        State = AllocationState.Allocated,
-                        GroupOctets = state.GroupOctets,
-                        MessageIdOctets = retainedMessageId,
-                        GroupHash = state.GroupHash,
-                        MessageIdHash = retainedMessageIdHash,
-                        OverviewPayload = retainedPayload,
-                    };
-                    allocations.Add(record);
-                    _metrics?.RecordFresh();
-                    MaybeStartReplenishment(state);
+                    states[i] = await GetOrCreateGroupAsync(lookups[i].Group, lookups[i].GroupHash, cancellationToken).ConfigureAwait(false);
                 }
 
-                _identities.Insert(allocations);
-
-                return new AllocationBatch
+                var order = Enumerable.Range(0, states.Length)
+                    .OrderBy(i => states[i].GroupHash, ByteArrayComparer.Instance)
+                    .ToArray();
+                var locked = new List<GroupAllocatorState>(states.Length);
+                List<AllocationRecord>? pendingInsert = null;
+                var reservedSequence = false;
+                try
                 {
-                    Allocations = allocations,
-                    Duplicate = false,
-                    Rejected = false,
-                    Unsettled = false,
-                };
+                    foreach (var index in order)
+                    {
+                        Monitor.Enter(states[index].Gate);
+                        locked.Add(states[index]);
+                    }
+
+                    var inflight = false;
+                    var replay = new List<AllocationRecord>(lookups.Count);
+                    var replayAll = true;
+                    foreach (var lookup in lookups)
+                    {
+                        if (_identities.IsInflight(lookup.Identity))
+                        {
+                            inflight = true;
+                            break;
+                        }
+
+                        if (_identities.TryGet(lookup.Identity, lookup.Group, messageIdOctets.Span, out var existing))
+                        {
+                            replay.Add(existing!);
+                        }
+                        else
+                        {
+                            replayAll = false;
+                        }
+                    }
+
+                    if (inflight)
+                    {
+                        continue;
+                    }
+
+                    if (replayAll)
+                    {
+                        _metrics?.RecordReuse();
+                        return new AllocationBatch
+                        {
+                            Allocations = replay,
+                            Duplicate = true,
+                            Rejected = false,
+                            Unsettled = false,
+                        };
+                    }
+
+                    foreach (var state in states)
+                    {
+                        if (state.NextArticle == 0 || state.NextArticle > state.ReservedHigh)
+                        {
+                            return Unsettled("Reserved range is exhausted.");
+                        }
+
+                        if (state.NextArticle == ulong.MaxValue && state.AllocatedHigh == ulong.MaxValue)
+                        {
+                            return Reject("Article-number range is exhausted.");
+                        }
+                    }
+
+                    if (!_identities.TryReserveProducerSequence(producerId, producerSeq))
+                    {
+                        return Reject("Producer sequence is still incomplete.");
+                    }
+
+                    reservedSequence = true;
+                    var received = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+                    var allocations = new List<AllocationRecord>(lookups.Count);
+                    var retainedMessageId = messageIdOctets.ToArray();
+                    var retainedPayload = overviewPayload.ToArray();
+                    try
+                    {
+                        for (var i = 0; i < lookups.Count; i++)
+                        {
+                            var state = states[i];
+                            var articleNumber = state.NextArticle;
+                            if (articleNumber == 0)
+                            {
+                                _identities.ReleaseProducerSequence(producerId, producerSeq);
+                                reservedSequence = false;
+                                return Reject("Article number 0 is never allocated.");
+                            }
+
+                            state.NextArticle = articleNumber == ulong.MaxValue ? 0 : articleNumber + 1;
+                            if (articleNumber > state.AllocatedHigh)
+                            {
+                                state.AllocatedHigh = articleNumber;
+                            }
+
+                            var generation = state.NextAllocationGeneration;
+                            state.NextAllocationGeneration++;
+                            state.UpdatedUnixMs = received;
+                            state.AllocationCount++;
+                            var record = new AllocationRecord
+                            {
+                                Identity = lookups[i].Identity,
+                                ArticleNumber = articleNumber,
+                                AllocationGeneration = generation,
+                                OwnerGeneration = _lease.Generation,
+                                ProducerId = producerId,
+                                ProducerSeq = producerSeq,
+                                AllocatedUnixMs = received,
+                                State = AllocationState.Allocated,
+                                GroupOctets = state.GroupOctets,
+                                MessageIdOctets = retainedMessageId,
+                                GroupHash = state.GroupHash,
+                                MessageIdHash = retainedMessageIdHash,
+                                OverviewPayload = retainedPayload,
+                            };
+                            allocations.Add(record);
+                            _metrics?.RecordFresh();
+                            MaybeStartReplenishment(state);
+                        }
+
+                        _identities.RegisterInflight(allocations);
+                        pendingInsert = allocations;
+                    }
+                    catch
+                    {
+                        _identities.ReleaseProducerSequence(producerId, producerSeq);
+                        reservedSequence = false;
+                        throw;
+                    }
+                }
+                finally
+                {
+                    for (var i = locked.Count - 1; i >= 0; i--)
+                    {
+                        Monitor.Exit(locked[i].Gate);
+                    }
+                }
+
+                if (pendingInsert is null)
+                {
+                    if (reservedSequence)
+                    {
+                        _identities.ReleaseProducerSequence(producerId, producerSeq);
+                    }
+
+                    continue;
+                }
+
+                if (!persistMembership)
+                {
+                    return new AllocationBatch
+                    {
+                        Allocations = pendingInsert,
+                        Duplicate = false,
+                        Rejected = false,
+                        Unsettled = false,
+                    };
+                }
+
+                Exception? insertError = null;
+                try
+                {
+                    _identities.Insert(pendingInsert);
+                    return new AllocationBatch
+                    {
+                        Allocations = pendingInsert,
+                        Duplicate = false,
+                        Rejected = false,
+                        Unsettled = false,
+                    };
+                }
+                catch (Exception ex)
+                {
+                    insertError = ex;
+                    throw;
+                }
+                finally
+                {
+                    _identities.CompleteInflight(pendingInsert, insertError);
+                    _identities.ReleaseProducerSequences(pendingInsert);
+                }
+            }
+        }
+
+        /// <summary>Persists previously assigned memberships and completes their in-flight waits.</summary>
+        /// <param name="records">
+        /// Fresh memberships assigned with <c>persistMembership: false</c>. Consecutive memberships that
+        /// share a producer identity and sequence form one durable article remainder.
+        /// </param>
+        /// <exception cref="InvalidOperationException">The membership insert failed.</exception>
+        /// <remarks>
+        /// The covering SQLite commit uses <c>synchronous=FULL</c>. Publication of the assigned numbers
+        /// must wait for this method to return successfully.
+        /// </remarks>
+        internal void PersistAssigned(IReadOnlyList<AllocationRecord> records)
+        {
+            ArgumentNullException.ThrowIfNull(records);
+            if (records.Count == 0)
+            {
+                return;
+            }
+
+            Exception? insertError = null;
+            try
+            {
+                _identities.Insert(records);
+            }
+            catch (Exception ex)
+            {
+                insertError = ex;
+                throw;
             }
             finally
             {
-                for (var i = locked.Count - 1; i >= 0; i--)
-                {
-                    Monitor.Exit(locked[i].Gate);
-                }
+                _identities.CompleteInflight(records, insertError);
+                _identities.ReleaseProducerSequences(records);
             }
+        }
+
+        /// <summary>Completes in-flight waits for assigned memberships that will not be persisted.</summary>
+        /// <param name="records">Fresh memberships assigned with <c>persistMembership: false</c>.</param>
+        /// <param name="error">Failure that prevented persistence.</param>
+        internal void AbandonAssigned(IReadOnlyList<AllocationRecord> records, Exception error)
+        {
+            ArgumentNullException.ThrowIfNull(records);
+            ArgumentNullException.ThrowIfNull(error);
+            if (records.Count == 0)
+            {
+                return;
+            }
+
+            _identities.CompleteInflight(records, error);
+            _identities.ReleaseProducerSequences(records);
         }
 
         /// <summary>Returns active group state, reserving a range on first use of a known group.</summary>
@@ -588,6 +769,7 @@ namespace VectorNNTPD.NumberingService.Allocation
                     NumberingLogMessages.ReservationFailed(_logger, ex);
                 }
 
+                _metrics?.RecordReservationFailure();
                 throw;
             }
             finally
@@ -646,6 +828,8 @@ namespace VectorNNTPD.NumberingService.Allocation
                 {
                     NumberingLogMessages.ReservationFailed(_logger, ex);
                 }
+
+                _metrics?.RecordReservationFailure();
             }
             finally
             {
@@ -881,4 +1065,11 @@ namespace VectorNNTPD.NumberingService.Allocation
             }
         }
     }
+
+    /// <summary>Background snapshot of reserved-range capacity across active allocator groups.</summary>
+    /// <param name="MinRemaining">Smallest remaining reserved article-number count, or 0 when no group is active.</param>
+    /// <param name="BlockedGroups">Groups currently marked reservation-blocked.</param>
+    /// <param name="ExhaustedGroups">Active groups with remaining reserved numbers equal to 0.</param>
+    /// <param name="ActiveGroups">Groups with in-memory allocator state.</param>
+    internal readonly record struct ReservationCapacity(ulong MinRemaining, int BlockedGroups, int ExhaustedGroups, int ActiveGroups);
 }

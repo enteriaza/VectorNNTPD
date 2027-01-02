@@ -1,5 +1,6 @@
 using VectorNNTPD.Common.Core;
 using VectorNNTPD.Common.Redis;
+using VectorNNTPD.NumberingService.Diagnostics;
 using VectorNNTPD.NumberingService.Hosting;
 using VectorNNTPD.NumberingService.Logging;
 
@@ -13,6 +14,7 @@ namespace VectorNNTPD.NumberingService.Heartbeat
     /// <param name="logger">Logger for heartbeat diagnostics.</param>
     /// <param name="runtime">Runtime readiness source, or <see langword="null"/> for simulator-only hosting.</param>
     /// <param name="timeProvider">Clock, or <see langword="null"/> to use <see cref="TimeProvider.System"/>.</param>
+    /// <param name="metrics">Optional process-local heartbeat publication counters, or <see langword="null"/> when export is unused.</param>
     /// <remarks>
     /// The key is <c>nntpd:numbering:hb</c>, the loop interval is 1,000 ms, and Redis native TTL is 2 seconds.
     /// Those timing values are settled <see cref="NumberingHeartbeatCodec"/> constants.
@@ -23,7 +25,8 @@ namespace VectorNNTPD.NumberingService.Heartbeat
         IRedisService redis,
         ILogger<NumberingHeartbeatService> logger,
         NumberingRuntime? runtime = null,
-        TimeProvider? timeProvider = null) : IApplicationService, IAsyncDisposable
+        TimeProvider? timeProvider = null,
+        NumberingMetrics? metrics = null) : IApplicationService, IAsyncDisposable
     {
         /// <summary>Redis client used for heartbeat <c>SET</c> with native TTL.</summary>
         private readonly IRedisService _redis = redis;
@@ -39,6 +42,9 @@ namespace VectorNNTPD.NumberingService.Heartbeat
 
         /// <summary>Clock used for publication timestamps and the 1,000 ms interval delay.</summary>
         private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+
+        /// <summary>Optional process-local heartbeat publication counters.</summary>
+        private readonly NumberingMetrics? _metrics = metrics;
 
         /// <summary>Process identity written into every heartbeat payload.</summary>
         private readonly Guid _instanceId = Guid.NewGuid();
@@ -179,6 +185,7 @@ namespace VectorNNTPD.NumberingService.Heartbeat
             if (!_redis.TryBeginOperation(out var isRecoveryProbe))
             {
                 FailedPublishCount++;
+                _metrics?.RecordHeartbeatPublishFailure();
                 NumberingLogMessages.HeartbeatPublishFailed(_logger, "Redis cooldown");
                 return;
             }
@@ -193,6 +200,7 @@ namespace VectorNNTPD.NumberingService.Heartbeat
                     .ConfigureAwait(false);
                 _redis.CompleteOperation(isRecoveryProbe, succeeded: true);
                 SuccessfulPublishCount++;
+                _metrics?.RecordHeartbeatPublishSuccess();
                 if (readiness != _lastLoggedReadiness)
                 {
                     NumberingLogMessages.HeartbeatReadinessChanged(
@@ -212,6 +220,7 @@ namespace VectorNNTPD.NumberingService.Heartbeat
             {
                 _redis.CompleteOperation(isRecoveryProbe, succeeded: false, ex);
                 FailedPublishCount++;
+                _metrics?.RecordHeartbeatPublishFailure();
                 NumberingLogMessages.HeartbeatPublishFailed(_logger, ex.Message);
             }
         }

@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using VectorNNTPD.Common.Configuration;
 using VectorNNTPD.Common.Hosting;
 using VectorNNTPD.Common.Redis;
+using VectorNNTPD.NumberingService.Diagnostics;
 using VectorNNTPD.NumberingService.Heartbeat;
 using VectorNNTPD.NumberingService.Tests.Fixtures;
 using VectorNNTPD.NumberingService.Tests.TestDoubles;
@@ -59,6 +60,24 @@ namespace VectorNNTPD.NumberingService.Tests.Heartbeat
             Assert.Equal(1, heartbeat.SuccessfulPublishCount);
             Assert.Equal(1, heartbeat.FailedPublishCount);
             Assert.Equal(previous, redis.GetStored(NumberingHeartbeatCodec.Key));
+            await heartbeat.DisposeAsync();
+        }
+
+        /// <summary>Heartbeat publication success and failure increment the process-local counters used by Prometheus export.</summary>
+        [Fact]
+        public async Task PublishOnce_RecordsHeartbeatMetricsOnSuccessAndFailure()
+        {
+            var redis = new FakeRedisService();
+            var counters = new NumberingMetrics();
+            var heartbeat = new NumberingHeartbeatService(redis, NullLogger<NumberingHeartbeatService>.Instance, metrics: counters);
+            await heartbeat.PublishOnceAsync(CancellationToken.None);
+            Assert.Equal(1, counters.HeartbeatPublishSuccess);
+            Assert.Equal(0, counters.HeartbeatPublishFailures);
+
+            redis.SetException = new RedisUnavailableException("timeout");
+            await heartbeat.PublishOnceAsync(CancellationToken.None);
+            Assert.Equal(1, counters.HeartbeatPublishSuccess);
+            Assert.Equal(1, counters.HeartbeatPublishFailures);
             await heartbeat.DisposeAsync();
         }
 

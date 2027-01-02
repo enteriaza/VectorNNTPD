@@ -115,7 +115,8 @@ namespace VectorNNTPD.NumberingService.Hosting
             builder.Services.AddSingleton(sp => new NumberingHeartbeatService(
                 sp.GetRequiredService<IRedisService>(),
                 sp.GetRequiredService<ILogger<NumberingHeartbeatService>>(),
-                simulatorOnly ? null : sp.GetRequiredService<NumberingRuntime>()));
+                simulatorOnly ? null : sp.GetRequiredService<NumberingRuntime>(),
+                metrics: sp.GetRequiredService<NumberingMetrics>()));
 
             builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IApplicationService, NntpDbService>(sp => sp.GetRequiredService<NntpDbService>()));
             builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IApplicationService, NumberingSharedConfigurationService>(sp => sp.GetRequiredService<NumberingSharedConfigurationService>()));
