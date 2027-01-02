@@ -1,0 +1,41 @@
+{
+  "OverviewDb": {
+    "CommitIntervalMs": 5,
+    "DataDirectory": "overviewdb",
+    "GracefulShutdownTimeout": "00:00:30",
+    "GrantSize": 100000000,
+    "LocatorAdvertisedAddress": "127.0.0.1",
+    "LocatorAdvertisedPort": 11991,
+    "LocatorAllowedSources": [],
+    "LocatorListenAddress": "127.0.0.1",
+    "LocatorListenPort": 11991,
+    "Logging": {
+      "File": {
+        "Enabled": true,
+        "LogDir": "logs"
+      },
+      "Json": false,
+      "LogLevel": "Information",
+      "LogRetentionDays": 14,
+      "RabbitMQ": {
+        "Enabled": false,
+        "Exchange": "logs",
+        "RoutingKey": "overviewdb"
+      },
+      "Syslog": {
+        "Enabled": false,
+        "Host": "",
+        "Port": 514,
+        "Protocol": "Udp"
+      }
+    },
+    "MaxPendingBatches": 64,
+    "MaxPendingBytes": 67108864,
+    "MaxPendingRecords": 20000,
+    "MaxSegmentBytes": 268435456,
+    "MembershipAllowedSources": [],
+    "QueryEndpoint": "127.0.0.1:11990",
+    "ServerId": 1,
+    "StopHostOnUnexpectedServiceTermination": true
+  }
+}
